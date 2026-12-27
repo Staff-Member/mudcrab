@@ -8,6 +8,10 @@
 //! the records leave open has no answer, and the evaluator reports it. The place of a reference is
 //! the one that was authored, and the player is where the caller says. See `docs/specs/engine/conditions.md`.
 
+mod providers;
+
+pub use providers::{ProviderError, RuntimeConditions};
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,8 +20,8 @@ use std::rc::Rc;
 use bevy::prelude::*;
 use condition_rules::{
     Activity, Call, Comparison, ConditionFunction, ConditionItem, Crimes, Flags, FormId, Functions,
-    GameState, ItemCount, LifeState, Operator, Parameter, RunOn, Scope, Sex, UnknownReason,
-    Verdict, WeatherKind, evaluate, evaluate_until_failed,
+    GameState, ItemCount, LifeState, Operator, Parameter, RunOn, RuntimeQuery, Scope, Sex,
+    UnknownReason, Verdict, WeatherKind, evaluate, evaluate_until_failed,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use shared::coordinates::runtime_to_creation_vector;
@@ -452,6 +456,7 @@ pub struct EngineFacts<'a> {
     days: Option<f64>,
     player: Option<PlayerPlace>,
     weather: Option<u32>,
+    providers: Option<&'a RuntimeConditions>,
     view: Option<&'a ViewState>,
     /// The actor that the player talks to.
     speaker: Option<FormId>,
@@ -481,6 +486,7 @@ impl<'a> EngineFacts<'a> {
             days: None,
             player: None,
             weather: None,
+            providers: None,
             view: None,
             speaker: None,
             memory: RefCell::default(),
@@ -501,6 +507,12 @@ impl<'a> EngineFacts<'a> {
     /// Answer questions about the days since the start of the game.
     pub fn with_days(mut self, days: Option<f64>) -> Self {
         self.days = days;
+        self
+    }
+
+    /// Attach the same optional providers that a live moment would capture.
+    pub fn with_providers(mut self, providers: &'a RuntimeConditions) -> Self {
+        self.providers = Some(providers);
         self
     }
 
@@ -1664,6 +1676,10 @@ pub fn single(number: f64) -> f32 {
 }
 
 impl GameState for EngineFacts<'_> {
+    fn runtime_function(&self, query: RuntimeQuery<'_>) -> Result<f32, UnknownReason> {
+        self.providers.ok_or(UnknownReason::Function)?.answer(query)
+    }
+
     fn loaded_3d(&self, reference: FormId) -> Option<bool> {
         let loaded = self.view?.loaded.as_ref()?;
         // Player bodies are separate from streamed reference models.
@@ -2833,6 +2849,7 @@ impl ViewState {
 /// while the game goes on.
 #[derive(Debug, Default)]
 pub struct Moment {
+    providers: RuntimeConditions,
     view: ViewState,
     player: Option<PlayerPlace>,
     hour: Option<f64>,
@@ -2854,6 +2871,10 @@ impl Moment {
             .map(|weather| weather.form_id);
         let since_start = std::time::UNIX_EPOCH.elapsed();
         Self {
+            providers: world
+                .get_resource::<RuntimeConditions>()
+                .cloned()
+                .unwrap_or_default(), // silent-ok: no provider leaves extension functions unknown.
             view: ViewState::capture(world),
             player: player_place(world),
             hour: clock.map(|clock| clock.hour()),
@@ -2899,6 +2920,7 @@ impl FactSources {
     pub fn facts<'a>(&'a self, moment: &'a Moment) -> EngineFacts<'a> {
         let facts = EngineFacts::new(&self.connection, moment.scripts.as_ref(), moment.hour)
             .with_days(moment.days)
+            .with_providers(&moment.providers)
             .with_view(&moment.view)
             .with_player(moment.player)
             .with_weather(moment.weather)
@@ -3008,6 +3030,8 @@ pub fn pack_directory(world: &World) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use condition_rules::UnknownReport;
+
+    mod runtime;
     use shared::records::{ArchivedRecordData, ArchivedSubRecord};
 
     const NORD: u32 = 0x100;
