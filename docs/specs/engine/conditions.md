@@ -534,6 +534,18 @@ argument, `ignoring-combat.14=1` excludes an ignored fight. An active fight
 without that observation leaves the filtered test unknown. See Creation Kit
 wiki revisions 10538, 23447 and 23448.
 
+`combat-match.200.201=0` records one directed IsCombatTarget test.
+A current opponent supplies a positive match. Other targets can still be
+present. `combat-keyword.200.131=1` records a target keyword test for actor
+200. Supply these readings after setting the live opponent. Replacing it
+invalidates the old readings. `combat-members.200=2` supplies
+GetCombatGroupMemberCount (709) independently of GetGroupMemberCount (415).
+See Creation Kit wiki revisions 23569, 23567, 23568 and 10803.
+
+`last-hostile-match.200=0` rules out one actor without identifying the last
+hostile actor (12421). `rotation.14=0,0,185` supplies current X, Y and Z
+angles in degrees for comparisons such as GetRelativeAngle (11445).
+
 `editor-match.14.106=0` and `current-match.14.106=1` record independent
 containment checks. Each applies to one reference and one location, including
 when a filled location alias supplies that location. Neither identifies an

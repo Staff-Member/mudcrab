@@ -919,6 +919,77 @@ fn location_comparisons_are_scoped_to_the_actor_kind_and_location() {
 }
 
 #[test]
+fn combat_observations_keep_targets_keywords_counts_and_angles_separate() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let mut live = RuntimeConditions::default();
+    let a = FormId(INSIDE);
+    let b = FormId(OUTSIDE);
+    let c = live.inputs_mut().activity_mut();
+    c.set_opponent(a, Some(b));
+    c.combat_matches.insert((a, b), true);
+    c.combat_keywords.insert((a, FormId(0x132)), true);
+    c.references.entry(a).or_default().combat_members = Some(5);
+    let scenario = scenario::console_scenario(&[
+        "combat-match.200.201=0",
+        "combat.200=14",
+        "combat-keyword.200.131=1",
+        "combat-keyword.14.131=0",
+        "combat-members.200=2",
+        "last-hostile-match.200=0",
+        "rotation.200=0,0,90",
+        "rotation.14=12,0,185",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None)
+        .with_providers(&live)
+        .with_scenario(scenario);
+    let ask = |id, who, other| {
+        let mut test = item(id);
+        test.parameters[0].form = Some(FormId(other));
+        test.parameters[0].raw = Some(other);
+        test.parameters[1].raw = Some(u32::from(b'Z'));
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(FormId(who)),
+                ..Scope::default()
+            },
+        })
+    };
+    assert_eq!(ask(513, INSIDE, OUTSIDE), Ok(0.0));
+    assert_eq!(ask(513, INSIDE, PLAYER_REFERENCE), Ok(1.0));
+    assert!(ask(513, INSIDE, 0x202).is_err());
+    assert_eq!(ask(707, INSIDE, 0x131), Ok(1.0));
+    assert_eq!(ask(707, PLAYER_REFERENCE, 0x131), Ok(0.0));
+    assert!(ask(707, INSIDE, 0x132).is_err());
+    assert_eq!(ask(709, INSIDE, 0), Ok(2.0));
+    assert!(ask(415, INSIDE, 0).is_err());
+    assert_eq!(ask(674, INSIDE, 0), Ok(0.0));
+    assert!(ask(674, PLAYER_REFERENCE, 0).is_err());
+    assert_eq!(ask(584, INSIDE, PLAYER_REFERENCE), Ok(265.0));
+    assert_eq!(ask(584, PLAYER_REFERENCE, INSIDE), Ok(95.0));
+    live.inputs_mut().remove_reference(b);
+    let c = live.inputs_mut().activity_mut();
+    assert!(c.combat_matches.is_empty() && c.combat_keywords.is_empty());
+    assert_eq!(c.references[&a].combat_members, None);
+    c.combat_keywords.insert((a, FormId(0x132)), true);
+    c.set_opponent(a, None);
+    assert!(c.combat_keywords.is_empty());
+    for bad in [
+        "combat-match.200.201=3",
+        "combat-members.200=-1",
+        "rotation.14=1,2",
+        "rotation.14=1,2,3,4",
+        "rotation.14=1,NaN,3",
+    ] {
+        assert!(scenario::console_scenario(&[bad]).is_err());
+    }
+    assert!(scenario::console_scenario(&["last-hostile=200", "last-hostile-match.200=0"]).is_err());
+}
+
+#[test]
 fn a_supplied_combat_target_changes_only_the_observed_actors_activity() {
     let sources = sources();
     insert(&sources.connection, OUTSIDE, "ACHR", vec![]);

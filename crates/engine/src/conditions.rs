@@ -2117,6 +2117,20 @@ impl EngineFacts<'_> {
         })
     }
 
+    // A replacement opponent starts a fresh set of target observations.
+    fn combat_binding<T>(
+        &self,
+        actor: FormId,
+        read: impl Fn(&ActivityContext) -> Option<T>,
+    ) -> Option<T> {
+        if let Some(s) = &self.scenario
+            && (s.opponents.contains_key(&actor) || s.no_opponent.contains(&actor))
+        {
+            return read(s.inputs.activity()?);
+        }
+        self.binding(read)
+    }
+
     fn opponent(&self, actor: FormId) -> Option<Option<FormId>> {
         let read = |targets: &HashMap<FormId, FormId>, absent: &HashSet<FormId>| {
             if absent.contains(&actor) {
@@ -2791,7 +2805,40 @@ impl GameState for EngineFacts<'_> {
         self.binding(|c| c.references.get(&reference)?.ignores_combat)
     }
 
+    fn is_combat_target(&self, actor: FormId, other: FormId) -> Option<bool> {
+        if let Some(value) =
+            self.combat_binding(actor, |c| c.combat_matches.get(&(actor, other)).copied())
+        {
+            return Some(value);
+        }
+        if self.opponent(actor) == Some(Some(other)) {
+            return Some(true);
+        }
+        self.activity(actor, Activity::CombatTarget)
+            .map(|v| v != 0.0)
+    }
+
+    fn combat_target_has_keyword(&self, actor: FormId, keyword: FormId) -> Option<bool> {
+        self.combat_binding(actor, |c| c.combat_keywords.get(&(actor, keyword)).copied())
+            .or_else(|| {
+                self.activity(actor, Activity::CombatTargetKeyword)
+                    .map(|v| v != 0.0)
+            })
+    }
+
     fn activity(&self, reference: FormId, activity: Activity) -> Option<f32> {
+        if activity == Activity::ActiveGroupMembers {
+            return self
+                .combat_binding(reference, |c| c.references.get(&reference)?.combat_members)
+                .map(f32::from);
+        }
+        if matches!(
+            activity,
+            Activity::CombatTarget | Activity::CombatTargetKeyword
+        ) && self.activity(reference, Activity::InCombat)? != 0.0
+        {
+            return None;
+        }
         if activity == Activity::Moving
             && let Some(moving) = self.binding(|c| c.references.get(&reference)?.moving)
         {
@@ -2891,6 +2938,9 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn angles(&self, reference: FormId) -> Option<[f32; 3]> {
+        if let Some(rotation) = self.binding(|c| c.references.get(&reference)?.rotation) {
+            return rotation.iter().all(|x| x.is_finite()).then_some(rotation);
+        }
         if reference.0 == PLAYER_REFERENCE {
             return None;
         }

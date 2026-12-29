@@ -16,6 +16,10 @@ fn valid_shout_variation(code: i32) -> bool {
 /// Axis arrays follow X, Y, Z. No component is implied by the presence of another.
 #[derive(Clone, Debug, Default)]
 pub struct ReferenceActivity {
+    /// Current XYZ rotation in degrees.
+    pub rotation: Option<[f32; 3]>,
+    /// Measured combat group count (709).
+    pub combat_members: Option<u16>,
     /// Effective level after scaling.
     pub level: Option<u16>,
     /// Essential status after runtime changes.
@@ -98,6 +102,10 @@ pub enum StoryMember {
 /// Facts supplied by a single observation or captured from a runtime resource.
 #[derive(Clone, Debug, Default)]
 pub struct ActivityContext {
+    /// Directed combat target observations (513).
+    pub combat_matches: HashMap<(FormId, FormId), bool>,
+    /// Combat target keyword observations (707), keyed by actor and keyword.
+    pub combat_keywords: HashMap<(FormId, FormId), bool>,
     /// Current opponents by actor.
     pub opponents: HashMap<FormId, FormId>,
     /// Actors observed with no combat target in this snapshot.
@@ -196,6 +204,15 @@ impl EngineFacts<'_> {
 impl ActivityContext {
     /// Record a target change or a confirmed absence without keeping the previous state.
     pub fn set_opponent(&mut self, actor: FormId, opponent: Option<FormId>) {
+        if self.opponents.get(&actor).copied() != opponent
+            || (opponent.is_none() && !self.no_opponent.contains(&actor))
+        {
+            self.combat_matches.retain(|(a, _), _| *a != actor);
+            self.combat_keywords.retain(|(a, _), _| *a != actor);
+            if let Some(r) = self.references.get_mut(&actor) {
+                r.combat_members = None;
+            }
+        }
         if let Some(target) = opponent {
             self.no_opponent.remove(&actor);
             self.opponents.insert(actor, target);
@@ -242,6 +259,17 @@ impl ActivityContext {
 
     /// Forget all readings involving this reference, including incoming links.
     pub fn remove_reference(&mut self, id: FormId) {
+        self.combat_matches
+            .retain(|(a, b), _| *a != id && *b != id && self.opponents.get(a) != Some(&id));
+        self.combat_keywords
+            .retain(|(a, _), _| *a != id && self.opponents.get(a) != Some(&id));
+        for (actor, target) in &self.opponents {
+            if *target == id
+                && let Some(r) = self.references.get_mut(actor)
+            {
+                r.combat_members = None;
+            }
+        }
         self.opponents.retain(|a, b| *a != id && *b != id);
         self.no_opponent.remove(&id);
         self.links
@@ -614,6 +642,14 @@ impl ActivityContext {
                     .insert((id(who)?, id(other)?), rank)
                     .is_some()
             }
+            ["combat-match", who, other] => self
+                .combat_matches
+                .insert((id(who)?, id(other)?), flag()?)
+                .is_some(),
+            ["combat-keyword", who, keyword] => self
+                .combat_keywords
+                .insert((id(who)?, id(keyword)?), flag()?)
+                .is_some(),
             ["container-match", who, other] => self
                 .container_matches
                 .insert((id(who)?, id(other)?), flag()?)
@@ -671,6 +707,24 @@ impl ActivityContext {
                     "ward" => r.ward.replace(value.parse().map_err(|_| ())?).is_some(),
                     "used-type" => r
                         .used_type
+                        .replace(value.parse().map_err(|_| ())?)
+                        .is_some(),
+                    "rotation" => {
+                        let mut parts = value.split(',');
+                        let mut xyz = [0.0_f32; 3];
+                        for angle in &mut xyz {
+                            *angle = parts.next().ok_or(())?.parse().map_err(|_| ())?;
+                            if !angle.is_finite() {
+                                return Err(());
+                            }
+                        }
+                        if parts.next().is_some() {
+                            return Err(());
+                        }
+                        r.rotation.replace(xyz).is_some()
+                    }
+                    "combat-members" => r
+                        .combat_members
                         .replace(value.parse().map_err(|_| ())?)
                         .is_some(),
                     "in-combat" => r.in_combat.replace(flag()?).is_some(),

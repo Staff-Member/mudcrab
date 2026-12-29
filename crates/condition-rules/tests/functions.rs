@@ -176,8 +176,9 @@ fn every_function() -> Vec<ConditionItem> {
         condition(470, none(), none()),
         condition(323, none(), none()),
         condition(589, none(), none()),
-        condition(513, none(), none()),
-        condition(707, none(), none()),
+        condition(513, form(OTHER), none()),
+        condition(707, form(RECORD), none()),
+        condition(709, none(), none()),
         condition(627, none(), none()),
         condition(499, none(), none()),
         condition(91, none(), none()),
@@ -532,7 +533,9 @@ fn the_alias_and_package_data_flags_are_reported() {
             });
             // The flags change a reference parameter. They cannot matter without a parameter, or
             // for one that is the number of an alias anyway. For the others their effect is open.
-            let named = [1, 32, 99, 180, 584, 136, 258, 259, 403, 630, 639, 650, 720];
+            let named = [
+                1, 32, 99, 180, 513, 584, 136, 258, 259, 403, 630, 639, 650, 720,
+            ];
             let without = [46, 391, 555, 616, 487, 255, 566, 604, 605];
             if named.contains(&item.function) || without.contains(&item.function) {
                 assert!(matches!(answer, Err(UnknownReason::Fact(_))), "{item:?}");

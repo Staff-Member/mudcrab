@@ -54,6 +54,8 @@ pub enum Activity {
     BribedByPlayer,
     /// Number of allies that fight with the actor, 0 outside of combat.
     CombatGroupMembers,
+    /// GetCombatGroupMemberCount (709), independent of legacy GetGroupMemberCount.
+    ActiveGroupMembers,
     /// Whether a script made the actor a teammate of the player.
     PlayerTeammate,
     /// Whether the actor sprints.
@@ -197,6 +199,7 @@ impl Activity {
             589 => Self::MovementDirection,
             513 => Self::CombatTarget,
             707 => Self::CombatTargetKeyword,
+            709 => Self::ActiveGroupMembers,
             627 => Self::DualCasting,
             499 => Self::DaysInJail,
             91 => Self::Alerted,
@@ -608,6 +611,7 @@ impl ConditionFunction {
         matches!(
             self,
             Self::GetDistance
+                | Self::Activity(Activity::CombatTarget)
                 | Self::GetIsReference
                 | Self::GetRelationshipRank
                 | Self::IsLinkedTo
@@ -875,6 +879,16 @@ pub trait GameState {
 
     /// Whether the actor ignores combat under its active package.
     fn ignores_combat(&self, _reference: FormId) -> Option<bool> {
+        None
+    }
+
+    /// Whether this particular actor is among the subject's combat targets.
+    fn is_combat_target(&self, _actor: FormId, _other: FormId) -> Option<bool> {
+        None
+    }
+
+    /// Whether a combat target has the requested keyword.
+    fn combat_target_has_keyword(&self, _actor: FormId, _keyword: FormId) -> Option<bool> {
         None
     }
 
@@ -1894,6 +1908,14 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                     "the story event data",
                 )
             }
+            ConditionFunction::Activity(Activity::CombatTarget) => yes_no(
+                game.is_combat_target(subject(call)?, reference(game, call)?),
+                "the requested combat target",
+            ),
+            ConditionFunction::Activity(Activity::CombatTargetKeyword) => yes_no(
+                game.combat_target_has_keyword(subject(call)?, record(call, 0)?),
+                "the combat target keyword",
+            ),
             ConditionFunction::Activity(activity) => {
                 // Not 0: a fight that the actor ignores does not count.
                 let not_ignored = activity == Activity::InCombat && number(call, 0)? != 0;

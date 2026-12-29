@@ -122,6 +122,8 @@ pub struct ConditionScenario {
     pub physical_hit: Option<(FormId, bool)>,
     /// Most recent hostile actor in combat with the player.
     pub last_hostile: Option<FormId>,
+    /// A negative result for one actor leaves other actors unresolved.
+    pub last_hostile_matches: HashMap<FormId, bool>,
     /// The effect instance being evaluated and its dual-cast flag.
     pub effect: Option<(FormId, bool)>,
     /// Numeric legacy variables by quest and exact name. Separate from VM properties.
@@ -263,7 +265,14 @@ impl ConditionScenario {
                     .ok_or(missing)
             }
             // IsLastHostileActor (12421), EffectWasDualCast (23211).
-            674 => Ok(truth(self.last_hostile.ok_or(missing)? == subject()?)),
+            674 => {
+                let actor = subject()?;
+                self.last_hostile
+                    .map(|id| id == actor)
+                    .or_else(|| self.last_hostile_matches.get(&actor).copied())
+                    .map(truth)
+                    .ok_or(missing)
+            }
             724 => {
                 let id = subject()?;
                 self.effect
@@ -652,6 +661,10 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
             ["greeter"] => state.player_greeter.replace(id(value)?).is_some(),
             ["survives", target] => state.physical_hit.replace((id(target)?, flag()?)).is_some(),
             ["last-hostile"] => state.last_hostile.replace(id(value)?).is_some(),
+            ["last-hostile-match", who] => state
+                .last_hostile_matches
+                .insert(id(who)?, flag()?)
+                .is_some(),
             ["dual", who] => state.effect.replace((id(who)?, flag()?)).is_some(),
             ["action", who] => state
                 .actors
@@ -671,6 +684,16 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
         };
         if repeated {
             return Err(bad());
+        }
+    }
+    for (&actor, &matches) in &state.last_hostile_matches {
+        if state
+            .last_hostile
+            .is_some_and(|id| (id == actor) != matches)
+        {
+            return Err(format!(
+                "conflicting last hostile observations for {actor:?}"
+            ));
         }
     }
     for (&(quest, index), &done) in &state.stage_flags {
