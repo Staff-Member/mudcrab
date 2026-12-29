@@ -401,6 +401,11 @@ can mean no stage has run, so supply its completion flag separately. The
 parser rejects duplicate facts, completed stages above the reported highest
 stage and an explicit false flag for a positive highest stage.
 
+For an untouched quest with a readable start record and an unresolved
+required alias, compare the idle and started states. Use a stage answer
+only if both agree. A start-up stage of zero leaves the highest stage at
+zero either way, but its completion flag can still be unknown.
+
 See Creation Kit wiki GetStage (revision 11519), GetStageDone (23276),
 ShowQuestStages (15882) and GetQuestRunning (11402).
 

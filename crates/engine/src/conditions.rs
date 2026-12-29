@@ -1703,6 +1703,19 @@ impl<'a> EngineFacts<'a> {
         self.quest_start(quest.0)?.new_game()
     }
 
+    /// An unresolved required alias can prevent a quest from starting. A stage
+    /// query is still settled if starting and staying idle give the same answer.
+    fn stage_answer<T: Eq>(&self, quest: FormId, read: impl Fn(&QuestState) -> T) -> Option<T> {
+        if let Some(state) = self.quest_state(quest) {
+            return Some(read(&state));
+        }
+        let start = self.quest_start(quest.0)?;
+        let mut state = QuestState::default();
+        let idle = read(&state);
+        start.begin(&mut state);
+        (idle == read(&state)).then_some(idle)
+    }
+
     /// The base of an actor value in a new game.
     fn authored_actor_value(&self, reference: FormId, value: i32) -> Option<f32> {
         let part = |flag| self.actor_part(self.authored_base(reference)?, flag);
@@ -2243,7 +2256,7 @@ impl GameState for EngineFacts<'_> {
             return Some(value);
         }
         // silent-ok: a stage outside the format is no answer.
-        u16::try_from(self.quest_state(quest)?.highest_stage()).ok()
+        u16::try_from(self.stage_answer(quest, QuestState::highest_stage)?).ok()
     }
 
     fn quest_stage_done(&self, quest: FormId, stage: i32) -> Option<bool> {
@@ -2254,8 +2267,7 @@ impl GameState for EngineFacts<'_> {
         {
             return Some(value);
         }
-        let state = self.quest_state(quest)?;
-        Some(state.stages_done.contains(&i64::from(stage)))
+        self.stage_answer(quest, |state| state.stages_done.contains(&i64::from(stage)))
     }
 
     fn is_quest_running(&self, quest: FormId) -> Option<bool> {
@@ -3962,6 +3974,25 @@ mod tests {
         doubtful.extend(alias(0, 0, Some((*b"ALCO", WOMAN))));
         insert(&connection, DOUBTFUL, "QUST", doubtful);
         connection
+    }
+
+    #[test]
+    fn uncertain_start_only_changes_answers_for_its_start_up_stages() {
+        let connection = pack_with_quests();
+        let mut fields = vec![(*b"DNAM", vec![1; 12]), (*b"INDX", vec![0, 0, 2, 0])];
+        fields.extend(alias(0, 0, Some((*b"ALCO", WOMAN))));
+        let zero = FormId(0xA321);
+        insert(&connection, zero.0, "QUST", fields);
+        let facts = EngineFacts::new(&connection, None, None);
+        let doubtful = FormId(DOUBTFUL);
+        assert_eq!(facts.quest_stage(doubtful), None);
+        assert_eq!(facts.quest_stage_done(doubtful, 5), None);
+        assert_eq!(facts.quest_stage_done(doubtful, 20), Some(false));
+        assert_eq!(facts.is_quest_running(zero), None);
+        assert_eq!(facts.quest_stage(zero), Some(0));
+        assert_eq!(facts.quest_stage_done(zero, 0), None);
+        assert_eq!(facts.quest_stage_done(FormId(NORD), 20), None);
+        assert!(facts.take_faults().is_empty());
     }
 
     #[test]
