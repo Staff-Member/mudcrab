@@ -2061,8 +2061,17 @@ pub fn actor_value_number(name: &str) -> Option<i32> {
         "stamina",
     ];
     let name = name.to_ascii_lowercase();
-    if name == "waitingforplayer" {
-        return Some(95);
+    // Additional indices used by the condition records. See the actor value
+    // mapping and sources in docs/specs/engine/conditions.md.
+    match name.as_str() {
+        "damageresist" => return Some(39),
+        "paralysis" => return Some(53),
+        "wardpower" => return Some(63),
+        "lastbribedintimidated" => return Some(90),
+        "waitingforplayer" => return Some(95),
+        "dragonrend" => return Some(153),
+        "grabbed" => return Some(161),
+        _ => {}
     }
     if let Some(number) = name.strip_prefix("variable") {
         // silent-ok: another name that starts like this has no number here.

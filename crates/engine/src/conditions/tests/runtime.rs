@@ -2375,3 +2375,37 @@ fn equipment_tests_do_not_invent_counts_or_other_spell_sources() {
         assert!(scenario::console_scenario(&[bad]).is_err());
     }
 }
+
+#[test]
+fn additional_actor_values_keep_base_current_and_subject_separate() {
+    let sources = sources();
+    let scenario = scenario::console_scenario(&[
+        "av.200.DamageResist=52.75",
+        "base-av.200.damageresist=15",
+        "av.201.DAMAGERESIST=0",
+        "av.200.Paralysis=1",
+        "av.200.WardPower=20",
+        "av.200.LastBribedIntimidated=3",
+        "av.200.DragonRend=4",
+        "av.200.Grabbed=0",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None).with_scenario(scenario);
+    let actor = FormId(INSIDE);
+    for (index, value) in [
+        (39, 52.75),
+        (53, 1.0),
+        (63, 20.0),
+        (90, 3.0),
+        (153, 4.0),
+        (161, 0.0),
+    ] {
+        assert_eq!(facts.actor_value(actor, index), Some(value));
+    }
+    assert_eq!(facts.base_actor_value(actor, 39), Some(15.0));
+    assert_eq!(facts.base_actor_value(actor, 63), None);
+    assert_eq!(facts.actor_value(FormId(OUTSIDE), 39), Some(0.0));
+    assert!(scenario::console_scenario(&["av.200.Grabbed=0", "av.200.grabbed=1"]).is_err());
+    assert!(scenario::console_scenario(&["av.200.Paralysis=NaN"]).is_err());
+}

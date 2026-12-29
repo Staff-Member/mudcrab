@@ -391,6 +391,13 @@ Creation Kit wiki revisions used here include GetDistance (10653), GetActorValue
 (23311), GetIntimidateSuccess (23188), GetItemCount (10930) and GetEquipped
 (24024). The latter documents a left-hand limitation.
 
+The actor value lookup also accepts DamageResist (39), Paralysis (53),
+WardPower (63), LastBribedIntimidated (90), DragonRend (153) and Grabbed
+(161). The numbers follow the [CommonLibSSE-NG actor value enumeration](https://github.com/CharmedBaryon/CommonLibSSE-NG/blob/main/include/RE/A/ActorValues.h).
+GetActorValue and GetBaseActorValue accepted these names in the console.
+Each observation covers one actor and one value. A current reading alone
+does not establish its base.
+
 ### Quest observations
 
 Use `stage.abc=30 done.abc.10=0 done.abc.30=1 running.abc=0` to supply
