@@ -2509,6 +2509,11 @@ impl GameState for EngineFacts<'_> {
         self.is_actor(reference)?.then_some(0)
     }
 
+    fn is_shout_equipped(&self, actor: FormId, expected: FormId) -> Option<bool> {
+        self.binding(|c| c.shout_matches.get(&(actor, expected)).copied())
+            .or_else(|| self.equipped_shout(actor).map(|v| v == Some(expected)))
+    }
+
     fn equipped_shout(&self, reference: FormId) -> Option<Option<FormId>> {
         self.is_actor(reference)?.then_some(None)
     }
@@ -2532,17 +2537,21 @@ impl GameState for EngineFacts<'_> {
             {
                 return Some(*reading);
             }
-            if let Some(kind) = inputs
+            // Weapons can have a positive current-spell keyword test. A hand
+            // observation alone cannot settle it or reuse an older slot's data.
+            if inputs
                 .activity()
                 .and_then(|c| c.references.get(&reference))
                 .and_then(|r| r.hand_type(source))
+                .is_some()
             {
-                if kind != 9 {
-                    return Some(false);
-                }
-                if inputs.spell(reference, source).is_none() {
-                    return None;
-                }
+                return Some(
+                    inputs
+                        .spell(reference, source)?
+                        .keywords
+                        .as_ref()?
+                        .contains(&keyword),
+                );
             }
             if let Some(spell) = inputs.spell(reference, source) {
                 return Some(spell.keywords.as_ref()?.contains(&keyword));
@@ -2786,6 +2795,9 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn is_guard(&self, reference: FormId) -> Option<bool> {
+        if let Some(guard) = self.binding(|c| c.references.get(&reference)?.guard) {
+            return Some(guard);
+        }
         let actor = self.actor_part(self.authored_base(reference)?, USE_STATS)?;
         let class = self.fields(actor.link(b"CNAM")?, "CLAS")?;
         Some(*class.find(b"DATA")?.get(CLASS_FLAGS)? & GUARD_CLASS != 0)
@@ -2961,6 +2973,7 @@ impl GameState for EngineFacts<'_> {
                 Activity::Moving => actor.moving,
                 Activity::Sprinting => actor.sprinting,
                 Activity::Commanded => actor.commanded,
+                Activity::CrimeVictim => actor.crime_victim,
                 Activity::PlayerTeammate => actor.teammate,
                 Activity::OffersServices => actor.services,
                 Activity::TalkedToPlayer => actor.talked,
@@ -3028,14 +3041,14 @@ impl GameState for EngineFacts<'_> {
         self.is_scene_playing(scene)
     }
 
-    // The player cannot commit a crime yet.
     fn crime_gold(
         &self,
         reference: FormId,
-        _faction: Option<FormId>,
-        _crimes: Crimes,
+        faction: Option<FormId>,
+        crimes: Crimes,
     ) -> Option<u32> {
-        self.is_actor(reference)?.then_some(0)
+        self.binding(|c| c.crime_gold.get(&(reference, faction, crimes)).copied())
+            .or_else(|| self.is_actor(reference)?.then_some(0))
     }
 
     fn weather(&self) -> Option<FormId> {
@@ -3222,6 +3235,11 @@ impl GameState for EngineFacts<'_> {
             return None;
         }
         self.has_effect(reference, |other| Some(other == effect.0))
+    }
+
+    fn is_current_package(&self, actor: FormId, expected: FormId) -> Option<bool> {
+        self.binding(|c| c.package_matches.get(&(actor, expected)).copied())
+            .or_else(|| self.package(actor).map(|v| v == Some(expected)))
     }
 
     // The engine runs no packages yet.

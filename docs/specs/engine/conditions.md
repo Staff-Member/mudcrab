@@ -545,8 +545,18 @@ answers HasMagicEffect only for the given effect and actor.
 `left-type.200=5` and `right-type.200=5` give the observed hand types
 (GetEquippedItemType, revision 10686). Codes range from 0 through 12.
 Direct hand types take priority over casting metadata for equipment checks.
+A weapon can still return a positive SpellHasKeyword comparison. Only a
+reading for that keyword or a known set of spell keywords settles that check
+when the hand type is supplied.
 Replacing a spell clears the old hand type and spell keyword readings for
 that slot. Voice slots do not change hand types.
+
+`package-match.200.124=0` and `shout-match.200.130=0` exclude only the
+specified package or shout. Neither reading identifies the actual selection.
+`guard.200=0` and `crime-victim.200=1` are independent actor facts.
+Use `crime-gold.200.all.none=0` for an omitted faction and
+`crime-gold.200.violent.131=9` for a faction-specific bounty. Each of
+`all`, `violent` and `nonviolent` is measured separately.
 
 Combat participation, combat state and target identity are independent.
 For example, `in-combat.14=1 combat-state.14=1 combat.14=none` represents

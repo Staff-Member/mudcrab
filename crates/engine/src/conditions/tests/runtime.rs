@@ -2527,6 +2527,7 @@ fn direct_actor_and_hand_readings_override_only_the_measured_inputs() {
         "allow-world.FF000001=1",
         "active-effect.FF000001.103=0",
         "right-type.FF000001=5",
+        "spell-keyword.FF000001.right.131=1",
         "spell.FF000001.right=1,1",
     ])
     .unwrap()
@@ -2547,7 +2548,11 @@ fn direct_actor_and_hand_readings_override_only_the_measured_inputs() {
     assert_eq!(facts.has_equipped_spell(a, 1), Some(false));
     assert_eq!(
         facts.equipped_spell_has_keyword(a, 1, FormId(KEYWORD)),
-        Some(false)
+        None
+    );
+    assert_eq!(
+        facts.equipped_spell_has_keyword(a, 1, FormId(0x131)),
+        Some(true)
     );
     assert_eq!(facts.equipped_item_type(a, 2), None);
     live.inputs_mut().set_spell(a, SpellSlot::Right, None);
@@ -2562,6 +2567,66 @@ fn direct_actor_and_hand_readings_override_only_the_measured_inputs() {
         "left-type.14=-1",
         "commanded.14=2",
         "active-effect.14.103=2",
+    ] {
+        assert!(scenario::console_scenario(&[bad]).is_err());
+    }
+}
+
+#[test]
+fn package_and_shout_tests_preserve_unobserved_operands_and_crime_scopes() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let actor = FormId(0xff000001);
+    let mut live = RuntimeConditions::default();
+    let c = live.inputs_mut().activity_mut();
+    c.package_matches.insert((actor, FormId(PACKAGE)), true);
+    c.shout_matches.insert((actor, FormId(0x130)), true);
+    c.crime_gold.insert((actor, None, Crimes::All), 11);
+    let scenario = scenario::console_scenario(&[
+        "package-match.FF000001.124=0",
+        "shout-match.FF000001.130=0",
+        "crime-gold.FF000001.all.none=0",
+        "crime-gold.FF000001.all.131=40",
+        "crime-gold.FF000001.violent.131=9",
+        "guard.FF000001=0",
+        "crime-victim.FF000001=1",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None)
+        .with_providers(&live)
+        .with_scenario(scenario);
+    let ask = |id, raw| {
+        let mut test = item(id);
+        test.parameters[0].raw = Some(raw);
+        test.parameters[0].form = (raw != 0).then_some(FormId(raw));
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(actor),
+                ..Scope::default()
+            },
+        })
+    };
+    assert_eq!(ask(161, PACKAGE), Ok(0.0));
+    assert!(ask(161, 0x125).is_err());
+    assert_eq!(ask(579, 0x130), Ok(0.0));
+    assert!(ask(579, 0).is_err());
+    assert!(ask(579, 0x131).is_err());
+    assert_eq!(ask(459, 0), Ok(0.0));
+    assert_eq!(ask(459, 0x131), Ok(40.0));
+    assert_eq!(ask(375, 0x131), Ok(9.0));
+    assert!(ask(376, 0x131).is_err());
+    assert_eq!(ask(125, 0), Ok(0.0));
+    assert_eq!(ask(314, 0), Ok(1.0));
+    live.inputs_mut().remove_reference(actor);
+    let c = live.inputs_mut().activity_mut();
+    assert!(c.package_matches.is_empty() && c.shout_matches.is_empty() && c.crime_gold.is_empty());
+    for bad in [
+        "crime-gold.14.other.none=0",
+        "crime-gold.14.all.0=0",
+        "crime-gold.14.all.none=-1",
+        "shout-match.14.123=2",
     ] {
         assert!(scenario::console_scenario(&[bad]).is_err());
     }

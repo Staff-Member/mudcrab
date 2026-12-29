@@ -825,6 +825,11 @@ pub trait GameState {
         None
     }
 
+    /// A comparison can be observed even when the active package is unknown.
+    fn is_current_package(&self, actor: FormId, expected: FormId) -> Option<bool> {
+        Some(self.package(actor)? == Some(expected))
+    }
+
     /// The package that an actor runs, or `None` when it runs none.
     fn package(&self, _reference: FormId) -> Option<Option<FormId>> {
         None
@@ -1062,6 +1067,11 @@ pub trait GameState {
     /// 8 staff, 9 spell, 10 shield, 11 torch, 12 crossbow.
     fn equipped_item_type(&self, _reference: FormId, _source: i32) -> Option<u8> {
         None
+    }
+
+    /// A comparison against a particular shout need not identify the equipped shout.
+    fn is_shout_equipped(&self, actor: FormId, expected: FormId) -> Option<bool> {
+        Some(self.equipped_shout(actor)? == Some(expected))
     }
 
     /// The shout that a reference has equipped. `Some(None)` when it has none.
@@ -1672,8 +1682,10 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             ),
             ConditionFunction::GetIsCurrentPackage => {
                 let expected = record(call, 0)?;
-                let package = fact(game.package(subject(call)?), "the current package")?;
-                Ok(truth(package == Some(expected)))
+                yes_no(
+                    game.is_current_package(subject(call)?, expected),
+                    "the current package",
+                )
             }
             ConditionFunction::GetAllowWorldInteractions => yes_no(
                 game.allows_world_interactions(subject(call)?),
@@ -1852,10 +1864,12 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                     0 => None,
                     _ => Some(record(call, 0)?),
                 };
-                let shout = fact(game.equipped_shout(subject(call)?), "the equipped shout")?;
-                Ok(truth(shout.is_some_and(|shout| {
-                    expected.is_none_or(|expected| shout == expected)
-                })))
+                let actor = subject(call)?;
+                let matches = match expected {
+                    Some(id) => game.is_shout_equipped(actor, id),
+                    None => game.equipped_shout(actor).map(|shout| shout.is_some()),
+                };
+                yes_no(matches, "the equipped shout")
             }
             ConditionFunction::HasSpell => {
                 let spell = record(call, 0)?;

@@ -40,6 +40,10 @@ pub struct ReferenceActivity {
     pub commanded: Option<bool>,
     /// World interaction permission.
     pub allow_world: Option<bool>,
+    /// Guard status from the actor.
+    pub guard: Option<bool>,
+    /// IsActorAVictim.
+    pub crime_victim: Option<bool>,
     /// Direct GetEquippedItemType codes, left and right.
     pub hand_types: [Option<u8>; 2],
     /// Current interior cell, independent of the editor placement.
@@ -112,12 +116,12 @@ pub struct ReferenceActivity {
 
 impl ReferenceActivity {
     pub(super) fn hand_type(&self, source: i32) -> Option<u8> {
-        let index = usize::try_from(source).ok()?;
-        self.hand_types
-            .get(index)
-            .copied()
-            .flatten()
-            .filter(|kind| *kind <= 12)
+        let kind = match source {
+            0 => self.hand_types[0],
+            1 => self.hand_types[1],
+            _ => None,
+        };
+        kind.filter(|v| *v <= 12)
     }
 }
 
@@ -143,6 +147,12 @@ pub struct ActivityContext {
     pub perk_matches: HashMap<(FormId, FormId), bool>,
     /// Individual HasMagicEffect results, independent of the base abilities.
     pub active_effects: HashMap<(FormId, FormId), bool>,
+    /// GetIsCurrentPackage comparisons without requiring a complete AI snapshot.
+    pub package_matches: HashMap<(FormId, FormId), bool>,
+    /// GetEquippedShout comparisons for individual shouts.
+    pub shout_matches: HashMap<(FormId, FormId), bool>,
+    /// The omitted faction is a separate query from every specific faction.
+    pub crime_gold: HashMap<(FormId, Option<FormId>, super::Crimes), u32>,
     /// LocationHasKeyword comparisons keyed by subject and keyword.
     pub location_keywords: HashMap<(FormId, FormId), bool>,
     /// Current opponents by actor.
@@ -321,6 +331,9 @@ impl ActivityContext {
         self.actor_package_refs
             .retain(|(actor, _, _), value| *actor != id && *value != Some(id));
         self.references.remove(&id);
+        self.package_matches.retain(|(actor, _), _| *actor != id);
+        self.shout_matches.retain(|(actor, _), _| *actor != id);
+        self.crime_gold.retain(|(actor, _, _), _| *actor != id);
         self.active_effects.retain(|(who, _), _| *who != id);
         self.perk_matches.retain(|(who, _), _| *who != id);
         self.location_keywords.retain(|(who, _), _| *who != id);
@@ -704,6 +717,30 @@ impl ActivityContext {
                 .active_effects
                 .insert((id(who)?, id(effect)?), flag()?)
                 .is_some(),
+            ["package-match", who, package] => self
+                .package_matches
+                .insert((id(who)?, id(package)?), flag()?)
+                .is_some(),
+            ["shout-match", who, shout] => self
+                .shout_matches
+                .insert((id(who)?, id(shout)?), flag()?)
+                .is_some(),
+            ["crime-gold", who, category, faction] => {
+                let crimes = match *category {
+                    "all" => super::Crimes::All,
+                    "violent" => super::Crimes::Violent,
+                    "nonviolent" => super::Crimes::Nonviolent,
+                    _ => return Err(()),
+                };
+                let faction = if *faction == "none" {
+                    None
+                } else {
+                    Some(id(faction)?)
+                };
+                self.crime_gold
+                    .insert((id(who)?, faction, crimes), value.parse().map_err(|_| ())?)
+                    .is_some()
+            }
             ["container-match", who, other] => self
                 .container_matches
                 .insert((id(who)?, id(other)?), flag()?)
@@ -757,6 +794,8 @@ impl ActivityContext {
                     "level" => r.level.replace(value.parse().map_err(|_| ())?).is_some(),
                     "essential" => r.essential.replace(flag()?).is_some(),
                     "moving" => r.moving.replace(flag()?).is_some(),
+                    "guard" => r.guard.replace(flag()?).is_some(),
+                    "crime-victim" => r.crime_victim.replace(flag()?).is_some(),
                     "dialogue" => r.dialogue.replace(flag()?).is_some(),
                     "talked" => r.talked.replace(flag()?).is_some(),
                     "services" => r.services.replace(flag()?).is_some(),
