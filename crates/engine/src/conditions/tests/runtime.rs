@@ -2257,3 +2257,67 @@ fn story_members_are_typed_and_retained_by_the_owning_quest() {
     }
     assert!(scenario::console_scenario(&["story.120.1.ref=2", "story.120.1.number=2"]).is_err());
 }
+
+#[test]
+fn observed_keywords_and_relationships_are_scoped_to_the_requested_pair() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let a = FormId(INSIDE);
+    let b = FormId(OUTSIDE);
+    let mut live = RuntimeConditions::default();
+    let c = live.inputs_mut().activity_mut();
+    c.keywords.insert((a, UNDEAD), true);
+    c.disabled.insert(a, true);
+    c.relationship_ranks.insert((b, a), -4);
+    c.relationship_ranks.insert((a, b), 4);
+    c.container_matches.insert((a, b), false);
+    let first = live.clone();
+    let scenario = scenario::console_scenario(&[
+        "keyword.200.13796=0",
+        "disabled.200=0",
+        "relationship-rank.200.201=1",
+        "container-match.201.200=1",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None)
+        .with_providers(&first)
+        .with_scenario(scenario);
+    assert_eq!(facts.has_keyword(a, UNDEAD), Some(false));
+    assert_eq!(facts.is_disabled(a), Some(false));
+    assert_eq!(facts.relationship_rank(a, b), Some(1));
+    assert_eq!(facts.relationship_rank(b, a), Some(-4));
+    let ask = |from, target: FormId| {
+        let mut test = item(624);
+        test.parameters[0].raw = Some(target.0);
+        test.parameters[0].form = Some(target);
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(from),
+                ..Scope::default()
+            },
+        })
+    };
+    assert_eq!(ask(a, b), Ok(0.0));
+    assert_eq!(ask(b, a), Ok(1.0));
+    assert!(ask(a, FormId(GUARD)).is_err());
+    live.inputs_mut().remove_reference(a);
+    let c = live.inputs_mut().activity_mut();
+    assert!(c.keywords.is_empty() && c.disabled.is_empty());
+    assert!(c.relationship_ranks.is_empty() && c.container_matches.is_empty());
+    let old = EngineFacts::new(&sources.connection, None, None).with_providers(&first);
+    assert_eq!(old.has_keyword(a, UNDEAD), Some(true));
+    assert_eq!(old.is_disabled(a), Some(true));
+    assert_eq!(old.relationship_rank(a, b), Some(4));
+    for bad in [
+        "relationship-rank.200.201=-5",
+        "relationship-rank.200.201=5",
+        "disabled.200=2",
+        "keyword.200.0=1",
+        "container-match.0.201=0",
+    ] {
+        assert!(scenario::console_scenario(&[bad]).is_err());
+    }
+    assert!(scenario::console_scenario(&["keyword.200.131=0", "keyword.200.131=1"]).is_err());
+}

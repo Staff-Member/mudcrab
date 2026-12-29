@@ -128,6 +128,14 @@ pub struct ActivityContext {
     pub reference_types: HashMap<(FormId, FormId), bool>,
     /// Measured range in game units for the ordered caller and target.
     pub distances: HashMap<(FormId, FormId), f32>,
+    /// Individual HasKeyword results, including keywords supplied at runtime.
+    pub keywords: HashMap<(FormId, FormId), bool>,
+    /// Effective enabled state expressed as GetDisabled.
+    pub disabled: HashMap<FormId, bool>,
+    /// Relationship readings keyed by the caller and the actor asked about.
+    pub relationship_ranks: HashMap<(FormId, FormId), i8>,
+    /// A negative comparison excludes just one possible container.
+    pub container_matches: HashMap<(FormId, FormId), bool>,
     /// Signed faction ranks, independent of direct membership observations.
     pub faction_ranks: HashMap<(FormId, FormId), i8>,
     /// Line of sight from the observer to the target.
@@ -250,6 +258,12 @@ impl ActivityContext {
             }
         }
         self.distances.retain(|(a, b), _| *a != id && *b != id);
+        self.keywords.retain(|(reference, _), _| *reference != id);
+        self.disabled.remove(&id);
+        self.relationship_ranks
+            .retain(|(a, b), _| *a != id && *b != id);
+        self.container_matches
+            .retain(|(a, b), _| *a != id && *b != id);
         self.faction_ranks.retain(|(actor, _), _| *actor != id);
         self.sight.retain(|(a, b), _| *a != id && *b != id);
         self.within.retain(|(a, p, _), _| *a != id && *p != id);
@@ -335,7 +349,24 @@ impl ActivityContext {
                             self.sight.get(&(from, other)).copied().map(flag)
                         }
                     }
-                    624 => actor()?.container.map(|owner| flag(owner == Some(other))),
+                    624 => {
+                        let from = subject()?;
+                        facts
+                            .binding(|context| {
+                                context
+                                    .container_matches
+                                    .get(&(from, other))
+                                    .copied()
+                                    .or_else(|| {
+                                        context
+                                            .references
+                                            .get(&from)?
+                                            .container
+                                            .map(|owner| owner == Some(other))
+                                    })
+                            })
+                            .map(flag)
+                    }
                     _ => self
                         .visible
                         .get(&other)
@@ -540,6 +571,24 @@ impl ActivityContext {
                 .insert((id(package)?, index.parse().map_err(|_| ())?), optional()?)
                 .is_some(),
             ["last-mount"] => self.last_mount.replace(optional()?).is_some(),
+            ["keyword", who, keyword] => self
+                .keywords
+                .insert((id(who)?, id(keyword)?), flag()?)
+                .is_some(),
+            ["disabled", who] => self.disabled.insert(id(who)?, flag()?).is_some(),
+            ["relationship-rank", who, other] => {
+                let rank = value.parse::<i8>().map_err(|_| ())?;
+                if !(-4..=4).contains(&rank) {
+                    return Err(());
+                }
+                self.relationship_ranks
+                    .insert((id(who)?, id(other)?), rank)
+                    .is_some()
+            }
+            ["container-match", who, other] => self
+                .container_matches
+                .insert((id(who)?, id(other)?), flag()?)
+                .is_some(),
             ["faction-rank", actor, faction] => self
                 .faction_ranks
                 .insert((id(actor)?, id(faction)?), value.parse().map_err(|_| ())?)

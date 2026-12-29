@@ -536,6 +536,15 @@ location at the comparison level (11862, 11863 and 12393). For a keyword
 comparison the exclusion must cover the matching parent. A positive test
 alone cannot distinguish a child from its parent.
 
+Use `keyword.200.131=0` for an individual HasKeyword result and
+`disabled.200=1` for the effective GetDisabled state. A negative
+`container-match.200.201=0` excludes only container 201. It leaves other
+containers open. The pair test takes priority over a container binding
+in the same snapshot. Use `relationship-rank.200.201=-2` for a measured
+GetRelationshipRank result from -4 through 4 (Creation Kit wiki 11441).
+It applies only in the observed direction, independently of faction rank.
+Removing a reference clears its readings and both directions of actor pairs.
+
 Use `combat.200=none` to clear a captured opponent for actor 200. This does
 not supply a replacement target. Use `link.200=201` for a default link and
 `link.200.333=none` to clear just the link with keyword 333. Observed links

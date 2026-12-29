@@ -2215,6 +2215,9 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn has_keyword(&self, reference: FormId, keyword: FormId) -> Option<bool> {
+        if let Some(value) = self.binding(|c| c.keywords.get(&(reference, keyword)).copied()) {
+            return Some(value);
+        }
         let base = self.authored_base(reference)?;
         let kind = self.record_type(base)?;
         if kind != "NPC_" {
@@ -2926,6 +2929,9 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn is_disabled(&self, reference: FormId) -> Option<bool> {
+        if let Some(value) = self.binding(|c| c.disabled.get(&reference).copied()) {
+            return Some(value);
+        }
         if let Some(scripts) = self.scripts {
             if scripts.disabled.contains(&reference.0) {
                 return Some(true);
@@ -3293,6 +3299,11 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn relationship_rank(&self, reference: FormId, other: FormId) -> Option<i8> {
+        if let Some(value) =
+            self.binding(|c| c.relationship_ranks.get(&(reference, other)).copied())
+        {
+            return (-4..=4).contains(&value).then_some(value);
+        }
         let pair = WorldState::pair(reference.0, other.0);
         if let Some(rank) = self
             .scripts
