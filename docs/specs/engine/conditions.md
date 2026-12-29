@@ -570,6 +570,12 @@ Use `crime-gold.200.all.none=0` for an omitted faction and
 after the exclusions in revision 23314. A zero count can coexist with a
 positive WornHasKeyword test on an excluded item.
 
+`sitting.200=3 sleeping.200=0` describes an actor who is seated and awake.
+GetSitting accepts 0 through 4 and mount states 11 through 14. States 1 and
+11 do not occur for the player (Creation Kit wiki revision 23326).
+GetSleeping accepts 0 through 4 and tracks the actor's sleep state separately
+from the player sleep menu (11496). Sitting alone cannot identify furniture.
+
 Combat participation, combat state and target identity are independent.
 For example, `in-combat.14=1 combat-state.14=1 combat.14=none` represents
 a player in combat with no selected opponent. GetCombatState accepts 0

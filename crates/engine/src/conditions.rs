@@ -2968,6 +2968,11 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn activity(&self, reference: FormId, activity: Activity) -> Option<f32> {
+        if activity == Activity::Sleeping
+            && let Some(state) = self.binding(|c| c.references.get(&reference)?.sleeping)
+        {
+            return (state <= 4).then_some(f32::from(state));
+        }
         if activity == Activity::ActiveGroupMembers {
             return self
                 .combat_binding(reference, |c| c.references.get(&reference)?.combat_members)
@@ -3033,6 +3038,9 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn sitting(&self, reference: FormId) -> Option<u8> {
+        if let Some(state) = self.binding(|c| c.references.get(&reference)?.sitting) {
+            return activity::valid_sitting(reference, state).then_some(state);
+        }
         self.is_actor(reference)?.then_some(0)
     }
 

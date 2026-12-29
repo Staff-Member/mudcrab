@@ -2760,6 +2760,76 @@ fn resolved_npc_classification_does_not_supply_unobserved_activity() {
 }
 
 #[test]
+fn sitting_and_sleeping_observations_preserve_actor_and_transition_codes() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let actor = FormId(INSIDE);
+    let mut live = RuntimeConditions::default();
+    let r = live
+        .inputs_mut()
+        .activity_mut()
+        .references
+        .entry(actor)
+        .or_default();
+    r.sitting = Some(13);
+    r.sleeping = Some(0);
+    let scenario = scenario::console_scenario(&[
+        "sitting.200=3",
+        "sleeping.14=4",
+        "sitting.14=0",
+        "sitting.201=11",
+        "sleeping.201=3",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None)
+        .with_providers(&live)
+        .with_scenario(scenario);
+    let ask = |who, id| {
+        let mut test = item(id);
+        test.parameters[0].raw = Some(1);
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(FormId(who)),
+                ..Scope::default()
+            },
+        })
+    };
+    assert_eq!(ask(INSIDE, 159), Ok(3.0));
+    assert_eq!(ask(INSIDE, 49), Ok(0.0));
+    assert!(ask(INSIDE, 613).is_err());
+    assert_eq!(ask(PLAYER_REFERENCE, 613), Ok(0.0));
+    assert_eq!(ask(PLAYER_REFERENCE, 49), Ok(4.0));
+    assert_eq!(ask(OUTSIDE, 159), Ok(11.0));
+    assert_eq!(ask(OUTSIDE, 49), Ok(3.0));
+    let facts = EngineFacts::new(&sources.connection, None, None).with_providers(&live);
+    assert_eq!(facts.sitting(actor), Some(13));
+    let r = live
+        .inputs_mut()
+        .activity_mut()
+        .references
+        .entry(actor)
+        .or_default();
+    r.sitting = Some(10);
+    r.sleeping = Some(5);
+    let facts = EngineFacts::new(&sources.connection, None, None).with_providers(&live);
+    assert_eq!(facts.sitting(actor), None);
+    assert_eq!(facts.activity(actor, Activity::Sleeping), None);
+    for bad in [
+        "sitting.14=1",
+        "sitting.14=11",
+        "sitting.200=10",
+        "sitting.200=15",
+        "sleeping.200=5",
+        "sleeping.200=-1",
+    ] {
+        assert!(scenario::console_scenario(&[bad]).is_err());
+    }
+    assert!(scenario::console_scenario(&["sleeping.200=0", "sleeping.200=2"]).is_err());
+}
+
+#[test]
 fn additional_actor_values_keep_base_current_and_subject_separate() {
     let sources = sources();
     let scenario = scenario::console_scenario(&[

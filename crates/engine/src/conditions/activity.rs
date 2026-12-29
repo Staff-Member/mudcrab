@@ -26,6 +26,10 @@ pub struct ReferenceActivity {
     pub essential: Option<bool>,
     /// IsMoving, independent of speed and pathing.
     pub moving: Option<bool>,
+    /// GetSitting (23326), including mount transitions.
+    pub sitting: Option<u8>,
+    /// GetSleeping (11496), independent of the player's sleep menu.
+    pub sleeping: Option<u8>,
     /// IsSprinting is independent of movement speed.
     pub sprinting: Option<bool>,
     /// Talking to the player now, independent of previous conversations.
@@ -114,6 +118,11 @@ pub struct ReferenceActivity {
     pub ward: Option<u32>,
     /// Individual entry tests, with the original furniture entry mask as key.
     pub entries: HashMap<u32, bool>,
+}
+
+pub(super) fn valid_sitting(actor: FormId, state: u8) -> bool {
+    matches!(state, 0..=4 | 11..=14)
+        && !(actor.0 == super::PLAYER_REFERENCE && matches!(state, 1 | 11))
 }
 
 impl ReferenceActivity {
@@ -803,6 +812,20 @@ impl ActivityContext {
                     "level" => r.level.replace(value.parse().map_err(|_| ())?).is_some(),
                     "essential" => r.essential.replace(flag()?).is_some(),
                     "moving" => r.moving.replace(flag()?).is_some(),
+                    "sitting" => {
+                        let state = value.parse().map_err(|_| ())?;
+                        if !valid_sitting(id(who)?, state) {
+                            return Err(());
+                        }
+                        r.sitting.replace(state).is_some()
+                    }
+                    "sleeping" => {
+                        let state = value.parse().map_err(|_| ())?;
+                        if state > 4 {
+                            return Err(());
+                        }
+                        r.sleeping.replace(state).is_some()
+                    }
                     "guard" => r.guard.replace(flag()?).is_some(),
                     "ghost" => r.ghost.replace(flag()?).is_some(),
                     "crime-victim" => r.crime_victim.replace(flag()?).is_some(),
