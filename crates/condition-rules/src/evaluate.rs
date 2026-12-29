@@ -219,6 +219,14 @@ fn check(
         Comparison::Global(global) => facts.global(global).ok_or(UnknownReason::Global(global))?,
         Comparison::Missing => return Err(UnknownReason::ComparisonMissing),
     };
+    // A script can store NaN or infinity in a global. NaN differs from every number, so comparing it
+    // would give a definite answer that nobody wrote.
+    if !answer.is_finite() {
+        return Err(UnknownReason::Fact("a finite answer"));
+    }
+    if !expected.is_finite() {
+        return Err(UnknownReason::Fact("a finite comparison value"));
+    }
     item.operator
         .compare(answer, expected)
         .map_err(UnknownReason::Operator)
@@ -227,13 +235,23 @@ fn check(
 /// Apply run-on and swap.
 ///
 /// Run-on target makes the target the subject and the subject the target. Every other run-on
-/// replaces only the subject. The swap flag then exchanges the two. This order is
-/// unverified: no in-game test has confirmed it yet.
+/// replaces only the subject. Combining swap with a subject-replacing run-on is unsettled because
+/// no in-game test has confirmed whether swap applies before or after run-on.
 fn resolve_scope(
     item: &ConditionItem,
     scope: Scope,
     facts: &(impl Facts + ?Sized),
 ) -> Result<Scope, UnknownReason> {
+    if item.flags.contains(Flags::SWAP_SUBJECT_TARGET)
+        && !matches!(
+            item.run_on,
+            RunOn::Subject | RunOn::Target | RunOn::Unrecognized(_)
+        )
+    {
+        return Err(UnknownReason::Unsettled(
+            "whether the swap applies before or after run-on",
+        ));
+    }
     let resolved = match item.run_on {
         RunOn::Subject => scope,
         RunOn::Target => Scope {

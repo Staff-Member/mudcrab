@@ -204,8 +204,8 @@ fn extensions_observe_resolved_scope_and_leave_comparisons_to_the_evaluator() {
     let mut providers = RuntimeConditions::default();
     providers
         .register(9999, |query| {
-            assert_eq!(query.scope.subject, Some(FormId(GUARD)));
-            assert_eq!(query.scope.target, Some(FormId(OUTSIDE)));
+            assert_eq!(query.scope.subject, Some(FormId(OUTSIDE)));
+            assert_eq!(query.scope.target, Some(FormId(GUARD)));
             assert!(query.uses_aliases && query.uses_package_data);
             assert_eq!(query.parameters[0], Parameter::default());
             Ok(10.0)
@@ -221,12 +221,7 @@ fn extensions_observe_resolved_scope_and_leave_comparisons_to_the_evaluator() {
     let mut test = item(9999);
     test.run_on = RunOn::Reference;
     test.reference = Some(FormId(OUTSIDE));
-    test.flags = Flags(
-        Flags::USE_ALIASES.0
-            | Flags::USE_PACKAGE_DATA.0
-            | Flags::SWAP_SUBJECT_TARGET.0
-            | Flags::USE_GLOBAL.0,
-    );
+    test.flags = Flags(Flags::USE_ALIASES.0 | Flags::USE_PACKAGE_DATA.0 | Flags::USE_GLOBAL.0);
     test.comparison = Comparison::Global(FormId(GLOBAL));
     test.operator = Operator::Greater;
     assert_eq!(ask(test.clone()).strict(), Ok(true));

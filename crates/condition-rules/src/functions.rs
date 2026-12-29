@@ -1359,6 +1359,15 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                     f32::from_bits(raw.ok_or(UnknownReason::ParameterMissing(1))?)
                 };
                 let distance = fact(game.distance(subject, other), "the distance")?;
+                // A comparison with NaN or infinity would look like a real answer.
+                let limit = fact(
+                    limit.is_finite().then_some(limit),
+                    "a finite distance limit",
+                )?;
+                let distance = fact(
+                    distance.is_finite().then_some(distance),
+                    "a finite distance",
+                )?;
                 Ok(truth(distance < limit))
             }
             // IsOwner (12478). An omitted owner asks about an unowned reference.
@@ -2155,9 +2164,11 @@ fn reference(game: &(impl GameState + ?Sized), call: Call<'_>) -> Result<FormId,
     if flags.contains(Flags::USE_PACKAGE_DATA) {
         let input = number(call, 0)?;
         package(call)?;
-        // A run-on or a swap puts someone else in the place of the actor that runs the package.
-        let is_owner =
-            call.item.run_on == RunOn::Subject && !flags.contains(Flags::SWAP_SUBJECT_TARGET);
+        // A run-on or a swap puts someone else in the place of the actor that runs the package,
+        // except when RunOn::Target and SWAP_SUBJECT_TARGET cancel each other out.
+        let is_owner = (call.item.run_on == RunOn::Subject
+            && !flags.contains(Flags::SWAP_SUBJECT_TARGET))
+            || (call.item.run_on == RunOn::Target && flags.contains(Flags::SWAP_SUBJECT_TARGET));
         let scope = Scope {
             subject: call.scope.subject.filter(|_| is_owner),
             ..call.scope
@@ -2167,10 +2178,16 @@ fn reference(game: &(impl GameState + ?Sized), call: Call<'_>) -> Result<FormId,
     }
     let named = parameter(call, 0);
     if named.raw == Some(0) && named.form.is_none() {
-        // Creation Kit wiki, `GetRelativeAngle` (revision 11445): an empty reference is the target.
-        return call.scope.target.ok_or(UnknownReason::Unsettled(
-            "what an empty reference gives without a target",
-        ));
+        // Creation Kit wiki, GetRelativeAngle (11445). Only this function documents
+        // the target as the default for an omitted reference.
+        if ConditionFunction::from_number(call.item.function)
+            == Some(ConditionFunction::GetRelativeAngle)
+        {
+            return call.scope.target.ok_or(UnknownReason::Unsettled(
+                "what an empty reference gives without a target",
+            ));
+        }
+        return Err(UnknownReason::Unsettled("what an empty reference gives"));
     }
     record(call, 0)
 }

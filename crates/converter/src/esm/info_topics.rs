@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{Result, Transaction};
 
+use super::records::RawRecord;
 use crate::records::ReadResult;
 
 /// Tables owned by this module. A complete snapshot drops and recreates them.
@@ -21,8 +22,12 @@ CREATE TABLE IF NOT EXISTS info_topics (
 CREATE INDEX IF NOT EXISTS idx_info_topics_topic ON info_topics(topic_id, position);
 ";
 
-/// The topic of each line, and the position of the line in it.
-pub(crate) fn places(decoded: &ReadResult) -> HashMap<u32, (u32, usize)> {
+/// The topic of each line, and the position of the line in it. The fields of the lines are in `master`:
+/// by now the decoded records have given theirs away.
+pub(crate) fn places(
+    decoded: &ReadResult,
+    master: &HashMap<u32, RawRecord>,
+) -> HashMap<u32, (u32, usize)> {
     // A plugin that changes a line does not move it, so the first version gives the place.
     let mut first = HashMap::new();
     for entry in &decoded.history {
@@ -43,12 +48,11 @@ pub(crate) fn places(decoded: &ReadResult) -> HashMap<u32, (u32, usize)> {
         let own = (record.load_order, record.source_record_offset);
         // silent-ok: a line without a history has only this version.
         let place = first.get(line).copied().unwrap_or(own);
-        let previous = record
-            .fields
-            .iter()
-            .find(|field| field.signature == *b"PNAM")
+        let previous = master
+            .get(line)
+            .and_then(|record| record.subrecords.iter().find(|(tag, _)| tag == b"PNAM"))
             // silent-ok: a link of another size names no line.
-            .and_then(|field| field.canonical_bytes.as_slice().try_into().ok())
+            .and_then(|(_, data)| data.as_slice().try_into().ok())
             .map(u32::from_le_bytes);
         topics
             .entry(topic)
@@ -67,30 +71,117 @@ pub(crate) fn places(decoded: &ReadResult) -> HashMap<u32, (u32, usize)> {
     places
 }
 
-/// Order the lines of a topic. They come in the order of the plugins with the line that each one
-/// says it follows: `None` when it does not say, 0 for the first line of the topic.
-fn in_order(mut waiting: Vec<(u32, Option<u32>)>) -> Vec<u32> {
-    let mut ordered = Vec::with_capacity(waiting.len());
-    while !waiting.is_empty() {
-        let before = waiting.len();
-        waiting.retain(|&(line, previous)| {
-            let place = match previous {
-                None => Some(ordered.len()),
-                Some(0) => Some(0),
-                Some(previous) => ordered
-                    .iter()
-                    .position(|earlier| *earlier == previous)
-                    .map(|place| place + 1),
-            };
-            if let Some(place) = place {
-                ordered.insert(place, line);
-            }
-            place.is_none()
-        });
-        // The line before is not in this topic, or the lines follow each other in a circle.
-        if waiting.len() == before {
-            ordered.push(waiting.remove(0).0);
+/// Order the lines of a topic in linear time. They come in the order of the plugins with the line
+/// that each one says it follows: `None` when it does not say, 0 for the first line of the topic.
+fn in_order(lines: Vec<(u32, Option<u32>)>) -> Vec<u32> {
+    let n = lines.len();
+    let mut next: Vec<Option<usize>> = vec![None; n];
+    let mut head: Option<usize> = None;
+    let mut tail: Option<usize> = None;
+    let mut placed_idx: HashMap<u32, usize> = HashMap::with_capacity(n);
+    let mut is_placed = vec![false; n];
+    let mut waiting_on: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+
+    let place_at_tail = |node: usize,
+                         head: &mut Option<usize>,
+                         tail: &mut Option<usize>,
+                         next: &mut [Option<usize>]| {
+        if let Some(t) = *tail {
+            next[t] = Some(node);
+        } else {
+            *head = Some(node);
         }
+        *tail = Some(node);
+    };
+    let place_at_head = |node: usize,
+                         head: &mut Option<usize>,
+                         tail: &mut Option<usize>,
+                         next: &mut [Option<usize>]| {
+        next[node] = *head;
+        *head = Some(node);
+        if tail.is_none() {
+            *tail = Some(node);
+        }
+    };
+    let splice_after =
+        |prev: usize, node: usize, tail: &mut Option<usize>, next: &mut [Option<usize>]| {
+            next[node] = next[prev];
+            next[prev] = Some(node);
+            if *tail == Some(prev) {
+                *tail = Some(node);
+            }
+        };
+
+    for (i, &(line, previous)) in lines.iter().enumerate() {
+        match previous {
+            None => {
+                place_at_tail(i, &mut head, &mut tail, &mut next);
+                placed_idx.insert(line, i);
+                is_placed[i] = true;
+                queue.push_back(i);
+            }
+            Some(0) => {
+                place_at_head(i, &mut head, &mut tail, &mut next);
+                placed_idx.insert(line, i);
+                is_placed[i] = true;
+                queue.push_back(i);
+            }
+            Some(prev_id) => {
+                if let Some(&prev_node) = placed_idx.get(&prev_id) {
+                    splice_after(prev_node, i, &mut tail, &mut next);
+                    placed_idx.insert(line, i);
+                    is_placed[i] = true;
+                    queue.push_back(i);
+                } else {
+                    waiting_on.entry(prev_id).or_default().push(i);
+                }
+            }
+        }
+        while let Some(ready) = queue.pop_front() {
+            let ready_line = lines[ready].0;
+            if let Some(children) = waiting_on.remove(&ready_line) {
+                for child in children {
+                    if !is_placed[child] {
+                        splice_after(ready, child, &mut tail, &mut next);
+                        placed_idx.insert(lines[child].0, child);
+                        is_placed[child] = true;
+                        queue.push_back(child);
+                    }
+                }
+            }
+        }
+    }
+
+    // Any remaining lines name a line not in this topic, or form a cycle.
+    for i in 0..n {
+        if is_placed[i] {
+            continue;
+        }
+        place_at_tail(i, &mut head, &mut tail, &mut next);
+        placed_idx.insert(lines[i].0, i);
+        is_placed[i] = true;
+        queue.push_back(i);
+        while let Some(ready) = queue.pop_front() {
+            let ready_line = lines[ready].0;
+            if let Some(children) = waiting_on.remove(&ready_line) {
+                for child in children {
+                    if !is_placed[child] {
+                        splice_after(ready, child, &mut tail, &mut next);
+                        placed_idx.insert(lines[child].0, child);
+                        is_placed[child] = true;
+                        queue.push_back(child);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut ordered = Vec::with_capacity(n);
+    let mut cursor = head;
+    while let Some(node) = cursor {
+        ordered.push(lines[node].0);
+        cursor = next[node];
     }
     ordered
 }
@@ -104,6 +195,52 @@ pub(crate) fn insert(
         "INSERT OR REPLACE INTO info_topics(info_id, topic_id, position) VALUES (?1, ?2, ?3)",
     )?
     .execute(rusqlite::params![line, topic, position])?;
+    Ok(())
+}
+
+/// Create the table that keeps the mappings a subset export takes out of `info_topics`. Only a full
+/// export knows the group of a line, so a mapping that was dropped could not come back.
+pub(crate) fn ensure_withdrawn(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS info_topics_withdrawn AS SELECT * FROM info_topics WHERE 0",
+    )
+}
+
+/// Match the mappings of these records with their current state after a subset export: take out
+/// those whose line or topic is deleted or has another type, and put back those where both exist.
+pub(crate) fn refresh(tx: &Transaction<'_>, changed: &[u32]) -> Result<()> {
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let ids = serde_json::json!(changed).to_string();
+    let named = "(m.info_id IN (SELECT value FROM json_each(?1))
+                  OR m.topic_id IN (SELECT value FROM json_each(?1)))";
+    let live = |column: &str, kind: &str| {
+        format!(
+            "(EXISTS(SELECT 1 FROM records WHERE form_id=m.{column} AND record_type='{kind}')
+              AND NOT EXISTS(
+                  SELECT 1 FROM subset_nonplacement_deletions WHERE form_id=m.{column}))"
+        )
+    };
+    let usable = format!(
+        "({} AND {})",
+        live("info_id", "INFO"),
+        live("topic_id", "DIAL")
+    );
+    for sql in [
+        format!(
+            "INSERT INTO info_topics_withdrawn SELECT * FROM info_topics m
+             WHERE {named} AND NOT {usable}"
+        ),
+        format!("DELETE FROM info_topics AS m WHERE {named} AND NOT {usable}"),
+        format!(
+            "INSERT OR IGNORE INTO info_topics SELECT * FROM info_topics_withdrawn m
+             WHERE {named} AND {usable}"
+        ),
+        format!("DELETE FROM info_topics_withdrawn AS m WHERE {named} AND {usable}"),
+    ] {
+        tx.prepare_cached(&sql)?.execute([&ids])?;
+    }
     Ok(())
 }
 

@@ -13,7 +13,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-from host_support import symlink
+try:
+    from .host_support import symlink
+except ImportError:
+    from host_support import symlink
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "workspace.py"
@@ -432,6 +435,18 @@ with module.lease(pathlib.Path(sys.argv[2])):
         hook = self.ws.common / "hooks/post-checkout"
         self.assertTrue(os.access(hook, os.X_OK))
         self.assertIn(str(self.store), hook.read_text())
+
+    @unittest.skipUnless(os.name == "nt", "only the Windows hook looks for an interpreter")
+    def test_installed_git_hook_works_after_its_interpreter_is_removed(self):
+        (self.repo / "AGENTS.md").write_text("shared storage policy")
+        removed = str(self.base / "removed environment/python.exe")
+        with patch.object(workspace.sys, "executable", removed):
+            self.ws.install(git_hook=True)
+        hook = self.ws.common / "hooks/post-checkout"
+        self.assertIn("removed environment/python.exe", hook.read_text())
+        linked = self.base / "later checkout"
+        self.git("worktree", "add", "-qb", "later", str(linked))
+        self.assertEqual((linked / "AGENTS.md").read_text(), "shared storage policy")
 
     def test_git_hook_install_preserves_existing_hooks_and_hook_managers(self):
         hook = self.ws.common / "hooks/post-checkout"
