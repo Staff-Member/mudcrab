@@ -526,6 +526,17 @@ specified reference and location reference type. A missing player placement
 does not establish a negative tag reading. See Creation Kit revisions 10911,
 10922, 23300, 25120 and 23134. Refresh session-only IDs after loading a save.
 
+An observed `resolved-base.FF000001=111` can supply template traits for a
+temporary actor. An explicit `voice-type.FF000001=101` or `race.FF000001=100`
+overrides that trait. The base supplies no placement. A measured
+`interior-cell.FF000001=28` supplies the current cell and its location and
+means the actor is indoors with no exterior worldspace. Editor location
+queries still use the original placement.
+
+`perk-match.14.121=1` and `location-keyword.14.103=0` answer only the
+named actor and operand. Refresh location comparisons when changing cells.
+`sprinting.14=0` gives no movement speed and leaves IsMoving independent.
+
 Combat participation, combat state and target identity are independent.
 For example, `in-combat.14=1 combat-state.14=1 combat.14=none` represents
 a player in combat with no selected opponent. GetCombatState accepts 0

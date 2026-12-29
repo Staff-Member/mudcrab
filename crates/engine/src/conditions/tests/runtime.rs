@@ -1375,6 +1375,68 @@ fn rank_and_place_queries_distinguish_missing_empty_and_filled_bindings() {
 }
 
 #[test]
+fn temporary_actors_use_observed_traits_without_acquiring_a_placement() {
+    let sources = sources();
+    let actor = FormId(0xff000001);
+    let mut live = RuntimeConditions::default();
+    let c = live.inputs_mut().activity_mut();
+    c.resolved_bases.insert(actor, FormId(COPY));
+    c.perk_matches.insert((actor, FormId(PERK)), true);
+    c.location_keywords.insert((actor, FormId(KEYWORD)), false);
+    let facts = EngineFacts::new(&sources.connection, None, None).with_providers(&live);
+    assert_eq!(facts.voice_type(actor), Some(Some(FormId(VOICE))));
+    assert_eq!(facts.race(actor), Some(Some(FormId(NORD))));
+    assert_eq!(facts.cell(actor), None);
+    assert_eq!(facts.has_perk(actor, FormId(PERK)), Some(true));
+    assert_eq!(facts.has_perk(actor, FormId(0x999)), None);
+    let scenario = scenario::console_scenario(&[
+        "voice-type.FF000001=123",
+        "race.FF000001=124",
+        "interior-cell.FF000001=28",
+        "interior-cell.201=28",
+        "sprinting.FF000001=0",
+        "moving.FF000001=1",
+        "perk-match.FF000001.121=0",
+        "location-keyword.FF000001.103=1",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = facts.with_scenario(scenario);
+    assert_eq!(facts.voice_type(actor), Some(Some(FormId(0x123))));
+    assert_eq!(facts.race(actor), Some(Some(FormId(0x124))));
+    assert_eq!(facts.activity(actor, Activity::Sprinting), Some(0.0));
+    assert_eq!(facts.activity(actor, Activity::Moving), Some(1.0));
+    assert_eq!(facts.has_perk(actor, FormId(PERK)), Some(false));
+    assert_eq!(
+        facts.location_has_keyword(actor, FormId(KEYWORD)),
+        Some(true)
+    );
+    assert_eq!(facts.cell(actor), Some(FormId(40)));
+    assert_eq!(facts.is_in_interior(actor), Some(true));
+    assert_eq!(facts.worldspace(actor), Some(None));
+    assert_eq!(facts.location(actor), Some(Some(FormId(TOWN))));
+    assert_eq!(facts.placed_location(actor), None);
+    assert_eq!(facts.location(FormId(OUTSIDE)), Some(Some(FormId(TOWN))));
+    assert_eq!(
+        facts.placed_location(FormId(OUTSIDE)),
+        Some(Some(FormId(HOLD)))
+    );
+    live.inputs_mut().remove_reference(actor);
+    let c = live.inputs_mut().activity_mut();
+    assert!(c.perk_matches.is_empty() && c.location_keywords.is_empty());
+    for bad in [
+        "interior-cell.14=0",
+        "race.14=0",
+        "sprinting.14=3",
+        "perk-match.14.121=-1",
+        "location-keyword.14.103=2",
+        "voice-type.14=0",
+    ] {
+        assert!(scenario::console_scenario(&[bad]).is_err());
+    }
+}
+
+#[test]
 fn observed_subjects_keep_runtime_identity_and_placement_separate() {
     let sources = sources();
     let actor = FormId(0xff000001);

@@ -768,7 +768,10 @@ impl<'a> EngineFacts<'a> {
 
     /// The actor record that provides race, sex and voice.
     fn traits(&self, reference: FormId) -> Option<Fields> {
-        self.actor_part(self.authored_base(reference)?, USE_TRAITS)
+        let base = self
+            .binding(|c| c.resolved_bases.get(&reference).map(|id| id.0))
+            .or_else(|| self.authored_base(reference))?;
+        self.actor_part(base, USE_TRAITS)
     }
 
     /// The actor record that provides the name of an actor. `None` when a leveled list picks it.
@@ -1995,11 +1998,72 @@ impl<'a> EngineFacts<'a> {
         if let Some(value) = self.binding(|c| c.current_locations.get(&reference).copied()) {
             return Some(value.map(|location| location.0));
         }
-        self.cell_location(reference)
+        self.cell_location(reference, false)
     }
 
-    fn cell_location(&self, reference: FormId) -> Option<Option<u32>> {
-        let cell = self.cell(reference)?;
+    fn observed_interior(&self, reference: FormId) -> Option<FormId> {
+        self.binding(|c| c.references.get(&reference)?.interior_cell)
+    }
+
+    fn placed_cell(&self, reference: FormId) -> Option<FormId> {
+        if reference.0 == PLAYER_REFERENCE {
+            let place = self.player?;
+            let [x, y, _] = place.position.map(f64::from);
+            let cell = match place.interior {
+                Some(interior) => Some(interior),
+                None => self.exterior_cell(place.worldspace, (x, y), None),
+            };
+            return cell.map(FormId);
+        }
+        let row = self
+            .connection
+            .prepare_cached(
+                "SELECT cell_id, worldspace_id, is_exterior, pos_x, pos_y FROM \"references\"
+                 WHERE id = ?1",
+            )
+            .and_then(|mut statement| {
+                statement
+                    .query_row([reference.0], |row| {
+                        let cell: u32 = row.get(0)?;
+                        let world: Option<u32> = row.get(1)?;
+                        let exterior: bool = row.get(2)?;
+                        let place: (f64, f64) = (row.get(3)?, row.get(4)?);
+                        Ok((cell, world, exterior.then_some(place)))
+                    })
+                    .optional()
+            });
+        let (cell, world, exterior) = self.read(row)?;
+        let Some((x, y)) = exterior else {
+            return Some(FormId(cell));
+        };
+        // A persistent reference is stored in one cell for the whole worldspace, so the position
+        // decides.
+        self.exterior_cell(world?, (x, y), Some(cell)).map(FormId)
+    }
+
+    fn placed_worldspace(&self, reference: FormId) -> Option<Option<FormId>> {
+        if reference.0 == PLAYER_REFERENCE {
+            let place = self.player?;
+            let outside = place.interior.is_none();
+            return Some(outside.then_some(FormId(place.worldspace)));
+        }
+        let row = self
+            .connection
+            .prepare_cached("SELECT worldspace_id FROM \"references\" WHERE id = ?1")
+            .and_then(|mut statement| {
+                statement
+                    .query_row([reference.0], |row| row.get::<_, Option<u32>>(0))
+                    .optional()
+            });
+        Some(self.read(row)?.map(FormId))
+    }
+
+    fn cell_location(&self, reference: FormId, editor: bool) -> Option<Option<u32>> {
+        let cell = if editor {
+            self.placed_cell(reference)?
+        } else {
+            self.cell(reference)?
+        };
         let of_cell = self
             .connection
             .prepare_cached("SELECT location_id FROM cell_environment WHERE cell_id = ?1")
@@ -2019,7 +2083,11 @@ impl<'a> EngineFacts<'a> {
             return Some(of_cell);
         }
         // An exterior cell without its own location belongs to the one of its worldspace.
-        let world = self.worldspace(reference)?;
+        let world = if editor {
+            self.placed_worldspace(reference)?
+        } else {
+            self.worldspace(reference)?
+        };
         match world {
             Some(world) => Some(self.fields(world.0, "WRLD")?.link(b"XLCN")),
             None => Some(None),
@@ -2234,6 +2302,9 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn voice_type(&self, reference: FormId) -> Option<Option<FormId>> {
+        if let Some(voice) = self.binding(|c| c.references.get(&reference)?.voice_type) {
+            return Some(Some(voice));
+        }
         Some(self.traits(reference)?.link(b"VTCK").map(FormId))
     }
 
@@ -2256,7 +2327,7 @@ impl GameState for EngineFacts<'_> {
         }
         // The Race page of the wiki (revision 24677) calls them the keywords of all actors of the
         // race, and GetIsCreature (23364) uses this function for one that the records put on races.
-        let race = self.traits(reference)?.link(b"RNAM")?;
+        let race = self.race(reference)??.0;
         let of_race = self.fields(race, "RACE")?.links(b"KWDA");
         if of_race.contains(&keyword.0) {
             return Some(true);
@@ -2748,6 +2819,9 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn has_perk(&self, reference: FormId, perk: FormId) -> Option<bool> {
+        if let Some(value) = self.binding(|c| c.perk_matches.get(&(reference, perk)).copied()) {
+            return Some(value);
+        }
         // No script can add or remove a perk yet, so the authored list is the current one.
         let actor = self.actor_part(self.authored_base(reference)?, USE_SPELLS_AND_PERKS)?;
         for entry in actor.all(b"PRKR") {
@@ -2839,8 +2913,15 @@ impl GameState for EngineFacts<'_> {
         {
             return None;
         }
-        if activity == Activity::Moving
-            && let Some(moving) = self.binding(|c| c.references.get(&reference)?.moving)
+        if matches!(activity, Activity::Moving | Activity::Sprinting)
+            && let Some(moving) = self.binding(|c| {
+                let actor = c.references.get(&reference)?;
+                if activity == Activity::Moving {
+                    actor.moving
+                } else {
+                    actor.sprinting
+                }
+            })
         {
             return Some(f32::from(u8::from(moving)));
         }
@@ -3130,6 +3211,9 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn race(&self, reference: FormId) -> Option<Option<FormId>> {
+        if let Some(race) = self.binding(|c| c.references.get(&reference)?.race) {
+            return Some(Some(race));
+        }
         Some(self.traits(reference)?.link(b"RNAM").map(FormId))
     }
 
@@ -3146,56 +3230,15 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn cell(&self, reference: FormId) -> Option<FormId> {
-        if reference.0 == PLAYER_REFERENCE {
-            let place = self.player?;
-            let [x, y, _] = place.position.map(f64::from);
-            let cell = match place.interior {
-                Some(interior) => Some(interior),
-                None => self.exterior_cell(place.worldspace, (x, y), None),
-            };
-            return cell.map(FormId);
-        }
-        let row = self
-            .connection
-            .prepare_cached(
-                "SELECT cell_id, worldspace_id, is_exterior, pos_x, pos_y FROM \"references\"
-                 WHERE id = ?1",
-            )
-            .and_then(|mut statement| {
-                statement
-                    .query_row([reference.0], |row| {
-                        let cell: u32 = row.get(0)?;
-                        let world: Option<u32> = row.get(1)?;
-                        let exterior: bool = row.get(2)?;
-                        let place: (f64, f64) = (row.get(3)?, row.get(4)?);
-                        Ok((cell, world, exterior.then_some(place)))
-                    })
-                    .optional()
-            });
-        let (cell, world, exterior) = self.read(row)?;
-        let Some((x, y)) = exterior else {
-            return Some(FormId(cell));
-        };
-        // A persistent reference is stored in one cell for the whole worldspace, so the position
-        // decides.
-        self.exterior_cell(world?, (x, y), Some(cell)).map(FormId)
+        self.observed_interior(reference)
+            .or_else(|| self.placed_cell(reference))
     }
 
     fn worldspace(&self, reference: FormId) -> Option<Option<FormId>> {
-        if reference.0 == PLAYER_REFERENCE {
-            let place = self.player?;
-            let outside = place.interior.is_none();
-            return Some(outside.then_some(FormId(place.worldspace)));
+        if self.observed_interior(reference).is_some() {
+            return Some(None);
         }
-        let row = self
-            .connection
-            .prepare_cached("SELECT worldspace_id FROM \"references\" WHERE id = ?1")
-            .and_then(|mut statement| {
-                statement
-                    .query_row([reference.0], |row| row.get::<_, Option<u32>>(0))
-                    .optional()
-            });
-        Some(self.read(row)?.map(FormId))
+        self.placed_worldspace(reference)
     }
 
     fn is_in_location(&self, reference: FormId, location: FormId) -> Option<bool> {
@@ -3218,7 +3261,7 @@ impl GameState for EngineFacts<'_> {
         if reference.0 == PLAYER_REFERENCE {
             return None;
         }
-        Some(self.cell_location(reference)?.map(FormId))
+        Some(self.cell_location(reference, true)?.map(FormId))
     }
 
     fn is_placed_in_location(&self, reference: FormId, location: FormId) -> Option<bool> {
@@ -3266,6 +3309,9 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn is_in_interior(&self, reference: FormId) -> Option<bool> {
+        if self.observed_interior(reference).is_some() {
+            return Some(true);
+        }
         if reference.0 == PLAYER_REFERENCE {
             return Some(self.player?.interior.is_some());
         }
@@ -3459,6 +3505,11 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn location_has_keyword(&self, reference: FormId, keyword: FormId) -> Option<bool> {
+        if let Some(value) =
+            self.binding(|c| c.location_keywords.get(&(reference, keyword)).copied())
+        {
+            return Some(value);
+        }
         let Some(location) = self.current_location(reference)? else {
             return Some(false);
         };

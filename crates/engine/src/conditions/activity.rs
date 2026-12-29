@@ -26,6 +26,14 @@ pub struct ReferenceActivity {
     pub essential: Option<bool>,
     /// IsMoving, independent of speed and pathing.
     pub moving: Option<bool>,
+    /// IsSprinting is independent of movement speed.
+    pub sprinting: Option<bool>,
+    /// Current interior cell, independent of the editor placement.
+    pub interior_cell: Option<FormId>,
+    /// Voice confirmed by a positive GetIsVoiceType comparison.
+    pub voice_type: Option<FormId>,
+    /// Current race confirmed by GetIsRace.
+    pub race: Option<FormId>,
     /// IsInCombat without its package filter (289).
     pub in_combat: Option<bool>,
     /// GetCombatState (323), including searching.
@@ -106,6 +114,10 @@ pub struct ActivityContext {
     pub combat_matches: HashMap<(FormId, FormId), bool>,
     /// Combat target keyword observations (707), keyed by actor and keyword.
     pub combat_keywords: HashMap<(FormId, FormId), bool>,
+    /// Perk presence for this actor, without assuming a complete perk list.
+    pub perk_matches: HashMap<(FormId, FormId), bool>,
+    /// LocationHasKeyword comparisons keyed by subject and keyword.
+    pub location_keywords: HashMap<(FormId, FormId), bool>,
     /// Current opponents by actor.
     pub opponents: HashMap<FormId, FormId>,
     /// Actors observed with no combat target in this snapshot.
@@ -282,6 +294,8 @@ impl ActivityContext {
         self.actor_package_refs
             .retain(|(actor, _, _), value| *actor != id && *value != Some(id));
         self.references.remove(&id);
+        self.perk_matches.retain(|(who, _), _| *who != id);
+        self.location_keywords.retain(|(who, _), _| *who != id);
         self.resolved_bases.remove(&id);
         self.actor_sexes.remove(&id);
         self.current_locations.remove(&id);
@@ -650,6 +664,14 @@ impl ActivityContext {
                 .combat_keywords
                 .insert((id(who)?, id(keyword)?), flag()?)
                 .is_some(),
+            ["perk-match", who, perk] => self
+                .perk_matches
+                .insert((id(who)?, id(perk)?), flag()?)
+                .is_some(),
+            ["location-keyword", who, keyword] => self
+                .location_keywords
+                .insert((id(who)?, id(keyword)?), flag()?)
+                .is_some(),
             ["container-match", who, other] => self
                 .container_matches
                 .insert((id(who)?, id(other)?), flag()?)
@@ -703,6 +725,10 @@ impl ActivityContext {
                     "level" => r.level.replace(value.parse().map_err(|_| ())?).is_some(),
                     "essential" => r.essential.replace(flag()?).is_some(),
                     "moving" => r.moving.replace(flag()?).is_some(),
+                    "sprinting" => r.sprinting.replace(flag()?).is_some(),
+                    "voice-type" => r.voice_type.replace(id(value)?).is_some(),
+                    "race" => r.race.replace(id(value)?).is_some(),
+                    "interior-cell" => r.interior_cell.replace(id(value)?).is_some(),
                     "container" => r.container.replace(optional()?).is_some(),
                     "ward" => r.ward.replace(value.parse().map_err(|_| ())?).is_some(),
                     "used-type" => r
