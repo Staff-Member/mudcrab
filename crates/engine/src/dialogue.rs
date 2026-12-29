@@ -1027,8 +1027,13 @@ mod tests {
                 [RUNNING],
             )
             .unwrap();
-        assert!(pack.topics().is_empty());
-        assert_eq!(pack.ask(|dialogue| dialogue.menu()).maybe.len(), 1);
+        let menu = pack.ask(|dialogue| dialogue.menu());
+        assert!(menu.topics.is_empty());
+        let [(0x301, open)] = menu.maybe.as_slice() else {
+            panic!("{menu:?}")
+        };
+        assert_eq!(open.line, 0x302);
+        assert!(open.reason.contains("a condition could not be decoded"));
     }
 
     #[test]

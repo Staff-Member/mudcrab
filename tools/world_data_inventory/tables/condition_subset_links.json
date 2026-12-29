@@ -1,0 +1,7 @@
+{
+  "classification": "provenance",
+  "format_version": 1,
+  "owner": "Mudcrab maintainers",
+  "reason": "Preserves the target and link kind for a cleared condition slot so a later subset export can restore the authored link.",
+  "table": "condition_subset_links"
+}
