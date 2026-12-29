@@ -2714,6 +2714,52 @@ fn apparel_counts_do_not_include_every_worn_keyword_match() {
 }
 
 #[test]
+fn resolved_npc_classification_does_not_supply_unobserved_activity() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let actor = FormId(0xff000001);
+    let mut unique = acbs(false, USE_BASE_DATA);
+    unique[0] = 0x20;
+    insert(
+        &sources.connection,
+        0x7001,
+        "NPC_",
+        vec![(*b"ACBS", unique), (*b"TPLT", link(WOMAN))],
+    );
+    let data = vec![0; RACE_FLAGS + 4];
+    insert(&sources.connection, 0x7002, "RACE", vec![(*b"DATA", data)]);
+    let scenario = scenario::console_scenario(&[
+        "resolved-base.FF000001=111",
+        "race.FF000001=7002",
+        "resolved-base.FF000002=7001",
+        "resolved-base.FF000003=106",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None).with_scenario(scenario);
+    let ask = |who, id| {
+        let test = item(id);
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(who),
+                ..Scope::default()
+            },
+        })
+    };
+    assert_eq!(ask(actor, 353), Ok(1.0));
+    assert_eq!(ask(actor, 641), Ok(0.0));
+    assert_eq!(ask(actor, 698), Ok(0.0));
+    assert!(ask(FormId(0xff000002), 641).is_err());
+    assert!(ask(FormId(0xff000003), 353).is_err());
+    assert!(ask(FormId(0xff000004), 353).is_err());
+    assert_eq!(facts.sitting(actor), None);
+    assert_eq!(facts.package(actor), None);
+    assert_eq!(facts.activity(actor, Activity::Moving), None);
+    assert_eq!(facts.placed_location(actor), None);
+}
+
+#[test]
 fn additional_actor_values_keep_base_current_and_subject_separate() {
     let sources = sources();
     let scenario = scenario::console_scenario(&[

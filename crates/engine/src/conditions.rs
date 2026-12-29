@@ -2619,20 +2619,27 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn is_actor(&self, reference: FormId) -> Option<bool> {
-        Self::is_actor(self, reference)
+        // A confirmed NPC base answers IsActor even without a placement.
+        // It does not supply the simulation defaults of an authored actor.
+        Self::is_actor(self, reference).or_else(|| {
+            let base = self.binding(|c| c.resolved_bases.get(&reference).copied())?;
+            self.is_record(base.0, "NPC_")?.then_some(true)
+        })
     }
 
     fn is_unique(&self, reference: FormId) -> Option<bool> {
-        let own = self.fields(self.authored_base(reference)?, "NPC_")?;
-        let own = u32::from_le_bytes(*own.find(b"ACBS")?.first_chunk::<4>()?);
-        // It is open which part of a template the flag belongs to.
-        let of_template = self.actor_flags(reference, USE_BASE_DATA)?;
-        ((own ^ of_template) & ACBS_UNIQUE == 0).then_some(own & ACBS_UNIQUE != 0)
+        let base = self.actor_identity(reference)?;
+        let own = self.is_unique_record(base)?;
+        // Preserve uncertainty when the selected actor and template disagree.
+        let fields = self.actor_part(base, USE_BASE_DATA)?;
+        let flags = u32::from_le_bytes(*fields.find(b"ACBS")?.first_chunk::<4>()?);
+        (own == (flags & ACBS_UNIQUE != 0)).then_some(own)
     }
 
     // What else keeps a dragon on the ground is not known here.
     fn may_fly(&self, reference: FormId) -> Option<bool> {
-        let can = self.is_actor(reference)? && self.race_flags(reference)? & RACE_FLIES != 0;
+        let can =
+            GameState::is_actor(self, reference)? && self.race_flags(reference)? & RACE_FLIES != 0;
         (!can).then_some(false)
     }
 

@@ -528,7 +528,11 @@ does not establish a negative tag reading. See Creation Kit revisions 10911,
 
 An observed `resolved-base.FF000001=111` can supply template traits for a
 temporary actor. A verified NPC base also supplies the actor identity for
-relationship records. For an actor without a placement, the existing undead
+relationship records, IsActor (12191) and IsUnique (12606). If the NPC and
+its base-data template disagree about uniqueness, the result stays unknown.
+A known race without the flight flag rules out flight. These lookups do not
+supply a sitting state, movement state or current package.
+For an actor without a placement, the existing undead
 keyword rule requires both that identity and the observed keyword. It
 cannot establish whether a script reanimated the actor. `ghost.200=1`
 supplies the separate GetIsGhost reading. An explicit `voice-type.FF000001=101` or `race.FF000001=100`
