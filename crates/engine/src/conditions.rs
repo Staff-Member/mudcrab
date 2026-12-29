@@ -1327,6 +1327,33 @@ impl<'a> EngineFacts<'a> {
         Some(total)
     }
 
+    // A casting/delivery reading can coexist with a weapon in that hand.
+    // Prefer the hand observation within each snapshot before using slot metadata.
+    fn observed_hand(&self, actor: FormId, source: i32) -> Option<u8> {
+        if !matches!(source, 0 | 1) {
+            return None;
+        }
+        for inputs in [
+            self.scenario.as_ref().map(|s| &s.inputs),
+            self.providers.map(|p| &p.inputs),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(kind) = inputs
+                .activity()
+                .and_then(|c| c.references.get(&actor))
+                .and_then(|r| r.hand_type(source))
+            {
+                return Some(kind);
+            }
+            if inputs.spell(actor, source).is_some() {
+                return Some(9);
+            }
+        }
+        None
+    }
+
     fn slot_spell(&self, actor: FormId, source: i32) -> Option<&EquippedSpell> {
         self.scenario
             .as_ref()
@@ -2476,8 +2503,8 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn equipped_item_type(&self, reference: FormId, source: i32) -> Option<u8> {
-        if matches!(source, 0 | 1) && self.slot_spell(reference, source).is_some() {
-            return Some(9);
+        if let Some(kind) = self.observed_hand(reference, source) {
+            return Some(kind);
         }
         self.is_actor(reference)?.then_some(0)
     }
@@ -2505,6 +2532,18 @@ impl GameState for EngineFacts<'_> {
             {
                 return Some(*reading);
             }
+            if let Some(kind) = inputs
+                .activity()
+                .and_then(|c| c.references.get(&reference))
+                .and_then(|r| r.hand_type(source))
+            {
+                if kind != 9 {
+                    return Some(false);
+                }
+                if inputs.spell(reference, source).is_none() {
+                    return None;
+                }
+            }
             if let Some(spell) = inputs.spell(reference, source) {
                 return Some(spell.keywords.as_ref()?.contains(&keyword));
             }
@@ -2513,6 +2552,9 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn has_equipped_spell(&self, reference: FormId, source: i32) -> Option<bool> {
+        if let Some(kind) = self.observed_hand(reference, source) {
+            return Some(kind == 9);
+        }
         if self.slot_spell(reference, source).is_some() {
             return Some(true);
         }
@@ -2913,17 +2955,19 @@ impl GameState for EngineFacts<'_> {
         {
             return None;
         }
-        if matches!(activity, Activity::Moving | Activity::Sprinting)
-            && let Some(moving) = self.binding(|c| {
-                let actor = c.references.get(&reference)?;
-                if activity == Activity::Moving {
-                    actor.moving
-                } else {
-                    actor.sprinting
-                }
-            })
-        {
-            return Some(f32::from(u8::from(moving)));
+        if let Some(flag) = self.binding(|c| {
+            let actor = c.references.get(&reference)?;
+            match activity {
+                Activity::Moving => actor.moving,
+                Activity::Sprinting => actor.sprinting,
+                Activity::Commanded => actor.commanded,
+                Activity::PlayerTeammate => actor.teammate,
+                Activity::OffersServices => actor.services,
+                Activity::TalkedToPlayer => actor.talked,
+                _ => None,
+            }
+        }) {
+            return Some(f32::from(u8::from(flag)));
         }
         // The player's combat state and current opponent can change independently.
         if matches!(activity, Activity::InCombat | Activity::CombatState)
@@ -2968,6 +3012,9 @@ impl GameState for EngineFacts<'_> {
 
     // Something that is no actor never talks.
     fn is_talking_to_player(&self, reference: FormId) -> Option<bool> {
+        if let Some(value) = self.binding(|c| c.references.get(&reference)?.dialogue) {
+            return Some(value);
+        }
         let speaks = self.speaker == Some(reference);
         self.is_actor(reference).map(|is_actor| is_actor && speaks)
     }
@@ -3166,8 +3213,11 @@ impl GameState for EngineFacts<'_> {
         self.has_keyword(reference, UNDEAD)
     }
 
-    // No spell is cast yet, so only the abilities of an actor work on it.
+    // Without an observed effect, only base abilities are known to the simulation.
     fn has_magic_effect(&self, reference: FormId, effect: FormId) -> Option<bool> {
+        if let Some(value) = self.binding(|c| c.active_effects.get(&(reference, effect)).copied()) {
+            return Some(value);
+        }
         if !self.is_actor(reference)? {
             return None;
         }
@@ -3180,6 +3230,9 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn allows_world_interactions(&self, reference: FormId) -> Option<bool> {
+        if let Some(value) = self.binding(|c| c.references.get(&reference)?.allow_world) {
+            return Some(value);
+        }
         Some(!self.is_actor(reference)?)
     }
 

@@ -189,11 +189,17 @@ impl RuntimeInputs {
     /// Replace the metadata for a slot, or remove it when the spell is unequipped.
     pub fn set_spell(&mut self, actor: FormId, slot: SpellSlot, spell: Option<EquippedSpell>) {
         if let Some(context) = &mut self.activity {
-            Arc::make_mut(context)
-                .spell_keywords
-                .retain(|(who, source, _), _| {
-                    *who != actor || SpellSlot::decode(*source) != Some(slot)
-                });
+            let context = Arc::make_mut(context);
+            if let Some(r) = context.references.get_mut(&actor) {
+                match slot {
+                    SpellSlot::Left => r.hand_types[0] = None,
+                    SpellSlot::Right => r.hand_types[1] = None,
+                    SpellSlot::Voice => {}
+                }
+            }
+            context.spell_keywords.retain(|(who, source, _), _| {
+                *who != actor || SpellSlot::decode(*source) != Some(slot)
+            });
         }
         let spells = Arc::make_mut(&mut self.spells);
         if let Some(spell) = spell {

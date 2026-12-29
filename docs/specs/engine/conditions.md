@@ -537,6 +537,17 @@ queries still use the original placement.
 named actor and operand. Refresh location comparisons when changing cells.
 `sprinting.14=0` gives no movement speed and leaves IsMoving independent.
 
+The actor flags `dialogue.200=0`, `talked.200=1`, `services.200=0`,
+`commanded.200=1`, `teammate.200=0` and `allow-world.200=1` are independent.
+A past conversation does not imply an active one. `active-effect.200.103=1`
+answers HasMagicEffect only for the given effect and actor.
+
+`left-type.200=5` and `right-type.200=5` give the observed hand types
+(GetEquippedItemType, revision 10686). Codes range from 0 through 12.
+Direct hand types take priority over casting metadata for equipment checks.
+Replacing a spell clears the old hand type and spell keyword readings for
+that slot. Voice slots do not change hand types.
+
 Combat participation, combat state and target identity are independent.
 For example, `in-combat.14=1 combat-state.14=1 combat.14=none` represents
 a player in combat with no selected opponent. GetCombatState accepts 0

@@ -2510,6 +2510,64 @@ fn equipment_tests_do_not_invent_counts_or_other_spell_sources() {
 }
 
 #[test]
+fn direct_actor_and_hand_readings_override_only_the_measured_inputs() {
+    let sources = sources();
+    let a = FormId(0xff000001);
+    let mut live = RuntimeConditions::default();
+    let c = live.inputs_mut().activity_mut();
+    c.active_effects.insert((a, FormId(0x103)), true);
+    c.spell_keywords.insert((a, 1, FormId(KEYWORD)), true);
+    c.references.entry(a).or_default().hand_types = [Some(7), Some(9)];
+    let scenario = scenario::console_scenario(&[
+        "dialogue.FF000001=0",
+        "talked.FF000001=1",
+        "services.FF000001=0",
+        "teammate.FF000001=0",
+        "commanded.FF000001=1",
+        "allow-world.FF000001=1",
+        "active-effect.FF000001.103=0",
+        "right-type.FF000001=5",
+        "spell.FF000001.right=1,1",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None)
+        .with_providers(&live)
+        .with_scenario(scenario);
+    assert_eq!(facts.is_talking_to_player(a), Some(false));
+    assert_eq!(facts.activity(a, Activity::TalkedToPlayer), Some(1.0));
+    assert_eq!(facts.activity(a, Activity::OffersServices), Some(0.0));
+    assert_eq!(facts.activity(a, Activity::Commanded), Some(1.0));
+    assert_eq!(facts.activity(a, Activity::PlayerTeammate), Some(0.0));
+    assert_eq!(facts.allows_world_interactions(a), Some(true));
+    assert_eq!(facts.has_magic_effect(a, FormId(KEYWORD)), Some(false));
+    assert_eq!(facts.has_magic_effect(a, FormId(0x104)), None);
+    assert_eq!(facts.equipped_item_type(a, 0), Some(7));
+    assert_eq!(facts.equipped_item_type(a, 1), Some(5));
+    assert_eq!(facts.has_equipped_spell(a, 1), Some(false));
+    assert_eq!(
+        facts.equipped_spell_has_keyword(a, 1, FormId(KEYWORD)),
+        Some(false)
+    );
+    assert_eq!(facts.equipped_item_type(a, 2), None);
+    live.inputs_mut().set_spell(a, SpellSlot::Right, None);
+    assert_eq!(
+        live.inputs_mut().activity_mut().references[&a].hand_types,
+        [Some(7), None]
+    );
+    live.inputs_mut().remove_reference(a);
+    assert!(live.inputs_mut().activity_mut().active_effects.is_empty());
+    for bad in [
+        "right-type.14=13",
+        "left-type.14=-1",
+        "commanded.14=2",
+        "active-effect.14.103=2",
+    ] {
+        assert!(scenario::console_scenario(&[bad]).is_err());
+    }
+}
+
+#[test]
 fn additional_actor_values_keep_base_current_and_subject_separate() {
     let sources = sources();
     let scenario = scenario::console_scenario(&[

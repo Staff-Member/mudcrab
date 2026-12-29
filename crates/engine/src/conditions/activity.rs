@@ -28,6 +28,20 @@ pub struct ReferenceActivity {
     pub moving: Option<bool>,
     /// IsSprinting is independent of movement speed.
     pub sprinting: Option<bool>,
+    /// Talking to the player now, independent of previous conversations.
+    pub dialogue: Option<bool>,
+    /// Has previously talked to the player.
+    pub talked: Option<bool>,
+    /// Currently offering services.
+    pub services: Option<bool>,
+    /// Player teammate status.
+    pub teammate: Option<bool>,
+    /// Whether another actor commands this actor.
+    pub commanded: Option<bool>,
+    /// World interaction permission.
+    pub allow_world: Option<bool>,
+    /// Direct GetEquippedItemType codes, left and right.
+    pub hand_types: [Option<u8>; 2],
     /// Current interior cell, independent of the editor placement.
     pub interior_cell: Option<FormId>,
     /// Voice confirmed by a positive GetIsVoiceType comparison.
@@ -96,6 +110,17 @@ pub struct ReferenceActivity {
     pub entries: HashMap<u32, bool>,
 }
 
+impl ReferenceActivity {
+    pub(super) fn hand_type(&self, source: i32) -> Option<u8> {
+        let index = usize::try_from(source).ok()?;
+        self.hand_types
+            .get(index)
+            .copied()
+            .flatten()
+            .filter(|kind| *kind <= 12)
+    }
+}
+
 /// A single typed member of a story event (Creation Kit wiki GetEventData, revision 10707).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StoryMember {
@@ -116,6 +141,8 @@ pub struct ActivityContext {
     pub combat_keywords: HashMap<(FormId, FormId), bool>,
     /// Perk presence for this actor, without assuming a complete perk list.
     pub perk_matches: HashMap<(FormId, FormId), bool>,
+    /// Individual HasMagicEffect results, independent of the base abilities.
+    pub active_effects: HashMap<(FormId, FormId), bool>,
     /// LocationHasKeyword comparisons keyed by subject and keyword.
     pub location_keywords: HashMap<(FormId, FormId), bool>,
     /// Current opponents by actor.
@@ -294,6 +321,7 @@ impl ActivityContext {
         self.actor_package_refs
             .retain(|(actor, _, _), value| *actor != id && *value != Some(id));
         self.references.remove(&id);
+        self.active_effects.retain(|(who, _), _| *who != id);
         self.perk_matches.retain(|(who, _), _| *who != id);
         self.location_keywords.retain(|(who, _), _| *who != id);
         self.resolved_bases.remove(&id);
@@ -672,6 +700,10 @@ impl ActivityContext {
                 .location_keywords
                 .insert((id(who)?, id(keyword)?), flag()?)
                 .is_some(),
+            ["active-effect", who, effect] => self
+                .active_effects
+                .insert((id(who)?, id(effect)?), flag()?)
+                .is_some(),
             ["container-match", who, other] => self
                 .container_matches
                 .insert((id(who)?, id(other)?), flag()?)
@@ -725,6 +757,21 @@ impl ActivityContext {
                     "level" => r.level.replace(value.parse().map_err(|_| ())?).is_some(),
                     "essential" => r.essential.replace(flag()?).is_some(),
                     "moving" => r.moving.replace(flag()?).is_some(),
+                    "dialogue" => r.dialogue.replace(flag()?).is_some(),
+                    "talked" => r.talked.replace(flag()?).is_some(),
+                    "services" => r.services.replace(flag()?).is_some(),
+                    "teammate" => r.teammate.replace(flag()?).is_some(),
+                    "commanded" => r.commanded.replace(flag()?).is_some(),
+                    "allow-world" => r.allow_world.replace(flag()?).is_some(),
+                    "left-type" | "right-type" => {
+                        let kind: u8 = value.parse().map_err(|_| ())?;
+                        if kind > 12 {
+                            return Err(());
+                        }
+                        r.hand_types[usize::from(*key == "right-type")]
+                            .replace(kind)
+                            .is_some()
+                    }
                     "sprinting" => r.sprinting.replace(flag()?).is_some(),
                     "voice-type" => r.voice_type.replace(id(value)?).is_some(),
                     "race" => r.race.replace(id(value)?).is_some(),
