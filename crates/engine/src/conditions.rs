@@ -384,6 +384,9 @@ impl Relationship {
 
 type Givers = HashMap<Gift, Vec<Giver>>;
 
+/// An unreadable rank is unknown. A known nonmember has no rank.
+type FactionRanks = HashMap<(u32, u32), Option<Option<i8>>>;
+
 /// The match conditions of an alias. `None` when it has none that can be read.
 type MatchConditions = Option<Rc<Vec<ConditionItem>>>;
 
@@ -402,7 +405,7 @@ pub struct RecordCache {
     /// Memoized authored `start_items` results when `scripts` is `None`.
     start_items: RefCell<HashMap<(u32, u32), Option<u32>>>,
     /// Memoized authored `faction_rank` results when `scripts` is `None`.
-    faction_ranks: RefCell<HashMap<(u32, u32), Option<Option<i8>>>>,
+    faction_ranks: RefCell<FactionRanks>,
     relationships: RefCell<Option<Relationships>>,
     /// The types of the records and the authored base records of the references that were asked.
     types: RefCell<HashMap<u32, String>>,
