@@ -526,6 +526,10 @@ wiki revisions 10538, 23447 and 23448.
 containment checks. Each applies to one reference and one location, including
 when a filled location alias supplies that location. Neither identifies an
 exact location or resolves an empty alias (10901, 22895 and 23300).
+A negative containment test rules out sharing the other reference's known
+location at the comparison level (11862, 11863 and 12393). For a keyword
+comparison the exclusion must cover the matching parent. A positive test
+alone cannot distinguish a child from its parent.
 
 Use `combat.200=none` to clear a captured opponent for actor 200. This does
 not supply a replacement target. Use `link.200=201` for a default link and

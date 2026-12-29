@@ -816,7 +816,10 @@ impl GameState for Places {
     fn is_location_of_kind(&self, location: FormId, keyword: FormId) -> Option<bool> {
         Some(location == HOLD && keyword == OF_HOLDS)
     }
-    fn is_placed_in_location(&self, _reference: FormId, location: FormId) -> Option<bool> {
+    fn is_placed_in_location(&self, reference: FormId, location: FormId) -> Option<bool> {
+        if reference == RECORD {
+            return Some(location == HOLD);
+        }
         Some(location == TOWN || location == HOLD)
     }
     fn location_keyword_data(&self, location: FormId, _keyword: FormId) -> Option<f32> {
@@ -861,6 +864,22 @@ impl GameState for Places {
     fn has_association(&self, _: FormId, other: FormId, kind: Option<FormId>) -> Option<bool> {
         Some(other == OTHER && kind.is_none_or(|kind| kind == RECORD))
     }
+}
+
+#[test]
+fn a_negative_location_test_excludes_only_that_location_and_source() {
+    let ask = |id, first, second| ask_places(RECORD, &condition(id, first, second));
+    assert_eq!(ask(181, number(2), number(0)), Ok(0.0));
+    assert_eq!(ask(180, form(ACTOR), number(0)), Ok(0.0));
+    assert_eq!(
+        ask_places(ACTOR, &condition(180, form(RECORD), number(0))),
+        Ok(0.0)
+    );
+    // A child can share its parent with the other reference.
+    assert!(ask(181, number(2), form(OF_HOLDS)).is_err());
+    assert!(ask(181, number(0), number(0)).is_err());
+    assert!(ask(604, number(2), number(0)).is_err());
+    assert!(ask(181, number(1), number(0)).is_err());
 }
 
 #[test]

@@ -1341,7 +1341,7 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                 yes_no((!open).then_some(false), "the current location")
             }
             ConditionFunction::IsInSameCurrentLocAsRefAlias => {
-                same_location(game, call, |reference| game.location(reference))
+                same_location(game, call, LocationSource::Current)
             }
             // Creation Kit wiki, `GetWithinDistance` (revision 23574): the same distance is no.
             ConditionFunction::GetWithinDistance => {
@@ -1427,7 +1427,7 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                     subject(call)?,
                     optional_record(call, 1)?,
                     Some(other),
-                    |id| game.placed_location(id),
+                    LocationSource::Editor,
                 )
             }
             // GetRelativeAngle (11445) subtracts the target angle and wraps at 360.
@@ -2011,7 +2011,7 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                 )
             }
             ConditionFunction::HasSameEditorLocAsRefAlias => {
-                same_location(game, call, |reference| game.placed_location(reference))
+                same_location(game, call, LocationSource::Editor)
             }
             ConditionFunction::GetDeadCount => fact(
                 game.dead_count(record(call, 0)?),
@@ -2234,13 +2234,18 @@ fn is_member(
     }
 }
 
+enum LocationSource {
+    Current,
+    Editor,
+}
+
 /// Creation Kit wiki, `HasSameEditorLocAsRef` (revision 11862) and `IsInSameCurrentLocAsRefAlias`
 /// (12393): the locations are the same, or with a
 /// keyword both are in the same location that has the keyword.
 fn same_location(
     game: &(impl GameState + ?Sized),
     call: Call<'_>,
-    location_of: impl Fn(FormId) -> Option<Option<FormId>>,
+    source: LocationSource,
 ) -> Result<f32, UnknownReason> {
     let alias = number(call, 0)?;
     let keyword = optional_record(call, 1)?;
@@ -2250,7 +2255,7 @@ fn same_location(
         game.alias_reference(quest, alias),
         "the reference in the quest alias",
     )?;
-    compare_locations(game, subject, keyword, filled, location_of)
+    compare_locations(game, subject, keyword, filled, source)
 }
 
 fn compare_locations(
@@ -2258,11 +2263,15 @@ fn compare_locations(
     subject: FormId,
     keyword: Option<FormId>,
     filled: Option<FormId>,
-    location_of: impl Fn(FormId) -> Option<Option<FormId>>,
+    source: LocationSource,
 ) -> Result<f32, UnknownReason> {
     let place = |reference| {
         let name = "the location of a reference";
-        let Some(location) = fact(location_of(reference), name)? else {
+        let location = match source {
+            LocationSource::Current => game.location(reference),
+            LocationSource::Editor => game.placed_location(reference),
+        };
+        let Some(location) = fact(location, name)? else {
             return Ok(None);
         };
         match keyword {
@@ -2270,9 +2279,20 @@ fn compare_locations(
             Some(keyword) => fact(game.enclosing_location(location, keyword), name),
         }
     };
-    let own = place(subject)?;
-    let other = filled.map_or(Ok(None), place)?;
-    match (own, other) {
+    let own = place(subject);
+    let other = filled.map_or(Ok(None), place);
+    // A negative containment test excludes equality at the requested level.
+    // A positive test could mean a child location and cannot prove equality.
+    let excluded = |id, location| match source {
+        LocationSource::Current => game.is_in_location(id, location),
+        LocationSource::Editor => game.is_placed_in_location(id, location),
+    } == Some(false);
+    match (&own, &other, filled) {
+        (Err(_), Ok(Some(location)), _) if excluded(subject, *location) => return Ok(0.0),
+        (Ok(Some(location)), Err(_), Some(id)) if excluded(id, *location) => return Ok(0.0),
+        _ => {}
+    }
+    match (own?, other?) {
         (None, None) => Err(UnknownReason::Unsettled(
             "whether two missing locations are the same",
         )),
