@@ -2321,3 +2321,57 @@ fn observed_keywords_and_relationships_are_scoped_to_the_requested_pair() {
     }
     assert!(scenario::console_scenario(&["keyword.200.131=0", "keyword.200.131=1"]).is_err());
 }
+
+#[test]
+fn equipment_tests_do_not_invent_counts_or_other_spell_sources() {
+    let sources = sources();
+    let a = FormId(INSIDE);
+    let key = FormId(TRADERS);
+    let mut live = RuntimeConditions::default();
+    let c = live.inputs_mut().activity_mut();
+    c.references.entry(a).or_default().level = Some(39);
+    c.worn_keywords.insert((a, key), false);
+    c.spell_keywords.insert((a, 0, key), true);
+    c.spell_keywords.insert((a, 1, UNDEAD), true);
+    let snapshot = live.clone();
+    let scenario = scenario::console_scenario(&[
+        "level.200=24",
+        "essential.200=1",
+        "moving.200=1",
+        "worn-keyword.200.131=1",
+        "spell-keyword.200.right.131=0",
+        "spell.200.right=1,1",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None)
+        .with_providers(&snapshot)
+        .with_scenario(scenario);
+    assert_eq!(facts.level(a), Some(24));
+    assert_eq!(facts.is_essential(a), Some(true));
+    assert_eq!(facts.activity(a, Activity::Moving), Some(1.0));
+    assert_eq!(facts.worn_has_keyword(a, key), Some(true));
+    assert_eq!(facts.worn_with_keyword(a, key), None);
+    assert_eq!(facts.equipped_spell_has_keyword(a, 0, key), Some(true));
+    assert_eq!(facts.equipped_spell_has_keyword(a, 1, key), Some(false));
+    assert_eq!(facts.equipped_spell_has_keyword(a, 1, UNDEAD), None);
+    live.inputs_mut().set_spell(a, SpellSlot::Right, None);
+    let keywords = &live.inputs_mut().activity_mut().spell_keywords;
+    assert_eq!(keywords.len(), 1);
+    assert_eq!(keywords.get(&(a, 0, key)), Some(&true));
+    live.inputs_mut().remove_reference(a);
+    let c = live.inputs_mut().activity_mut();
+    assert!(c.worn_keywords.is_empty() && c.spell_keywords.is_empty() && c.references.is_empty());
+    let old = EngineFacts::new(&sources.connection, None, None).with_providers(&snapshot);
+    assert_eq!(old.level(a), Some(39));
+    assert_eq!(old.worn_with_keyword(a, key), Some(0));
+    for bad in [
+        "level.200=65536",
+        "essential.200=-1",
+        "moving.200=2",
+        "worn-keyword.200.131=2",
+        "spell-keyword.200.head.131=0",
+    ] {
+        assert!(scenario::console_scenario(&[bad]).is_err());
+    }
+}

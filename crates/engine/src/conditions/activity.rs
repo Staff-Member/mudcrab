@@ -16,6 +16,12 @@ fn valid_shout_variation(code: i32) -> bool {
 /// Axis arrays follow X, Y, Z. No component is implied by the presence of another.
 #[derive(Clone, Debug, Default)]
 pub struct ReferenceActivity {
+    /// Effective level after scaling.
+    pub level: Option<u16>,
+    /// Essential status after runtime changes.
+    pub essential: Option<bool>,
+    /// IsMoving, independent of speed and pathing.
+    pub moving: Option<bool>,
     /// IsInCombat without its package filter (289).
     pub in_combat: Option<bool>,
     /// GetCombatState (323), including searching.
@@ -128,6 +134,10 @@ pub struct ActivityContext {
     pub reference_types: HashMap<(FormId, FormId), bool>,
     /// Measured range in game units for the ordered caller and target.
     pub distances: HashMap<(FormId, FormId), f32>,
+    /// WornHasKeyword results for individual actor and keyword pairs.
+    pub worn_keywords: HashMap<(FormId, FormId), bool>,
+    /// SpellHasKeyword results by actor, casting source and keyword.
+    pub spell_keywords: HashMap<(FormId, i32, FormId), bool>,
     /// Individual HasKeyword results, including keywords supplied at runtime.
     pub keywords: HashMap<(FormId, FormId), bool>,
     /// Effective enabled state expressed as GetDisabled.
@@ -258,6 +268,10 @@ impl ActivityContext {
             }
         }
         self.distances.retain(|(a, b), _| *a != id && *b != id);
+        self.worn_keywords
+            .retain(|(reference, _), _| *reference != id);
+        self.spell_keywords
+            .retain(|(reference, _, _), _| *reference != id);
         self.keywords.retain(|(reference, _), _| *reference != id);
         self.disabled.remove(&id);
         self.relationship_ranks
@@ -571,6 +585,21 @@ impl ActivityContext {
                 .insert((id(package)?, index.parse().map_err(|_| ())?), optional()?)
                 .is_some(),
             ["last-mount"] => self.last_mount.replace(optional()?).is_some(),
+            ["worn-keyword", who, keyword] => self
+                .worn_keywords
+                .insert((id(who)?, id(keyword)?), flag()?)
+                .is_some(),
+            ["spell-keyword", who, slot, keyword] => {
+                let source = match *slot {
+                    "left" => 0,
+                    "right" => 1,
+                    "voice" => 2,
+                    _ => return Err(()),
+                };
+                self.spell_keywords
+                    .insert((id(who)?, source, id(keyword)?), flag()?)
+                    .is_some()
+            }
             ["keyword", who, keyword] => self
                 .keywords
                 .insert((id(who)?, id(keyword)?), flag()?)
@@ -635,6 +664,9 @@ impl ActivityContext {
             [key, who] => {
                 let r = self.references.entry(id(who)?).or_default();
                 match *key {
+                    "level" => r.level.replace(value.parse().map_err(|_| ())?).is_some(),
+                    "essential" => r.essential.replace(flag()?).is_some(),
+                    "moving" => r.moving.replace(flag()?).is_some(),
                     "container" => r.container.replace(optional()?).is_some(),
                     "ward" => r.ward.replace(value.parse().map_err(|_| ())?).is_some(),
                     "used-type" => r

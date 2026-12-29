@@ -2398,8 +2398,22 @@ impl GameState for EngineFacts<'_> {
         source: i32,
         keyword: FormId,
     ) -> Option<bool> {
-        if let Some(spell) = self.slot_spell(reference, source) {
-            return Some(spell.keywords.as_ref()?.contains(&keyword));
+        for inputs in [
+            self.scenario.as_ref().map(|s| &s.inputs),
+            self.providers.map(|p| &p.inputs),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(reading) = inputs
+                .activity()
+                .and_then(|c| c.spell_keywords.get(&(reference, source, keyword)))
+            {
+                return Some(*reading);
+            }
+            if let Some(spell) = inputs.spell(reference, source) {
+                return Some(spell.keywords.as_ref()?.contains(&keyword));
+            }
         }
         self.is_actor(reference)?.then_some(false)
     }
@@ -2411,8 +2425,20 @@ impl GameState for EngineFacts<'_> {
         self.is_actor(reference)?.then_some(false)
     }
 
+    fn worn_has_keyword(&self, reference: FormId, keyword: FormId) -> Option<bool> {
+        self.binding(|c| c.worn_keywords.get(&(reference, keyword)).copied())
+            .or_else(|| {
+                self.worn_with_keyword(reference, keyword)
+                    .map(|count| count > 0)
+            })
+    }
+
     // It is open which clothes an actor wears, so only someone who has none of the kind is certain.
     fn worn_with_keyword(&self, reference: FormId, keyword: FormId) -> Option<u32> {
+        if let Some(worn) = self.binding(|c| c.worn_keywords.get(&(reference, keyword)).copied()) {
+            // A single positive test cannot supply an item count.
+            return (!worn).then_some(0);
+        }
         if !self.is_actor(reference)? {
             return None;
         }
@@ -2757,6 +2783,11 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn activity(&self, reference: FormId, activity: Activity) -> Option<f32> {
+        if activity == Activity::Moving
+            && let Some(moving) = self.binding(|c| c.references.get(&reference)?.moving)
+        {
+            return Some(f32::from(u8::from(moving)));
+        }
         // The player's combat state and current opponent can change independently.
         if matches!(activity, Activity::InCombat | Activity::CombatState)
             && let Some(value) = self.binding(|c| {
@@ -3228,6 +3259,9 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn level(&self, reference: FormId) -> Option<u16> {
+        if let Some(level) = self.binding(|c| c.references.get(&reference)?.level) {
+            return Some(level);
+        }
         let actor = self.actor_part(self.authored_base(reference)?, USE_STATS)?;
         let data = actor.find(b"ACBS")?;
         // How the game rounds a multiple of the player's level is not known.
@@ -3253,6 +3287,9 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn is_essential(&self, reference: FormId) -> Option<bool> {
+        if let Some(essential) = self.binding(|c| c.references.get(&reference)?.essential) {
+            return Some(essential);
+        }
         if self.actor_flags(reference, USE_BASE_DATA)? & ACBS_ESSENTIAL != 0 {
             return Some(true);
         }

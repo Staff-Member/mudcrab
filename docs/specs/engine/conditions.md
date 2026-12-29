@@ -536,6 +536,12 @@ location at the comparison level (11862, 11863 and 12393). For a keyword
 comparison the exclusion must cover the matching parent. A positive test
 alone cannot distinguish a child from its parent.
 
+Use `level.200=24 essential.200=1 moving.200=0` for independent actor
+readings. Movement alone gives no speed. A positive `worn-keyword.200.131=1`
+establishes a match without identifying how many items qualify (18055,
+23314). The test `spell-keyword.200.right.131=0` applies to one keyword
+at one casting source (16048). Other sources are `left` and `voice`.
+
 Use `keyword.200.131=0` for an individual HasKeyword result and
 `disabled.200=1` for the effective GetDisabled state. A negative
 `container-match.200.201=0` excludes only container 201. It leaves other

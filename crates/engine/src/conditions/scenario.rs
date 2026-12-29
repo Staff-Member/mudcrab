@@ -343,7 +343,10 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
         return Ok(None);
     }
     let mut state = ConditionScenario::default();
-    for token in args {
+    // Replacing a slot clears old keyword observations. Install the slots
+    // before their individual readings regardless of console argument order.
+    let spells = args.iter().filter(|token| token.starts_with("spell."));
+    for token in spells.chain(args.iter().filter(|token| !token.starts_with("spell."))) {
         let bad = || format!("invalid or repeated scenario observation {token}");
         let (key, value) = token.split_once('=').ok_or_else(bad)?;
         let id = |text: &str| {
