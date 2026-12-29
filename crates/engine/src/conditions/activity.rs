@@ -42,6 +42,8 @@ pub struct ReferenceActivity {
     pub allow_world: Option<bool>,
     /// Guard status from the actor.
     pub guard: Option<bool>,
+    /// GetIsGhost after runtime changes.
+    pub ghost: Option<bool>,
     /// IsActorAVictim.
     pub crime_victim: Option<bool>,
     /// Direct GetEquippedItemType codes, left and right.
@@ -147,6 +149,8 @@ pub struct ActivityContext {
     pub perk_matches: HashMap<(FormId, FormId), bool>,
     /// Individual HasMagicEffect results, independent of the base abilities.
     pub active_effects: HashMap<(FormId, FormId), bool>,
+    /// WornApparelHasKeywordCount, distinct from a general equipment test.
+    pub apparel_counts: HashMap<(FormId, FormId), u32>,
     /// GetIsCurrentPackage comparisons without requiring a complete AI snapshot.
     pub package_matches: HashMap<(FormId, FormId), bool>,
     /// GetEquippedShout comparisons for individual shouts.
@@ -331,6 +335,7 @@ impl ActivityContext {
         self.actor_package_refs
             .retain(|(actor, _, _), value| *actor != id && *value != Some(id));
         self.references.remove(&id);
+        self.apparel_counts.retain(|(actor, _), _| *actor != id);
         self.package_matches.retain(|(actor, _), _| *actor != id);
         self.shout_matches.retain(|(actor, _), _| *actor != id);
         self.crime_gold.retain(|(actor, _, _), _| *actor != id);
@@ -741,6 +746,10 @@ impl ActivityContext {
                     .insert((id(who)?, faction, crimes), value.parse().map_err(|_| ())?)
                     .is_some()
             }
+            ["apparel-count", who, keyword] => self
+                .apparel_counts
+                .insert((id(who)?, id(keyword)?), value.parse().map_err(|_| ())?)
+                .is_some(),
             ["container-match", who, other] => self
                 .container_matches
                 .insert((id(who)?, id(other)?), flag()?)
@@ -795,6 +804,7 @@ impl ActivityContext {
                     "essential" => r.essential.replace(flag()?).is_some(),
                     "moving" => r.moving.replace(flag()?).is_some(),
                     "guard" => r.guard.replace(flag()?).is_some(),
+                    "ghost" => r.ghost.replace(flag()?).is_some(),
                     "crime-victim" => r.crime_victim.replace(flag()?).is_some(),
                     "dialogue" => r.dialogue.replace(flag()?).is_some(),
                     "talked" => r.talked.replace(flag()?).is_some(),

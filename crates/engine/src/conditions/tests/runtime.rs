@@ -2633,6 +2633,87 @@ fn package_and_shout_tests_preserve_unobserved_operands_and_crime_scopes() {
 }
 
 #[test]
+fn temporary_actor_relationships_use_the_resolved_npc_and_preserve_unknowns() {
+    let sources = sources();
+    let a = FormId(0xff000001);
+    let b = FormId(INSIDE);
+    let data = [link(WOMAN), link(COPY), vec![1, 0, 0, 0], link(0x195)].concat();
+    insert(&sources.connection, 0x7000, "RELA", vec![(*b"DATA", data)]);
+    let mut live = RuntimeConditions::default();
+    let c = live.inputs_mut().activity_mut();
+    c.resolved_bases.insert(a, FormId(WOMAN));
+    let facts = EngineFacts::new(&sources.connection, None, None).with_providers(&live);
+    assert_eq!(facts.relationship_rank(a, b), Some(3));
+    assert_eq!(facts.parent_role(a, b), Some(true));
+    assert_eq!(facts.parent_role(b, a), Some(false));
+    assert_eq!(
+        facts.has_any_association(a, Some(FormId(0x195))),
+        Some(true)
+    );
+    assert_eq!(facts.is_undead(a), None);
+    assert_eq!(facts.is_ghost(a), None);
+    let scenario = scenario::console_scenario(&[
+        "ghost.FF000001=1",
+        "keyword.FF000001.13796=0",
+        "keyword.FF000002.13796=1",
+        "resolved-base.FF000002=106",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = facts.with_scenario(scenario);
+    assert_eq!(facts.is_ghost(a), Some(true));
+    assert_eq!(facts.is_undead(a), Some(false));
+    assert_eq!(facts.is_undead(FormId(0xff000002)), None);
+    assert_eq!(facts.has_any_association(FormId(0xff000002), None), None);
+    assert!(scenario::console_scenario(&["ghost.14=2"]).is_err());
+}
+
+#[test]
+fn apparel_counts_do_not_include_every_worn_keyword_match() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let actor = FormId(INSIDE);
+    let mut live = RuntimeConditions::default();
+    live.inputs_mut()
+        .activity_mut()
+        .apparel_counts
+        .insert((actor, FormId(KEYWORD)), 3);
+    let scenario = scenario::console_scenario(&[
+        "worn-keyword.200.103=1",
+        "apparel-count.200.103=0",
+        "apparel-count.200.104=2",
+        "worn-keyword.200.131=1",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None)
+        .with_providers(&live)
+        .with_scenario(scenario);
+    let ask = |keyword| {
+        let mut test = item(722);
+        test.parameters[0].form = Some(FormId(keyword));
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(actor),
+                ..Scope::default()
+            },
+        })
+    };
+    assert_eq!(facts.worn_has_keyword(actor, FormId(KEYWORD)), Some(true));
+    assert_eq!(ask(KEYWORD), Ok(0.0));
+    assert_eq!(ask(RACE_KEYWORD), Ok(2.0));
+    assert!(ask(0x131).is_err());
+    assert_eq!(
+        facts.worn_apparel_count(FormId(OUTSIDE), FormId(KEYWORD)),
+        None
+    );
+    live.inputs_mut().remove_reference(actor);
+    assert!(live.inputs_mut().activity_mut().apparel_counts.is_empty());
+    assert!(scenario::console_scenario(&["apparel-count.200.103=-1"]).is_err());
+}
+
+#[test]
 fn additional_actor_values_keep_base_current_and_subject_separate() {
     let sources = sources();
     let scenario = scenario::console_scenario(&[

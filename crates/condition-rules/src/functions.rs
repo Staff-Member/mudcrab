@@ -1101,6 +1101,11 @@ pub trait GameState {
             .map(|count| count > 0)
     }
 
+    /// Exact count after applying WornApparelHasKeywordCount's exclusions.
+    fn worn_apparel_count(&self, _actor: FormId, _keyword: FormId) -> Option<u32> {
+        None
+    }
+
     /// Number of the armor and weapons with a keyword that an actor has equipped.
     fn worn_with_keyword(&self, _reference: FormId, _keyword: FormId) -> Option<u32> {
         None
@@ -1342,7 +1347,12 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             // Creation Kit wiki, `WornApparelHasKeywordCount` (revision 23314): without shields,
             // amulets and necklaces.
             ConditionFunction::WornApparelHasKeywordCount => {
-                let count = game.worn_with_keyword(subject(call)?, record(call, 0)?);
+                let actor = subject(call)?;
+                let keyword = record(call, 0)?;
+                if let Some(count) = game.worn_apparel_count(actor, keyword) {
+                    return Ok(whole_number(u64::from(count)));
+                }
+                let count = game.worn_with_keyword(actor, keyword);
                 match fact(count, "what the subject wears")? {
                     0 => Ok(0.0),
                     _ => Err(UnknownReason::Unsettled(

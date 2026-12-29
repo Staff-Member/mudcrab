@@ -1003,15 +1003,17 @@ impl<'a> EngineFacts<'a> {
         Some(known.as_ref()?.get(&actor).cloned().unwrap_or_default())
     }
 
-    /// The relationship between the actor records of two references. The outer `None` when one of
-    /// them is no actor or when not every record could be read. Actors get no relationships from a
-    /// template.
+    /// Relationships belong to the selected NPC record, never its template.
+    fn actor_identity(&self, reference: FormId) -> Option<u32> {
+        let base = self
+            .binding(|c| c.resolved_bases.get(&reference).map(|id| id.0))
+            .or_else(|| self.authored_base(reference))?;
+        (self.record_type(base)? == "NPC_").then_some(base)
+    }
+
+    /// The outer option is absent for a non-actor or an incomplete relationship table.
     fn relationship(&self, reference: FormId, other: FormId) -> Option<Option<Relationship>> {
-        let actor = |reference| {
-            let base = self.authored_base(reference)?;
-            (self.record_type(base)? == "NPC_").then_some(base)
-        };
-        let (one, two) = (actor(reference)?, actor(other)?);
+        let (one, two) = (self.actor_identity(reference)?, self.actor_identity(other)?);
         let mut known = self.cache.relationships.borrow_mut();
         let known = known.get_or_insert_with(|| self.read_relationships());
         if known.incomplete {
@@ -1038,7 +1040,7 @@ impl<'a> EngineFacts<'a> {
     // HasParentRelationship (11853), Relationship (14849). This is a role in the record.
     fn parent_role(&self, actor: FormId, other: FormId) -> Option<bool> {
         let relation = self.relationship(actor, other)?;
-        let base = self.authored_base(actor)?;
+        let base = self.actor_identity(actor)?;
         Some(relation.is_some_and(|pair| pair.parent == base))
     }
 
@@ -2570,6 +2572,10 @@ impl GameState for EngineFacts<'_> {
         self.is_actor(reference)?.then_some(false)
     }
 
+    fn worn_apparel_count(&self, reference: FormId, keyword: FormId) -> Option<u32> {
+        self.binding(|c| c.apparel_counts.get(&(reference, keyword)).copied())
+    }
+
     fn worn_has_keyword(&self, reference: FormId, keyword: FormId) -> Option<bool> {
         self.binding(|c| c.worn_keywords.get(&(reference, keyword)).copied())
             .or_else(|| {
@@ -3220,10 +3226,18 @@ impl GameState for EngineFacts<'_> {
 
     // Nothing in the engine reanimates an actor yet.
     fn is_undead(&self, reference: FormId) -> Option<bool> {
-        if !self.is_actor(reference)? {
-            return None;
+        // A temporary actor can have an observed NPC base and keyword but no ACHR row.
+        match self.is_actor(reference) {
+            Some(true) => self.has_keyword(reference, UNDEAD),
+            Some(false) => None,
+            None => {
+                let base = self.binding(|c| c.resolved_bases.get(&reference).copied())?;
+                if !self.is_record(base.0, "NPC_")? {
+                    return None;
+                }
+                self.binding(|c| c.keywords.get(&(reference, UNDEAD)).copied())
+            }
         }
-        self.has_keyword(reference, UNDEAD)
     }
 
     // Without an observed effect, only base abilities are known to the simulation.
@@ -3473,7 +3487,8 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn is_ghost(&self, reference: FormId) -> Option<bool> {
-        Some(self.actor_flags(reference, USE_BASE_DATA)? & ACBS_GHOST != 0)
+        self.binding(|c| c.references.get(&reference)?.ghost)
+            .or_else(|| Some(self.actor_flags(reference, USE_BASE_DATA)? & ACBS_GHOST != 0))
     }
 
     fn has_association(
@@ -3489,10 +3504,7 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn has_any_association(&self, reference: FormId, kind: Option<FormId>) -> Option<bool> {
-        let actor = self.authored_base(reference)?;
-        if self.record_type(actor)? != "NPC_" {
-            return None;
-        }
+        let actor = self.actor_identity(reference)?;
         let mut cache = self.cache.relationships.borrow_mut();
         let records = cache.get_or_insert_with(|| self.read_relationships());
         if records.incomplete {
