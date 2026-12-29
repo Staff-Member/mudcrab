@@ -28,6 +28,8 @@ pub struct ReferenceActivity {
     pub moving: Option<bool>,
     /// GetSitting (23326), including mount transitions.
     pub sitting: Option<u8>,
+    /// Individual IsFurnitureAnimType observations (1 sit, 2 lay, 4 lean).
+    pub furniture_matches: HashMap<i32, bool>,
     /// GetSleeping (11496), independent of the player's sleep menu.
     pub sleeping: Option<u8>,
     /// IsSprinting is independent of movement speed.
@@ -782,6 +784,21 @@ impl ActivityContext {
                 };
                 self.visible.entry(id(target)?).or_default()[i]
                     .replace(flag()?)
+                    .is_some()
+            }
+            ["furniture-match", who, kind] => {
+                // Converter conditions.json, furniture_animation enum.
+                let kind = match *kind {
+                    "1" => 1,
+                    "2" => 2,
+                    "4" => 4,
+                    _ => return Err(()),
+                };
+                self.references
+                    .entry(id(who)?)
+                    .or_default()
+                    .furniture_matches
+                    .insert(kind, flag()?)
                     .is_some()
             }
             ["entry", who, mask] => self

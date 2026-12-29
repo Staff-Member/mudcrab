@@ -939,6 +939,11 @@ pub trait GameState {
         None
     }
 
+    /// An observed IsFurnitureAnimType comparison for a single furniture kind.
+    fn furniture_matches(&self, _reference: FormId, _kind: i32) -> Option<bool> {
+        None
+    }
+
     /// Whether a reference is talking to the player.
     fn is_talking_to_player(&self, _reference: FormId) -> Option<bool> {
         None
@@ -1651,10 +1656,14 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                     "the equipped spell",
                 )
             }
-            // The numbers of the kinds are not described, so only "none" has an answer.
+            // Direct comparisons distinguish furniture kinds even during transitions.
             ConditionFunction::IsFurnitureAnimType => {
-                number(call, 0)?;
-                match fact(game.sitting(subject(call)?), "whether the subject sits")? {
+                let kind = number(call, 0)?;
+                let actor = subject(call)?;
+                if let Some(matches) = game.furniture_matches(actor, kind) {
+                    return Ok(truth(matches));
+                }
+                match fact(game.sitting(actor), "whether the subject sits")? {
                     0 => Ok(truth(false)),
                     _ => Err(UnknownReason::Unsettled("the kind of the furniture")),
                 }

@@ -3037,6 +3037,16 @@ impl GameState for EngineFacts<'_> {
         known.then_some(0.0)
     }
 
+    fn furniture_matches(&self, reference: FormId, kind: i32) -> Option<bool> {
+        self.binding(|c| {
+            c.references
+                .get(&reference)?
+                .furniture_matches
+                .get(&kind)
+                .copied()
+        })
+    }
+
     fn sitting(&self, reference: FormId) -> Option<u8> {
         if let Some(state) = self.binding(|c| c.references.get(&reference)?.sitting) {
             return activity::valid_sitting(reference, state).then_some(state);

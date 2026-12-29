@@ -2830,6 +2830,60 @@ fn sitting_and_sleeping_observations_preserve_actor_and_transition_codes() {
 }
 
 #[test]
+fn furniture_observations_are_scoped_to_actor_and_kind() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let mut live = RuntimeConditions::default();
+    let a = FormId(INSIDE);
+    let r = live
+        .inputs_mut()
+        .activity_mut()
+        .references
+        .entry(a)
+        .or_default();
+    r.furniture_matches.insert(1, false);
+    r.furniture_matches.insert(4, false);
+    let scenario = scenario::console_scenario(&[
+        "sitting.200=3",
+        "furniture-match.200.1=1",
+        "sitting.201=3",
+        "furniture-match.201.1=0",
+        "furniture-match.201.2=1",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None)
+        .with_providers(&live)
+        .with_scenario(scenario);
+    let ask = |who, kind| {
+        let mut test = item(613);
+        test.parameters[0].raw = Some(kind);
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(FormId(who)),
+                ..Scope::default()
+            },
+        })
+    };
+    assert_eq!(ask(INSIDE, 1), Ok(1.0));
+    assert_eq!(ask(INSIDE, 4), Ok(0.0));
+    assert!(ask(INSIDE, 2).is_err());
+    assert_eq!(ask(OUTSIDE, 1), Ok(0.0));
+    assert_eq!(ask(OUTSIDE, 2), Ok(1.0));
+    assert!(ask(OUTSIDE, 4).is_err());
+    live.inputs_mut().remove_reference(a);
+    assert!(!live.inputs_mut().activity_mut().references.contains_key(&a));
+    for bad in ["furniture-match.200.3=1", "furniture-match.200.4=2"] {
+        assert!(scenario::console_scenario(&[bad]).is_err());
+    }
+    assert!(
+        scenario::console_scenario(&["furniture-match.200.1=1", "furniture-match.200.1=0"])
+            .is_err()
+    );
+}
+
+#[test]
 fn additional_actor_values_keep_base_current_and_subject_separate() {
     let sources = sources();
     let scenario = scenario::console_scenario(&[
