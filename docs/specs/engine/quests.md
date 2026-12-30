@@ -45,7 +45,8 @@ is a lifecycle inference. A subsequent dispatch supplies a fresh snapshot.
 
 The producer selects the candidate and handles scheduling, reservations, sibling
 priority and cooldowns. The host does not generate events from conditions.
-Forced alias chains and location filters are unsupported in this dispatch path.
+Location filters may use event references and explicit aliases. A location
+cannot serve as a default reference subject. Forced alias chains are unsupported.
 
 ## What fills an alias
 

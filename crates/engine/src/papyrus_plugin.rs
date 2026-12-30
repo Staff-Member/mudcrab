@@ -141,7 +141,7 @@ fn dispatch_story(
 ) {
     for request in requests.read() {
         if !host.0.dispatch_story(request) {
-            debug!(target: "papyrus", "story candidate did not start for quest {:08X}",request.quest);
+            debug!(target: "papyrus", "story candidate did not start for quest {:08X}",request.quest_id());
         }
     }
 }

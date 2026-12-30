@@ -736,7 +736,7 @@ impl PapyrusHost {
 
     /// Dispatch one selected candidate. Rejection leaves all quest state untouched.
     pub fn dispatch_story(&self, request: &StoryDispatch) -> bool {
-        let quest = request.quest;
+        let quest = request.quest_id();
         if quest_now(&self.world(), &*self.forms, quest).running {
             return false;
         }
@@ -762,7 +762,7 @@ impl PapyrusHost {
                 };
                 aliases.insert((quest, id), value);
             }
-            world.story_events.insert(quest, request.members.clone());
+            world.story_events.insert(quest, request.snapshot());
         }
         self.start_quest(quest);
         true
@@ -6322,6 +6322,7 @@ return Script
                 (*b"ALLS", word(2)),
                 (*b"ALFE", word(5)),
                 (*b"ALFD", word(8)),
+                (*b"CTDA", vec![]),
                 (*b"ALED", vec![]),
                 (*b"ALST", word(3)),
                 (*b"FNAM", word(2)),
@@ -6342,6 +6343,11 @@ return Script
                  INSERT INTO record_conditions VALUES ({owner},'{kind}',{slot},0,0,0,1,NULL,576,{raw},NULL,NULL,NULL,NULL,NULL,0,NULL,-1);"
             )).unwrap();
         }
+        // The location filter runs on the reference member, not on the location.
+        connection.execute_batch(&format!(
+            "INSERT INTO condition_lists VALUES ({QUEST},'QUST',13,'ALFD',1,1);
+             INSERT INTO record_conditions VALUES ({QUEST},'QUST',13,0,0,0,1,NULL,136,{PLAYER_REFERENCE},{PLAYER_REFERENCE},NULL,NULL,NULL,NULL,7,NULL,7);"
+        )).unwrap();
         drop(connection);
         let forms = Rc::new(SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap());
         let host = host_with_source(dir.path(), forms.clone());

@@ -11,6 +11,18 @@ pub struct StoryDispatch {
     pub members: HashMap<u16, StoryMember>,
 }
 
+impl StoryDispatch {
+    /// The candidate chosen by the event producer.
+    pub fn quest_id(&self) -> u32 {
+        self.quest
+    }
+
+    /// Retain the trigger independently of future requests and alias changes.
+    pub fn snapshot(&self) -> HashMap<u16, StoryMember> {
+        self.members.clone()
+    }
+}
+
 impl EngineFacts<'_> {
     fn story_lists(&self, owner: u32) -> Option<Vec<ConditionList>> {
         match load_lists(self.connection, owner) {
@@ -151,14 +163,15 @@ impl EngineFacts<'_> {
                 _ => return None,
             };
             if filter && fill != Fill::Empty {
-                let Fill::Reference(reference) = fill else {
-                    return None;
+                // A location is not a reference. Event run-ons and tests on named
+                // aliases can still resolve without a default reference subject.
+                let subject = match fill {
+                    Fill::Reference(r) => Some(FormId(r)),
+                    Fill::Location(_) => None,
+                    _ => return None,
                 };
                 let items = self.match_conditions(quest.0, id)?;
-                let candidate = Scope {
-                    subject: Some(FormId(reference)),
-                    ..scope
-                };
+                let candidate = Scope { subject, ..scope };
                 match evaluate_until_failed(&items, candidate, &Functions(self)).verdict {
                     Verdict::True => {}
                     Verdict::False => fill = Fill::Empty,
