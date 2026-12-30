@@ -1485,6 +1485,9 @@ impl GameState for Fight {
     fn activity_with(&self, reference: FormId, _: Activity, about: FormId) -> Option<f32> {
         (reference == ACTOR).then_some(f32::from(u8::from(about == RECORD)))
     }
+    fn combat_target_has_keyword(&self, reference: FormId, keyword: FormId) -> Option<bool> {
+        (reference == ACTOR).then_some(keyword == RECORD)
+    }
     fn weather(&self) -> Option<FormId> {
         Some(RECORD)
     }

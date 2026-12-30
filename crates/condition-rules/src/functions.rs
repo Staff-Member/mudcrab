@@ -1979,10 +1979,7 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                 // A question about something in particular needs to name it.
                 let about = if matches!(activity, Activity::Killer | Activity::FurnitureReference) {
                     Some(reference(game, call)?)
-                } else if matches!(
-                    activity,
-                    Activity::FurnitureObject | Activity::CombatTargetKeyword
-                ) {
+                } else if activity == Activity::FurnitureObject {
                     Some(record(call, 0)?)
                 } else {
                     None
