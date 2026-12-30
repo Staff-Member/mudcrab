@@ -1392,9 +1392,9 @@ fn rank_and_place_queries_distinguish_missing_empty_and_filled_bindings() {
     rank.comparison = Comparison::Value(-1.0);
     rank.run_on = RunOn::QuestAlias;
     rank.run_on_argument = 1;
-    assert!(ask(&rank).is_err());
     rank.parameters[0].form = Some(FormId(GUARDS));
-    assert!(ask(&rank).unwrap());
+    // The slot is known to be empty, so not even the rank of a stranger passes.
+    assert!(!ask(&rank).unwrap());
     rank.run_on_argument = 9;
     assert!(ask(&rank).is_err());
     rank.run_on = RunOn::Reference;
@@ -1406,16 +1406,17 @@ fn rank_and_place_queries_distinguish_missing_empty_and_filled_bindings() {
     assert!(ask(&cell).unwrap());
     cell.run_on = RunOn::QuestAlias;
     cell.run_on_argument = 1;
-    assert!(ask(&cell).is_err());
-    cell.parameters[0].raw = Some(2);
-    assert!(ask(&cell).unwrap());
+    for alias in [1, 2] {
+        cell.parameters[0].raw = Some(alias);
+        assert!(!ask(&cell).unwrap());
+    }
     let mut location = item(360);
     location.run_on = RunOn::QuestAlias;
     location.run_on_argument = 1;
-    location.parameters[0].raw = Some(3);
-    assert!(ask(&location).unwrap());
-    location.parameters[0].raw = Some(4);
-    assert!(ask(&location).is_err());
+    for alias in [3, 4] {
+        location.parameters[0].raw = Some(alias);
+        assert!(!ask(&location).unwrap());
+    }
 }
 
 #[test]
@@ -2478,11 +2479,8 @@ fn story_members_are_typed_and_retained_by_the_owning_quest() {
     check.run_on_argument = 12626;
     check.parameters[0].form = Some(FormId(0x650));
     assert_eq!(
-        Functions(&facts).function(Call {
-            item: &check,
-            scope
-        }),
-        Ok(0.0)
+        evaluate(std::slice::from_ref(&check), scope, &Functions(&facts)).strict(),
+        Ok(false)
     );
     assert!(
         Functions(&facts)

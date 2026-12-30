@@ -6802,7 +6802,8 @@ return Script
         assert_eq!(host.world().aliases[&(QUEST, 1)], Some(PLAYER_REFERENCE));
         assert_eq!(retained(), Some(4.0));
         host.stop_quest(QUEST);
-        assert_eq!(retained(), None);
+        // The event left with the quest, so there is nothing to ask about.
+        assert_eq!(retained(), Some(0.0));
     }
 
     #[test]

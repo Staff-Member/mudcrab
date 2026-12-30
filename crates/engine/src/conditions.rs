@@ -3095,13 +3095,6 @@ impl GameState for EngineFacts<'_> {
                 .combat_binding(reference, |c| c.references.get(&reference)?.combat_members)
                 .map(f32::from);
         }
-        if matches!(
-            activity,
-            Activity::CombatTarget | Activity::CombatTargetKeyword
-        ) && self.activity(reference, Activity::InCombat)? != 0.0
-        {
-            return None;
-        }
         if let Some(flag) = self.binding(|c| {
             let actor = c.references.get(&reference)?;
             match activity {
