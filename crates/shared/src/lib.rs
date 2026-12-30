@@ -12,6 +12,7 @@ pub mod grass;
 pub mod grass_settings;
 pub mod initial_enable;
 pub mod legacy_id_view;
+pub mod leveled;
 pub mod lod;
 pub mod material_values;
 pub mod model_visibility;

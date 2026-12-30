@@ -9,6 +9,9 @@
 //! composed body is an asset file rather than a database row: the spawn plan prefers
 //! `meshes/actors/character/composed/default/{sex}/body.glb` when that file exists and falls back
 //! to the catalog's authored `body` part otherwise.
+//!
+//! A row the converter left without a race takes its traits from a leveled list of actors. The
+//! catalog picks the actor from the `records` table ([`shared::leveled`]) and draws its row.
 
 use super::actor_scale::{ActorHeightQuery, NpcHeightInputs, has_records_table};
 use crate::actor_skin_tone::{ActorSkinTextures, ActorSkinTone, SkinTextureSet};
@@ -22,6 +25,10 @@ use crate::movement_speeds::{
 use bevy::prelude::*;
 use retail_rules::scale::NpcHeights;
 use rusqlite::{Connection, OpenFlags};
+use shared::leveled::{
+    LeveledList, NpcTemplate, TemplatePick, USE_INVENTORY, USE_STATS, USE_TRAITS, pick_template,
+};
+use shared::records::ArchivedRecordData;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -48,9 +55,33 @@ pub struct ActorModel {
     /// `retail_rules::scale::placed_reference_scale`. The default has a factor of 1.0, which is
     /// what a database without such records gives.
     pub heights: NpcHeights,
+    /// What the leveled list at the end of the actor's template chain gave it.
+    pub template: Option<TemplatePick>,
 }
 
 impl ActorModel {
+    /// The `NPC_` that supplies groups of fields ([`USE_STATS`] and so on): the leveled pick, or
+    /// the base itself, when its template chain has no list for all of them.
+    fn supplier(&self, group: u16) -> u32 {
+        self.template
+            .filter(|pick| pick.supplies(group))
+            .map_or(self.base_form_id, |pick| pick.npc_id)
+    }
+
+    /// The `NPC_` whose speeds this actor has. Speeds need the race and the stats of one actor.
+    fn speed_source(&self) -> u32 {
+        self.supplier(USE_TRAITS | USE_STATS)
+    }
+
+    /// Draws a leveled actor with the race, body, head and skin of `picked`.
+    fn take_traits(&mut self, picked: &Self) {
+        *self = Self {
+            base_form_id: self.base_form_id,
+            template: self.template,
+            ..picked.clone()
+        };
+    }
+
     pub fn part(&self, slot: ActorSlot) -> Option<&ActorPart> {
         self.parts.iter().find(|part| part.slot == slot)
     }
@@ -289,6 +320,7 @@ impl ActorCatalog {
                     skin_textures: None,
                     weight,
                     heights: NpcHeights::default(),
+                    template: None,
                 }), None))
             }) {
                 Ok(rows) => {
@@ -380,32 +412,8 @@ impl ActorCatalog {
             ));
         }
 
-        let mut queries: Vec<_> = models
-            .values()
-            .map(|model| ActorHeightQuery {
-                npc_id: model.base_form_id,
-                race_id: model.race_id,
-                female: model.sex == ActorSex::Female,
-            })
-            .collect();
-        queries.sort_by_key(|query| query.npc_id);
-        let mut resolved_actors: Vec<_> = models
-            .values()
-            .filter(|model| model.resolution.is_resolved())
-            .map(|model| (model.base_form_id, model.race_id))
-            .collect();
-        resolved_actors.sort_by_key(|(id, _)| *id);
-        let (heights, movement) = read_actor_heights_and_movement(
-            connection,
-            &queries,
-            &resolved_actors,
-            &mut startup_diagnostics,
-        );
-        for model in models.values_mut() {
-            if let Some(heights) = heights.get(&model.base_form_id) {
-                model.heights = *heights;
-            }
-        }
+        let movement =
+            read_actor_heights_and_movement(connection, &mut models, &mut startup_diagnostics);
 
         Self {
             models,
@@ -585,7 +593,7 @@ impl ActorCatalog {
             weight: model.weight,
             scene_path,
             outfit: None,
-            movement: self.movement.get(model.base_form_id).copied(),
+            movement: self.movement.get(model.speed_source()).copied(),
         };
         let outfit = self.outfit(model, &plan);
         plan.outfit = (outfit != ActorOutfit::default()).then_some(outfit);
@@ -598,6 +606,13 @@ impl ActorCatalog {
         let worn = self
             .outfits
             .find(model.base_form_id)
+            .or_else(|| {
+                // A pack from before the converter dressed leveled actors has only the pick's own
+                // outfit, matched to the pick's race and sex.
+                let picked = self.models.get(&model.supplier(USE_INVENTORY))?;
+                (picked.race_id == model.race_id && picked.sex == model.sex)
+                    .then(|| self.outfits.find(picked.base_form_id))?
+            })
             .into_iter()
             .flat_map(|outfit| &outfit.parts)
             // Some creatures wear their own body model. Drawing it twice adds nothing.
@@ -663,27 +678,83 @@ fn read_skin_textures(
     Ok(())
 }
 
-/// Reads `NPC_` and `RACE` records in a single pass for both height scaling and movement speeds.
+/// The records that decide which actor a leveled template gives.
+#[derive(Default)]
+struct LeveledTemplates {
+    npcs: HashMap<u32, NpcTemplate>,
+    /// `LVLN` records as `(tag, data)`; a list's chance can name a global that is read after it.
+    lists: HashMap<u32, ArchivedRecordData>,
+    globals: HashMap<u32, f32>,
+}
+
+impl LeveledTemplates {
+    /// Gives each model the pick of its template chain. A model without a race of its own is drawn
+    /// as the picked actor. One whose pick has no body stays unresolved.
+    fn apply(&self, models: &mut HashMap<u32, ActorModel>) {
+        let lists: HashMap<u32, LeveledList> = self
+            .lists
+            .iter()
+            .map(|(id, record)| {
+                let list = LeveledList::read(fields(record), |id| self.globals.get(&id).copied());
+                (*id, list)
+            })
+            .collect();
+        for model in models.values_mut() {
+            model.template = pick_template(
+                model.base_form_id,
+                |id| self.npcs.get(&id).copied(),
+                |id| lists.get(&id).cloned(),
+            );
+        }
+        let traits: Vec<(u32, ActorModel)> = models
+            .values()
+            .filter(|model| model.race_id == 0 && !model.resolution.is_resolved())
+            .filter_map(|model| {
+                let pick = model.template.filter(|pick| pick.supplies(USE_TRAITS))?;
+                let picked = models.get(&pick.npc_id)?;
+                picked
+                    .resolution
+                    .is_resolved()
+                    .then(|| (model.base_form_id, picked.clone()))
+            })
+            .collect();
+        for (id, picked) in traits {
+            if let Some(model) = models.get_mut(&id) {
+                model.take_traits(&picked);
+            }
+        }
+    }
+}
+
+fn fields(record: &ArchivedRecordData) -> impl Iterator<Item = (&[u8], &[u8])> {
+    record
+        .subrecords
+        .iter()
+        .map(|field| (field.tag.as_slice(), field.data.as_slice()))
+}
+
+/// Reads the actor records in a single pass, for leveled templates, height scaling and movement
+/// speeds. Gives each model its template and heights, and returns the speeds.
 fn read_actor_heights_and_movement(
     connection: &Connection,
-    queries: &[ActorHeightQuery],
-    resolved_actors: &[(u32, u32)],
+    models: &mut HashMap<u32, ActorModel>,
     diagnostics: &mut super::startup_diagnostics::StartupDiagnostics,
-) -> (HashMap<u32, NpcHeights>, ActorMovementCatalog) {
-    if queries.is_empty() && resolved_actors.is_empty() {
-        return (HashMap::new(), ActorMovementCatalog::default());
+) -> ActorMovementCatalog {
+    if models.is_empty() {
+        return ActorMovementCatalog::default();
     }
     let has_records = has_records_table(connection, Some(diagnostics));
-    let movement_defaults = if resolved_actors.is_empty() {
-        None
-    } else {
+    let movement_defaults = if models.values().any(|model| model.resolution.is_resolved()) {
         check_movement_prerequisites(connection, Some(diagnostics))
+    } else {
+        None
     };
     if !has_records {
-        return (HashMap::new(), ActorMovementCatalog::default());
+        return ActorMovementCatalog::default();
     }
     let mut statement = match connection.prepare(
-        "SELECT form_id, record_type, data FROM records WHERE record_type IN ('NPC_','RACE')",
+        "SELECT form_id, record_type, data FROM records \
+         WHERE record_type IN ('NPC_','RACE','LVLN','GLOB')",
     ) {
         Ok(statement) => statement,
         Err(error) => {
@@ -695,7 +766,7 @@ fn read_actor_heights_and_movement(
                     "actors: cannot read NPC_ records for movement speeds ({error:#}); no record speeds"
                 ));
             }
-            return (HashMap::new(), ActorMovementCatalog::default());
+            return ActorMovementCatalog::default();
         }
     };
     let rows = match statement.query_map([], |row| {
@@ -715,9 +786,10 @@ fn read_actor_heights_and_movement(
                     "actors: cannot read NPC_ records for movement speeds ({error:#}); no record speeds"
                 ));
             }
-            return (HashMap::new(), ActorMovementCatalog::default());
+            return ActorMovementCatalog::default();
         }
     };
+    let mut templates = LeveledTemplates::default();
     let mut height_inputs = NpcHeightInputs::default();
     let mut speed_table = NpcSpeedTable::default();
     let mut aligned = rkyv::util::AlignedVec::<16>::new();
@@ -738,11 +810,15 @@ fn read_actor_heights_and_movement(
         };
         aligned.clear();
         aligned.extend_from_slice(&data);
-        let parsed =
-            rkyv::from_bytes::<shared::records::ArchivedRecordData, rkyv::rancor::Error>(&aligned);
+        let parsed = rkyv::from_bytes::<ArchivedRecordData, rkyv::rancor::Error>(&aligned);
         if record_type == "NPC_" {
             match &parsed {
-                Ok(record) => height_inputs.insert_npc(form_id, record),
+                Ok(record) => {
+                    height_inputs.insert_npc(form_id, record);
+                    templates
+                        .npcs
+                        .insert(form_id, NpcTemplate::read(fields(record)));
+                }
                 Err(_) => diagnostics.debug(format!(
                     "actors: {record_type} {form_id:08X} has an unreadable payload"
                 )),
@@ -750,26 +826,64 @@ fn read_actor_heights_and_movement(
             if movement_defaults.is_some() {
                 speed_table.insert_record(form_id, parsed.as_ref());
             }
-        } else if let Ok(record) = &parsed {
-            height_inputs.insert_race(form_id, record, Some(diagnostics));
-        } else {
+            continue;
+        }
+        let Ok(record) = parsed else {
             diagnostics.debug(format!(
                 "actors: {record_type} {form_id:08X} has an unreadable payload"
             ));
+            continue;
+        };
+        match record_type.as_str() {
+            "RACE" => height_inputs.insert_race(form_id, &record, Some(diagnostics)),
+            "LVLN" => {
+                templates.lists.insert(form_id, record);
+            }
+            _ => {
+                let value = fields(&record).find(|(tag, _)| *tag == b"FLTV");
+                if let Some(value) = value.and_then(|(_, data)| data.first_chunk().copied()) {
+                    templates.globals.insert(form_id, f32::from_le_bytes(value));
+                }
+            }
         }
     }
-    let heights = height_inputs.resolve(queries, Some(diagnostics));
-    let movement = match movement_defaults {
+    templates.apply(models);
+
+    let mut queries: Vec<_> = models
+        .values()
+        .map(|model| ActorHeightQuery {
+            // A race of its own means that no list supplies the traits.
+            npc_id: model.supplier(USE_TRAITS),
+            race_id: model.race_id,
+            female: model.sex == ActorSex::Female,
+        })
+        .collect();
+    queries.sort_by_key(|query| query.npc_id);
+    queries.dedup_by_key(|query| query.npc_id);
+    let heights = height_inputs.resolve(&queries, Some(diagnostics));
+    for model in models.values_mut() {
+        if let Some(heights) = heights.get(&model.supplier(USE_TRAITS)) {
+            model.heights = *heights;
+        }
+    }
+    let mut resolved_actors: Vec<_> = models
+        .values()
+        .filter(|model| {
+            model.resolution.is_resolved() && model.speed_source() == model.base_form_id
+        })
+        .map(|model| (model.base_form_id, model.race_id))
+        .collect();
+    resolved_actors.sort_by_key(|(id, _)| *id);
+    match movement_defaults {
         Some(defaults) => ActorMovementCatalog::resolve_with_table(
             connection,
-            resolved_actors,
+            &resolved_actors,
             &defaults,
             &speed_table,
             Some(diagnostics),
         ),
         None => ActorMovementCatalog::default(),
-    };
-    (heights, movement)
+    }
 }
 
 #[cfg(test)]
@@ -894,6 +1008,115 @@ mod tests {
             "{:?}",
             catalog.movement.unresolved_reasons()
         );
+    }
+
+    #[test]
+    fn a_leveled_actor_is_drawn_as_the_actor_its_list_gives() {
+        use shared::actor_outfits::{ActorOutfit, ActorOutfitCatalog, PATH, VERSION};
+        use shared::records::ArchivedSubRecord;
+        const ALL: u16 = USE_TRAITS | USE_STATS | USE_INVENTORY;
+        let connection = connection();
+        connection
+            .execute_batch(
+                "CREATE TABLE records (form_id INTEGER PRIMARY KEY, record_type TEXT NOT NULL,
+                    cell_id INTEGER, worldspace_id INTEGER, load_order INTEGER NOT NULL, data BLOB NOT NULL);",
+            )
+            .unwrap();
+        let insert = |id: u32, kind: &str, subrecords: Vec<(&[u8; 4], Vec<u8>)>| {
+            let record = ArchivedRecordData {
+                subrecords: subrecords
+                    .into_iter()
+                    .map(|(tag, data)| ArchivedSubRecord { tag: *tag, data })
+                    .collect(),
+            };
+            let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&record).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO records VALUES (?1,?2,NULL,NULL,0,?3)",
+                    params![id, kind, bytes.as_slice()],
+                )
+                .unwrap();
+        };
+        let npc = |id: u32, flags: u16, template: u32, height: f32| {
+            let mut stats = vec![0_u8; 24];
+            stats[18..20].copy_from_slice(&flags.to_le_bytes());
+            let fields = vec![
+                (b"ACBS", stats),
+                (b"TPLT", template.to_le_bytes().to_vec()),
+                (b"NAM6", height.to_le_bytes().to_vec()),
+            ];
+            insert(id, "NPC_", fields);
+        };
+        let list = |id: u32, entries: &[(u32, u32)]| {
+            let entry = |(level, item): &(u32, u32)| {
+                (b"LVLO", [*level, *item, 1].map(u32::to_le_bytes).concat())
+            };
+            insert(id, "LVLN", entries.iter().map(entry).collect());
+        };
+        npc(0x10, 0, 0, 1.25);
+        npc(0x11, 0, 0, 1.0);
+        // The second entry is above the level that every template is resolved at.
+        list(0x700, &[(5, 0x11), (1, 0x10)]);
+        npc(0x20, ALL, 0x700, 0.5);
+        npc(0x21, ALL, 0x20, 0.5);
+        npc(0x22, USE_TRAITS, 0x700, 0.5);
+        // Nothing is reached, or the pick has no body.
+        list(0x701, &[(5, 0x10)]);
+        npc(0x23, ALL, 0x701, 0.5);
+        npc(0x12, 0, 0, 1.0);
+        list(0x702, &[(1, 0x12)]);
+        npc(0x24, ALL, 0x702, 0.5);
+
+        insert_actor(
+            &connection,
+            0x10,
+            13,
+            "female",
+            "body",
+            Some("head.nif"),
+            Some("facegen"),
+        );
+        insert_part(&connection, 0x10, "body", "Actors/Custom/body.nif");
+        for id in [0x12, 0x20, 0x21, 0x22, 0x23, 0x24] {
+            insert_actor(&connection, id, 0, "male", "unresolved", None, None);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let outfits = ActorOutfitCatalog {
+            version: VERSION,
+            outfits: vec![ActorOutfit {
+                npc_id: 0x10,
+                outfit_id: 9,
+                parts: vec![shared::actor_outfits::OutfitPart {
+                    armo_id: 1,
+                    armature_id: 2,
+                    biped_mask: 4,
+                    armature_race_id: None,
+                    scene: "meshes/clothes/a.glb".into(),
+                }],
+            }],
+            skipped: Default::default(),
+        };
+        std::fs::write(
+            directory.path().join(PATH),
+            serde_json::to_vec(&outfits).unwrap(),
+        )
+        .unwrap();
+
+        let catalog = ActorCatalog::from_connection_with_assets_root(&connection, directory.path());
+        for (id, dressed) in [(0x20, true), (0x21, true), (0x22, false)] {
+            let model = catalog.get(id).unwrap();
+            let plan = catalog.spawn_plan(model).unwrap();
+            assert_eq!(plan.actor.base_form_id, id, "the reference keeps its base");
+            assert_eq!((plan.actor.race_id, plan.actor.sex), (13, ActorSex::Female));
+            assert_eq!(plan.scene_path, "meshes/actors/custom/body.glb");
+            assert!(plan.head.is_some());
+            assert_eq!(model.heights.npc_height, Some(1.25));
+            // Without Use Inventory the clothes are the base's own, never the pick's.
+            assert_eq!(plan.outfit.is_some(), dressed, "{id:X}");
+        }
+        for id in [0x23, 0x24] {
+            assert!(catalog.spawn_plan(catalog.get(id).unwrap()).is_err());
+        }
     }
 
     #[test]

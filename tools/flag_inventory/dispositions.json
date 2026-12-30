@@ -11506,7 +11506,7 @@
         }
       ],
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled actor list resolution is not implemented in Mudcrab (actor_models skips LVLN TPLT as LeveledTraitsTemplate)."
+      "reason": "No leveled actors are spawned. The one pick that gives a templated NPC_ its body and outfit (shared/leveled.rs, #661) needs one entry only."
     },
     "LVLN.LVLF.calculate_from_all_levels_player_s_level": {
       "disposition": "system-not-implemented",
@@ -11517,7 +11517,7 @@
         }
       ],
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled actor list resolution is not implemented in Mudcrab (actor_models skips LVLN TPLT as LeveledTraitsTemplate)."
+      "reason": "No leveled actors are spawned. The one pick that gives a templated NPC_ its body and outfit (shared/leveled.rs, #661) reads this flag at a fixed level."
     },
     "LVSP.LVLF.calculate_for_each_item_in_count": {
       "disposition": "system-not-implemented",
@@ -25430,7 +25430,7 @@
           "path": "crates/converter/src/actor_models.rs"
         },
         {
-          "anchor": "let female = model.sex == \"female\";",
+          "anchor": "let female = body.sex == \"female\";",
           "path": "crates/converter/src/actor_outfits.rs"
         },
         {
@@ -25699,11 +25699,11 @@
       "disposition": "partial",
       "evidence": [
         {
-          "anchor": "const USE_INVENTORY: u16 = 0x0100;",
-          "path": "crates/converter/src/actor_outfits.rs"
+          "anchor": "pub const USE_INVENTORY: u16 = 0x0100;",
+          "path": "crates/shared/src/leveled.rs"
         },
         {
-          "anchor": "fn effective_outfit(records: &HashMap<u32, RawRecord>, npc_id: u32) -> Option<u32> {",
+          "anchor": "fn effective_outfit(",
           "path": "crates/converter/src/actor_outfits.rs"
         },
         {
@@ -25805,7 +25805,7 @@
       ],
       "issue": "#1044",
       "owner": "Mudcrab maintainers",
-      "reason": "actor_models reads ACBS bytes 18..20 bit 0 (0x0001) and follows NPC_ TPLT chains for sex, RNAM race, WNAM skin, and FaceGen head, and physics.rs checks USE_TRAITS on player NPC_; missing QNAM skin tone and NAM7 body weight inheritance (suppressed/own-record in actor_models.rs:266-270) and LVLN leveled-template resolution (skipped as LeveledTraitsTemplate)."
+      "reason": "actor_models reads ACBS bytes 18..20 bit 0 (0x0001) and follows NPC_ TPLT chains for sex, RNAM race, WNAM skin, and FaceGen head, and physics.rs checks USE_TRAITS on player NPC_; missing QNAM skin tone and NAM7 body weight inheritance (suppressed/own-record in actor_models.rs:266-270). A leveled (LVLN) template gives one pick per base record (shared/leveled.rs, #661)."
     },
     "NPC_.ACBS.unique": {
       "disposition": "system-not-implemented",

@@ -1,29 +1,73 @@
-//! Leveled lists in an outfit: which armor an actor wears when its outfit names a list.
+//! Leveled lists in an outfit: which armor an actor wears when its outfit names a list, and which
+//! actor a leveled template gives it.
 //!
-//! The rules are in `docs/research/retail/q9-leveled-lists.md`: the actor's own level, count 1, one
-//! chance-none roll per list, and a uniform pick among the entries at the highest level the actor
-//! reaches (or among all entries up to it, with "calculate from all levels").
-//!
-//! STAND-IN(#661): retail rolls again whenever it creates the actor, so no fixed answer is *the*
-//! answer. The catalog has one row per `NPC_` base, so the roll here is seeded with the base's
-//! FormID. Each base always wears the same possible draw, and two references of one base match.
-//! The "special loot" level curve depends on the player and is not applied.
+//! The pick itself is [`shared::leveled`]. An outfit list uses the actor's own level, count 1. The
+//! "special loot" level curve depends on the player and is not applied.
 
 use crate::esm::{extractors::SubrecordView, records::RawRecord};
+use shared::leveled::{Draw, LeveledList, NpcTemplate, TemplatePick, USE_STATS, pick_template};
 use std::collections::HashMap;
-
-const ALL_LEVELS: u8 = 0x01;
-const EACH_IN_COUNT: u8 = 0x02;
-const USE_ALL: u8 = 0x04;
 
 /// `NPC_/ACBS` flag: the level is a multiple of the player's.
 const PC_LEVEL_MULT: u32 = 0x80;
-/// `NPC_/ACBS` template flag: the actor uses its template's stats, so also its level.
-const USE_STATS: u16 = 0x0002;
+
+/// The template an actor takes from the leveled list its template chain ends in.
+pub(super) fn template_pick(
+    records: &HashMap<u32, RawRecord>,
+    npc_id: u32,
+) -> Option<TemplatePick> {
+    pick_template(
+        npc_id,
+        |id| {
+            let record = records.get(&id)?;
+            (&record.record_type == b"NPC_" && !record.is_deleted())
+                .then(|| NpcTemplate::read(fields(record)))
+        },
+        |id| leveled_list(records, b"LVLN", id),
+    )
+}
+
+/// The items the outfit lists give `npc_id`, in the order they are asked for.
+pub(super) fn outfit_draw(
+    records: &HashMap<u32, RawRecord>,
+    npc_id: u32,
+    pick: Option<TemplatePick>,
+) -> Draw<impl Fn(u32) -> Option<LeveledList>> {
+    let stats = pick
+        .filter(|pick| pick.supplies(USE_STATS))
+        .map_or(npc_id, |pick| pick.npc_id);
+    Draw::new(npc_id, actor_level(records, stats), |id| {
+        leveled_list(records, b"LVLI", id)
+    })
+}
+
+fn fields(record: &RawRecord) -> impl Iterator<Item = (&[u8], &[u8])> {
+    record
+        .subrecords
+        .iter()
+        .map(|(tag, data)| (tag.as_slice(), data.as_slice()))
+}
+
+/// The list `id` of type `kind`. A deleted one gives nothing.
+fn leveled_list(records: &HashMap<u32, RawRecord>, kind: &[u8; 4], id: u32) -> Option<LeveledList> {
+    let record = records
+        .get(&id)
+        .filter(|record| &record.record_type == kind)?;
+    if record.is_deleted() {
+        return Some(LeveledList::default());
+    }
+    Some(LeveledList::read(fields(record), |id| {
+        let global = records
+            .get(&id)
+            .filter(|record| &record.record_type == b"GLOB")?;
+        let value = SubrecordView::new(&global.subrecords).find(b"FLTV")?;
+        value.first_chunk().copied().map(f32::from_le_bytes)
+    }))
+}
 
 /// The level `npc_id` has when the player is at level 1, from its own stats or its Use Stats
 /// template's.
-pub(super) fn actor_level(records: &HashMap<u32, RawRecord>, npc_id: u32) -> u16 {
+fn actor_level(records: &HashMap<u32, RawRecord>, npc_id: u32) -> u16 {
     let mut current = npc_id;
     let mut visited = vec![npc_id];
     loop {
@@ -63,134 +107,11 @@ pub(super) fn actor_level(records: &HashMap<u32, RawRecord>, npc_id: u32) -> u16
     }
 }
 
-/// One actor's draws, in outfit order.
-pub(super) struct Draw<'a> {
-    records: &'a HashMap<u32, RawRecord>,
-    level: u16,
-    /// SplitMix64 state.
-    state: u64,
-}
-
-struct Entry {
-    level: u16,
-    item: u32,
-}
-
-impl<'a> Draw<'a> {
-    pub(super) fn new(records: &'a HashMap<u32, RawRecord>, npc_id: u32) -> Self {
-        Self {
-            records,
-            level: actor_level(records, npc_id),
-            state: u64::from(npc_id),
-        }
-    }
-
-    /// The items `list` gives, without any lists among them. Empty when the roll gives nothing.
-    pub(super) fn items(&mut self, list: u32) -> Vec<u32> {
-        let mut items = Vec::new();
-        self.add(list, self.level, &mut Vec::new(), &mut items);
-        items
-    }
-
-    fn below(&mut self, bound: usize) -> usize {
-        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut mixed = self.state;
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        mixed ^= mixed >> 31;
-        // Bounds here are at most a list's length, so the remainder's bias is far below one part
-        // in a billion.
-        usize::try_from(mixed % bound.max(1) as u64).unwrap_or(0)
-    }
-
-    fn add(&mut self, list: u32, level: u16, path: &mut Vec<u32>, items: &mut Vec<u32>) {
-        let records = self.records;
-        let Some(record) = records
-            .get(&list)
-            .filter(|record| !record.is_deleted() && !path.contains(&list))
-        else {
-            return;
-        };
-        let view = SubrecordView::new(&record.subrecords);
-        if self.below(100) < chance_none(records, &view) {
-            return;
-        }
-        let flags = view
-            .find(b"LVLF")
-            .and_then(|data| data.first().copied())
-            .unwrap_or(0);
-        let mut entries: Vec<Entry> = view
-            .find_all(b"LVLO")
-            .filter(|data| data.len() >= 8)
-            .map(|data| Entry {
-                level: u16::from_le_bytes([data[0], data[1]]),
-                item: u32::from_le_bytes([data[4], data[5], data[6], data[7]]),
-            })
-            .collect();
-        entries.sort_by_key(|entry| entry.level);
-
-        let mut level = level;
-        if flags & ALL_LEVELS != 0
-            && let Some(highest) = entries.last()
-        {
-            level = level.min(highest.level.max(1));
-        }
-        let picked: Vec<u32> = if flags & USE_ALL != 0 && flags & EACH_IN_COUNT == 0 {
-            entries.iter().map(|entry| entry.item).collect()
-        } else {
-            entries.retain(|entry| entry.level <= level);
-            if flags & ALL_LEVELS == 0
-                && let Some(reached) = entries.last().map(|entry| entry.level)
-            {
-                entries.retain(|entry| entry.level == reached);
-            }
-            if entries.is_empty() {
-                return;
-            }
-            vec![entries[self.below(entries.len())].item]
-        };
-        path.push(list);
-        for item in picked {
-            match records.get(&item) {
-                Some(record) if &record.record_type == b"LVLI" => {
-                    self.add(item, level, path, items);
-                }
-                _ => items.push(item),
-            }
-        }
-        path.pop();
-    }
-}
-
-/// Percent chance that the list gives nothing: its global's value, else its own.
-fn chance_none(records: &HashMap<u32, RawRecord>, view: &SubrecordView<'_>) -> usize {
-    let global = view
-        .get_form_id(b"LVLG")
-        .and_then(|id| records.get(&id))
-        .filter(|record| &record.record_type == b"GLOB")
-        .and_then(|record| {
-            let value = SubrecordView::new(&record.subrecords).find(b"FLTV")?;
-            value.first_chunk().copied().map(f32::from_le_bytes)
-        });
-    match global {
-        // Whole percents, rounded down. A negative or invalid value is no chance.
-        Some(value) => (1..=100u8)
-            .rev()
-            .find(|percent| f32::from(*percent) <= value)
-            .unwrap_or(0)
-            .into(),
-        None => view
-            .find(b"LVLD")
-            .and_then(|data| data.first().copied())
-            .unwrap_or(0)
-            .into(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::tests::{ids, record};
     use super::*;
+    use shared::leveled::{ALL_LEVELS, USE_ALL};
 
     const LIST: u32 = 0x700;
 
@@ -219,7 +140,7 @@ mod tests {
         let mut records: HashMap<_, _> = lists.into_iter().collect();
         records.extend((1..=200).map(|id| npc(id, 0, level, 0, 0)));
         (1..=200)
-            .map(|id| Draw::new(&records, id).items(LIST))
+            .map(|id| outfit_draw(&records, id, None).items(LIST))
             .collect()
     }
 

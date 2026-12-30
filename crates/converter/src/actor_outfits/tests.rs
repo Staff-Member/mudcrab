@@ -416,3 +416,65 @@ fn a_leveled_list_in_the_outfit_dresses_the_actor() {
     assert_eq!(result.find(0x100).unwrap().parts[0].armo_id, 0x400);
     assert!(result.skipped.is_empty());
 }
+
+#[test]
+fn a_leveled_actor_wears_its_own_or_its_picks_outfit_on_the_picked_body() {
+    const LIST: u32 = 0x700;
+    let leveled = |id, flags: u16, outfit| {
+        let (id, mut record) = npc(id, outfit, Some(LIST));
+        record.subrecords[1].1[18..20].copy_from_slice(&flags.to_le_bytes());
+        (id, record)
+    };
+    let entry = |level: u32, item: u32| [level, item, 1].map(u32::to_le_bytes).concat();
+    let result = resolve(
+        vec![
+            leveled(0x100, USE_TRAITS, Some(0x300)),
+            leveled(0x101, USE_TRAITS | USE_INVENTORY, Some(0x300)),
+            // Only the inventory comes from the list: the body is the actor's own.
+            leveled(0x102, USE_INVENTORY, None),
+            record(
+                b"LVLN",
+                LIST,
+                vec![(b"LVLO", entry(1, 0x110)), (b"LVLO", entry(2, 0x111))],
+            ),
+            npc(0x110, Some(0x301), None),
+            npc(0x111, None, None),
+            outfit(0x300, &[0x400]),
+            outfit(0x301, &[0x401]),
+            armor(0x400, &[0x500]),
+            armor(0x401, &[0x501, 0x502]),
+            armature(
+                0x500,
+                ARGONIAN,
+                BIPED_BODY,
+                Some("m\\own.nif"),
+                Some("f\\own.nif"),
+            ),
+            armature(
+                0x501,
+                ARGONIAN,
+                BIPED_BODY,
+                Some("m\\pick.nif"),
+                Some("f\\pick.nif"),
+            ),
+            armature(0x502, NORD, BIPED_BODY, Some("m\\nord.nif"), None),
+        ],
+        vec![
+            model(0x100, 0, "male", "unresolved"),
+            model(0x101, 0, "male", "unresolved"),
+            model(0x102, NORD, "male", "body"),
+            model(0x110, ARGONIAN, "female", "body"),
+        ],
+        &[
+            "meshes/m/own.glb",
+            "meshes/f/own.glb",
+            "meshes/m/pick.glb",
+            "meshes/f/pick.glb",
+            "meshes/m/nord.glb",
+        ],
+    );
+    let scene = |id| result.find(id).unwrap().parts[0].scene.as_str();
+    assert_eq!(scene(0x100), "meshes/f/own.glb");
+    assert_eq!(scene(0x101), "meshes/f/pick.glb");
+    assert_eq!(scene(0x102), "meshes/m/nord.glb");
+}

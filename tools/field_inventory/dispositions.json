@@ -47615,7 +47615,7 @@
         },
         {
           "path": "crates/converter/src/actor_outfits.rs",
-          "anchor": "model.race_id,"
+          "anchor": "body.race_id,"
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
@@ -47641,7 +47641,7 @@
     "NPC_.TPLT.template": {
       "disposition": "partial",
       "owner": "Mudcrab maintainers",
-      "reason": "Follows NPC_ TPLT chains for Use Traits (sex, race, skin, FaceGen) and Use Inventory (DOFT), but rejects LVLN leveled templates, ignores other template flags (Model/Animation, Stats, Script, etc.), and bails on player traits inheritance in physics.rs.",
+      "reason": "Follows NPC_ TPLT chains for Use Traits (sex, race, skin, FaceGen) and Use Inventory (DOFT), follows LVLN leveled templates with one pick per base record (shared/leveled.rs, #661), but ignores other template flags (Model/Animation, Stats, Script, etc.), and bails on player traits inheritance in physics.rs.",
       "evidence": [
         {
           "path": "crates/converter/src/esm/mod.rs",
@@ -84602,7 +84602,7 @@
       "evidence": [
         {
           "path": "crates/converter/src/actor_outfits/leveled.rs",
-          "anchor": "Some(record) if &record.record_type == b\"LVLI\" => {"
+          "anchor": "leveled_list(records, b\"LVLI\", id)"
         },
         {
           "path": "crates/engine/src/room_culling.rs",
@@ -84634,9 +84634,9 @@
     },
     "LVLN": {
       "disposition": "system-not-implemented",
-      "missing_system": "Leveled NPC spawning and LVLN template resolution are not implemented in Mudcrab; actor_models",
+      "missing_system": "Leveled NPC spawning for a player level, per placed reference and with chances and conditions is not implemented in Mudcrab",
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled NPC spawning and LVLN template resolution are not implemented in Mudcrab; actor_models.rs:401 rejects LVLN templates as LeveledTraitsTemplate.",
+      "reason": "Leveled NPC spawning is not implemented in Mudcrab. For the body and default outfit of an NPC_ whose template is an LVLN, shared/leveled.rs picks one entry per base record at a fixed level (#661).",
       "evidence": [
         {
           "path": "crates/converter/src/actor_models.rs",
