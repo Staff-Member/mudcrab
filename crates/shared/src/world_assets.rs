@@ -4,6 +4,10 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use std::path::Path;
 
+/// The font of the game's HUD, in the asset folder. Packs converted before this file existed, and
+/// games without the font movie, do not have it.
+pub const HUD_FONT: &str = "interface/fonts/hud.ttf";
+
 /// The models under `effects/` that are drawn: a cobweb, and the fires of hearths and fire pits.
 /// The fires are cards whose converted shapes and materials the engine draws; their particles,
 /// where they have some, are not converted.

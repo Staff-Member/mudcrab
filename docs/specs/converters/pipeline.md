@@ -723,6 +723,7 @@ and malformed plugin records retain their existing warning/completeness behavior
 | Loose DDS, NIF, PEX and LOD | Existing asset/LOD stages consume their supported paths | Accepted input kinds; selection is unchanged |
 | Loose HKX | Existing `meshes/**` path rule selects consumed skeleton/project/clip inputs | Other HKX paths count as ignored |
 | `interface/controls/pc/controlmap.txt`, `keyboard_english.txt`, `gamepad.txt` | Existing control-file publisher selects these three optional paths, loose or archived | Published inputs; not counted as ignored |
+| `interface/fontconfig.txt`, `interface/fonts_en.swf` | The control-file publisher makes the HUD font `interface/fonts/hud.ttf` from them | Read inputs; not counted as ignored |
 | STRINGS, DLSTRINGS, ILSTRINGS | Existing localized reader selects required banks | Accepted loose input kind; unused individual keys/banks are outside this extension inventory |
 | ESM, ESP, ESL; BSA, BA2 | Existing plugin activation and archive policy select usable inputs | Containers/plugins are metadata inputs, not ignored extensions; inactive containers are not inspected |
 | `plugins.txt`, `loadorder.txt`, `Skyrim.ccc` at Data root | Existing selection authority | Not counted as unsupported content |

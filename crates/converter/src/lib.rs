@@ -20,6 +20,7 @@ pub mod esm;
 pub mod extensions;
 mod input_inventory;
 pub mod integration;
+mod interface_font;
 pub mod lip;
 pub mod lod;
 pub mod material;
