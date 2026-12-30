@@ -9,7 +9,9 @@
 //! the one that was authored, and the player is where the caller says. See `docs/specs/engine/conditions.md`.
 
 mod activity;
+mod story;
 pub use activity::{ActivityContext, ReferenceActivity, StoryMember};
+pub use story::StoryDispatch;
 mod inputs;
 mod scenario;
 pub use scenario::{ActorObservation, ActorPair, CameraObservation, ConditionScenario, Relation};
@@ -2268,6 +2270,14 @@ impl EngineFacts<'_> {
             return Some(value);
         }
         self.binding(|c| typed(c).or_else(|| current(&c.events)))
+            .or_else(|| {
+                let index = u16::try_from(index).ok()?; // silent-ok: typed members have unsigned keys.
+                self.scripts?
+                    .story_events
+                    .get(&owner?.0)?
+                    .get(&index)
+                    .copied()
+            })
     }
 }
 

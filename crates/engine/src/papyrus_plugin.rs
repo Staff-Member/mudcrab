@@ -109,6 +109,7 @@ impl Plugin for PapyrusScriptsPlugin {
 pub fn install(app: &mut App, host: PapyrusHost) {
     app.insert_non_send(PapyrusHostResource(host))
         .init_resource::<ReferenceEntities>()
+        .add_message::<crate::conditions::StoryDispatch>()
         .add_message::<LineSaid>()
         .add_message::<ObjectiveNotice>()
         .add_systems(
@@ -121,6 +122,7 @@ pub fn install(app: &mut App, host: PapyrusHost) {
             Update,
             (
                 begin_script_frame,
+                dispatch_story,
                 attach_scripts,
                 activate_scripted_reference,
                 tick_scripts,
@@ -131,6 +133,17 @@ pub fn install(app: &mut App, host: PapyrusHost) {
                 // One press of E does one thing.
                 .after(crate::conversation::ConversationStartSet),
         );
+}
+
+fn dispatch_story(
+    host: NonSend<PapyrusHostResource>,
+    mut requests: MessageReader<crate::conditions::StoryDispatch>,
+) {
+    for request in requests.read() {
+        if !host.0.dispatch_story(request) {
+            debug!(target: "papyrus", "story candidate did not start for quest {:08X}",request.quest);
+        }
+    }
 }
 
 /// The per-frame script budget starts whole at the top of each frame's script systems.

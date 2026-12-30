@@ -27,6 +27,26 @@ The stage of a quest is the highest one that is done (GetStage, 11519). A done s
 that completes or fails the quest completes it (`QSDT` flags 1 and 2; GetQuestCompleted, 24120). When
 the item has conditions, the answer is unknown.
 
+## Dispatching a story candidate
+
+With scripts enabled, a `StoryDispatch` message supplies the selected quest node,
+quest, event type and typed members. The host follows the parent links to the event
+node, rejects cycles and unrelated quests, then checks node conditions from the
+root down. The quest event conditions follow `NEXT`. Alias filters see earlier
+fills and the triggering payload (Quest Alias Tab, 26283 and GetEventData, 10707).
+
+A direct event alias uses `ALFE` for the event and `ALFD` for the member.
+Reference slots accept references or an explicit empty value. Location slots
+require a location record. A missing member, unresolved filter or unsupported
+fill prevents dispatch. A rejected candidate leaves the script world unchanged.
+On success, startup stages see the aliases and a private copy of the payload.
+Shutdown stages run before cleanup. Clearing the payload and aliases on stop
+is a lifecycle inference. A subsequent dispatch supplies a fresh snapshot.
+
+The producer selects the candidate and handles scheduling, reservations, sibling
+priority and cooldowns. The host does not generate events from conditions.
+Forced alias chains and location filters are unsupported in this dispatch path.
+
 ## What fills an alias
 
 The aliases are filled in the order of the record (Quest Alias Tab, 26283).

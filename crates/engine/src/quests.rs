@@ -45,6 +45,10 @@ impl AliasFlags {
         self.0 & flag != 0
     }
 
+    pub(crate) fn allows_reuse(self) -> bool {
+        self.has(Self::ALLOW_REUSE)
+    }
+
     pub fn allows_dead(self) -> bool {
         self.has(Self::ALLOW_DEAD)
     }
@@ -579,6 +583,10 @@ impl QuestStart {
     /// The numbers of the objectives.
     pub fn objectives(&self) -> &BTreeSet<i64> {
         &self.objectives
+    }
+
+    pub(crate) fn is_location_alias(&self, id: u16) -> bool {
+        self.location_aliases.contains(&id)
     }
 
     /// The aliases with a known location.

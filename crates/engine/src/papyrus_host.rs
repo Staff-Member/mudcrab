@@ -13,8 +13,8 @@
 //! - Every entry into script code gets a fresh instruction budget.
 
 use crate::conditions::{
-    ConditionList, EngineFacts, GAME_DAYS_PASSED, RecordCache, actor_value_number, is_clock,
-    load_lists, single,
+    ConditionList, EngineFacts, GAME_DAYS_PASSED, RecordCache, StoryDispatch, StoryMember,
+    actor_value_number, is_clock, load_lists, single,
 };
 use crate::line_scripts::{LineScript, StageFunction, stage_functions};
 use crate::objectives::{ObjectiveChange, ObjectiveText};
@@ -144,6 +144,8 @@ pub struct WorldState {
     pub globals: HashMap<u32, f32>,
     /// The quests that scripts changed. The others are as a new game starts them.
     pub quests: HashMap<u32, QuestState>,
+    /// The triggering payload lives through the shutdown fragments of this quest.
+    pub(crate) story_events: HashMap<u32, HashMap<u16, StoryMember>>,
     pub map_markers: BTreeSet<u32>,
     /// References and quests whose scripts were attached. Their variables can have changed.
     attached: HashSet<u32>,
@@ -344,6 +346,14 @@ pub trait FormSource {
     fn initially_enabled(&self, reference: u32) -> bool;
     /// How a quest starts. `None` when the form is no quest or the source has no records.
     fn quest_start(&self, _quest: u32) -> Option<Rc<QuestStart>> {
+        None
+    }
+    /// Resolve the entire candidate before changing script state.
+    fn story_bindings(
+        &self,
+        _world: &WorldState,
+        _request: &StoryDispatch,
+    ) -> Option<BTreeMap<u16, Fill>> {
         None
     }
     /// How many items of a kind a reference has in a new game. `None` when the source cannot tell.
@@ -724,6 +734,40 @@ impl PapyrusHost {
         self.world().variables = variables;
     }
 
+    /// Dispatch one selected candidate. Rejection leaves all quest state untouched.
+    pub fn dispatch_story(&self, request: &StoryDispatch) -> bool {
+        let quest = request.quest;
+        if quest_now(&self.world(), &*self.forms, quest).running {
+            return false;
+        }
+        let Some(start) = self.forms.quest_start(quest) else {
+            return false;
+        };
+        let Some(bindings) = self.forms.story_bindings(&self.world(), request) else {
+            return false;
+        };
+        {
+            let mut world = self.world();
+            world.aliases.retain(|(owner, _), _| *owner != quest);
+            world.locations.retain(|(owner, _), _| *owner != quest);
+            for (id, fill) in bindings {
+                let value = match fill {
+                    Fill::Reference(r) | Fill::Location(r) => Some(r),
+                    _ => None,
+                };
+                let aliases = if start.is_location_alias(id) {
+                    &mut world.locations
+                } else {
+                    &mut world.aliases
+                };
+                aliases.insert((quest, id), value);
+            }
+            world.story_events.insert(quest, request.members.clone());
+        }
+        self.start_quest(quest);
+        true
+    }
+
     /// Start a quest that is not running: its aliases are filled and its start-up stages run.
     fn start_quest(&self, quest: u32) {
         if quest_now(&self.world(), &*self.forms, quest).running {
@@ -754,6 +798,20 @@ impl PapyrusHost {
         // The functions of the last stages can set timers too, or start the quest again.
         if !quest_now(&self.world(), &*self.forms, quest).running {
             self.forget_updates(quest);
+            let mut world = self.world();
+            if world.story_events.remove(&quest).is_some() {
+                // Keep explicit empty slots so initial fills cannot reappear after stop.
+                for ((owner, _), slot) in &mut world.aliases {
+                    if *owner == quest {
+                        *slot = None;
+                    }
+                }
+                for ((owner, _), slot) in &mut world.locations {
+                    if *owner == quest {
+                        *slot = None;
+                    }
+                }
+            }
         }
     }
 
@@ -2832,7 +2890,7 @@ pub struct SqliteForms {
 impl SqliteForms {
     /// Ask about the start of a new game, and keep the faults for the host's log.
     fn ask<T>(&self, question: impl FnOnce(&EngineFacts<'_>) -> T) -> T {
-        self.ask_now(None, question)
+        self.ask_now(None, |facts| question(facts))
     }
 
     /// Whether the conditions of a log entry pass. When the engine cannot tell, the function does not
@@ -2868,7 +2926,7 @@ impl SqliteForms {
     fn ask_now<T>(
         &self,
         scripts: Option<&WorldState>,
-        question: impl FnOnce(&EngineFacts<'_>) -> T,
+        question: impl FnOnce(&mut EngineFacts<'_>) -> T,
     ) -> T {
         let clock = scripts.and_then(|scripts| scripts.clock);
         let mut facts = EngineFacts::new(&self.connection, scripts, clock.map(|(_, hour)| hour))
@@ -2885,7 +2943,7 @@ impl SqliteForms {
         if let Some(defaults) = &self.script_defaults {
             facts = facts.with_script_defaults(defaults);
         }
-        let answer = question(&facts);
+        let answer = question(&mut facts);
         self.faults.borrow_mut().extend(facts.take_faults());
         answer
     }
@@ -3085,6 +3143,14 @@ impl FormSource for SqliteForms {
 
     fn script_properties(&self, form_id: u32, script_name: &str) -> Vec<ScriptProperty> {
         authored_properties(&self.connection, form_id, script_name)
+    }
+
+    fn story_bindings(
+        &self,
+        world: &WorldState,
+        request: &StoryDispatch,
+    ) -> Option<BTreeMap<u16, Fill>> {
+        self.ask_now(Some(world), |facts| facts.story_start(request))
     }
 
     fn quest_start(&self, quest: u32) -> Option<Rc<QuestStart>> {
@@ -6187,10 +6253,8 @@ return Script
         assert!(logged[0].contains("runs inside 16 others"));
     }
 
-    #[test]
-    fn a_log_entry_runs_its_function_only_when_its_conditions_pass() {
-        let dir = TempDir::new().unwrap();
-        let connection = property_database(dir.path());
+    fn quest_database(dir: &Path) -> rusqlite::Connection {
+        let connection = property_database(dir);
         connection
             .execute_batch(
                 "CREATE TABLE records(form_id INTEGER PRIMARY KEY, record_type TEXT, data BLOB);
@@ -6205,6 +6269,155 @@ return Script
                     run_on INTEGER, reference_id INTEGER, param3 INTEGER);",
             )
             .unwrap();
+        connection
+    }
+
+    #[test]
+    fn story_dispatch_checks_the_path_and_replaces_the_quest_snapshot_on_restart() {
+        let dir = fixture_dir();
+        let connection = quest_database(dir.path());
+        let put = |id: u32, kind: &str, fields: Vec<([u8; 4], Vec<u8>)>| {
+            let record = shared::records::ArchivedRecordData {
+                subrecords: fields
+                    .into_iter()
+                    .map(|(tag, data)| shared::records::ArchivedSubRecord { tag, data })
+                    .collect(),
+            };
+            let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&record).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO records VALUES (?1,?2,?3)",
+                    rusqlite::params![id, kind, bytes.as_slice()],
+                )
+                .unwrap();
+        };
+        let word = |n: u32| n.to_le_bytes().to_vec();
+        put(81, "SMEN", vec![(*b"ENAM", word(5))]);
+        put(82, "SMBN", vec![(*b"PNAM", word(81))]);
+        put(
+            83,
+            "SMQN",
+            vec![(*b"PNAM", word(82)), (*b"NNAM", word(QUEST))],
+        );
+        put(84, "SMBN", vec![(*b"PNAM", word(84))]);
+        put(
+            85,
+            "SMQN",
+            vec![(*b"PNAM", word(84)), (*b"NNAM", word(QUEST))],
+        );
+        put(86, "LCTN", vec![]);
+        put(
+            QUEST,
+            "QUST",
+            vec![
+                (*b"DNAM", word(0)),
+                (*b"ENAM", word(5)),
+                (*b"NEXT", vec![]),
+                (*b"INDX", vec![5, 0, 2, 0]),
+                (*b"ALST", word(1)),
+                (*b"ALFE", word(5)),
+                (*b"ALFD", word(7)),
+                (*b"CTDA", vec![]),
+                (*b"ALED", vec![]),
+                (*b"ALLS", word(2)),
+                (*b"ALFE", word(5)),
+                (*b"ALFD", word(8)),
+                (*b"ALED", vec![]),
+                (*b"ALST", word(3)),
+                (*b"FNAM", word(2)),
+                (*b"ALFE", word(5)),
+                (*b"ALFD", word(9)),
+                (*b"ALED", vec![]),
+            ],
+        );
+        // A numeric branch condition, quest event condition and reference alias filter.
+        for (owner, kind, anchor, slot) in [
+            (82, "SMBN", "CITC", 10),
+            (QUEST, "QUST", "NEXT", 11),
+            (QUEST, "QUST", "ALFD", 12),
+        ] {
+            let raw = (slot << 16) | 2;
+            connection.execute_batch(&format!(
+                "INSERT INTO condition_lists VALUES ({owner},'{kind}',{slot},'{anchor}',0,1);
+                 INSERT INTO record_conditions VALUES ({owner},'{kind}',{slot},0,0,0,1,NULL,576,{raw},NULL,NULL,NULL,NULL,NULL,0,NULL,-1);"
+            )).unwrap();
+        }
+        drop(connection);
+        let forms = Rc::new(SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap());
+        let host = host_with_source(dir.path(), forms.clone());
+        let mut request = StoryDispatch {
+            node: 83,
+            quest: QUEST,
+            event: 5,
+            members: HashMap::from([
+                (7, StoryMember::Reference(FormId(PLAYER_REFERENCE))),
+                (8, StoryMember::Form(FormId(86))),
+                (9, StoryMember::EmptyReference),
+                (10, StoryMember::Number(1.0)),
+                (11, StoryMember::Number(1.0)),
+                (12, StoryMember::Number(1.0)),
+            ]),
+        };
+        let mut bad = request.clone();
+        bad.node = 85;
+        assert!(!host.dispatch_story(&bad));
+        for (key, value) in [
+            (7, StoryMember::EmptyReference),
+            (8, StoryMember::Reference(FormId(86))),
+            (10, StoryMember::Number(0.0)),
+            (11, StoryMember::Number(0.0)),
+            (12, StoryMember::Number(0.0)),
+        ] {
+            let mut bad = request.clone();
+            bad.members.insert(key, value);
+            assert!(!host.dispatch_story(&bad));
+        }
+        assert!(host.world().quests.is_empty());
+        assert!(host.world().aliases.is_empty());
+        assert!(host.world().story_events.is_empty());
+        assert!(host.dispatch_story(&request));
+        assert!(!host.dispatch_story(&request));
+        assert_eq!(host.world().quests[&QUEST].stage, 5);
+        assert_eq!(host.world().aliases[&(QUEST, 1)], Some(PLAYER_REFERENCE));
+        assert_eq!(host.world().locations[&(QUEST, 2)], Some(86));
+        assert_eq!(host.world().aliases[&(QUEST, 3)], None);
+        let retained = || {
+            forms.ask_now(Some(&host.world()), |facts| {
+                let mut params = [
+                    condition_rules::Parameter::default(),
+                    condition_rules::Parameter::default(),
+                ];
+                params[0].raw = Some((13 << 16) | 2);
+                facts.scoped_event_data(
+                    Scope {
+                        quest: Some(FormId(QUEST)),
+                        ..Scope::default()
+                    },
+                    &params,
+                )
+            })
+        };
+        assert_eq!(retained(), None);
+        host.world().aliases.insert((QUEST, 1), Some(MARKER));
+        host.world()
+            .aliases
+            .insert((CONTROL_QUEST, 1), Some(MARKER));
+        host.stop_quest(QUEST);
+        assert_eq!(host.world().aliases[&(QUEST, 1)], None);
+        assert_eq!(host.world().locations[&(QUEST, 2)], None);
+        assert_eq!(host.world().aliases[&(CONTROL_QUEST, 1)], Some(MARKER));
+        request.members.insert(13, StoryMember::Number(4.0));
+        assert!(host.dispatch_story(&request));
+        assert_eq!(host.world().aliases[&(QUEST, 1)], Some(PLAYER_REFERENCE));
+        assert_eq!(retained(), Some(4.0));
+        host.stop_quest(QUEST);
+        assert_eq!(retained(), None);
+    }
+
+    #[test]
+    fn a_log_entry_runs_its_function_only_when_its_conditions_pass() {
+        let dir = TempDir::new().unwrap();
+        let connection = quest_database(dir.path());
         let functions = [
             (10, 3, "Never"),
             (10, 1, "Done"),
