@@ -419,6 +419,10 @@ pub trait FormSource {
     fn quest_stages(&self, quest: u32) -> Option<Rc<QuestStart>> {
         self.quest_start(quest)
     }
+    /// Whether the source has the quest but cannot tell its stages.
+    fn stages_unreadable(&self, _quest: u32) -> bool {
+        false
+    }
     /// The rank between two actor references in a new game. `None` when the source cannot tell.
     fn relationship_rank(&self, _one: u32, _other: u32) -> Option<i8> {
         None
@@ -943,6 +947,13 @@ impl PapyrusHost {
     /// Set the stage of a quest and run its functions. Returns whether that changed anything.
     fn set_stage(&self, quest: u32, stage: i64) -> bool {
         let start = self.forms.quest_stages(quest);
+        if start.is_none() && self.forms.stages_unreadable(quest) {
+            self.note_once(
+                "error",
+                format!("the stages of quest {quest:08X} are not known; it stays as it is"),
+            );
+            return false;
+        }
         // Creation Kit wiki, SetCurrentStageID - Quest (revision 25862): without such a stage
         // nothing changes.
         if start
@@ -2115,10 +2126,13 @@ fn bind_actor_values(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Res
 }
 
 /// The objectives of quests. They are only kept; nothing shows them yet.
-/// Whether a quest has an objective. A quest that is no record of the pack can have any.
+/// Whether a quest has an objective. A quest that is no record of the pack can have any, and one whose
+/// objectives cannot be read has none that is known.
 fn has_objective(forms: &dyn FormSource, quest: u32, number: i64) -> bool {
-    let start = forms.quest_start(quest);
-    start.is_none_or(|start| start.objectives().contains(&number))
+    match forms.quest_stages(quest) {
+        Some(stages) => stages.objectives().contains(&number),
+        None => !forms.stages_unreadable(quest),
+    }
 }
 
 /// The numbers on the keywords of a location (Creation Kit wiki, SetKeywordData - Location, revision
@@ -2229,7 +2243,7 @@ fn bind_objectives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Resul
             let quest = form_of(target)?;
             let mut world = state.borrow_mut();
             for number in source
-                .quest_start(quest)
+                .quest_stages(quest)
                 .iter()
                 .flat_map(|start| start.objectives())
             {
@@ -3368,6 +3382,13 @@ impl FormSource for SqliteForms {
         self.ask(|facts| facts.quest_stages(quest))
     }
 
+    fn stages_unreadable(&self, quest: u32) -> bool {
+        self.ask(|facts| {
+            facts.quest_stages(quest).is_none()
+                && facts.record_type(quest).is_some_and(|kind| kind == "QUST")
+        })
+    }
+
     fn stage_functions(&self, world: &WorldState, quest: u32, stage: i64) -> Vec<StageFunction> {
         let functions = self.ask_now(Some(world), |facts| {
             let Some(data) = facts
@@ -3612,6 +3633,8 @@ pub struct MemoryForms {
     pub links: HashMap<(u32, Option<u32>), u32>,
     pub initially_disabled: HashSet<u32>,
     pub quest_starts: HashMap<u32, Rc<QuestStart>>,
+    /// Only the stages and objectives of the quests are known.
+    pub starts_lost: bool,
     pub stage_functions: HashMap<u32, Vec<StageFunction>>,
     pub factions: HashMap<(u32, u32), i8>,
     pub items: HashMap<(u32, u32), u32>,
@@ -3650,6 +3673,11 @@ impl FormSource for MemoryForms {
     }
 
     fn quest_start(&self, quest: u32) -> Option<Rc<QuestStart>> {
+        let start = self.quest_starts.get(&quest).cloned();
+        start.filter(|_| !self.starts_lost)
+    }
+
+    fn quest_stages(&self, quest: u32) -> Option<Rc<QuestStart>> {
         self.quest_starts.get(&quest).cloned()
     }
 
@@ -5795,6 +5823,8 @@ return Script
         .map(|(tag, data)| shared::records::ArchivedSubRecord { tag, data });
         let start = QuestStart::read(&fields, |_, _| None).unwrap();
         forms.quest_starts.insert(QUEST, Rc::new(start));
+        // A lost alias field leaves the objectives readable.
+        forms.starts_lost = true;
         let host = host_with(dir.path(), forms, true);
         let ask = |name: &str, args: &[Value]| call(&host, QUEST, "Quest", name, args);
         let ten = || Value::Number(10.0);
@@ -6936,6 +6966,18 @@ return Script
             assert_eq!(database.execute(&lost, []), Ok(1));
             let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
             assert_eq!(forms.quest_stages(QUEST).is_some(), count == 1);
+            assert_eq!(forms.stages_unreadable(QUEST), count == 0);
+            // No stage is there to set, or nobody knows which ones there are.
+            let host = host_with_source(dir.path(), Rc::new(forms));
+            assert!(!host.set_stage(QUEST, 99));
+            assert!(!has_objective(&*host.forms, QUEST, 99));
+            assert!(!host.world().quests.contains_key(&QUEST));
+            let reports = errors(&host);
+            let told = reports
+                .iter()
+                .any(|line| line.contains("not known; it stays"));
+            assert_eq!(told, count == 0, "{reports:?}");
+            let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
             assert_eq!(forms.stage_functions(&world, QUEST, 10).len(), count);
             assert_eq!(
                 forms

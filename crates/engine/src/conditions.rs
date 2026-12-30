@@ -296,6 +296,17 @@ fn read_item(row: &Row<'_>) -> rusqlite::Result<ConditionItem> {
     })
 }
 
+/// What a record lost in conversion, from a loose question to a narrow one.
+#[derive(Clone, Copy)]
+enum Lost {
+    /// A condition or a field.
+    Any,
+    /// A field of a quest that says how it starts, or that others are counted from.
+    Fields,
+    /// A field that the stages, log entries or objectives of a quest are counted from.
+    Places,
+}
+
 /// The subrecords of one record.
 #[derive(Clone)]
 pub struct Fields(Rc<Vec<shared::records::ArchivedSubRecord>>);
@@ -888,7 +899,7 @@ impl<'a> EngineFacts<'a> {
     /// a field that the stages, log entries or objectives are counted from.
     pub(crate) fn quest_stages(&self, quest: u32) -> Option<Rc<QuestStart>> {
         self.quest_start(quest).or_else(|| {
-            if self.lost_fields(quest, "QUST", true)? {
+            if self.lost_fields(quest, "QUST", Lost::Places)? {
                 return None;
             }
             let fields = self.fields(quest, "QUST")?;
@@ -922,24 +933,27 @@ impl<'a> EngineFacts<'a> {
     /// Whether a record lost condition fields, or a quest one that others are counted
     /// from. `None` after an error of the database.
     fn lost_conditions(&self, owner: u32, owner_kind: &str) -> Option<bool> {
-        self.lost_fields(owner, owner_kind, false)
+        self.lost_fields(owner, owner_kind, Lost::Any)
     }
 
-    /// The same, or with `only_places` whether a quest lost a field that its stages, log entries or
-    /// objectives are counted from.
-    fn lost_fields(&self, owner: u32, owner_kind: &str, only_places: bool) -> Option<bool> {
+    /// The same for one kind of loss. A record that was cut off gives the tag it was cut in, so a tag
+    /// that says nothing about the aliases or the event can stand for lost stages.
+    fn lost_fields(&self, owner: u32, owner_kind: &str, lost: Lost) -> Option<bool> {
         let incomplete = self
             .connection
             .prepare_cached(
                 "SELECT EXISTS(
                     SELECT 1 FROM condition_lists
                     WHERE owner_id = ?1 AND owner_kind = ?2 AND complete = 0
-                      AND (NOT ?3 OR after_index IS NULL
-                          AND after_tag IN ('', 'DNAM', 'INDX', 'QSDT', 'QOBJ'))
+                      AND (?3 = 0 OR after_index IS NULL AND after_tag IS NOT NULL
+                          AND (?3 = 1 OR after_tag NOT IN (
+                              'ENAM', 'ALST', 'ALLS', 'ALED', 'FNAM', 'ALFI', 'ALFL', 'ALFR',
+                              'ALUA', 'ALFA', 'KNAM', 'ALRT', 'ALEQ', 'ALEA', 'ALCO', 'ALCA',
+                              'ALNA', 'ALNT', 'ALFE', 'ALFD', 'ALSP', 'ALFC', 'KWDA', 'CNTO')))
                 )",
             )
             .and_then(|mut statement| {
-                statement.query_row(params![owner, owner_kind, only_places], |row| {
+                statement.query_row(params![owner, owner_kind, lost as u8], |row| {
                     row.get::<_, bool>(0)
                 })
             });
@@ -1230,8 +1244,9 @@ impl<'a> EngineFacts<'a> {
                 continue;
             }
             // A quest whose start could not be read may still hold alias gifts, unless its fields
-            // decoded cleanly with no aliases at all.
-            let Some(fields) = self.fields(quest, "QUST") else {
+            // decoded cleanly with no aliases at all. A lost field can have been one of an alias.
+            let whole = self.lost_fields(quest, "QUST", Lost::Fields) == Some(false);
+            let Some(fields) = self.fields(quest, "QUST").filter(|_| whole) else {
                 *self.cache.givers.borrow_mut() = Some(None);
                 return None;
             };
@@ -5642,6 +5657,33 @@ mod tests {
         assert!(start().is_none());
         let lists = load_lists(&connection, DAMAGED).unwrap();
         assert!(matches!(&lists[..], [ConditionList { items: Some(_), .. }]));
+    }
+
+    #[test]
+    fn a_quest_that_lost_a_field_can_give_anything() {
+        let connection = pack_with_items();
+        insert(&connection, 0x180, "QUST", vec![(*b"DNAM", vec![0; 12])]);
+        let given = || {
+            EngineFacts::new(&connection, None, None).may_be_given(FormId(ALIVE), Gift::Essential)
+        };
+        let set = |row: &str| {
+            let rows = format!(
+                "DELETE FROM condition_lists WHERE owner_id = 384;
+                 INSERT INTO condition_lists VALUES (384, 'QUST', 0, {row})"
+            );
+            connection.execute_batch(&rows).unwrap();
+        };
+        assert!(!given());
+        // A lost condition says nothing about the aliases.
+        set("NULL, NULL, 0");
+        assert!(!given());
+        set("'QSDT', 0, 0");
+        assert!(!given());
+        // A dropped alias, and records that were cut off in another field or in a tag.
+        for tag in ["ALST", "CNAM", ""] {
+            set(&format!("'{tag}', NULL, 0"));
+            assert!(given(), "{tag}");
+        }
     }
 
     #[test]

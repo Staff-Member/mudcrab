@@ -141,9 +141,10 @@ quest that could not fill an alias starts anyway in the script host, and the hos
 shut-down stages set. `CompleteQuest` completes a quest without a stage.
 
 `SetCurrentStageID` changes nothing and returns false when the quest does not have the stage
-(SetCurrentStageID, 25862). It does the same for a stage that is done already, unless the quest allows
-repeated stages (`DNAM` flag 8; Quest Data Tab, 14621). A lower stage than the current one still runs,
-but the current stage does not go down.
+(SetCurrentStageID, 25862), and also when the converter lost a field that the stages are counted
+from. It does the same for a stage that is done already, unless the quest allows repeated stages
+(`DNAM` flag 8; Quest Data Tab, 14621). A lower stage than the current one still runs, but the current
+stage does not go down.
 
 ## The scripts of a stage
 
