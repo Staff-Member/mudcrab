@@ -11,7 +11,7 @@
 //! to the catalog's authored `body` part otherwise.
 
 use super::actor_scale::{ActorHeightQuery, NpcHeightInputs, has_records_table};
-use crate::actor_skin_tone::ActorSkinTone;
+use crate::actor_skin_tone::{ActorSkinTextures, ActorSkinTone, SkinTextureSet};
 use crate::actors::{
     Actor, ActorHead, ActorHeadSource, ActorOutfit, ActorPart, ActorParts, ActorResolution,
     ActorSex, ActorSlot, ActorSpawnDiagnostic, ActorSpawnSkip, composed_body_scene,
@@ -38,6 +38,9 @@ pub struct ActorModel {
     pub parts: Vec<ActorPart>,
     /// `NPC_/QNAM` (`skin_tone_r/g/b`), absent from databases converted before those columns.
     pub skin_tone: Option<ActorSkinTone>,
+    /// The skin texture sets of the actor's own armatures (`ARMA/NAM0`, `NAM1`), where they are
+    /// not the plain human ones. Absent from databases converted before that column.
+    pub skin_textures: Option<ActorSkinTextures>,
     /// `NPC_/NAM7` (`weight`), the 0..100 body weight; absent from older databases.
     pub weight: Option<f32>,
     /// The race heights for the actor's sex and `NPC_/NAM6`, from the `records` table, already
@@ -93,6 +96,7 @@ pub struct ActorSpawnPlan {
     pub parts: ActorParts,
     pub head: Option<ActorHead>,
     pub skin_tone: Option<ActorSkinTone>,
+    pub skin_textures: Option<ActorSkinTextures>,
     /// `NPC_/NAM7`, 0..100; `None` when the catalog has no weight and the body stays heavy.
     pub weight: Option<f32>,
     /// The composed body when it exists, otherwise the catalog's `body` part, converted.
@@ -282,6 +286,7 @@ impl ActorCatalog {
                     resolution,
                     parts: Vec::new(),
                     skin_tone,
+                    skin_textures: None,
                     weight,
                     heights: NpcHeights::default(),
                 }), None))
@@ -364,6 +369,15 @@ impl ActorCatalog {
 
         for model in models.values_mut() {
             model.parts.sort_by_key(|part| part.slot.index());
+        }
+        if let Err(error) = read_skin_textures(connection, &mut models, |path| {
+            assets_root
+                .as_ref()
+                .is_some_and(|root| root.join(path).is_file())
+        }) {
+            startup_diagnostics.debug(format!(
+                "actors: no usable skin texture sets ({error}); every race has human skin"
+            ));
         }
 
         let mut queries: Vec<_> = models
@@ -567,6 +581,7 @@ impl ActorCatalog {
             parts: ActorParts::new(model.parts.iter().cloned()),
             head,
             skin_tone: model.skin_tone,
+            skin_textures: model.skin_textures.clone(),
             weight: model.weight,
             scene_path,
             outfit: None,
@@ -606,6 +621,46 @@ impl ActorCatalog {
         };
         ActorOutfit::new(worn, skin)
     }
+}
+
+/// Gives each model the skin texture sets of its body and hands parts. The feet use the body's set
+/// in every retail race. The plain human sets are left out: the converted models carry them.
+fn read_skin_textures(
+    connection: &Connection,
+    models: &mut HashMap<u32, ActorModel>,
+    exists: impl Fn(&str) -> bool,
+) -> rusqlite::Result<()> {
+    let mut sets: HashMap<u32, Option<SkinTextureSet>> = HashMap::new();
+    let mut statement = connection.prepare(
+        "SELECT p.npc_id, p.slot, t.id, t.diffuse_path, t.normal_path, t.specular_path \
+         FROM actor_model_parts p JOIN texture_sets t ON t.id = p.skin_texture_set_id \
+         WHERE p.slot IN ('body', 'hands')",
+    )?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let set = match sets.entry(row.get(2)?) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let path = |column| row.get::<_, Option<String>>(column);
+                let set = SkinTextureSet::from_record(
+                    path(3)?.as_deref(),
+                    path(4)?.as_deref(),
+                    path(5)?.as_deref(),
+                    &exists,
+                );
+                entry.insert(set.filter(|set| !set.is_plain_human()))
+            }
+        };
+        let (Some(set), Some(model)) = (set, models.get_mut(&row.get(0)?)) else {
+            continue;
+        };
+        let skin = model.skin_textures.get_or_insert_default();
+        match row.get::<_, String>(1)?.as_str() {
+            "body" => skin.body = Some(set.clone()),
+            _ => skin.hands = Some(set.clone()),
+        }
+    }
+    Ok(())
 }
 
 /// Reads `NPC_` and `RACE` records in a single pass for both height scaling and movement speeds.
@@ -1019,6 +1074,59 @@ mod tests {
         let female = catalog.get(0x13476).expect("Sigrid's catalog row");
         assert_eq!(female.sex, ActorSex::Female);
         assert!(catalog.get(0x99999).is_none());
+    }
+
+    #[test]
+    fn a_race_with_its_own_skin_carries_its_textures() {
+        let connection = connection();
+        connection
+            .execute_batch(
+                "ALTER TABLE actor_model_parts ADD COLUMN skin_texture_set_id INTEGER;
+                 CREATE TABLE texture_sets(id INTEGER PRIMARY KEY, diffuse_path TEXT,
+                    normal_path TEXT, specular_path TEXT);
+                 INSERT INTO texture_sets VALUES
+                    (1, 'Actors\\Character\\KhajiitMale\\BodyMale.dds',
+                        'Actors\\Character\\KhajiitMale\\BodyMale_msn.dds',
+                        'Actors\\Character\\KhajiitMale\\BodyMale_s.dds'),
+                    (2, 'Actors\\Character\\Male\\MaleHands_1.dds',
+                        'Actors\\Character\\Male\\MaleHands_1_msn.dds', NULL),
+                    (3, 'Actors\\Character\\Male\\MaleBody_1.dds',
+                        'Actors\\Character\\MaleOld\\MaleBody_1_msn.dds', NULL);",
+            )
+            .unwrap();
+        for (npc, sets) in [(1, [1, 2]), (2, [2, 2]), (3, [3, 2])] {
+            insert_actor(&connection, npc, 79685, "male", "body", None, None);
+            for (slot, set) in ["body", "hands"].into_iter().zip(sets) {
+                insert_part(&connection, npc, slot, "MaleBody_1.NIF");
+                connection
+                    .execute(
+                        "UPDATE actor_model_parts SET skin_texture_set_id=?1 \
+                         WHERE npc_id=?2 AND slot=?3",
+                        params![set, npc, slot],
+                    )
+                    .unwrap();
+            }
+        }
+        let mut models = ActorCatalog::from_connection(&connection).models;
+        read_skin_textures(&connection, &mut models, |_| true).unwrap();
+        let skin = |npc| models[&npc].skin_textures.clone();
+
+        let khajiit = skin(1).unwrap();
+        assert_eq!(khajiit.hands, None, "plain human hands need no swap");
+        let body = khajiit.body.unwrap();
+        let folder = "textures/actors/character/khajiitmale";
+        assert_eq!(body.diffuse, format!("{folder}/bodymale.opensky-srgb.ktx2"));
+        assert_eq!(body.normal, format!("{folder}/bodymale_msn.ktx2"));
+        assert_eq!(body.specular, Some(format!("{folder}/bodymale_s.ktx2")));
+        assert_eq!(skin(2), None);
+        assert!(
+            skin(3).unwrap().body.is_some(),
+            "old skin differs in its normal map only"
+        );
+
+        let mut missing = ActorCatalog::from_connection(&connection).models;
+        read_skin_textures(&connection, &mut missing, |_| false).unwrap();
+        assert_eq!(missing[&1].skin_textures, None);
     }
 
     #[test]

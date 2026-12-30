@@ -407,7 +407,9 @@ type SwapSurfaces<'w, 's, M = StandardMaterial> = Query<
 /// sampler. That is the glTF default sampler with the glTF default wrap, which repeats. Models,
 /// terrain and swaps share images by path, and the first request fixes the sampler for all of
 /// them, so a swap that asks first must ask the way the model loader would have.
-fn swap_image_sampler(default: Option<&DefaultGltfImageSampler>) -> ImageSamplerDescriptor {
+pub(crate) fn swap_image_sampler(
+    default: Option<&DefaultGltfImageSampler>,
+) -> ImageSamplerDescriptor {
     let mut sampler = default.map_or_else(crate::render::terrain_layer_sampler, |default| {
         default.get()
     });

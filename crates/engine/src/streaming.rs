@@ -2507,6 +2507,9 @@ fn spawn_cell(
                 if let Some(tone) = plan.skin_tone {
                     entity.insert(tone);
                 }
+                if let Some(textures) = &plan.skin_textures {
+                    entity.insert(textures.clone());
+                }
                 if let Some(weight) = plan.weight {
                     entity.insert(crate::actor_body_weight::ActorBodyWeight(
                         (1.0 - weight / 100.0).clamp(0.0, 1.0),
