@@ -880,6 +880,16 @@ pub struct StreamingMetrics {
 }
 
 impl StreamingMetrics {
+    /// Cells that are still on their way.
+    pub fn cells_loading(&self) -> usize {
+        self.loading_cells
+    }
+
+    /// Placed objects that still wait for their assets.
+    pub fn objects_pending(&self) -> usize {
+        self.pending_asset_instances
+    }
+
     /// Cells whose land fade still runs, so the LOD land lowering rectangle can still move.
     pub(crate) fn land_fades_pending(&self) -> usize {
         self.pending_land_fades

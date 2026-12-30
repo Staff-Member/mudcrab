@@ -81,6 +81,7 @@ impl Plugin for StdinConsolePlugin {
                     Ok(format!("live screenshot requested: {}", path.display()))
                 }),
             });
+        app.add_plugins(crate::live_control::LiveControlPlugin);
         register_stdin_dispatch(app);
     }
 }
@@ -132,15 +133,22 @@ fn build_live_capture_receipt(
 }
 
 fn dispatch_stdin(world: &mut World) {
-    let lines = {
+    let (lines, closed) = {
         let receiver = world.resource::<IncomingCommands>().0.lock().unwrap();
-        receiver.try_iter().take(16).collect::<Vec<_>>()
+        let lines = receiver.try_iter().take(16).collect::<Vec<_>>();
+        // A full batch may leave more lines, so only a short one can be the last.
+        let closed = lines.len() < 16
+            && matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        (lines, closed)
     };
     for line in lines {
         let output = execute_line(world, &line);
         for result in output.lines() {
             info!(target: "live_console", "{result}");
         }
+    }
+    if closed {
+        crate::live_control::stop(world);
     }
 }
 

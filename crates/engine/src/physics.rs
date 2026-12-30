@@ -5976,6 +5976,29 @@ mod simulation_tests {
     }
 
     #[test]
+    fn the_mouse_does_not_turn_a_player_that_is_controlled_from_outside() {
+        let mut app = App::new();
+        app.add_message::<MouseMotion>()
+            .init_resource::<LookIntent>()
+            .init_resource::<MoveMode>()
+            .init_resource::<SprintLatch>()
+            .insert_resource(CursorCapture::Captured)
+            .insert_resource(crate::config::EngineConfig::default())
+            .insert_resource(crate::live_control::LiveControl::started())
+            .add_systems(Update, look_input_system);
+        let turned = |app: &mut App| {
+            app.world_mut().write_message(MouseMotion {
+                delta: Vec2::new(100.0, 0.0),
+            });
+            app.update();
+            app.world().resource::<LookIntent>().yaw != 0.0
+        };
+        assert!(!turned(&mut app));
+        app.insert_resource(crate::live_control::LiveControl::default());
+        assert!(turned(&mut app));
+    }
+
+    #[test]
     fn tankards_fall_and_settle_on_fixture_ground() {
         let mut app = headless::fixture_app();
         let start: Vec<f32> = {
@@ -6250,6 +6273,36 @@ pub enum CursorCapture {
     #[default]
     Released,
     Captured,
+}
+
+impl LookIntent {
+    /// The yaw and the pitch in degrees.
+    pub fn degrees(&self) -> (f32, f32) {
+        (self.yaw.to_degrees(), self.pitch.to_degrees())
+    }
+}
+
+/// Turns the view by degrees to the right and up, and returns the new yaw and pitch in degrees.
+/// `None` when no player exists.
+pub fn turn_view(world: &mut World, right: f32, up: f32) -> Option<(f32, f32)> {
+    let mut look = world.get_resource_mut::<LookIntent>()?;
+    look.yaw -= right.to_radians();
+    look.pitch = clamp_pitch(look.pitch + up.to_radians());
+    Some(look.degrees())
+}
+
+/// Lets the keys move the player.
+pub fn give_input(world: &mut World) {
+    world.insert_resource(CursorCapture::Captured);
+}
+
+/// Takes the input from the player and ends the movement that it asked for.
+pub fn take_input(world: &mut World) {
+    world.insert_resource(CursorCapture::Released);
+    let cleared = world.run_system_cached(|mut motion: MotionReset| motion.clear_input());
+    if let Err(error) = cleared {
+        error!("could not clear the movement: {error}");
+    }
 }
 
 /// Clamp pitch into the bounded look range (V6).
@@ -6538,11 +6591,15 @@ fn cursor_lifecycle_system(
     console: Option<Res<ConsoleState>>,
     menu: Option<Res<crate::settings_ui::SettingsMenuState>>,
     conversation: Option<Res<crate::conversation::Conversation>>,
+    control: Option<Res<crate::live_control::LiveControl>>,
 ) {
+    let controlled = control.is_some_and(|control| control.is_on());
     // Focus loss or F3 releases; click recaptures (V6). The console, settings menu and conversation
     // own capture while open and on their closing frame; the cursor options below still follow that
     // state.
     let focused = windows.single().map_or(true, |window| window.focused);
+    // A session that is controlled from outside has the input without the focus.
+    let focused = focused || controlled;
     let reporting_capture = console
         .as_ref()
         .is_some_and(|console| console.capture_suppressed);
@@ -6567,8 +6624,9 @@ fn cursor_lifecycle_system(
         }
     }
     let (grab_mode, visible) = match *capture {
-        CursorCapture::Captured => (CursorGrabMode::Locked, false),
-        CursorCapture::Released => (CursorGrabMode::None, true),
+        // The mouse stays with the user while something else controls the game.
+        CursorCapture::Captured if !controlled => (CursorGrabMode::Locked, false),
+        _ => (CursorGrabMode::None, true),
     };
     for mut options in &mut cursor_options {
         options.grab_mode = grab_mode;
@@ -6584,7 +6642,13 @@ fn look_input_system(
     settings: Option<Res<crate::settings::RenderingSettings>>,
     mut mouse_motion: MessageReader<MouseMotion>,
     mut intent: ResMut<LookIntent>,
+    control: Option<Res<crate::live_control::LiveControl>>,
 ) {
+    // The mouse of the user must not turn a player that something else controls.
+    if control.is_some_and(|control| control.is_on()) {
+        mouse_motion.clear();
+        return;
+    }
     let mut delta = Vec2::ZERO;
     for motion in mouse_motion.read() {
         delta += motion.delta;

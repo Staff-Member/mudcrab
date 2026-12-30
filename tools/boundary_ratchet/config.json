@@ -436,11 +436,12 @@
     "console": {
       "layer": 3,
       "owner": "engine",
-      "modules": ["console", "console_selection", "live_console"],
+      "modules": ["console", "console_selection", "live_console", "live_control"],
       "paths": [
         "crates/engine/src/console.rs",
         "crates/engine/src/console_selection.rs",
-        "crates/engine/src/live_console.rs"
+        "crates/engine/src/live_console.rs",
+        "crates/engine/src/live_control.rs"
       ],
       "api": [],
       "enforce_api": false,

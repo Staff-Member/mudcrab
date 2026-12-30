@@ -499,7 +499,6 @@
     "physics|metrics_profiling|foreign_write|ProfilingState": 1,
     "physics|metrics_profiling|non_pub_reach|pacing::StreamingBenchmarkPhase": 1,
     "physics|metrics_profiling|non_pub_reach|pacing::StreamingBenchmarkRoute": 1,
-    "physics|platform_infra|non_pub_reach|focus_pause::FocusPausePlugin": 1,
     "physics|render_passes|foreign_write|CameraSpace": 1,
     "physics|settings|foreign_field_reach|RenderingSettings.mouse_sensitivity": 1,
     "physics|settings|non_pub_reach|settings_ui::SettingsUiSet": 4,
@@ -705,7 +704,6 @@
     "settings|physics|non_pub_reach|MotionReset": 1,
     "settings|physics|non_pub_reach|SprintLatch": 1,
     "settings|platform_infra|non_pub_reach|focus_pause::FocusPause": 4,
-    "settings|platform_infra|non_pub_reach|focus_pause::FocusPausePlugin": 1,
     "settings|render_passes|foreign_field_reach|SceneGradeOverrides.brightness": 1,
     "settings|render_passes|foreign_field_reach|SceneGradeOverrides.contrast": 1,
     "settings|render_passes|foreign_field_reach|SceneGradeOverrides.pivot": 1,
@@ -964,5 +962,5 @@
     "world|streaming|non_pub_reach|creation_to_bevy": 2,
     "world|streaming|non_pub_reach|streaming::lod::verify_payload_hash": 2
   },
-  "revision": 11
+  "revision": 12
 }
