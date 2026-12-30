@@ -3985,7 +3985,7 @@ fn describe(
 }
 
 /// Where the player stands. `None` while the camera flies, because the player is nowhere then.
-pub(crate) fn player_place(world: &mut World) -> Option<PlayerPlace> {
+pub fn player_place(world: &mut World) -> Option<PlayerPlace> {
     if *world.get_resource::<MoveMode>()? != MoveMode::Walk {
         return None;
     }

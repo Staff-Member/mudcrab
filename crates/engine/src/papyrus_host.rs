@@ -3743,7 +3743,15 @@ mod tests {
 
         let actor = object(REFERENCE, "Actor");
         let other = Value::Table(object(OTHER, "Actor"));
-        call(&actor, "SetRelationshipRank", &[other, Value::Number(-2.0)]);
+        for _ in 0..2 {
+            call(
+                &actor,
+                "SetRelationshipRank",
+                &[other.clone(), Value::Number(-2.0)],
+            );
+        }
+        assert_eq!(host.world().pending_story.len(), 1);
+        assert_eq!(host.world().pending_story[0].kind, *b"CHRR");
         assert_eq!(host.world().relationships[&(OTHER, REFERENCE)], -2);
 
         let item = Value::Table(object(MARKER, "Form"));
@@ -6162,6 +6170,24 @@ return Script
             call(&host, reference, "ObjectReference", "AddItem", &args);
         }
         assert_eq!(count(PLAYER_REFERENCE), Value::Number(12.0));
+        assert_eq!(host.world().pending_story.len(), 1);
+        assert_eq!(host.world().pending_story[0].kind, *b"AIPL");
+        for n in [0, 1] {
+            call(
+                &host,
+                PLAYER_REFERENCE,
+                "ObjectReference",
+                "RemoveItem",
+                &[
+                    item.clone(),
+                    Value::Integer(n),
+                    Value::Boolean(true),
+                    Value::Nil,
+                ],
+            );
+        }
+        assert_eq!(host.world().pending_story.len(), 2);
+        assert_eq!(host.world().pending_story[1].kind, *b"REMP");
         assert_eq!(count(REFERENCE), Value::Number(2.0));
         assert!(
             host.log_lines()

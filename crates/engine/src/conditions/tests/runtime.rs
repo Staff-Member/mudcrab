@@ -2956,7 +2956,11 @@ fn story_scheduling_respects_predecessors_limits_sharing_and_reset_hours() {
         &db,
         8001,
         "SMBN",
-        vec![(*b"PNAM", link(8000)), (*b"XNAM", link(2))],
+        vec![
+            (*b"PNAM", link(8000)),
+            (*b"SNAM", link(8001)),
+            (*b"XNAM", link(2)),
+        ],
     );
     // The first node shares the event and can start two quests. The lower id comes later.
     insert(

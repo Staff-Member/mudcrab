@@ -231,7 +231,7 @@ impl EngineFacts<'_> {
                 groups
                     .entry(parent)
                     .or_default()
-                    .insert(id, fields.link(b"SNAM"));
+                    .insert(id, fields.link(b"SNAM").filter(|previous| *previous != id));
             }
             let mut node = Node::default();
             for f in fields.0.iter() {
@@ -260,7 +260,8 @@ impl EngineFacts<'_> {
                 continue;
             };
             // Resolve previous-sibling links first. Break ties by record id when plugins
-            // add several successors. No member of a predecessor cycle becomes ready.
+            // add several successors. Ignore a self-link like a missing predecessor.
+            // No member of a longer predecessor cycle becomes ready.
             while let Some((&id, _)) = siblings
                 .iter()
                 .find(|(_, prev)| prev.is_none_or(|p| !siblings.contains_key(&p)))
@@ -339,6 +340,70 @@ impl EngineFacts<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Compare the same branch and quest-node conditions with and without
+    /// a supplied synthetic dialogue event. This never starts or rewrites a quest.
+    #[test]
+    #[ignore = "needs a converted pack and two reference ids"]
+    fn measure_dialogue_event_context() {
+        let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let pair = std::env::var("MUDCRAB_STORY_PAIR").unwrap();
+        let (a, b) = pair.split_once(',').unwrap();
+        let a = u32::from_str_radix(a, 16).unwrap();
+        let b = u32::from_str_radix(b, 16).unwrap();
+        assert_ne!(a, b);
+        let empty = EngineFacts::new(&db, None, None);
+        for id in [a, b] {
+            assert_eq!(empty.is_record(id, "ACHR"), Some(true));
+        }
+        let tree = empty.read_story_tree().unwrap();
+        let event = StoryEvent::dialogue(a, b, None);
+        let root = tree.roots[&u32::from_le_bytes(event.kind)];
+        let mut inputs = RuntimeConditions::default();
+        inputs
+            .inputs_mut()
+            .activity_mut()
+            .replace_story_event(None, event.members);
+        let supplied = EngineFacts::new(&db, None, None).with_providers(&inputs);
+        let mut remaining = vec![root];
+        let mut seen = HashSet::new();
+        let mut calls = 0;
+        let mut missing = [0, 0];
+        let mut unknown = [0, 0];
+        while let Some(id) = remaining.pop() {
+            assert!(seen.insert(id));
+            remaining.extend(&tree.nodes[&id].children);
+            for list in load_lists(&db, id).unwrap() {
+                let Some(items) = list.items else {
+                    continue;
+                };
+                for test in items.iter().filter(|t| t.run_on == RunOn::EventData) {
+                    calls += 1;
+                    for (index, facts) in [&empty, &supplied].into_iter().enumerate() {
+                        let result = evaluate(
+                            std::slice::from_ref(test),
+                            Scope::default(),
+                            &Functions(facts),
+                        );
+                        unknown[index] += result.unknowns.len();
+                        missing[index] += result
+                            .unknowns
+                            .iter()
+                            .filter(|g| g.reason == UnknownReason::RunOn(RunOn::EventData))
+                            .count();
+                    }
+                }
+            }
+        }
+        println!(
+            "synthetic dialogue {calls} event calls, missing subjects {missing:?}, unanswered {unknown:?}"
+        );
+        assert!(calls > 0 && missing[1] < missing[0]);
+        assert!(unknown[1] <= unknown[0]);
+        assert!(empty.take_faults().is_empty());
+        assert!(supplied.take_faults().is_empty());
+    }
+
     #[test]
     #[ignore = "needs a converted pack"]
     fn measure_story_routes() {

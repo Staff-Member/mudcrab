@@ -47,8 +47,8 @@ is a lifecycle inference. A subsequent dispatch supplies a fresh snapshot.
 
 The script host accepts a `StoryEvent` with a four-byte event type and typed
 members. It reads the event tree once per pack. Stacked nodes follow previous
-sibling links. Missing predecessors become roots of their sibling group, ties
-use ascending form ID and predecessor cycles remain unreachable. These are
+sibling links. Missing predecessors and self-links become roots of their sibling
+group. Ties use ascending form ID and longer predecessor cycles remain unreachable. These are
 recovery choices for conflicting records. Random nodes shuffle their children
 or quest entries with the engine random source.
 
