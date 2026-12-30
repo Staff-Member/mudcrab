@@ -1279,7 +1279,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1401,7 +1401,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1429,7 +1429,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1457,7 +1457,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1532,7 +1532,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1560,7 +1560,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1588,7 +1588,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1616,7 +1616,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1644,7 +1644,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1672,7 +1672,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1895,7 +1895,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -11462,7 +11462,7 @@
         }
       ],
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled item list resolution is not implemented in Mudcrab (actor_outfits skips LVLI as leveled_list)."
+      "reason": "Leveled items are not resolved into inventories, containers or merchants. Only the converter reads LVLI, to draw the armor of an NPC_ default outfit (actor_outfits/leveled.rs), without the special loot curve."
     },
     "LVLI.LVLF.calculate_from_all_levels_player_s_level": {
       "disposition": "system-not-implemented",
@@ -11473,7 +11473,7 @@
         }
       ],
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled item list resolution is not implemented in Mudcrab (actor_outfits skips LVLI as leveled_list)."
+      "reason": "Leveled items are not resolved into inventories, containers or merchants. Only the converter reads LVLI, to draw the armor of an NPC_ default outfit (actor_outfits/leveled.rs), without the special loot curve."
     },
     "LVLI.LVLF.special_loot": {
       "disposition": "system-not-implemented",
@@ -11484,7 +11484,7 @@
         }
       ],
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled item list resolution is not implemented in Mudcrab (actor_outfits skips LVLI as leveled_list)."
+      "reason": "Leveled items are not resolved into inventories, containers or merchants. Only the converter reads LVLI, to draw the armor of an NPC_ default outfit (actor_outfits/leveled.rs), without the special loot curve."
     },
     "LVLI.LVLF.use_all": {
       "disposition": "system-not-implemented",
@@ -11495,7 +11495,7 @@
         }
       ],
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled item list resolution is not implemented in Mudcrab (actor_outfits skips LVLI as leveled_list)."
+      "reason": "Leveled items are not resolved into inventories, containers or merchants. Only the converter reads LVLI, to draw the armor of an NPC_ default outfit (actor_outfits/leveled.rs), without the special loot curve."
     },
     "LVLN.LVLF.calculate_for_each_item_in_count": {
       "disposition": "system-not-implemented",

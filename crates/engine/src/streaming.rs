@@ -13901,8 +13901,11 @@ mod tests {
         let worn = entity
             .get::<crate::actors::ActorOutfit>()
             .expect("the worn outfit component");
-        assert_eq!(worn.0.len(), 1);
-        assert_eq!(worn.0[0].scene, "meshes/clothes/blacksmith/m/torso_1.glb");
+        assert_eq!(worn.worn.len(), 1);
+        assert_eq!(
+            worn.worn[0].scene,
+            "meshes/clothes/blacksmith/m/torso_1.glb"
+        );
     }
 
     #[test]

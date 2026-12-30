@@ -1,7 +1,7 @@
 //! Worn outfit attachment for spawned actors.
 //!
 //! The catalog's default outfit is a list of converted armor and clothing scenes, each skinned
-//! against the same shared humanoid skeleton as the composed body. Once the body scene is ready,
+//! against the same skeleton as the actor's body. Once the body scene is ready,
 //! every part is loaded as its own scene and its skinned meshes get their joint lists rewritten to
 //! the body's bone entities of the same [`Name`] (see [`rehost_scene_skins`], shared with the
 //! FaceGen head), so the part follows the animated body.
@@ -11,12 +11,17 @@
 //! the body is the only scene under the actor; the composed body names its hand and foot shapes
 //! `Hand*` and `Foot*`, and every other skinned shape is the body.
 //!
+//! An actor drawn with its race's own body part, such as a child or an Argonian, has hands and feet
+//! in scenes of their own. They bind the same way, become body meshes of their region, and are left
+//! out where a worn part already covers that region. A scene that also holds other regions (the
+//! child feet scene holds a whole child) shows only its own.
+//!
 //! A part that fails to load, has no skin, or names a joint the body lacks is reported once and
 //! left out. It never hides body regions, so a failure leaves skin, not a hole.
 
 use crate::actor_animation::{ActorBodyReady, animation_targets};
 use crate::actor_head::{AttachmentLoad, RehostedSkins, attachment_load, rehost_scene_skins};
-use crate::actors::{Actor, ActorOutfit};
+use crate::actors::{Actor, ActorOutfit, ActorSlot};
 use bevy::{
     gltf::GltfAssetLabel,
     mesh::skinning::SkinnedMesh,
@@ -47,6 +52,14 @@ impl BodyRegion {
         }
     }
 
+    fn of_slot(slot: ActorSlot) -> Self {
+        match slot {
+            ActorSlot::Body => Self::Body,
+            ActorSlot::Hands => Self::Hands,
+            ActorSlot::Feet => Self::Feet,
+        }
+    }
+
     fn covered_by(self, part: &OutfitPart) -> bool {
         match self {
             Self::Body => part.covers_body(),
@@ -56,11 +69,29 @@ impl BodyRegion {
     }
 }
 
+/// What one outfit scene is.
+#[derive(Debug, Clone)]
+enum Piece {
+    /// Armor or clothing.
+    Worn(OutfitPart),
+    /// The skin of one region, as its own scene.
+    Skin(BodyRegion, String),
+}
+
+impl Piece {
+    fn scene(&self) -> &str {
+        match self {
+            Self::Worn(part) => &part.scene,
+            Self::Skin(_, scene) => scene,
+        }
+    }
+}
+
 /// One outfit scene the actor asked for and the asset server is loading.
 #[derive(Debug, Clone)]
 struct OutfitRequest {
     asset: Handle<WorldAsset>,
-    part: OutfitPart,
+    piece: Piece,
 }
 
 /// The outfit scenes still loading for an actor.
@@ -73,6 +104,8 @@ struct ActorOutfitRequests(Vec<OutfitRequest>);
 struct ActorOutfitSkeleton {
     bones: HashMap<String, Entity>,
     body_meshes: Vec<(BodyRegion, Entity)>,
+    /// Regions an attached worn part covers. A skin scene can arrive after it.
+    covered: Vec<BodyRegion>,
 }
 
 /// One instantiated outfit scene waiting for its joints to be rehosted.
@@ -80,7 +113,7 @@ struct ActorOutfitSkeleton {
 struct ActorOutfitInstance {
     actor: Entity,
     base_form_id: u32,
-    part: OutfitPart,
+    piece: Piece,
 }
 
 /// An actor whose outfit decision is final: requested, skipped, or failed.
@@ -220,17 +253,26 @@ fn queue_actor_outfits(
                     .map(|name| (BodyRegion::of_shape(name.as_str()), entity))
             })
             .collect();
-        let requests = outfit
-            .0
+        let worn = outfit.worn.iter().cloned().map(Piece::Worn);
+        let skin = outfit
+            .skin
             .iter()
-            .map(|part| OutfitRequest {
-                asset: asset_server.load(GltfAssetLabel::Scene(0).from_asset(part.scene.clone())),
-                part: part.clone(),
+            .map(|(slot, scene)| Piece::Skin(BodyRegion::of_slot(*slot), scene.clone()));
+        let requests = worn
+            .chain(skin)
+            .map(|piece| OutfitRequest {
+                asset: asset_server
+                    .load(GltfAssetLabel::Scene(0).from_asset(piece.scene().to_owned())),
+                piece,
             })
             .collect();
         commands.entity(actor).insert((
             ActorOutfitRequests(requests),
-            ActorOutfitSkeleton { bones, body_meshes },
+            ActorOutfitSkeleton {
+                bones,
+                body_meshes,
+                covered: Vec::new(),
+            },
             ActorOutfitResolved,
         ));
     }
@@ -249,13 +291,14 @@ fn spawn_ready_outfit_scenes(
                 AttachmentLoad::Ready => {
                     commands.spawn((
                         Name::new(format!(
-                            "Outfit {:08X} {:08X}",
-                            actor_data.base_form_id, request.part.armo_id
+                            "Outfit {:08X} {}",
+                            actor_data.base_form_id,
+                            request.piece.scene()
                         )),
                         ActorOutfitInstance {
                             actor,
                             base_form_id: actor_data.base_form_id,
-                            part: request.part.clone(),
+                            piece: request.piece.clone(),
                         },
                         WorldAssetRoot(request.asset.clone()),
                         ChildOf(actor),
@@ -265,7 +308,7 @@ fn spawn_ready_outfit_scenes(
                 AttachmentLoad::Failed(error) => {
                     let diagnostic = ActorOutfitDiagnostic::MissingAsset {
                         base_form_id: actor_data.base_form_id,
-                        path: request.part.scene.clone(),
+                        path: request.piece.scene().to_owned(),
                     };
                     warn!(
                         code = diagnostic.code(),
@@ -291,18 +334,18 @@ fn attach_ready_outfit_parts(
     mut commands: Commands,
     names: Query<&Name>,
     children: Query<&Children>,
-    skeletons: Query<&ActorOutfitSkeleton>,
+    mut skeletons: Query<&mut ActorOutfitSkeleton>,
     instances: Query<&ActorOutfitInstance>,
     skinned: Query<&SkinnedMesh>,
 ) {
     let Ok(instance) = instances.get(ready.entity) else {
         return;
     };
-    let Ok(skeleton) = skeletons.get(instance.actor) else {
+    let Ok(mut skeleton) = skeletons.get_mut(instance.actor) else {
         commands.entity(ready.entity).despawn();
         return;
     };
-    let path = instance.part.scene.clone();
+    let path = instance.piece.scene().to_owned();
     let rehosted =
         match rehost_scene_skins(ready.entity, &skeleton.bones, &names, &children, &skinned) {
             RehostedSkins::Ready(rehosted) => rehosted,
@@ -324,12 +367,39 @@ fn attach_ready_outfit_parts(
                 return;
             }
         };
+    let meshes: Vec<Entity> = rehosted.iter().map(|(entity, _)| *entity).collect();
     for (entity, skin) in rehosted {
         commands.entity(entity).insert(skin);
     }
-    for (region, mesh) in &skeleton.body_meshes {
-        if region.covered_by(&instance.part) {
-            commands.entity(*mesh).insert(Visibility::Hidden);
+    match &instance.piece {
+        Piece::Worn(part) => {
+            for (region, mesh) in &skeleton.body_meshes {
+                if region.covered_by(part) {
+                    commands.entity(*mesh).insert(Visibility::Hidden);
+                }
+            }
+            skeleton.covered.extend(
+                [BodyRegion::Body, BodyRegion::Hands, BodyRegion::Feet]
+                    .into_iter()
+                    .filter(|region| region.covered_by(part)),
+            );
+        }
+        Piece::Skin(region, _) => {
+            let is_own = |mesh: &Entity| {
+                names
+                    .get(*mesh)
+                    .is_ok_and(|name| BodyRegion::of_shape(name.as_str()) == *region)
+            };
+            // Names tell the shapes apart only when at least one of them names the region.
+            let named = meshes.iter().any(is_own);
+            let covered = skeleton.covered.contains(region);
+            for mesh in meshes {
+                if covered || (named && !is_own(&mesh)) {
+                    commands.entity(mesh).insert(Visibility::Hidden);
+                } else {
+                    skeleton.body_meshes.push((*region, mesh));
+                }
+            }
         }
     }
 }

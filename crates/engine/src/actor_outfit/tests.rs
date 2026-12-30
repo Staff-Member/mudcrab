@@ -119,6 +119,29 @@ fn part_world(
     world
 }
 
+/// A part's scene whose skinned shapes have these names.
+fn skinned_shapes(
+    inverse_bindposes: &Handle<SkinnedMeshInverseBindposes>,
+    shapes: &[&str],
+) -> World {
+    let mut world = World::new();
+    let joints: Vec<Entity> = [SPINE, CALF]
+        .into_iter()
+        .map(|name| world.spawn((Name::new(name), Transform::default())).id())
+        .collect();
+    for shape in shapes {
+        world.spawn((
+            Name::new((*shape).to_owned()),
+            SkinnedMesh {
+                inverse_bindposes: inverse_bindposes.clone(),
+                joints: joints.clone(),
+            },
+            Transform::default(),
+        ));
+    }
+    world
+}
+
 fn skinless_part_world() -> World {
     let mut world = World::new();
     world.spawn((Name::new("Amulet"), Transform::default()));
@@ -147,7 +170,7 @@ fn actor_with_captured_body(app: &mut App, root: bool) -> Entity {
         .spawn((
             Actor::new(0x13475, 79686, ActorSex::Male, ActorResolution::BodyHead),
             // No parts: the system captures the skeleton and asks for nothing.
-            ActorOutfit(Vec::new()),
+            ActorOutfit::default(),
             WorldAssetRoot(body),
         ))
         .id();
@@ -158,6 +181,10 @@ fn actor_with_captured_body(app: &mut App, root: bool) -> Entity {
 }
 
 fn wear(app: &mut App, actor: Entity, part: OutfitPart, world: World) -> Entity {
+    attach(app, actor, Piece::Worn(part), world)
+}
+
+fn attach(app: &mut App, actor: Entity, piece: Piece, world: World) -> Entity {
     let asset = app
         .world()
         .resource::<AssetServer>()
@@ -167,7 +194,7 @@ fn wear(app: &mut App, actor: Entity, part: OutfitPart, world: World) -> Entity 
             ActorOutfitInstance {
                 actor,
                 base_form_id: 0x13475,
-                part,
+                piece,
             },
             WorldAssetRoot(asset),
             ChildOf(actor),
@@ -281,7 +308,10 @@ fn an_actor_whose_body_has_no_skeleton_is_reported_once_and_keeps_its_skin() {
         .world_mut()
         .spawn((
             Actor::new(0x13475, 79686, ActorSex::Male, ActorResolution::BodyHead),
-            ActorOutfit(vec![part(BIPED_BODY)]),
+            ActorOutfit {
+                worn: vec![part(BIPED_BODY)],
+                ..default()
+            },
             WorldAssetRoot(body),
         ))
         .id();
@@ -356,6 +386,65 @@ fn hands_and_feet_parts_hide_their_own_regions() {
     assert!(!shape_hidden(&mut app, "MaleUnderwear_1"));
 }
 
+/// A child's feet scene holds a whole child, and its hands scene one shape with no telling name.
+#[test]
+fn skin_scenes_show_only_their_region_and_never_through_clothes() {
+    let (_directory, mut app) = fixture_app();
+    let poses = bindposes(&mut app, 2);
+    let feet = || Piece::Skin(BodyRegion::Feet, "meshes/childfeet.glb".into());
+
+    let actor = actor_with_captured_body(&mut app, true);
+    attach(
+        &mut app,
+        actor,
+        feet(),
+        skinned_shapes(&poses, &["ChildTorso", "Feet"]),
+    );
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(!shape_hidden(&mut app, "Feet"));
+    assert!(shape_hidden(&mut app, "ChildTorso"), "not a foot");
+
+    // Shoes that arrive later hide the feet.
+    wear(
+        &mut app,
+        actor,
+        part(BIPED_FEET),
+        part_world(poses, &[SPINE, CALF]),
+    );
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(shape_hidden(&mut app, "Feet"));
+
+    // Feet that arrive after the shoes stay hidden, and an unnamed hand shape is shown.
+    let (_directory, mut app) = fixture_app();
+    let poses = bindposes(&mut app, 2);
+    let actor = actor_with_captured_body(&mut app, true);
+    wear(
+        &mut app,
+        actor,
+        part(BIPED_FEET),
+        skinned_shapes(&poses, &["Shoes"]),
+    );
+    for _ in 0..4 {
+        app.update();
+    }
+    attach(&mut app, actor, feet(), skinned_shapes(&poses, &["Feet"]));
+    attach(
+        &mut app,
+        actor,
+        Piece::Skin(BodyRegion::Hands, "meshes/childhands.glb".into()),
+        skinned_shapes(&poses, &["Wrists"]),
+    );
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(shape_hidden(&mut app, "Feet"));
+    assert!(!shape_hidden(&mut app, "Wrists"));
+}
+
 #[test]
 fn a_part_with_an_unknown_joint_is_reported_once_removed_and_hides_nothing() {
     let (_directory, mut app) = fixture_app();
@@ -400,7 +489,10 @@ fn a_part_whose_scene_fails_to_load_is_reported_once_and_skin_stays() {
         .world_mut()
         .spawn((
             Actor::new(0x13475, 79686, ActorSex::Male, ActorResolution::BodyHead),
-            ActorOutfit(vec![part(BIPED_BODY)]),
+            ActorOutfit {
+                worn: vec![part(BIPED_BODY)],
+                ..default()
+            },
             WorldAssetRoot(body),
         ))
         .id();

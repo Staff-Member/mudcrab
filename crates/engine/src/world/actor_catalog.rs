@@ -97,8 +97,7 @@ pub struct ActorSpawnPlan {
     pub weight: Option<f32>,
     /// The composed body when it exists, otherwise the catalog's `body` part, converted.
     pub scene_path: String,
-    /// The worn default outfit. Only an actor drawn with the shared composed humanoid body has
-    /// one: its parts are skinned to that skeleton and hide its body regions by name.
+    /// The worn default outfit, plus the skin's hands and feet when the body scene lacks them.
     pub outfit: Option<ActorOutfit>,
     /// Walk and run speed from the actor's race movement types and `NPC_.ACBS` speed
     /// multiplier. `None` when the records do not resolve (#1065, #1066).
@@ -413,8 +412,8 @@ impl ActorCatalog {
         &self.startup_diagnostics
     }
 
-    /// The optional worn-outfit sidecar. A pack without it, or with an unreadable or invalid one,
-    /// spawns actors in their skin exactly as before.
+    /// The worn-outfit sidecar. A pack without it (converted before conversions wrote it), or with an
+    /// unreadable or invalid one, spawns actors in their skin and says so once at start-up.
     fn read_outfits(
         root: &Path,
         diagnostics: &mut super::startup_diagnostics::StartupDiagnostics,
@@ -423,6 +422,11 @@ impl ActorCatalog {
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                diagnostics.warn(format!(
+                    "actors: the pack has no {}, so every actor is drawn without clothes; convert \
+                     the pack again to add it",
+                    shared::actor_outfits::PATH
+                ));
                 return Default::default();
             }
             Err(error) => {
@@ -568,13 +572,39 @@ impl ActorCatalog {
             outfit: None,
             movement: self.movement.get(model.base_form_id).copied(),
         };
-        if plan.uses_composed_body() {
-            plan.outfit = self
-                .outfits
-                .find(model.base_form_id)
-                .map(|outfit| ActorOutfit(outfit.parts.clone()));
-        }
+        let outfit = self.outfit(model, &plan);
+        plan.outfit = (outfit != ActorOutfit::default()).then_some(outfit);
         Ok(plan)
+    }
+
+    /// What `model` wears over the body scene of `plan`. The composed body already holds the hands
+    /// and feet; a catalog body part (a child, an Argonian) holds only the torso.
+    fn outfit(&self, model: &ActorModel, plan: &ActorSpawnPlan) -> ActorOutfit {
+        let worn = self
+            .outfits
+            .find(model.base_form_id)
+            .into_iter()
+            .flat_map(|outfit| &outfit.parts)
+            // Some creatures wear their own body model. Drawing it twice adds nothing.
+            .filter(|part| part.scene != plan.scene_path)
+            .cloned()
+            .collect();
+        let skin = if plan.uses_composed_body() {
+            Vec::new()
+        } else {
+            [ActorSlot::Hands, ActorSlot::Feet]
+                .into_iter()
+                .filter_map(|slot| {
+                    let path = &model.part(slot)?.model_path;
+                    let scene = shared::actor_idle_catalog::canonical_body_path(path, "glb")
+                        // silent-ok: the catalog build reports a part with an unusable path
+                        .ok()
+                        .filter(|scene| *scene != plan.scene_path && self.asset_exists(scene))?;
+                    Some((slot, scene))
+                })
+                .collect()
+        };
+        ActorOutfit::new(worn, skin)
     }
 }
 
@@ -1303,22 +1333,66 @@ mod tests {
 
         let plan = catalog.spawn_plan(catalog.get(0x13475).unwrap()).unwrap();
         let outfit = plan.outfit.expect("the worn outfit");
-        assert_eq!(outfit.0.len(), 1);
-        assert_eq!(outfit.0[0].scene, "meshes/clothes/blacksmith/m/torso_1.glb");
+        assert_eq!(outfit.worn.len(), 1);
+        assert_eq!(
+            outfit.worn[0].scene,
+            "meshes/clothes/blacksmith/m/torso_1.glb"
+        );
+        assert!(
+            outfit.skin.is_empty(),
+            "the composed body has hands and feet"
+        );
     }
 
+    /// A child or an Argonian draws its own body part. It is dressed like anyone else, and its
+    /// hands and feet are separate models.
     #[test]
-    fn an_actor_without_an_outfit_row_or_a_composed_body_wears_nothing() {
+    fn an_actor_with_its_own_body_wears_its_outfit_hands_and_feet() {
         let connection = connection();
         alvor(&connection);
         let directory = tempfile::tempdir().unwrap();
         write_outfit_catalog(directory.path(), &blacksmith_outfit(0x13475));
-        // No composed body: the actor draws its catalog body part, which the outfit does not fit.
+        let parts = directory
+            .path()
+            .join("meshes/actors/character/character assets");
+        std::fs::create_dir_all(&parts).unwrap();
+        std::fs::write(parts.join("malehands_1.glb"), b"glTF").unwrap();
+        let catalog = ActorCatalog::from_connection_with_assets_root(&connection, directory.path());
+
+        let plan = catalog.spawn_plan(catalog.get(0x13475).unwrap()).unwrap();
+        assert!(!plan.uses_composed_body());
+        let outfit = plan.outfit.expect("the worn outfit");
+        assert_eq!(outfit.worn.len(), 1);
+        assert_eq!(
+            outfit.skin,
+            [(
+                ActorSlot::Hands,
+                "meshes/actors/character/character assets/malehands_1.glb".to_owned()
+            )],
+            "the feet have no converted model"
+        );
+    }
+
+    #[test]
+    fn a_creature_that_wears_its_own_body_model_draws_it_once() {
+        let connection = connection();
+        alvor(&connection);
+        let directory = tempfile::tempdir().unwrap();
+        let mut outfits = blacksmith_outfit(0x13475);
+        outfits.outfits[0].parts[0].scene =
+            "meshes/actors/character/character assets/malebody_1.glb".into();
+        write_outfit_catalog(directory.path(), &outfits);
         let catalog = ActorCatalog::from_connection_with_assets_root(&connection, directory.path());
         let plan = catalog.spawn_plan(catalog.get(0x13475).unwrap()).unwrap();
+        assert_eq!(plan.scene_path, outfits.outfits[0].parts[0].scene);
         assert!(plan.outfit.is_none());
+    }
 
-        // A composed body but a different actor in the catalog: no row, no outfit.
+    #[test]
+    fn an_actor_without_an_outfit_row_wears_nothing() {
+        let connection = connection();
+        alvor(&connection);
+        let directory = tempfile::tempdir().unwrap();
         composed_male_body(directory.path());
         write_outfit_catalog(directory.path(), &blacksmith_outfit(0x999));
         let catalog = ActorCatalog::from_connection_with_assets_root(&connection, directory.path());
@@ -1342,6 +1416,14 @@ mod tests {
         assert!(
             plan_outfit(directory.path()).is_none(),
             "older pack: no file"
+        );
+        assert!(
+            ActorCatalog::from_connection_with_assets_root(&connection, directory.path())
+                .startup_diagnostics()
+                .entries()
+                .iter()
+                .any(|entry| format!("{entry:?}").contains("without clothes")),
+            "a pack without the file says so at start-up"
         );
 
         std::fs::write(
