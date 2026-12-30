@@ -1338,6 +1338,9 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             | ConditionFunction::GetIsRace
             | ConditionFunction::GetInCell
             | ConditionFunction::GetInCurrentLoc
+            | ConditionFunction::HasMagicEffect
+            | ConditionFunction::HasMagicEffectKeyword
+            | ConditionFunction::IsSpellTarget
                 if empty_run_on(call) =>
             {
                 record(call, 0)?;

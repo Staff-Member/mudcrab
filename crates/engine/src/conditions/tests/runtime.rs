@@ -1967,6 +1967,7 @@ fn empty_run_on_matches_still_use_the_comparison_and_require_a_known_slot() {
         "combat.200=none",
         "alias.333.1=none",
         "alias.333.2=201",
+        "story.333.1.ref=none",
         "package-ref.444.1=none",
         "link.200=none",
     ])
@@ -1993,8 +1994,9 @@ fn empty_run_on_matches_still_use_the_comparison_and_require_a_known_slot() {
         RunOn::LinkedReference,
         RunOn::QuestAlias,
         RunOn::PackageData,
+        RunOn::EventData,
     ] {
-        for id in [67, 69, 71, 72, 136, 359, 560] {
+        for id in [67, 69, 71, 72, 136, 214, 223, 359, 560, 699] {
             let mut test = item(id);
             test.run_on = run_on;
             test.run_on_argument = 1;

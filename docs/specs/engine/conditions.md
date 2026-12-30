@@ -504,6 +504,11 @@ GetInFaction can behave differently in conditions. Keep missing operands,
 unresolved lookups, unsupported sex codes and empty-to-empty alias comparisons
 unknown. No distance, rank, actor state or inventory count follows from absence.
 
+HasMagicEffect (11837), HasMagicEffectKeyword (11845) and IsSpellTarget
+(12566) require a reference affected by a matching source. For a confirmed
+empty run-on, Mudcrab infers no match when the operand is present. This
+does not establish how the game dispatches these calls on empty slots.
+
 GetFactionRank (10718) specifies -1 for non-actors. Applying that value to
 a known empty run-on is an inference. A missing ordinary subject or faction
 still gives no answer. GetInSameCell (10871) and GetInCurrentLocAlias (23299)

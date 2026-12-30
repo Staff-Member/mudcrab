@@ -5879,6 +5879,7 @@ mod tests {
         let (mut yes, mut no, mut unknown, mut conditions) = (0, 0, 0, 0);
         let mut report = UnknownReport::default();
         let mut missing_subjects = std::collections::BTreeMap::new();
+        let mut contexts = std::collections::BTreeMap::new();
         for owner in owners {
             for list in load_lists(&connection, owner).unwrap() {
                 let Some(items) = list.items else {
@@ -5898,7 +5899,28 @@ mod tests {
                     Verdict::False => no += 1,
                     Verdict::Unknown => unknown += 1,
                 }
+                // The pack sweep visits lists even when their owner is inactive.
+                // Count all gaps, separating recorded status from new-game defaults.
+                let status = match scope.quest {
+                    None => "unscoped",
+                    Some(q) => match facts.scenario.as_ref().and_then(|s| s.running.get(&q)) {
+                        Some(true) => "running",
+                        Some(false) => "stopped",
+                        None => "unobserved",
+                    },
+                };
                 for gap in &evaluation.unknowns {
+                    let source = match gap.reason {
+                        UnknownReason::NoSubject => "subject",
+                        UnknownReason::RunOn(RunOn::EventData) => "event-reference",
+                        _ if gap.function == 576 => "event-data",
+                        _ => "other",
+                    };
+                    let counts = contexts.entry((source, status)).or_insert((0usize, 0usize));
+                    counts.0 += 1;
+                    if evaluation.verdict == Verdict::Unknown {
+                        counts.1 += 1;
+                    }
                     if gap.reason == UnknownReason::NoSubject {
                         let run_on = items[gap.position].run_on;
                         let key = format!("{} {run_on:?}", list.owner_kind);
@@ -5907,6 +5929,9 @@ mod tests {
                 }
                 report.record(&evaluation);
             }
+        }
+        for ((source, status), (total, undecided)) in contexts {
+            println!("gap context {source} {status} {total} in undecided lists {undecided}");
         }
         for (source, count) in missing_subjects {
             println!("missing subject by owner and run-on {source} {count}");
