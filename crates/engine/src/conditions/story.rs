@@ -23,6 +23,14 @@ impl StoryDispatch {
     }
 }
 
+/// The Story Manager asks about the player: as the subject and as the target.
+const ABOUT_PLAYER: Scope = Scope {
+    subject: Some(FormId(PLAYER_REFERENCE)),
+    target: Some(FormId(PLAYER_REFERENCE)),
+    quest: None,
+    package: None,
+};
+
 impl EngineFacts<'_> {
     pub(crate) fn script_dispatch(
         &self,
@@ -105,7 +113,7 @@ impl EngineFacts<'_> {
                 let v = self
                     .story_lists(id)?
                     .iter()
-                    .all(|list| list.verdict(Scope::default(), self) == Verdict::True);
+                    .all(|list| list.verdict(ABOUT_PLAYER, self) == Verdict::True);
                 checks.insert(id, v);
                 v
             };
@@ -146,7 +154,7 @@ impl EngineFacts<'_> {
         let start = self.quest_start(quest.0)?;
         let scope = Scope {
             quest: Some(quest),
-            ..Scope::default()
+            ..ABOUT_PLAYER
         };
         // NEXT separates quest dialogue conditions from event conditions.
         for list in self.story_lists(quest.0)? {
@@ -221,7 +229,11 @@ impl EngineFacts<'_> {
                     _ => return None,
                 };
                 let items = self.match_conditions(quest.0, id)?;
-                let candidate = Scope { subject, ..scope };
+                let candidate = Scope {
+                    subject,
+                    target: None,
+                    ..scope
+                };
                 match evaluate_until_failed(&items, candidate, &Functions(self)).verdict {
                     Verdict::True => {}
                     Verdict::False => fill = Fill::Empty,

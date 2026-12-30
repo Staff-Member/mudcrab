@@ -20,7 +20,7 @@ pub enum Operator {
     Less,
     /// `<=`
     LessOrEqual,
-    /// 6 or 7, which have no known meaning.
+    /// 6 or 7, which no comparison uses.
     Unrecognized(u8),
 }
 
@@ -38,21 +38,21 @@ impl Operator {
         }
     }
 
-    /// Compare `answer` with `expected`. The error is the number of an operator that has no known
-    /// meaning. The comparison is exact; whether retail allows a small difference is unverified.
+    /// Compare `answer` with `expected`. An operator that no comparison uses always passes. The
+    /// comparison is exact; whether retail allows a small difference is unverified.
     #[allow(
         clippy::float_cmp,
         reason = "authored conditions compare flags and whole numbers for equality"
     )]
-    pub fn compare(self, answer: f32, expected: f32) -> Result<bool, u8> {
+    pub fn compare(self, answer: f32, expected: f32) -> bool {
         match self {
-            Self::Equal => Ok(answer == expected),
-            Self::NotEqual => Ok(answer != expected),
-            Self::Greater => Ok(answer > expected),
-            Self::GreaterOrEqual => Ok(answer >= expected),
-            Self::Less => Ok(answer < expected),
-            Self::LessOrEqual => Ok(answer <= expected),
-            Self::Unrecognized(number) => Err(number),
+            Self::Equal => answer == expected,
+            Self::NotEqual => answer != expected,
+            Self::Greater => answer > expected,
+            Self::GreaterOrEqual => answer >= expected,
+            Self::Less => answer < expected,
+            Self::LessOrEqual => answer <= expected,
+            Self::Unrecognized(_) => true,
         }
     }
 }

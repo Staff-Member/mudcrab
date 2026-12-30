@@ -56,14 +56,23 @@ The scheduler checks each node once per event. A running quest, a failed
 filter or an unresolved required alias lets another candidate try. A successful
 quest node consumes the event unless it shares it. The scheduler honors the
 number to start and checks concurrent limits across each node's descendants.
-For “Do all before repeating” it tries unstarted quests first, then the least
-recently started. A successful start records the game hour for that node and
-quest. A positive reset interval has to elapse before another start. Without
-a clock, a previous start with a cooldown stays ineligible. The history lasts
-for this host session. Timing from successful start and ordering within a
-repeat cycle are implementation choices (Story Manager, 23167 and SM Event
-Node, 23320). Explicit `StoryDispatch` messages still select a candidate
-directly, outside automatic scheduling.
+An event tries a quest once, also when several nodes have it.
+
+A quest that started from this node before can start again when its reset time is over. The
+record has 24 times the hours: 576 for a day. Without a clock the time is not over. Only without
+a reset time does the "Run Once" flag of the quest count: it does not start again then.
+
+“Do all before repeating” leaves out every quest that started from the node before. When a
+whole pass started nothing, the quests that may start again are forgotten and get another turn. A
+quest with a reset time comes back then only when that time is over, and one that runs once never
+does. That second part is a choice of this engine.
+
+A successful start records the game hour for that node and quest. The history lasts for this host
+session. The conditions of the nodes and the event conditions of the quest are asked with the player
+as the subject and as the target. The rules of this section follow Story Manager (23167) and SM Event
+Node (23320) where these say something. The rest has not been checked in the game.
+
+Explicit `StoryDispatch` messages still select a candidate directly, outside automatic scheduling.
 
 ### Event producers
 
@@ -132,9 +141,10 @@ quest that could not fill an alias starts anyway in the script host, and the hos
 shut-down stages set. `CompleteQuest` completes a quest without a stage.
 
 `SetCurrentStageID` changes nothing and returns false when the quest does not have the stage
-(SetCurrentStageID, 25862). It does the same for a stage that is done already, unless the quest allows
-repeated stages (`DNAM` flag 8; Quest Data Tab, 14621). A lower stage than the current one still runs,
-but the current stage does not go down.
+(SetCurrentStageID, 25862), and also when the converter lost a field that the stages are counted
+from. It does the same for a stage that is done already, unless the quest allows repeated stages
+(`DNAM` flag 8; Quest Data Tab, 14621). A lower stage than the current one still runs, but the current
+stage does not go down.
 
 ## The scripts of a stage
 

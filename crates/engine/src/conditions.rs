@@ -30,6 +30,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use condition_rules::{
@@ -41,6 +42,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use shared::coordinates::runtime_to_creation_vector;
 use shared::initial_enable::{EnableDecisionInput, EnableStateResolver, InitialEnableInputs};
 
+use crate::color_pipeline::SceneGradeSource;
 use crate::config::EngineConfig;
 use crate::console::{AppConsoleExt, ConsoleCommand};
 use crate::dialogue_memory::DialogueMemory;
@@ -163,7 +165,8 @@ fn read_lists(connection: &Connection, owner: u32) -> rusqlite::Result<Vec<Condi
     let mut lists = Vec::new();
     let mut statement = connection.prepare_cached(
         "SELECT owner_kind, parent_index, after_tag, after_index, complete FROM condition_lists
-         WHERE owner_id = ?1
+         -- A tag without a number is a lost field that is no condition.
+         WHERE owner_id = ?1 AND (after_tag IS NULL OR after_index IS NOT NULL)
          UNION ALL
          SELECT 'PERK', 0, NULL, NULL, conditions_complete FROM perks WHERE id = ?1
          ORDER BY 1, 2",
@@ -293,6 +296,17 @@ fn read_item(row: &Row<'_>) -> rusqlite::Result<ConditionItem> {
     })
 }
 
+/// What a record lost in conversion, from a loose question to a narrow one.
+#[derive(Clone, Copy)]
+enum Lost {
+    /// A condition or a field.
+    Any,
+    /// A field of a quest that says how it starts, or that others are counted from.
+    Fields,
+    /// A field that the stages, log entries or objectives of a quest are counted from.
+    Places,
+}
+
 /// The subrecords of one record.
 #[derive(Clone)]
 pub struct Fields(Rc<Vec<shared::records::ArchivedSubRecord>>);
@@ -365,8 +379,19 @@ struct Details {
 #[derive(Default)]
 struct Relationships {
     pairs: HashMap<(u32, u32), Relationship>,
+    /// Pairs with several records, or with one that names them and cannot be used. Which record
+    /// counts is not known.
+    repeated: HashSet<(u32, u32)>,
     /// A record could not be read, so a pair that is absent here can still have one.
     incomplete: bool,
+}
+
+impl Relationships {
+    /// Whether an actor record can have relationships that are not known.
+    fn is_open_for(&self, actor: u32) -> bool {
+        let mut repeated = self.repeated.iter();
+        self.incomplete || repeated.any(|pair| counterpart(*pair, actor).is_some())
+    }
 }
 
 fn counterpart((one, two): (u32, u32), actor: u32) -> Option<u32> {
@@ -407,9 +432,9 @@ pub struct RecordCache {
     givers: RefCell<Option<Option<Rc<Givers>>>>,
     /// The items that a leveled list can give.
     leveled_items: RefCell<HashMap<u32, Rc<HashSet<u32>>>>,
-    /// Memoized authored `start_items` results when `scripts` is `None`.
+    /// Memoized authored `start_items` results, which nothing at run time changed.
     start_items: RefCell<HashMap<(u32, u32), Option<u32>>>,
-    /// Memoized authored `faction_rank` results when `scripts` is `None`.
+    /// Memoized authored `faction_rank` results, which nothing at run time changed.
     faction_ranks: RefCell<FactionRanks>,
     relationships: RefCell<Option<Relationships>>,
     /// The types of the records and the authored base records of the references that were asked.
@@ -433,6 +458,16 @@ pub struct PlayerPlace {
     pub worldspace: u32,
     /// The feet in game units.
     pub position: [f32; 3],
+}
+
+/// What the running game knows apart from the scripts, for the conditions that a script asks about.
+#[derive(Clone, Debug, Default)]
+pub struct LiveFacts {
+    pub player: Option<PlayerPlace>,
+    pub weather: Option<u32>,
+    /// The actor in a conversation with the player.
+    pub speaker: Option<u32>,
+    pub memory: Arc<DialogueMemory>,
 }
 
 /// An input of a package.
@@ -566,6 +601,13 @@ impl<'a> EngineFacts<'a> {
     pub fn with_weather(mut self, weather: Option<u32>) -> Self {
         self.weather = weather;
         self
+    }
+
+    /// Answer questions about what scripts do not change themselves. What the actors said is left to
+    /// the caller, because it can be long.
+    pub fn with_live(mut self, live: &LiveFacts) -> Self {
+        self.speaker = live.speaker.map(FormId);
+        self.with_player(live.player).with_weather(live.weather)
     }
 
     /// Answer questions for a random number. The same seed gives the same numbers.
@@ -853,15 +895,20 @@ impl<'a> EngineFacts<'a> {
     }
 
     /// The stages of a quest and how it handles them. The conditions that a quest lost in conversion
-    /// say nothing about these, but the aliases in the answer can be wrong then.
+    /// say nothing about these, but the aliases in the answer can be wrong then. `None` when it lost
+    /// a field that the stages, log entries or objectives are counted from.
     pub(crate) fn quest_stages(&self, quest: u32) -> Option<Rc<QuestStart>> {
         self.quest_start(quest).or_else(|| {
+            if self.lost_fields(quest, "QUST", Lost::Places)? {
+                return None;
+            }
             let fields = self.fields(quest, "QUST")?;
             QuestStart::read(&fields.0, |_, _| None).map(Rc::new)
         })
     }
 
-    /// How a quest starts. `None` when the record is no quest or lost condition fields in conversion.
+    /// How a quest starts. `None` when the record is no quest, or when conversion lost its conditions
+    /// or a field that its start, stages or aliases need.
     pub(crate) fn quest_start(&self, quest: u32) -> Option<Rc<QuestStart>> {
         if let Some(known) = self.cache.quest_starts.borrow().get(&quest) {
             return known.clone();
@@ -883,18 +930,32 @@ impl<'a> EngineFacts<'a> {
         start
     }
 
-    /// Whether a record lost condition fields in conversion. `None` after an error of the database.
+    /// Whether a record lost condition fields, or a quest one that others are counted
+    /// from. `None` after an error of the database.
     fn lost_conditions(&self, owner: u32, owner_kind: &str) -> Option<bool> {
+        self.lost_fields(owner, owner_kind, Lost::Any)
+    }
+
+    /// The same for one kind of loss. A record that was cut off gives the tag it was cut in, so a tag
+    /// that says nothing about the aliases or the event can stand for lost stages.
+    fn lost_fields(&self, owner: u32, owner_kind: &str, lost: Lost) -> Option<bool> {
         let incomplete = self
             .connection
             .prepare_cached(
                 "SELECT EXISTS(
                     SELECT 1 FROM condition_lists
                     WHERE owner_id = ?1 AND owner_kind = ?2 AND complete = 0
+                      AND (?3 = 0 OR after_index IS NULL AND after_tag IS NOT NULL
+                          AND (?3 = 1 OR after_tag NOT IN (
+                              'ENAM', 'ALST', 'ALLS', 'ALED', 'FNAM', 'ALFI', 'ALFL', 'ALFR',
+                              'ALUA', 'ALFA', 'KNAM', 'ALRT', 'ALEQ', 'ALEA', 'ALCO', 'ALCA',
+                              'ALNA', 'ALNT', 'ALFE', 'ALFD', 'ALSP', 'ALFC', 'KWDA', 'CNTO')))
                 )",
             )
             .and_then(|mut statement| {
-                statement.query_row(params![owner, owner_kind], |row| row.get::<_, bool>(0))
+                statement.query_row(params![owner, owner_kind, lost as u8], |row| {
+                    row.get::<_, bool>(0)
+                })
             });
         match incomplete {
             Ok(lost) => Some(lost),
@@ -1016,15 +1077,20 @@ impl<'a> EngineFacts<'a> {
         (self.record_type(base)? == "NPC_").then_some(base)
     }
 
-    /// The outer option is absent for a non-actor or an incomplete relationship table.
+    /// The relationship between the actor records of two references. The outer `None` when one of
+    /// them is no actor, when the pair has several records, or when it has none and not every record
+    /// could be read. Actors get no relationships from a template.
     fn relationship(&self, reference: FormId, other: FormId) -> Option<Option<Relationship>> {
         let (one, two) = (self.actor_identity(reference)?, self.actor_identity(other)?);
         let mut known = self.cache.relationships.borrow_mut();
         let known = known.get_or_insert_with(|| self.read_relationships());
-        if known.incomplete {
+        let pair = (one.min(two), one.max(two));
+        if known.repeated.contains(&pair) {
             return None;
         }
-        Some(known.pairs.get(&(one.min(two), one.max(two))).copied())
+        let pair = known.pairs.get(&pair).copied();
+        // A pair that was read counts. A missing one can be in a record that was not.
+        (pair.is_some() || !known.incomplete).then_some(pair)
     }
 
     fn matches_association(
@@ -1072,7 +1138,14 @@ impl<'a> EngineFacts<'a> {
             self.alias_reference(quest, alias)
                 .ok_or(UnknownReason::Fact("the reference in the quest alias"))?
         } else {
-            Some(parameter.form.ok_or(missing)?)
+            Some(match (parameter.form, parameter.raw) {
+                (Some(form), _) => form,
+                // As in every function with a reference: an empty one is the target.
+                (None, Some(0)) => query.scope.target.ok_or(UnknownReason::Unsettled(
+                    "what an empty reference gives without a target",
+                ))?,
+                (None, _) => return Err(missing),
+            })
         };
         Ok(other)
     }
@@ -1110,6 +1183,11 @@ impl<'a> EngineFacts<'a> {
             let data = fields.find(b"DATA").and_then(|data| data.as_array::<16>());
             let Some([a, b, c, d, e, f, g, h, rank, 0, _, _, association @ ..]) = data else {
                 relationships.incomplete = true;
+                if let Some([a, b, c, d, e, f, g, h, ..]) = fields.find(b"DATA") {
+                    let one = u32::from_le_bytes([*a, *b, *c, *d]);
+                    let two = u32::from_le_bytes([*e, *f, *g, *h]);
+                    relationships.repeated.insert((one.min(two), one.max(two)));
+                }
                 let fault = format!("RELA {record:08X} has no usable data");
                 self.faults.borrow_mut().push(fault);
                 continue;
@@ -1121,13 +1199,9 @@ impl<'a> EngineFacts<'a> {
                 rank: *rank,
                 association: u32::from_le_bytes(*association),
             };
-            // Which one of two records for a pair counts is not known.
-            if relationships
-                .pairs
-                .insert((one.min(two), one.max(two)), relationship)
-                .is_some()
-            {
-                relationships.incomplete = true;
+            let pair = (one.min(two), one.max(two));
+            if relationships.pairs.insert(pair, relationship).is_some() {
+                relationships.repeated.insert(pair);
             }
         }
         relationships
@@ -1170,8 +1244,9 @@ impl<'a> EngineFacts<'a> {
                 continue;
             }
             // A quest whose start could not be read may still hold alias gifts, unless its fields
-            // decoded cleanly with no aliases at all.
-            let Some(fields) = self.fields(quest, "QUST") else {
+            // decoded cleanly with no aliases at all. A lost field can have been one of an alias.
+            let whole = self.lost_fields(quest, "QUST", Lost::Fields) == Some(false);
+            let Some(fields) = self.fields(quest, "QUST").filter(|_| whole) else {
                 *self.cache.givers.borrow_mut() = Some(None);
                 return None;
             };
@@ -1202,12 +1277,18 @@ impl<'a> EngineFacts<'a> {
             if !giver.with_game && !changed.is_some_and(|quest| quest.running) {
                 return false;
             }
-            let forced = self
-                .scripts
-                .and_then(|scripts| scripts.aliases.get(&(giver.quest, giver.alias)));
-            match forced {
-                Some(None) => return false,
-                Some(Some(forced)) if *forced == reference.0 => return true,
+            let key = (FormId(giver.quest), giver.alias);
+            let filled = self
+                .binding(|c| c.aliases.get(&key).copied())
+                .map(|holder| holder.map(|holder| holder.0))
+                .or_else(|| {
+                    let scripts = self.scripts?;
+                    scripts.aliases.get(&(giver.quest, giver.alias)).copied()
+                });
+            match filled {
+                Some(Some(holder)) if holder == reference.0 => return true,
+                // Whoever was in the alias before can still have its items.
+                Some(_) if !matches!(gift, Gift::Item(_)) => return false,
                 _ => {}
             }
             match giver.holder {
@@ -1231,7 +1312,8 @@ impl<'a> EngineFacts<'a> {
             if !seen.insert(record) {
                 continue;
             }
-            if self.record_type(record).as_deref() != Some("LVLI") {
+            // Without its record nobody knows whether the entry is a list.
+            if self.record_type(record)? != "LVLI" {
                 items.insert(record);
                 continue;
             }
@@ -1406,13 +1488,13 @@ impl<'a> EngineFacts<'a> {
     /// How many items of a kind a reference has before a script gives it some. `None` when a
     /// leveled list, an outfit or a quest can add one.
     pub(crate) fn start_items(&self, reference: FormId, item: FormId) -> Option<u32> {
-        if self.scripts.is_none()
+        if self.is_authored()
             && let Some(&cached) = self.cache.start_items.borrow().get(&(reference.0, item.0))
         {
             return cached;
         }
         let result = self.compute_start_items(reference, item);
-        if self.scripts.is_none() {
+        if self.is_authored() {
             self.cache
                 .start_items
                 .borrow_mut()
@@ -1590,16 +1672,25 @@ impl<'a> EngineFacts<'a> {
         Some(effects.into_iter().filter_map(named).collect())
     }
 
-    /// Whether an ability with an effect of this kind works on an actor. `None` when a quest or a
-    /// leveled list may have given it one, and when only an effect with conditions matches.
-    fn has_effect(&self, reference: FormId, wanted: impl Fn(u32) -> Option<bool>) -> Option<bool> {
+    /// Whether an ability with an effect of this kind is on an actor. `None` when a quest or a
+    /// leveled list may have given it one. An effect with conditions is there also while they fail,
+    /// so `conditional` tells what a match with one means: `None` when the question is whether it
+    /// works.
+    fn has_effect(
+        &self,
+        reference: FormId,
+        conditional: Option<bool>,
+        wanted: impl Fn(u32) -> Option<bool>,
+    ) -> Option<bool> {
         let mut known = self.known_spells(reference)?;
         known.extend(self.perk_abilities(reference)?);
         let gives = |spell: u32| {
             let mut open = false;
-            for (effect, conditional) in self.ability_effects(spell)? {
+            for (effect, has_conditions) in self.ability_effects(spell)? {
                 match wanted(effect) {
-                    Some(true) if !conditional => return Some(true),
+                    Some(true) if !has_conditions || conditional == Some(true) => {
+                        return Some(true);
+                    }
                     Some(false) => {}
                     Some(true) | None => open = true,
                 }
@@ -1795,6 +1886,18 @@ impl<'a> EngineFacts<'a> {
             .scripts
             .is_some_and(|scripts| scripts.quests.contains_key(&quest.0));
         (!started).then_some(Fill::Empty)
+    }
+
+    /// Whether something is in an alias, also when it is not known what. `None` when that is open.
+    pub(crate) fn alias_is_filled(&self, quest: FormId, alias: i32) -> Option<bool> {
+        if let Some(reference) = self.alias_reference(quest, alias) {
+            return Some(reference.is_some());
+        }
+        matches!(
+            self.new_game_fill(quest, alias)?,
+            Fill::Created | Fill::OneOfSeveral
+        )
+        .then_some(true)
     }
 
     /// Whether a form has a keyword. A placed reference also has the ones of its base record.
@@ -2233,6 +2336,11 @@ impl EngineFacts<'_> {
         self.binding(read)
     }
 
+    /// Whether the answers come from the records alone, and can be kept for other questions.
+    fn is_authored(&self) -> bool {
+        self.scripts.is_none() && self.scenario.is_none() && self.providers.is_none()
+    }
+
     fn opponent(&self, actor: FormId) -> Option<Option<FormId>> {
         let read = |targets: &HashMap<FormId, FormId>, absent: &HashSet<FormId>| {
             if absent.contains(&actor) {
@@ -2245,6 +2353,25 @@ impl EngineFacts<'_> {
             .as_ref()
             .and_then(|s| read(&s.opponents, &s.no_opponent))
             .or_else(|| self.binding(|c| read(&c.opponents, &c.no_opponent)))
+    }
+
+    /// Whether it is certain that no event started this quest. An event belongs to a quest from its
+    /// start until it stops.
+    fn has_no_story_event(&self, quest: FormId) -> bool {
+        let observed = |inputs: Option<&ActivityContext>| {
+            inputs.is_some_and(|context| context.has_story_event(Some(quest)))
+        };
+        if observed(self.scenario.as_ref().and_then(|s| s.inputs.activity()))
+            || observed(self.providers.and_then(|p| p.inputs.activity()))
+            || self
+                .scripts
+                .is_some_and(|scripts| scripts.story_events.contains_key(&quest.0))
+        {
+            return false;
+        }
+        self.quest_start(quest.0)
+            .is_some_and(|start| !start.starts_with_event())
+            || self.is_quest_running(quest) == Some(false)
     }
 
     // Both run-on and GetEventData must see the same typed member. An unscoped
@@ -2301,10 +2428,7 @@ impl GameState for EngineFacts<'_> {
             261 => self.parent_query(query),
             465 | 497 => self.inventory_query(query),
             447 | 571 | 572 | 645 | 675 => RuntimeInputs::default().answer(query),
-            _ => match self.activity_context() {
-                Some(context) => context.answer(self, query),
-                None => ActivityContext::default().answer(self, query),
-            },
+            _ => self.activity_answer(query),
         }
     }
 
@@ -2667,7 +2791,8 @@ impl GameState for EngineFacts<'_> {
         if !self.is_actor(reference)? {
             return None;
         }
-        self.has_effect(reference, |effect| {
+        // Creation Kit wiki, HasMagicEffectKeyword: an effect counts also while its conditions fail.
+        self.has_effect(reference, Some(true), |effect| {
             let keywords = self.fields(effect, "MGEF")?.links(b"KWDA");
             Some(keywords.contains(&keyword.0))
         })
@@ -2852,7 +2977,7 @@ impl GameState for EngineFacts<'_> {
             };
             return Some(Some(i8::try_from(*rank).ok()?)); // silent-ok: a rank outside the format is no answer.
         }
-        if self.scripts.is_none()
+        if self.is_authored()
             && let Some(&cached) = self.cache.faction_ranks.borrow().get(&key)
         {
             return cached;
@@ -2870,7 +2995,7 @@ impl GameState for EngineFacts<'_> {
             // The rank that an alias gives is not known.
             (!self.may_be_given(reference, Gift::Faction(faction.0))).then_some(None)
         })();
-        if self.scripts.is_none() {
+        if self.is_authored() {
             self.cache.faction_ranks.borrow_mut().insert(key, result);
         }
         result
@@ -2991,13 +3116,6 @@ impl GameState for EngineFacts<'_> {
                 .combat_binding(reference, |c| c.references.get(&reference)?.combat_members)
                 .map(f32::from);
         }
-        if matches!(
-            activity,
-            Activity::CombatTarget | Activity::CombatTargetKeyword
-        ) && self.activity(reference, Activity::InCombat)? != 0.0
-        {
-            return None;
-        }
         if let Some(flag) = self.binding(|c| {
             let actor = c.references.get(&reference)?;
             match activity {
@@ -3026,15 +3144,28 @@ impl GameState for EngineFacts<'_> {
         {
             return Some(value);
         }
-        if self.opponent(reference).flatten().is_some() {
-            match activity {
-                Activity::InCombat | Activity::CombatState => return Some(1.0),
-                // A specific opponent does not determine a group or satisfy every target filter.
-                Activity::CombatTarget
-                | Activity::CombatTargetKeyword
-                | Activity::CombatGroupMembers => return None,
-                _ => {}
+        let opponent = self.opponent(reference);
+        match activity {
+            Activity::InCombat | Activity::CombatState if opponent.flatten().is_some() => {
+                return Some(1.0);
             }
+            // The actor is seen to have no target.
+            Activity::CombatTarget if opponent == Some(None) => {}
+            // A fight or a specific opponent does not determine a group or satisfy every target
+            // filter.
+            Activity::CombatTarget
+            | Activity::CombatTargetKeyword
+            | Activity::CombatGroupMembers => {
+                let fights = [Activity::InCombat, Activity::CombatState]
+                    .into_iter()
+                    .any(|state| self.activity(reference, state).is_some_and(|v| v != 0.0));
+                if fights || opponent.flatten().is_some() {
+                    return None;
+                }
+            }
+            // Nobody killed the living. The records do not name the killer of a dead actor.
+            Activity::Killer if self.is_dead(reference) != Some(false) => return None,
+            _ => {}
         }
         if activity == Activity::TalkedToPlayer && self.memory.borrow().has_talked(reference.0) {
             return Some(1.0);
@@ -3058,6 +3189,12 @@ impl GameState for EngineFacts<'_> {
                 .get(&kind)
                 .copied()
         })
+    }
+
+    // The engine reads no killer, no furniture in use and no keyword of a target. What it knows is
+    // that none of them can be there, and that is the same answer for each of them.
+    fn activity_with(&self, reference: FormId, activity: Activity, _: FormId) -> Option<f32> {
+        self.activity(reference, activity)
     }
 
     fn sitting(&self, reference: FormId) -> Option<u8> {
@@ -3243,7 +3380,8 @@ impl GameState for EngineFacts<'_> {
             return value.is_finite().then_some(value);
         }
         let base = self.base_actor_value(reference, value)?;
-        let changed = self.has_effect(reference, |effect| self.changes_value(effect, value))?;
+        let changed =
+            self.has_effect(reference, None, |effect| self.changes_value(effect, value))?;
         let added = self
             .scripts
             .map_or(0.0, |scripts| scripts.actor_modifier(reference.0, value));
@@ -3286,7 +3424,7 @@ impl GameState for EngineFacts<'_> {
         if !self.is_actor(reference)? {
             return None;
         }
-        self.has_effect(reference, |other| Some(other == effect.0))
+        self.has_effect(reference, None, |other| Some(other == effect.0))
     }
 
     fn is_current_package(&self, actor: FormId, expected: FormId) -> Option<bool> {
@@ -3545,7 +3683,7 @@ impl GameState for EngineFacts<'_> {
         let actor = self.actor_identity(reference)?;
         let mut cache = self.cache.relationships.borrow_mut();
         let records = cache.get_or_insert_with(|| self.read_relationships());
-        if records.incomplete {
+        if records.is_open_for(actor) {
             return None;
         }
         let mut answer = Some(false);
@@ -3588,7 +3726,7 @@ impl GameState for EngineFacts<'_> {
         }
         let mut cache = self.cache.relationships.borrow_mut();
         let records = cache.get_or_insert_with(|| self.read_relationships());
-        if records.incomplete {
+        if records.is_open_for(actor) {
             return None;
         }
         let mut ranks = HashMap::new();
@@ -3643,7 +3781,10 @@ impl GameState for EngineFacts<'_> {
         let [a, b, c, d] = parameters[0].raw?.to_le_bytes();
         let operation = u16::from_le_bytes([a, b]);
         let index = u16::from_le_bytes([c, d]);
-        let member = self.story_member(scope.quest, i32::from(index))?;
+        let Some(member) = self.story_member(scope.quest, i32::from(index)) else {
+            // Without an event every question about it gives 0.
+            return self.has_no_story_event(scope.quest?).then_some(0.0);
+        };
         if let StoryMember::Number(value) = member {
             return (operation == 2 && value.is_finite()).then_some(value);
         }
@@ -3674,15 +3815,28 @@ impl GameState for EngineFacts<'_> {
     fn run_on(&self, call: Call<'_>) -> Result<Option<FormId>, UnknownReason> {
         let unknown = Err(UnknownReason::RunOn(call.item.run_on));
         match call.item.run_on {
-            RunOn::CombatTarget => call
-                .scope
-                .subject
-                .and_then(|actor| self.opponent(actor))
-                .map_or(unknown, Ok),
+            RunOn::CombatTarget => {
+                let Some(subject) = call.scope.subject else {
+                    return unknown;
+                };
+                match self.opponent(subject) {
+                    Some(opponent) => Ok(opponent),
+                    // Only an actor has one.
+                    None if self.is_actor(subject) == Some(false) => Ok(None),
+                    None => unknown,
+                }
+            }
             RunOn::EventData => {
                 match self.story_member(call.scope.quest, call.item.run_on_argument) {
                     Some(StoryMember::Reference(id)) => Ok(Some(id)),
                     Some(StoryMember::EmptyReference) => Ok(None),
+                    None if call
+                        .scope
+                        .quest
+                        .is_some_and(|quest| self.has_no_story_event(quest)) =>
+                    {
+                        Ok(None)
+                    }
                     _ => unknown,
                 }
             }
@@ -3863,9 +4017,8 @@ impl Moment {
     pub fn now(world: &mut World) -> Self {
         let clock = world.get_resource::<GameClock>().copied();
         let weather = world
-            .get_resource::<crate::color_pipeline::SceneGradeSource>()
-            .and_then(|source| source.weather.as_ref())
-            .map(|weather| weather.form_id);
+            .get_resource::<SceneGradeSource>()
+            .and_then(SceneGradeSource::weather_form);
         let since_start = std::time::UNIX_EPOCH.elapsed();
         Self {
             providers: RuntimeConditions::capture(world, clock.map(|clock| clock.days())),
@@ -4282,6 +4435,51 @@ mod tests {
     }
 
     #[test]
+    fn an_objective_has_the_title_of_a_created_reference() {
+        const TITLE: u32 = 0x1A0;
+        let connection = pack_with_quests();
+        let named = |id: u32, name: &[u8], fill: Vec<Field>| {
+            let mut fields = vec![(*b"ALST", link(id)), (*b"ALID", name.to_vec())];
+            fields.push((*b"FNAM", link(2)));
+            fields.extend(fill);
+            fields.push((*b"ALED", vec![]));
+            fields
+        };
+        let title = || (*b"ALDN", link(TITLE));
+        let mut quest = vec![
+            (*b"DNAM", vec![1; 12]),
+            (*b"QOBJ", vec![10, 0]),
+            (
+                *b"NNAM",
+                b"<Alias=Made>, <Alias=Plain>, <Alias=Nobody>\0".to_vec(),
+            ),
+        ];
+        quest.extend(alias(0, 0, Some((*b"ALUA", COPY))));
+        let created = || vec![(*b"ALCO", link(WOMAN)), (*b"ALCA", link(0x8000_0000))];
+        let mut titled = created();
+        titled.push(title());
+        quest.extend(named(1, b"Made\0", titled));
+        quest.extend(named(2, b"Plain\0", created()));
+        quest.extend(named(3, b"Nobody\0", vec![title()]));
+        insert(&connection, 0x1A1, "QUST", quest);
+        insert(
+            &connection,
+            TITLE,
+            "MESG",
+            vec![(*b"FULL", b"The Stranger\0".to_vec())],
+        );
+        let facts = EngineFacts::new(&connection, None, None);
+        let filled = [0, 1, 2, 3, 9].map(|at| facts.alias_is_filled(FormId(0x1A1), at));
+        assert_eq!(
+            filled,
+            [Some(true), Some(true), Some(true), Some(false), None]
+        );
+        let text = crate::objectives::objective_text(&facts, 0x1A1, 10).unwrap();
+        assert_eq!(text.objective, "The Stranger, [...], [...]");
+        assert_eq!(facts.take_faults(), Vec::<String>::new());
+    }
+
+    #[test]
     fn an_untouched_quest_is_as_a_new_game_starts_it() {
         let connection = pack_with_quests();
         let facts = EngineFacts::new(&connection, None, None);
@@ -4563,6 +4761,19 @@ mod tests {
         assert!(facts.may_be_given(FormId(ALIVE), Gift::Keyword(VOICE)));
         assert!(!facts.may_be_given(FormId(ALIVE), Gift::Keyword(NORD)));
 
+        // Someone else is in the alias now. The first one can still have the item. An answer for
+        // that moment is not kept for the others.
+        let filled = format!("alias.180.0={CORPSE:X}");
+        let scenario = scenario::console_scenario(&[&filled]).unwrap().unwrap();
+        let mut other = EngineFacts::new(&connection, None, None).with_scenario(scenario);
+        other.cache = Rc::clone(&facts.cache);
+        for _ in 0..2 {
+            assert_eq!(answers(&other, ALIVE), (Some(None), None));
+            assert_eq!(answers(&other, CORPSE), (None, None));
+            assert_eq!(answers(&facts, ALIVE), (None, None));
+            assert_eq!(answers(&facts, CORPSE), (Some(None), Some(0)));
+        }
+
         // A script started the second quest.
         let mut scripts = WorldState::default();
         scripts.quests.entry(0x181).or_default().running = true;
@@ -4756,6 +4967,38 @@ mod tests {
                 "{reference:X} {effect:X}"
             );
         }
+        // The keyword of an effect counts also while the conditions of the effect fail.
+        insert(&connection, ALWAYS, "MGEF", vec![(*b"KWDA", link(VOICE))]);
+        insert(&connection, SOMETIMES, "MGEF", vec![(*b"KWDA", link(NORD))]);
+        let facts = EngineFacts::new(&connection, None, None);
+        for (reference, keyword, answer) in [
+            (INSIDE, NORD, Some(true)),
+            (INSIDE, WOMAN, Some(false)),
+            (OUTSIDE, VOICE, Some(true)),
+            (OUTSIDE, NORD, Some(false)),
+        ] {
+            assert_eq!(
+                facts.has_magic_effect_keyword(FormId(reference), FormId(keyword)),
+                answer,
+                "{reference:X} {keyword:X}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_inventory_with_an_entry_without_a_record_stays_unknown() {
+        let connection = pack_with_items();
+        let entry = |id: u32| [link(id), link(1)].concat();
+        let chest = vec![(*b"CNTO", entry(KEY)), (*b"CNTO", entry(0x7777))];
+        connection
+            .execute("DELETE FROM records WHERE form_id = ?1", [CHEST])
+            .unwrap();
+        insert(&connection, CHEST, "CONT", chest);
+        let facts = EngineFacts::new(&connection, None, None);
+        // The missing record can be a list that holds any of them.
+        for item in [KEY, GEM] {
+            assert_eq!(facts.start_items(FormId(IN_CHEST), FormId(item)), None);
+        }
     }
 
     #[test]
@@ -4774,7 +5017,7 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_or_repeated_relationship_leaves_every_pair_open() {
+    fn a_relationship_is_known_unless_it_has_two_records() {
         let pair = |one: u32, two: u32| {
             let mut data = [link(one), link(two)].concat();
             data.extend([1, 0, 0, 0, 0, 0, 0, 0]);
@@ -4783,11 +5026,12 @@ mod tests {
         let (woman, copy) = (FormId(OUTSIDE), FormId(INSIDE));
         for (second, rank) in [
             (None, Some(3)),
-            (Some(vec![(*b"DATA", vec![0; 3])]), None),
+            (Some(vec![(*b"DATA", vec![0; 3])]), Some(3)),
             (Some(pair(COPY, WOMAN)), None),
         ] {
             let connection = pack();
             insert(&connection, 0x7000, "RELA", pair(WOMAN, COPY));
+            let second_is_absent = second.is_none();
             if let Some(fields) = second {
                 insert(&connection, 0x7001, "RELA", fields);
             }
@@ -4797,6 +5041,9 @@ mod tests {
                 facts.has_association(woman, copy, None),
                 rank.map(|_| false)
             );
+            // The broken record can be about one of them and somebody else.
+            let all = second_is_absent.then_some(false);
+            assert_eq!(facts.has_any_association(woman, None), all);
         }
     }
 
@@ -5395,6 +5642,51 @@ mod tests {
     }
 
     #[test]
+    fn a_quest_that_lost_a_field_keeps_its_conditions_but_has_no_known_start() {
+        const DAMAGED: u32 = 0x180;
+        let connection = pack();
+        insert(&connection, DAMAGED, "QUST", vec![(*b"DNAM", vec![0; 12])]);
+        let start = || EngineFacts::new(&connection, None, None).quest_start(DAMAGED);
+        let add = |row: &str| {
+            let row = format!("INSERT INTO condition_lists VALUES ({DAMAGED}, 'QUST', {row})");
+            connection.execute(&row, []).unwrap();
+        };
+        add("0, NULL, NULL, 1");
+        assert!(start().is_some());
+        add("2, 'ENAM', NULL, 0");
+        assert!(start().is_none());
+        let lists = load_lists(&connection, DAMAGED).unwrap();
+        assert!(matches!(&lists[..], [ConditionList { items: Some(_), .. }]));
+    }
+
+    #[test]
+    fn a_quest_that_lost_a_field_can_give_anything() {
+        let connection = pack_with_items();
+        insert(&connection, 0x180, "QUST", vec![(*b"DNAM", vec![0; 12])]);
+        let given = || {
+            EngineFacts::new(&connection, None, None).may_be_given(FormId(ALIVE), Gift::Essential)
+        };
+        let set = |row: &str| {
+            let rows = format!(
+                "DELETE FROM condition_lists WHERE owner_id = 384;
+                 INSERT INTO condition_lists VALUES (384, 'QUST', 0, {row})"
+            );
+            connection.execute_batch(&rows).unwrap();
+        };
+        assert!(!given());
+        // A lost condition says nothing about the aliases.
+        set("NULL, NULL, 0");
+        assert!(!given());
+        set("'QSDT', 0, 0");
+        assert!(!given());
+        // A dropped alias, and records that were cut off in another field or in a tag.
+        for tag in ["ALST", "CNAM", ""] {
+            set(&format!("'{tag}', NULL, 0"));
+            assert!(given(), "{tag}");
+        }
+    }
+
+    #[test]
     fn records_answer_for_an_actor_and_its_templates() {
         let connection = pack();
         let facts = EngineFacts::new(&connection, None, None);
@@ -5415,6 +5707,13 @@ mod tests {
         );
         assert_eq!(
             facts.has_keyword(FormId(INSIDE), FormId(RACE_KEYWORD)),
+            Some(true)
+        );
+        // The player has no record of a reference.
+        let fields = vec![(*b"ACBS", acbs(false, 0)), (*b"KWDA", link(KEYWORD))];
+        insert(&connection, PLAYER_BASE, "NPC_", fields);
+        assert_eq!(
+            facts.form_has_keyword(PLAYER_REFERENCE, KEYWORD),
             Some(true)
         );
         assert_eq!(facts.take_faults(), Vec::<String>::new());
@@ -5527,6 +5826,42 @@ mod tests {
         assert_eq!(facts.parent_role(FormId(OUTSIDE), FormId(INSIDE)), None);
         assert_eq!(facts.lowest_relationship_rank(FormId(OUTSIDE)), None);
         assert!(!facts.take_faults().is_empty());
+    }
+
+    #[test]
+    fn a_broken_relationship_leaves_the_others_known() {
+        let connection = pack();
+        let relationship = [link(WOMAN), link(COPY), vec![1, 0, 0, 0], link(0)].concat();
+        insert(&connection, 0x195, "RELA", vec![(*b"DATA", relationship)]);
+        insert(&connection, 0x196, "RELA", vec![(*b"DATA", vec![1])]);
+        insert(&connection, 0x197, "NPC_", vec![(*b"ACBS", acbs(false, 0))]);
+        connection
+            .execute_batch(
+                "INSERT INTO \"references\" (id, cell_id, base_form_id) VALUES (768, 40, 407);",
+            )
+            .unwrap();
+        for (reference, base) in [(INSIDE, WOMAN), (OUTSIDE, COPY)] {
+            connection
+                .execute(
+                    "UPDATE \"references\" SET base_form_id = ?1 WHERE id = ?2",
+                    [base, reference],
+                )
+                .unwrap();
+        }
+        let facts = EngineFacts::new(&connection, None, None);
+        let [woman, copy, stranger] = [INSIDE, OUTSIDE, 768].map(FormId);
+        assert_eq!(facts.relationship_rank(woman, copy), Some(3));
+        assert_eq!(facts.has_association(woman, copy, None), Some(false));
+        // Their record can be the broken one.
+        assert_eq!(facts.relationship_rank(woman, stranger), None);
+        assert_eq!(facts.has_association(woman, stranger, None), None);
+
+        // This one names the pair, so either of the two can count.
+        let unusable = [link(COPY), link(WOMAN), vec![1, 1, 0, 0], link(0)].concat();
+        insert(&connection, 0x198, "RELA", vec![(*b"DATA", unusable)]);
+        let facts = EngineFacts::new(&connection, None, None);
+        assert_eq!(facts.relationship_rank(woman, copy), None);
+        assert_eq!(facts.has_association(woman, copy, None), None);
     }
 
     #[test]
@@ -5693,6 +6028,37 @@ mod tests {
         assert_eq!(empty(GUARD), Some(true));
         assert_eq!(facts.null_package_data(scope, 8), None);
         assert_eq!(facts.null_package_data(scope, 99), None);
+        // The input for the actor itself needs the one that runs the package.
+        let sights = ["sight.200.200=1", "sight.201.201=1"];
+        let scenario = scenario::console_scenario(&sights).unwrap().unwrap();
+        let seen = EngineFacts::new(&connection, None, None).with_scenario(scenario);
+        let sees = |run_on, subject, input| {
+            let item = ConditionItem {
+                function: 27,
+                parameters: [
+                    Parameter {
+                        raw: Some(input),
+                        ..Parameter::default()
+                    },
+                    Parameter::default(),
+                ],
+                operator: Operator::Equal,
+                comparison: Comparison::Value(0.0),
+                flags: Flags::USE_PACKAGE_DATA,
+                run_on,
+                reference: None,
+                run_on_argument: 0,
+            };
+            let scope = Scope {
+                subject: Some(FormId(subject)),
+                ..scope
+            };
+            use condition_rules::Facts;
+            Functions(&seen).function(Call { item: &item, scope })
+        };
+        assert_eq!(sees(RunOn::Subject, INSIDE, 6), Ok(1.0));
+        assert!(sees(RunOn::Target, OUTSIDE, 6).is_err());
+        assert_eq!(sees(RunOn::Target, OUTSIDE, 8), Ok(1.0));
         let references = [6, 7, 8, 2].map(|input| facts.package_reference(scope, input));
         assert_eq!(
             references,
@@ -5893,8 +6259,15 @@ mod tests {
         let mut report = UnknownReport::default();
         let mut missing_subjects = std::collections::BTreeMap::new();
         let mut contexts = std::collections::BTreeMap::new();
+        let (mut story_lists, mut story_conditions) = (0, 0);
         for owner in owners {
             for list in load_lists(&connection, owner).unwrap() {
+                // Only the Story Manager asks these: about the player, and with an event.
+                if matches!(list.owner_kind.as_str(), "SMEN" | "SMBN" | "SMQN") {
+                    story_lists += 1;
+                    story_conditions += list.items.map_or(0, |items| items.len());
+                    continue;
+                }
                 let Some(items) = list.items else {
                     unknown += 1;
                     continue;
@@ -5953,6 +6326,7 @@ mod tests {
         let gaps: u64 = ranked.iter().map(|(_, count)| count).sum();
         println!("lists: {yes} true, {no} false, {unknown} unknown");
         println!("conditions: {conditions}, without an answer: {gaps}");
+        println!("not asked, of story nodes: {story_lists} lists, {story_conditions} conditions");
         for (key, count) in &ranked {
             println!("{count:6} function {}: {}", key.function, key.reason);
         }

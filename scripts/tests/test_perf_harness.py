@@ -20,6 +20,8 @@ from unittest import mock
 try:
     from .host_support import symlink
 except ImportError:
+    # Run as a file. Isolated mode leaves the folder of the file out of the path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from host_support import symlink
 
 REPO = Path(__file__).resolve().parents[2]
@@ -1649,7 +1651,7 @@ class ProfilerTest(unittest.TestCase):
         table = [(100, 1, "/opt/samply record -- /bin/engine"), (101, 100, "/bin/engine --a")]
         result, events = self._terminate(table, alive_after_term=True)
         self.assertTrue(result)
-        self.assertEqual(events, [(101, perf.signal.SIGTERM), (101, perf.KILL_SIGNAL)])
+        self.assertEqual(events, [(101, perf.signal.SIGTERM), (101, perf.signal.SIGKILL)])
 
     def test_without_an_engine_samply_is_interrupted_so_it_saves(self):
         result, events = self._terminate([(100, 1, "/opt/samply record -- /bin/engine")])

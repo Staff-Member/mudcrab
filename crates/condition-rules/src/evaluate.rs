@@ -46,6 +46,12 @@ pub trait Facts {
     fn run_on(&self, call: Call<'_>) -> Result<Option<FormId>, UnknownReason> {
         Err(UnknownReason::RunOn(call.item.run_on))
     }
+
+    /// Whether the condition fails when its run-on is known to find nothing. The default is that the
+    /// function is asked without a subject.
+    fn needs_subject(&self, _function: u16) -> bool {
+        false
+    }
 }
 
 /// Why a condition has no answer.
@@ -69,15 +75,10 @@ pub enum UnknownReason {
     Global(FormId),
     /// The authored comparison value did not survive conversion.
     ComparisonMissing,
-    /// The comparison operator has no known meaning.
-    Operator(u8),
     /// The reference that the condition runs on cannot be determined.
     RunOn(RunOn),
     /// The condition names a reference that did not survive conversion.
     ReferenceMissing,
-    /// Subject and target change places, but one of them is missing. The retail result is
-    /// unverified, so none is assumed.
-    SwapWithoutBoth,
 }
 
 impl fmt::Display for UnknownReason {
@@ -91,10 +92,8 @@ impl fmt::Display for UnknownReason {
             Self::Unsettled(question) => write!(f, "it is not settled {question}"),
             Self::Global(FormId(id)) => write!(f, "global {id:08X} cannot be read"),
             Self::ComparisonMissing => write!(f, "the comparison value is missing"),
-            Self::Operator(number) => write!(f, "comparison operator {number} is not known"),
             Self::RunOn(run_on) => write!(f, "run-on {run_on:?} cannot be resolved"),
             Self::ReferenceMissing => write!(f, "the named reference is missing"),
-            Self::SwapWithoutBoth => write!(f, "swap without both a subject and a target"),
         }
     }
 }
@@ -213,7 +212,15 @@ fn check(
 ) -> Result<bool, UnknownReason> {
     let scope = resolve_scope(item, scope, facts)?;
     // The function comes first, so that one without a provider is always reported as that.
-    let answer = facts.function(Call { item, scope })?;
+    let answer = facts.function(Call { item, scope });
+    // Whatever the comparison is: `== 0` fails too.
+    if found_nothing(item, scope)
+        && answer != Err(UnknownReason::Function)
+        && facts.needs_subject(item.function)
+    {
+        return Ok(false);
+    }
+    let answer = answer?;
     let expected = match item.comparison {
         Comparison::Value(value) => value,
         Comparison::Global(global) => facts.global(global).ok_or(UnknownReason::Global(global))?,
@@ -227,31 +234,36 @@ fn check(
     if !expected.is_finite() {
         return Err(UnknownReason::Fact("a finite comparison value"));
     }
-    item.operator
-        .compare(answer, expected)
-        .map_err(UnknownReason::Operator)
+    Ok(item.operator.compare(answer, expected))
+}
+
+/// Whether the run-on looked for the subject and there is none. A caller without a subject may just
+/// not know it, so that does not count.
+fn found_nothing(item: &ConditionItem, scope: Scope) -> bool {
+    scope.subject.is_none()
+        && matches!(
+            item.run_on,
+            RunOn::CombatTarget
+                | RunOn::LinkedReference
+                | RunOn::QuestAlias
+                | RunOn::PackageData
+                | RunOn::EventData
+        )
 }
 
 /// Apply run-on and swap.
 ///
-/// Run-on target makes the target the subject and the subject the target. Every other run-on
-/// replaces only the subject. Combining swap with a subject-replacing run-on is unsettled because
-/// no in-game test has confirmed whether swap applies before or after run-on.
+/// Run-on target makes the target the subject and the subject the target. A named reference replaces
+/// only the subject. For the combat target, the target is the original subject. What a link, an
+/// alias, package data or event data gives has no target.
+///
+/// The swap comes last. When one of the two is missing, nothing changes places and the condition goes
+/// on as it is.
 fn resolve_scope(
     item: &ConditionItem,
     scope: Scope,
     facts: &(impl Facts + ?Sized),
 ) -> Result<Scope, UnknownReason> {
-    if item.flags.contains(Flags::SWAP_SUBJECT_TARGET)
-        && !matches!(
-            item.run_on,
-            RunOn::Subject | RunOn::Target | RunOn::Unrecognized(_)
-        )
-    {
-        return Err(UnknownReason::Unsettled(
-            "whether the swap applies before or after run-on",
-        ));
-    }
     let resolved = match item.run_on {
         RunOn::Subject => scope,
         RunOn::Target => Scope {
@@ -263,29 +275,26 @@ fn resolve_scope(
             subject: Some(item.reference.ok_or(UnknownReason::ReferenceMissing)?),
             ..scope
         },
-        RunOn::CombatTarget
-        | RunOn::LinkedReference
-        | RunOn::QuestAlias
-        | RunOn::PackageData
-        | RunOn::EventData => Scope {
+        RunOn::CombatTarget => Scope {
             subject: facts.run_on(Call { item, scope })?,
+            target: scope.subject,
             ..scope
         },
+        RunOn::LinkedReference | RunOn::QuestAlias | RunOn::PackageData | RunOn::EventData => {
+            Scope {
+                subject: facts.run_on(Call { item, scope })?,
+                target: None,
+                ..scope
+            }
+        }
         RunOn::Unrecognized(_) => return Err(UnknownReason::RunOn(item.run_on)),
     };
-    if !item.flags.contains(Flags::SWAP_SUBJECT_TARGET) {
-        return Ok(resolved);
-    }
-    match resolved {
-        Scope {
-            subject: Some(subject),
-            target: Some(target),
-            ..
-        } => Ok(Scope {
+    Ok(match (resolved.subject, resolved.target) {
+        (Some(subject), Some(target)) if item.flags.contains(Flags::SWAP_SUBJECT_TARGET) => Scope {
             subject: Some(target),
             target: Some(subject),
             ..resolved
-        }),
-        Scope { .. } => Err(UnknownReason::SwapWithoutBoth),
-    }
+        },
+        _ => resolved,
+    })
 }

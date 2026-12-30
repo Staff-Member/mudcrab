@@ -29,7 +29,8 @@ const BOTH: Scope = Scope {
 struct Fake {
     answer: f32,
     globals: HashMap<FormId, f32>,
-    combat_target: Option<Option<FormId>>,
+    found: Option<Option<FormId>>,
+    needs_subject: bool,
     asked: RefCell<Vec<Scope>>,
 }
 
@@ -47,10 +48,11 @@ impl Facts for Fake {
     }
 
     fn run_on(&self, call: Call<'_>) -> Result<Option<FormId>, UnknownReason> {
-        match (call.item.run_on, self.combat_target) {
-            (RunOn::CombatTarget, Some(found)) => Ok(found),
-            _ => Err(UnknownReason::RunOn(call.item.run_on)),
-        }
+        self.found.ok_or(UnknownReason::RunOn(call.item.run_on))
+    }
+
+    fn needs_subject(&self, _function: u16) -> bool {
+        self.needs_subject
     }
 }
 
@@ -177,10 +179,10 @@ fn every_operator_compares_the_answer_with_the_value() {
     for number in [6, 7] {
         let mut item = condition(KNOWN);
         item.operator = Operator::from_number(number);
-        assert_eq!(
-            reason(item, BOTH, &answering(1.0)),
-            UnknownReason::Operator(number)
-        );
+        for answer in [0.0, 1.0, 2.0] {
+            let list = std::slice::from_ref(&item);
+            assert_eq!(evaluate(list, BOTH, &answering(answer)).strict(), Ok(true));
+        }
     }
 }
 
@@ -228,19 +230,16 @@ fn a_comparison_value_lost_in_conversion_is_not_zero() {
 
 #[test]
 fn run_on_and_swap_choose_the_references() {
-    let combat = |found| Fake {
-        combat_target: Some(found),
-        ..answering(1.0)
-    };
-    for (run_on, swap, facts, subject, target) in [
-        (0, false, answering(1.0), Some(SUBJECT), Some(TARGET)),
-        (0, true, answering(1.0), Some(TARGET), Some(SUBJECT)),
-        (1, false, answering(1.0), Some(TARGET), Some(SUBJECT)),
-        (1, true, answering(1.0), Some(SUBJECT), Some(TARGET)),
-        (2, false, answering(1.0), Some(OTHER), Some(TARGET)),
-        (3, false, combat(Some(OTHER)), Some(OTHER), Some(TARGET)),
-        (3, false, combat(None), None, Some(TARGET)),
+    for (run_on, swap, subject, target) in [
+        (0, false, SUBJECT, TARGET),
+        (0, true, TARGET, SUBJECT),
+        (1, false, TARGET, SUBJECT),
+        (1, true, SUBJECT, TARGET),
+        (2, false, OTHER, TARGET),
+        (2, true, TARGET, OTHER),
     ] {
+        let facts = answering(1.0);
+        let (subject, target) = (Some(subject), Some(target));
         let mut item = condition(KNOWN);
         item.run_on = RunOn::from_number(run_on);
         item.reference = Some(OTHER);
@@ -278,49 +277,102 @@ fn a_reference_that_cannot_be_found_is_reported() {
 }
 
 #[test]
-fn a_missing_target_stops_a_swap_but_not_a_plain_call() {
+fn nothing_is_swapped_when_one_of_the_two_is_missing() {
     let alone = Scope {
-        subject: Some(SUBJECT),
         target: None,
-        quest: None,
-        package: None,
+        ..BOTH
     };
-    let facts = answering(1.0);
-    assert_eq!(
-        evaluate(&[condition(KNOWN)], alone, &facts).strict(),
-        Ok(true)
-    );
-    assert_eq!(facts.asked.borrow()[..], [alone]);
-    let mut swapped = condition(KNOWN);
-    swapped.flags = Flags::SWAP_SUBJECT_TARGET;
-    assert_eq!(
-        reason(swapped, alone, &facts),
-        UnknownReason::SwapWithoutBoth
-    );
+    let nobody = Scope {
+        subject: None,
+        ..BOTH
+    };
+    for scope in [alone, nobody] {
+        let mut item = condition(KNOWN);
+        item.flags = Flags::SWAP_SUBJECT_TARGET;
+        let facts = answering(1.0);
+        assert_eq!(evaluate(&[item], scope, &facts).strict(), Ok(true));
+        assert_eq!(facts.asked.into_inner(), [scope]);
+    }
 }
 
 #[test]
-fn swap_with_a_subject_replacing_run_on_is_unsettled() {
-    for run_on in [
-        RunOn::Reference,
-        RunOn::CombatTarget,
-        RunOn::LinkedReference,
-        RunOn::QuestAlias,
-        RunOn::PackageData,
-        RunOn::EventData,
+fn what_a_run_on_finds_has_its_own_target() {
+    for (number, target) in [
+        (3, Some(SUBJECT)),
+        (4, None),
+        (5, None),
+        (6, None),
+        (7, None),
     ] {
-        let mut item = condition(KNOWN);
-        item.run_on = run_on;
-        item.reference = Some(OTHER);
-        item.flags = Flags::SWAP_SUBJECT_TARGET;
-        let facts = answering(1.0);
-        assert_eq!(
-            reason(item, BOTH, &facts),
-            UnknownReason::Unsettled("whether the swap applies before or after run-on"),
-            "run-on {run_on:?}"
-        );
-        assert!(facts.asked.borrow().is_empty());
+        for (found, swap) in [
+            (Some(OTHER), false),
+            (Some(OTHER), true),
+            (None, false),
+            (None, true),
+        ] {
+            let mut item = condition(KNOWN);
+            item.run_on = RunOn::from_number(number);
+            if swap {
+                item.flags = Flags::SWAP_SUBJECT_TARGET;
+            }
+            let facts = Fake {
+                found: Some(found),
+                ..answering(1.0)
+            };
+            assert_eq!(evaluate(&[item], BOTH, &facts).strict(), Ok(true));
+            let (subject, target) = match (found, target) {
+                (Some(_), Some(_)) if swap => (target, found),
+                _ => (found, target),
+            };
+            assert_eq!(
+                facts.asked.into_inner(),
+                [Scope {
+                    subject,
+                    target,
+                    ..BOTH
+                }],
+                "run-on {number}, found {found:?}, swap {swap}"
+            );
+        }
     }
+}
+
+#[test]
+fn a_run_on_that_finds_nothing_fails_the_condition() {
+    let facts = |found| Fake {
+        found,
+        needs_subject: true,
+        ..answering(1.0)
+    };
+    for number in 3..=7 {
+        for operator in 0..=6 {
+            let mut item = condition(KNOWN);
+            item.run_on = RunOn::from_number(number);
+            item.operator = Operator::from_number(operator);
+            let ask = |found| evaluate(std::slice::from_ref(&item), BOTH, &facts(found));
+            assert_eq!(ask(Some(None)).strict(), Ok(false), "{number} {operator}");
+            // Not to know who it is, is something else.
+            assert_eq!(ask(None).verdict, Verdict::Unknown);
+        }
+        let mut other = condition(UNKNOWN);
+        other.run_on = RunOn::from_number(number);
+        assert_eq!(
+            reason(other, BOTH, &facts(Some(None))),
+            UnknownReason::Function
+        );
+    }
+    // The caller has no subject, and may just not know it.
+    let mut nobody = facts(None);
+    let list = [condition(KNOWN)];
+    assert_eq!(
+        evaluate(&list, Scope::default(), &nobody).strict(),
+        Ok(true)
+    );
+    nobody.answer = 0.0;
+    assert_eq!(
+        evaluate(&list, Scope::default(), &nobody).strict(),
+        Ok(false)
+    );
 }
 
 #[test]

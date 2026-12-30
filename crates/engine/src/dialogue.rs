@@ -7,7 +7,7 @@
 //! `docs/specs/engine/dialogue.md`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 use condition_rules::{
@@ -184,9 +184,17 @@ impl<'a> Dialogue<'a> {
                 }
             }
         }
-        // A stable sort: which of two equal topics comes first is not known.
-        menu.topics
-            .sort_by(|one, other| other.priority.total_cmp(&one.priority));
+        // Equal ones go by their editor ID, without looking at upper and lower case.
+        let mut named = Vec::new();
+        for topic in menu.topics {
+            let name = self.record(topic.id, "DIAL")?.find(b"EDID").and_then(text);
+            named.push((name.map(|name| name.to_ascii_lowercase()), topic));
+        }
+        named.sort_by(|(name, one), (other_name, other)| {
+            let by_priority = other.priority.total_cmp(&one.priority);
+            by_priority.then_with(|| name.cmp(other_name))
+        });
+        menu.topics = named.into_iter().map(|(_, topic)| topic).collect();
         // The quest with the highest priority wins, and the first one of several that are equal.
         blocking.sort_by_key(|(priority, _)| std::cmp::Reverse(*priority));
         let winner = blocking.into_iter().next();
@@ -307,7 +315,8 @@ impl<'a> Dialogue<'a> {
         let menu = self.menu()?;
         let mut step = self.tell_answer(self.greeting(&menu)?)?;
         if !step.ends && step.choices.is_empty() && step.goes_on.is_none() {
-            let menu = if step.said.is_empty() {
+            // A line can change what comes next, also one without words.
+            let menu = if step.told.is_empty() {
                 menu
             } else {
                 self.menu()?
@@ -467,7 +476,8 @@ impl<'a> Dialogue<'a> {
     /// they ran.
     fn tell_from(&self, first: u32, step: &mut Step) -> Result<(), String> {
         let mut next = Some(first);
-        while let Some(id) = next.filter(|id| !step.told.contains(id)) {
+        let mut told: HashSet<u32> = step.told.iter().copied().collect();
+        while let Some(id) = next.filter(|id| told.insert(*id)) {
             step.told.push(id);
             let line = self.line(id)?;
             self.remember(id)?;
@@ -1037,6 +1047,27 @@ mod tests {
     }
 
     #[test]
+    fn equal_topics_go_by_their_editor_id() {
+        let pack = Pack::new();
+        for (branch, name) in [(0x300, "bTopic"), (0x310, "Ctopic"), (0x320, "ATOPIC")] {
+            let topic = vec![
+                (*b"EDID", format!("{name}\0").into_bytes()),
+                (*b"PNAM", 50.0f32.to_le_bytes().to_vec()),
+                (*b"QNAM", link(RUNNING)),
+            ];
+            pack.branch(branch, TOP_LEVEL, RUNNING, 50.0);
+            pack.0
+                .execute("DELETE FROM records WHERE form_id = ?1", [branch + 1])
+                .unwrap();
+            pack.record(branch + 1, "DIAL", topic);
+            pack.line(branch + 2, branch + 1, 0, vec![]);
+        }
+        pack.branch(0x330, TOP_LEVEL, RUNNING, 60.0);
+        pack.line(0x332, 0x331, 0, vec![]);
+        assert_eq!(pack.topics(), [0x331, 0x321, 0x301, 0x311]);
+    }
+
+    #[test]
     fn a_blocking_topic_replaces_the_others() {
         let pack = Pack::new();
         pack.quest(0x110, 1, 90, vec![]);
@@ -1316,6 +1347,18 @@ mod tests {
         let mut start = || outcome(&at(&pack, &mut memory, None, |talk| talk.start()));
         assert_eq!(start(), ("312".into(), vec![0x301], false));
         assert_eq!(start(), (String::new(), vec![0x301], false));
+    }
+
+    #[test]
+    fn a_blocking_line_without_words_gives_way_as_well() {
+        let pack = Pack::new();
+        pack.branch(0x300, TOP_LEVEL, RUNNING, 50.0);
+        pack.line(0x302, 0x301, 0, vec![]);
+        pack.branch(0x310, BLOCKING, RUNNING, 50.0);
+        pack.line(0x312, 0x311, 0, flags(SAY_ONCE));
+        let mut memory = DialogueMemory::default();
+        let step = at(&pack, &mut memory, None, |talk| talk.start());
+        assert_eq!(outcome(&step), (String::new(), vec![0x301], false));
     }
 
     #[test]

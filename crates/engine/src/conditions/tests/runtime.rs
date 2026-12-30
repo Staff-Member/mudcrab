@@ -1008,6 +1008,50 @@ fn a_supplied_combat_target_changes_only_the_observed_actors_activity() {
 }
 
 #[test]
+fn a_fight_without_a_named_opponent_leaves_its_target_and_group_open() {
+    let sources = sources();
+    insert(&sources.connection, INSIDE, "ACHR", vec![]);
+    insert(&sources.connection, OUTSIDE, "ACHR", vec![]);
+    let scenario = scenario::console_scenario(&[
+        "in-combat.200=1",
+        "combat-state.201=2",
+        "in-combat.14=1",
+        "combat.14=none",
+    ])
+    .unwrap()
+    .unwrap();
+    let idle = EngineFacts::new(&sources.connection, None, None);
+    let facts = EngineFacts::new(&sources.connection, None, None).with_scenario(scenario);
+    let of_fight = [
+        Activity::CombatTarget,
+        Activity::CombatTargetKeyword,
+        Activity::CombatGroupMembers,
+    ];
+    for activity in of_fight {
+        for actor in [INSIDE, OUTSIDE] {
+            assert_eq!(facts.activity(FormId(actor), activity), None);
+            assert_eq!(idle.activity(FormId(actor), activity), Some(0.0));
+        }
+    }
+    let player = FormId(PLAYER_REFERENCE);
+    let of_player = of_fight.map(|activity| facts.activity(player, activity));
+    assert_eq!(of_player, [Some(0.0), None, None]);
+}
+
+#[test]
+fn a_dead_actor_has_an_unknown_killer() {
+    let sources = sources();
+    insert(&sources.connection, INSIDE, "ACHR", vec![]);
+    let scenario = scenario::console_scenario(&["dead.200=1"])
+        .unwrap()
+        .unwrap();
+    let idle = EngineFacts::new(&sources.connection, None, None);
+    let facts = EngineFacts::new(&sources.connection, None, None).with_scenario(scenario);
+    let ask = |facts: &EngineFacts<'_>| facts.activity(FormId(INSIDE), Activity::Killer);
+    assert_eq!((ask(&idle), ask(&facts)), (Some(0.0), None));
+}
+
+#[test]
 fn camera_event_uses_explicit_target_and_separates_categories_from_distance() {
     let sources = sources();
     let state = scenario::console_scenario(&[
@@ -1348,9 +1392,9 @@ fn rank_and_place_queries_distinguish_missing_empty_and_filled_bindings() {
     rank.comparison = Comparison::Value(-1.0);
     rank.run_on = RunOn::QuestAlias;
     rank.run_on_argument = 1;
-    assert!(ask(&rank).is_err());
     rank.parameters[0].form = Some(FormId(GUARDS));
-    assert!(ask(&rank).unwrap());
+    // The slot is known to be empty, so not even the rank of a stranger passes.
+    assert!(!ask(&rank).unwrap());
     rank.run_on_argument = 9;
     assert!(ask(&rank).is_err());
     rank.run_on = RunOn::Reference;
@@ -1362,16 +1406,17 @@ fn rank_and_place_queries_distinguish_missing_empty_and_filled_bindings() {
     assert!(ask(&cell).unwrap());
     cell.run_on = RunOn::QuestAlias;
     cell.run_on_argument = 1;
-    assert!(ask(&cell).is_err());
-    cell.parameters[0].raw = Some(2);
-    assert!(ask(&cell).unwrap());
+    for alias in [1, 2] {
+        cell.parameters[0].raw = Some(alias);
+        assert!(!ask(&cell).unwrap());
+    }
     let mut location = item(360);
     location.run_on = RunOn::QuestAlias;
     location.run_on_argument = 1;
-    location.parameters[0].raw = Some(3);
-    assert!(ask(&location).unwrap());
-    location.parameters[0].raw = Some(4);
-    assert!(ask(&location).is_err());
+    for alias in [3, 4] {
+        location.parameters[0].raw = Some(alias);
+        assert!(!ask(&location).unwrap());
+    }
 }
 
 #[test]
@@ -1816,6 +1861,48 @@ fn typed_scenarios_supply_each_activity_and_slot_with_its_own_parameters() {
 }
 
 #[test]
+fn a_scenario_hides_only_the_live_readings_that_it_replaces() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let [a, b] = [INSIDE, OUTSIDE].map(FormId);
+    let mut runtime = RuntimeConditions::default();
+    let live = runtime.inputs_mut().activity_mut();
+    live.camera_target = Some(b);
+    live.last_mount = Some(Some(a));
+    live.events.insert(2, b);
+    live.visible.insert(a, [Some(true), None]);
+    live.visible.insert(b, [Some(false), Some(true)]);
+    let actor = live.references.entry(a).or_default();
+    actor.current_speed = Some(5.0);
+    actor.velocity = [Some(1.0), Some(2.0), None];
+    let ask = |args: &[&str], id, raw| {
+        let scenario = scenario::console_scenario(args).unwrap().unwrap();
+        let facts = EngineFacts::new(&sources.connection, None, None)
+            .with_providers(&runtime)
+            .with_scenario(scenario);
+        let mut test = item(id);
+        test.parameters[0].raw = Some(raw);
+        let subject = Some(a);
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject,
+                ..Scope::default()
+            },
+        })
+    };
+    let other = ["protected.200=1", "velocity.200.X=9"];
+    assert_eq!(ask(&other, 683, 0), Ok(5.0));
+    assert_eq!(ask(&other, 446, 88), Ok(9.0));
+    assert_eq!(ask(&other, 446, 89), Ok(2.0));
+    assert_eq!(ask(&other, 339, 0), Ok(1.0));
+    assert_eq!(ask(&["last-mount=none"], 339, 0), Ok(0.0));
+    // The camera of the scenario goes before the live one.
+    assert_eq!(ask(&other, 522, 0), Ok(0.0));
+    assert_eq!(ask(&["camera=200"], 522, 0), Ok(1.0));
+}
+
+#[test]
 fn captured_activity_is_immutable_and_forgets_incoming_links_on_removal() {
     let sources = sources();
     let mut world = World::new();
@@ -1954,8 +2041,10 @@ fn package_reference_and_null_checks_share_the_actors_input() {
 }
 
 #[test]
-fn empty_run_on_matches_still_use_the_comparison_and_require_a_known_slot() {
+fn a_known_empty_run_on_fails_every_comparison_but_an_unread_one_stays_open() {
+    const THING: u32 = 0x543;
     let sources = sources();
+    insert(&sources.connection, THING, "REFR", vec![]);
     let mut live = RuntimeConditions::default();
     let c = live.inputs_mut().activity_mut();
     let actor = FormId(INSIDE);
@@ -2000,11 +2089,11 @@ fn empty_run_on_matches_still_use_the_comparison_and_require_a_known_slot() {
             let mut test = item(id);
             test.run_on = run_on;
             test.run_on_argument = 1;
-            assert!(ask(&test, scope).is_err());
             test.parameters[0].form = Some(other);
-            assert!(ask(&test, scope).unwrap());
-            test.comparison = Comparison::Value(1.0);
-            assert!(!ask(&test, scope).unwrap());
+            for expected in [0.0, 1.0] {
+                test.comparison = Comparison::Value(expected);
+                assert_eq!(ask(&test, scope), Ok(false), "{id} {run_on:?}");
+            }
             test.run_on_argument = 9;
             if run_on != RunOn::LinkedReference {
                 assert!(
@@ -2022,31 +2111,26 @@ fn empty_run_on_matches_still_use_the_comparison_and_require_a_known_slot() {
             assert!(ask(&test, Scope::default()).is_err());
         }
     }
-    let mut sex = item(70);
-    sex.run_on = RunOn::CombatTarget;
-    for value in [0, 1] {
-        sex.parameters[0].raw = Some(value);
-        assert!(ask(&sex, scope).unwrap());
+    for id in [1, 70, 73, 566] {
+        let mut test = item(id);
+        test.run_on = RunOn::CombatTarget;
+        assert_eq!(ask(&test, scope), Ok(false), "{id}");
     }
-    sex.parameters[0].raw = Some(2);
-    assert!(ask(&sex, scope).is_err());
-    let mut alias = item(566);
-    alias.run_on = RunOn::CombatTarget;
-    alias.parameters[0].raw = Some(1);
-    assert!(ask(&alias, scope).is_err());
-    alias.parameters[0].raw = Some(2);
-    assert!(ask(&alias, scope).unwrap());
-    alias.parameters[0].raw = Some(3);
-    assert!(ask(&alias, scope).is_err());
-    let mut distance = item(1);
-    distance.run_on = RunOn::CombatTarget;
-    distance.parameters[0].form = Some(other);
-    assert!(ask(&distance, scope).is_err());
-    let mut test = item(136);
-    test.run_on = RunOn::CombatTarget;
-    test.flags = Flags::USE_ALIASES;
-    test.parameters[0].raw = Some(1);
-    assert!(ask(&test, scope).is_err());
+    // Only an actor fights.
+    let mut thing = item(72);
+    thing.run_on = RunOn::CombatTarget;
+    thing.parameters[0].form = Some(other);
+    let ask_thing = |id| {
+        let subject = Some(FormId(id));
+        ask(&thing, Scope { subject, ..scope })
+    };
+    assert_eq!(ask_thing(THING), Ok(false));
+    assert!(ask_thing(OUTSIDE).is_err());
+    // This one is not about a reference.
+    let mut global = item(74);
+    global.run_on = RunOn::CombatTarget;
+    global.parameters[0].form = Some(other);
+    assert!(ask(&global, scope).is_err());
     for pair in [
         ["combat.200=201", "combat.200=none"],
         ["combat.200=none", "combat.200=201"],
@@ -2395,11 +2479,8 @@ fn story_members_are_typed_and_retained_by_the_owning_quest() {
     check.run_on_argument = 12626;
     check.parameters[0].form = Some(FormId(0x650));
     assert_eq!(
-        Functions(&facts).function(Call {
-            item: &check,
-            scope
-        }),
-        Ok(0.0)
+        evaluate(std::slice::from_ref(&check), scope, &Functions(&facts)).strict(),
+        Ok(false)
     );
     assert!(
         Functions(&facts)
@@ -2947,6 +3028,12 @@ fn additional_actor_values_keep_base_current_and_subject_separate() {
     assert!(scenario::console_scenario(&["av.200.Paralysis=NaN"]).is_err());
 }
 
+fn story_quest(db: &Connection, id: u32, flags: u8) {
+    let mut general = vec![0; 12];
+    general[1] = flags;
+    insert(db, id, "QUST", vec![(*b"DNAM", general)]);
+}
+
 #[test]
 fn story_scheduling_respects_predecessors_limits_sharing_and_reset_hours() {
     let db = pack();
@@ -2972,7 +3059,7 @@ fn story_scheduling_respects_predecessors_limits_sharing_and_reset_hours() {
             (*b"DNAM", link(6 << 16)),
             (*b"MNAM", link(2)),
             (*b"NNAM", link(1)),
-            (*b"RNAM", link(4.0f32.to_bits())),
+            (*b"RNAM", link(96.0f32.to_bits())),
             (*b"NNAM", link(2)),
             (*b"NNAM", link(3)),
         ],
@@ -2997,6 +3084,9 @@ fn story_scheduling_respects_predecessors_limits_sharing_and_reset_hours() {
             (*b"NNAM", link(5)),
         ],
     );
+    for quest in 1..=5 {
+        story_quest(&db, quest, 0);
+    }
     let facts = EngineFacts::new(&db, None, None);
     let plan = facts.schedule_story(&event).unwrap();
     let mut history = StoryHistory::default();
@@ -3039,6 +3129,9 @@ fn story_rotation_only_remembers_successful_starts_and_random_order_is_seeded() 
             (*b"NNAM", link(3)),
         ],
     );
+    for quest in 1..=3 {
+        story_quest(&db, quest, 0);
+    }
     let trial = |seed| {
         let facts = EngineFacts::new(&db, None, None).with_random_numbers(seed);
         let mut history = StoryHistory::default();
@@ -3070,6 +3163,89 @@ fn story_rotation_only_remembers_successful_starts_and_random_order_is_seeded() 
 }
 
 #[test]
+fn a_story_quest_starts_again_only_when_its_node_and_its_record_allow_it() {
+    const RUN_ONCE: u8 = 1;
+    const ALL_FIRST: u32 = 1 << 16;
+    const SHARES: u32 = 2 << 16;
+    const ONCE: u32 = 1;
+    const FREE: u32 = 2;
+    const TIMED: u32 = 3;
+    const NO_RECORD: u32 = 4;
+    let db = pack();
+    story_quest(&db, ONCE, RUN_ONCE);
+    story_quest(&db, FREE, 0);
+    // The reset time goes before "run once".
+    story_quest(&db, TIMED, RUN_ONCE);
+    let event = |name: &[u8; 4]| StoryEvent::new(*name);
+    let node = |id: u32, parent: u32, before: u32, flags: u32, quests: &[u32]| {
+        let mut fields = vec![
+            (*b"PNAM", link(parent)),
+            (*b"SNAM", link(before)),
+            (*b"DNAM", link(flags)),
+        ];
+        for quest in quests {
+            fields.push((*b"NNAM", link(*quest)));
+            if *quest == TIMED {
+                // A day.
+                fields.push((*b"RNAM", link(576.0f32.to_bits())));
+            }
+        }
+        insert(&db, id, "SMQN", fields);
+    };
+    let root = |id, name: &[u8; 4]| insert(&db, id, "SMEN", vec![(*b"ENAM", name.to_vec())]);
+    let all = [ONCE, FREE, TIMED, NO_RECORD];
+    root(8200, b"PLAI");
+    node(8201, 8200, 0, 0, &all);
+    root(8300, b"ALLF");
+    node(8301, 8300, 0, ALL_FIRST, &all);
+    root(8400, b"TWIC");
+    node(8401, 8400, 0, SHARES, &[FREE]);
+    node(8402, 8400, 8401, 0, &[FREE, TIMED]);
+    let facts = EngineFacts::new(&db, None, None);
+    let mut history = StoryHistory::default();
+    // The quests that an event tries. Those in the second list start.
+    let mut tries = |name, clock, starts: &[u32]| {
+        let mut tried = Vec::new();
+        let plan = facts.schedule_story(&event(name)).unwrap();
+        plan.run(
+            &event(name),
+            &mut history,
+            clock,
+            |_| false,
+            |request| {
+                tried.push(request.quest_id());
+                starts.contains(&request.quest_id())
+            },
+        );
+        tried
+    };
+    // In their order. "Run once" is over after the first start, not after a try.
+    assert_eq!(tries(b"PLAI", Some(1.0), &[]), all);
+    assert_eq!(tries(b"PLAI", Some(1.0), &[ONCE]), [ONCE]);
+    assert_eq!(tries(b"PLAI", Some(2.0), &[TIMED]), [FREE, TIMED]);
+    assert_eq!(tries(b"PLAI", Some(25.0), &[]), [FREE, NO_RECORD]);
+    assert_eq!(tries(b"PLAI", None, &[]), [FREE, NO_RECORD]);
+    assert_eq!(
+        tries(b"PLAI", Some(26.0), &[NO_RECORD]),
+        [FREE, TIMED, NO_RECORD]
+    );
+    // Nobody can tell whether the last one runs once.
+    assert_eq!(tries(b"PLAI", Some(26.0), &[]), [FREE, TIMED]);
+
+    // The other node has its own history. Each quest has its turn before one repeats.
+    assert_eq!(tries(b"ALLF", Some(1.0), &all), [ONCE]);
+    assert_eq!(tries(b"ALLF", Some(2.0), &all), [FREE]);
+    assert_eq!(tries(b"ALLF", Some(3.0), &all), [TIMED]);
+    assert_eq!(tries(b"ALLF", Some(4.0), &[]), [NO_RECORD, FREE]);
+    // The day of the third quest is over, but the second one has its turn again first.
+    assert_eq!(tries(b"ALLF", Some(27.0), &all), [FREE]);
+    assert_eq!(tries(b"ALLF", Some(27.0), &all), [NO_RECORD]);
+    assert_eq!(tries(b"ALLF", Some(28.0), &[TIMED]), [FREE, TIMED]);
+    // A quest that this event tried gets no other turn.
+    assert_eq!(tries(b"TWIC", Some(1.0), &[]), [FREE, TIMED]);
+}
+
+#[test]
 fn a_story_location_change_preserves_old_and_new_slots() {
     let event = StoryEvent::change_location(Some(7), 9);
     assert_eq!(
@@ -3089,4 +3265,58 @@ fn a_story_location_change_preserves_old_and_new_slots() {
             .members
             .contains_key(&u16::from_le_bytes(*b"L1"))
     );
+}
+
+#[test]
+fn a_quest_without_an_event_has_no_event_data() {
+    const BY_EVENT: u32 = 0x544;
+    const PLAIN: u32 = 0x545;
+    let sources = sources();
+    let general = || (*b"DNAM", vec![0; 12]);
+    let kind = (*b"ENAM", b"SCPT".to_vec());
+    insert(&sources.connection, BY_EVENT, "QUST", vec![general(), kind]);
+    insert(&sources.connection, PLAIN, "QUST", vec![general()]);
+    let ask = |observations: &[&str], quest: Option<u32>| {
+        let mut facts = EngineFacts::new(&sources.connection, None, None);
+        if !observations.is_empty() {
+            let scenario = scenario::console_scenario(observations).unwrap().unwrap();
+            facts = facts.with_scenario(scenario);
+        }
+        let scope = Scope {
+            quest: quest.map(FormId),
+            ..Scope::default()
+        };
+        let mut data = item(576);
+        data.parameters[0].raw = Some(2 | (7 << 16));
+        let mut who = item(74);
+        who.run_on = RunOn::EventData;
+        who.run_on_argument = 7;
+        let reference = facts.run_on(Call { item: &who, scope });
+        (
+            facts.scoped_event_data(scope, &data.parameters),
+            reference.ok(),
+        )
+    };
+    let nothing = (Some(0.0), Some(None));
+    let open = (None, None);
+    // Neither quest runs in a new game.
+    assert_eq!(ask(&[], Some(BY_EVENT)), nothing);
+    assert_eq!(ask(&[], Some(PLAIN)), nothing);
+    // Only an event starts the first one, and it is not known which. Nothing starts the other so.
+    assert_eq!(ask(&["running.544=1"], Some(BY_EVENT)), open);
+    assert_eq!(ask(&["running.545=1"], Some(PLAIN)), nothing);
+    // The event is known, but not all of it.
+    let started = ["running.544=1", "story.544.8.number=3"];
+    assert_eq!(ask(&started, Some(BY_EVENT)), open);
+    let late = ["running.544=0", "story.544.8.number=3"];
+    assert_eq!(ask(&late, Some(BY_EVENT)), open);
+    // Without a quest nobody says which event is meant.
+    assert_eq!(ask(&[], None), open);
+    assert_eq!(ask(&[], Some(0x999)), open);
+    let mut inputs = ActivityContext::default();
+    let quest = FormId(BY_EVENT);
+    inputs.replace_story_event(None, HashMap::from([(1, StoryMember::Reference(quest))]));
+    inputs.retain_story_event(quest);
+    inputs.remove_reference(quest);
+    assert!(inputs.has_story_event(Some(quest)));
 }

@@ -109,8 +109,15 @@ Two actors without a relationship record are acquaintances, rank 0. The page of 
 say so, but [the page about disposition](https://en.uesp.net/wiki/Skyrim:Disposition) names it as the
 default.
 
-A parameter for a reference that is empty stands for the target of the condition. The wiki says so for
-`GetRelativeAngle` (11445); that it holds for the other functions is unverified.
+Run-on comes first and the swap after it. Run-on target makes the subject the target. For the combat
+target, the target is the original subject. A linked reference, and what an alias, package data or
+event data holds, has no target. The swap needs both a subject and a target. When one is missing,
+nothing changes places and the condition goes on. A comparison operator without a meaning passes.
+
+A first parameter for a reference that is empty stands for the target, after run-on and swap. The wiki
+says so for `GetRelativeAngle` (11445), and Mudcrab does it for every function. It does not apply with
+the flags for aliases and package data. Without a target the condition has no answer. None of the
+rules in these two paragraphs has been checked in the game.
 
 The flags for aliases and package data say how to read a parameter that names a reference. They have
 nothing to change for a function without a parameter, or for a parameter that is the number of an alias
@@ -213,7 +220,9 @@ takes priority over a typed reader. The following numbers are Creation Kit wiki 
   Animation Variables (23193). It does not measure displacement.
 * `set_inventory` takes a complete snapshot for one actor or container. GetKeywordItemCount
   (10963) sums the sizes of matching stacks. An empty inventory gives zero. Omit incomplete
-  inventories. Use `remove_reference` when the graph and inventory are no longer current.
+  inventories. For a graph that is no longer current, call `set_graph` with an empty map. An
+  inventory has no removal of its own: call `remove_reference`, which forgets every reading of
+  the reference, and publish the ones that are still current again.
 * `set_calendar` anchors GetDayOfWeek (10623) to the weekday at the start of the clock. In a
   live world the GameClock supplies elapsed midnights. Tools without a clock use the supplied
   midnight count. No starting day is assumed.
@@ -307,7 +316,8 @@ The two actor IDs are ordered. This reading supplies no hostility or detection f
 The other accepted forms are `hostile.FROM.TO=0`, `action.ACTOR=3`, `last-hostile=ACTOR`
 and `dual.OWNER=1`. Repeated observations and malformed values fail the command.
 No command initiates combat, modifies an actor or writes a save. The event slot supplies
-a run-on reference only. It does not invent numeric story event data.
+a run-on reference. In a condition list without an owning quest it is also that member of
+GetEventData. It does not invent numeric story event data.
 
 A caller can attach a `ConditionScenario` with `EngineFacts::with_scenario`. Supply
 observations for one evaluation context only, especially for effects and camera paths.
@@ -488,32 +498,17 @@ When a quest's observed running state differs from its initial state, the
 initial reference and location aliases are stale. An explicit observation or
 script binding still applies. A running flag alone cannot identify the new fill.
 
-A confirmed empty quest alias, package reference, linked reference or combat
-target cannot supply the concrete reference or base form requested by
-GetIsReference or GetIsID. Mudcrab infers a numeric zero for those identity
-tests from revisions 10921 and 10911. Retail dispatch on an empty subject
-still needs confirmation. The normal comparison follows. An unavailable
-binding, absent ordinary subject or two empty identity operands stay unknown.
+When a run-on is known to find nothing, the condition fails, whatever the comparison is: `== 0` fails
+too. That covers a quest alias, package data, event data, a linked reference and a combat target. A
+reference that is known not to be an actor has no combat target. About a hundred functions are asked
+all the same, such as GetGlobalValue, GetStage and GetEventData. They say nothing about a reference.
+`RUN_WITHOUT_SUBJECT` in `crates/condition-rules/src/functions.rs` lists them. This rule has not been
+checked in the game.
 
-Mudcrab applies the same inference to positive matches against a specified
-cell, current location, race, sex, faction, keyword, form list or filled
-reference alias. The Creation Kit wiki describes these tests in revisions
-22833, 23300, 10920, 10922, 10869, 11817, 12381 and 10888. It does not
-document dispatch on an empty subject. Revision 10869 also cautions that
-GetInFaction can behave differently in conditions. Keep missing operands,
-unresolved lookups, unsupported sex codes and empty-to-empty alias comparisons
-unknown. No distance, rank, actor state or inventory count follows from absence.
+A binding that is not available is something else, and so is a list that is asked without a subject.
+Both leave the condition without an answer.
 
-HasMagicEffect (11837), HasMagicEffectKeyword (11845) and IsSpellTarget
-(12566) require a reference affected by a matching source. For a confirmed
-empty run-on, Mudcrab infers no match when the operand is present. This
-does not establish how the game dispatches these calls on empty slots.
-
-GetFactionRank (10718) specifies -1 for non-actors. Applying that value to
-a known empty run-on is an inference. A missing ordinary subject or faction
-still gives no answer. GetInSameCell (10871) and GetInCurrentLocAlias (23299)
-infer no match between an empty slot and a resolved cell or location. Two
-missing places have no established comparison.
+GetFactionRank (10718) gives -1 for a subject that is not an actor.
 
 Runtime snapshots can supply directed distances and signed faction ranks.
 The scenario key `faction-rank.200.131=-1` names a single actor and faction.
@@ -585,7 +580,9 @@ The converter's `furniture_animation` enum uses 1 for Sit, 2 for Lay and
 4 for Lean. Each reading applies to one kind and actor. Entry direction
 uses the separate `entry` observations.
 
-Combat participation, combat state and target identity are independent.
+Combat participation, combat state and target identity each have a reading. An
+opponent alone also answers IsInCombat and GetCombatState with 1. An explicit
+`in-combat` or `combat-state` goes before that.
 For example, `in-combat.14=1 combat-state.14=1 combat.14=none` represents
 a player in combat with no selected opponent. GetCombatState accepts 0
 (inactive), 1 (in combat) and 2 (searching). For IsInCombat with a nonzero
@@ -650,8 +647,8 @@ by quest 120 (hexadecimal). The member number is decimal. A separate
 only. The two scopes never borrow members from each other.
 
 A `ref` member can supply a run-on subject. Use `story.120.12626.ref=none`
-only when the producer observed an empty reference slot. The same limited
-empty-subject rules apply as for a known empty alias. An omitted member
+only when the producer observed an empty reference slot. The same rule
+applies as for a known empty alias. An omitted member
 stays unresolved. An empty alias alone cannot establish the original event
 payload. For spawned references, keyword tests accept runtime observations
 even when the reference has no record in the pack.
@@ -669,12 +666,21 @@ converter's conditions.json. A producer supplies the event that actually
 occurred. The evaluator does not generate an event from the comparison
 being tested.
 
+A quest has the event that started it until it stops. A quest that no event starts never has one, and
+neither has a quest that is not running. GetEventData gives 0 then for every question, and the run-on
+finds nothing. An event with a member that was not observed leaves the question about it open. A list
+without a quest asks about the current event, which has to be observed. This has not been checked in
+the game.
+
 ## Measuring a pack
 
 ```text
 MUDCRAB_CONDITION_PACK=<path of skyrim_world.db> MUDCRAB_CONDITION_SUBJECT=<reference id> \
   cargo test -p engine --lib measure_a_real_pack -- --ignored --nocapture
 ```
+
+It leaves out the lists of story nodes and counts them on their own: the Story Manager asks them about
+the player and with an event, never about the subject of the measurement.
 
 The measurement asks in the first morning, in clear weather, with the player at the default start of the
 engine.
