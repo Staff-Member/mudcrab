@@ -703,6 +703,7 @@ fn orphan_watch_accounts_for_depth_and_skin_material_lifetimes() {
         texture_path: None,
         orphaned_frame: Some(0),
         unobserved_scenes: HashSet::new(),
+        claimable: false,
     };
     let depth_watch = watch(vec![depth.id().untyped()]);
     let skin_watch = watch(vec![skin.id().untyped()]);
@@ -755,6 +756,7 @@ fn orphan_watch_treats_missing_extended_material_resources_as_unknown() {
             texture_path: None,
             orphaned_frame: Some(0),
             unobserved_scenes: HashSet::new(),
+            claimable: false,
         };
         assert!(!cpu_absent(app.world(), &watch));
     }
@@ -1543,6 +1545,58 @@ fn abandoning_one_preflighted_subscriber_preserves_shared_scene_resources() {
     assert_eq!(totals.resident_bytes, 64 + 512 + 100);
 }
 
+/// Distant terrain and other holders outside the ledger can keep a texture alive for the whole run.
+/// A cell that needs it must get it, not wait for a disposal that never comes.
+#[test]
+fn a_cell_reclaims_an_orphaned_texture_that_something_else_still_uses() {
+    let (mut app, _directory) = fixture(true);
+    let path = "textures/shared.ktx2";
+    let image: Handle<Image> = app.world().resource::<AssetServer>().load(path);
+    let claim = |app: &mut App, x| {
+        let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+        runtime.catalog = known_catalog();
+        assert!(runtime.reserve_cell(cell_key(x), false));
+        runtime.reserve_cell_textures(cell_key(x), vec![path.into()])
+    };
+    assert!(claim(&mut app, 0));
+    // The cell is neither wanted nor loading, so the next observation abandons its claim.
+    observe_at(&mut app, 1);
+    let resident = {
+        let runtime = app.world().resource::<StreamingRuntime>();
+        let texture = runtime.resource_key(path, None);
+        assert!(runtime.ledger.contains_resource(&texture));
+        assert!(!runtime.ledger.resource_has_owners(&texture));
+        runtime.ledger.totals().resident_bytes
+    };
+    assert!(
+        claim(&mut app, 1),
+        "the image in use is the one a load returns"
+    );
+    let runtime = app.world().resource::<StreamingRuntime>();
+    let texture = runtime.resource_key(path, None);
+    assert!(runtime.ledger.resource_has_owners(&texture));
+    let cells = runtime.ledger.totals().resident_bytes - resident;
+    assert!(cells < resident, "the texture is charged once");
+    drop(image);
+}
+
+/// Without a holder the old rule stands: a claim waits until the previous generation is gone.
+#[test]
+fn a_cell_waits_for_an_orphaned_texture_that_nothing_uses() {
+    let (mut app, _directory) = fixture(true);
+    let path = "textures/shared.ktx2";
+    {
+        let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+        runtime.catalog = known_catalog();
+        assert!(runtime.reserve_cell(cell_key(0), false));
+        assert!(runtime.reserve_cell_textures(cell_key(0), vec![path.into()]));
+    }
+    observe_at(&mut app, 1);
+    let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+    assert!(runtime.reserve_cell(cell_key(1), false));
+    assert!(!runtime.reserve_cell_textures(cell_key(1), vec![path.into()]));
+}
+
 #[test]
 fn abandoned_preflight_claim_waits_for_entity_absence_and_cleanup_frames() {
     let (mut app, _directory) = fixture(true);
@@ -1591,7 +1645,7 @@ fn coarse_chunk_retains_scene_and_placement_transient_until_instantiation_finish
         .add(Image::default());
     let pending = super::super::lod::pending_fixture(LodChunkMetadata {
         key: ChunkKey::new(0x3c, LodTier::Tier4, ChunkAnchor::new(0, 0)),
-        payload_path: key.canonical_path.clone(),
+        payload_path: key.canonical_path.to_string(),
         content_hash: "a".repeat(64),
         bounds: LodChunkBounds {
             min: [0.0; 3],
@@ -2194,6 +2248,13 @@ fn uninspected_material_binding_retains_preparation_and_disposal_reservations() 
             .unobserved_scenes
             .contains(&scene_id)
     );
+    // That charge never goes away, so the next user of the scene takes it over instead of waiting
+    // forever, and nothing is charged twice.
+    assert!(!runtime.scenes.contains_key(&key));
+    let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+    assert!(runtime.reserve_scene(&key));
+    assert!(runtime.ledger.resource_has_owners(&texture));
+    assert_eq!(runtime.ledger.totals().peak_bytes(), Some(retained));
 }
 
 #[test]

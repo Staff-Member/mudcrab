@@ -97,6 +97,9 @@ struct ResourceWatch {
     /// A loaded source scene had dependencies that we could not inspect.
     /// Keep its charge even after the root disappears; empty IDs prove nothing.
     unobserved_scenes: HashSet<AssetId<WorldAsset>>,
+    /// An orphan that a new claim may take over, as of the last observation, because waiting for its
+    /// disposal could last forever. See [`StreamingRuntime::awaits_disposal`].
+    claimable: bool,
 }
 
 #[derive(Resource)]
@@ -119,8 +122,13 @@ pub(crate) struct StreamingRuntime {
     frame: u64,
     previous_camera: Option<(DVec3, DVec3, u32)>,
     /// Commit window from `collect_cells` through `finish_streaming_commit_budget`. It already
-    /// contains the readiness scan, so it must not be added to `previous_validation_ms`.
+    /// contains the readiness scan, so it must not be added to `previous_validation_ms`. It leaves
+    /// out `bookkeeping_ms`.
     pub previous_commit_ms: f64,
+    /// This frame's request reconciliation and ordering. Its cost follows the number of live
+    /// placements, not the budgets. Counting it as streaming work would hold the controller in
+    /// recovery until a queue drains that recovery itself keeps from draining.
+    pub bookkeeping_ms: f64,
     /// Scene spawn batch, measured outside the commit window.
     pub previous_spawn_ms: f64,
     /// Readiness scan diagnostic, a subset of `previous_commit_ms`. Not an additive input.
@@ -198,6 +206,7 @@ impl FromWorld for StreamingRuntime {
             frame: 0,
             previous_camera: None,
             previous_commit_ms: 0.0,
+            bookkeeping_ms: 0.0,
             previous_spawn_ms: 0.0,
             previous_validation_ms: 0.0,
             pressure_blocked: false,
@@ -262,6 +271,7 @@ impl StreamingRuntime {
     ) {
         if let Some(watch) = self.watches.get_mut(&resource) {
             watch.orphaned_frame = None;
+            watch.claimable = false;
             if root_scene.is_some() {
                 watch.root_scene = root_scene;
             }
@@ -282,8 +292,24 @@ impl StreamingRuntime {
                 texture_path,
                 orphaned_frame: None,
                 unobserved_scenes: HashSet::new(),
+                claimable: false,
             },
         );
+    }
+
+    /// Whether an earlier generation of `resource` is still on its way out, so a new claim must wait
+    /// for it. Two kinds of orphan may never be disposed of, so a new claim takes over their charge:
+    /// - A texture whose one image something outside the ledger still uses (distant terrain does).
+    ///   Loading its path returns that same image, and no second copy exists.
+    /// - A resource of a scene that unloaded before its materials could be inspected. Its charge is
+    ///   kept for the rest of the session, because its absence can never be proved.
+    fn awaits_disposal(&self, resource: &str) -> bool {
+        self.ledger.contains_resource(resource)
+            && !self.ledger.resource_has_owners(resource)
+            && !self
+                .watches
+                .get(resource)
+                .is_some_and(|watch| watch.claimable)
     }
 
     fn resource_key(&self, path: &str, content: Option<&str>) -> String {
@@ -329,9 +355,7 @@ impl StreamingRuntime {
             let resource = self.resource_key(path, content);
             // A disposed loader may create a new GPU generation while the old
             // one is still retiring. Wait rather than charging both copies once.
-            if self.ledger.contains_resource(&resource)
-                && !self.ledger.resource_has_owners(&resource)
-            {
+            if self.awaits_disposal(&resource) {
                 return false;
             }
             bundle.push(ResourceReservation {
@@ -652,9 +676,7 @@ impl StreamingRuntime {
             {
                 return false;
             }
-            if self.ledger.contains_resource(&resource)
-                && !self.ledger.resource_has_owners(&resource)
-            {
+            if self.awaits_disposal(&resource) {
                 return false;
             }
             bundle.push(ResourceReservation {
@@ -922,6 +944,7 @@ pub(super) fn update_streaming_control(world: &mut World) {
     });
     runtime.decision = Some(decision);
     runtime.previous_commit_ms = 0.0;
+    runtime.bookkeeping_ms = 0.0;
     runtime.previous_validation_ms = 0.0;
     let mut profiler = world.resource_mut::<ProfilingState>();
     profiler.set_gauge(
@@ -1325,11 +1348,20 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
             runtime.prepared_resources.insert(owner.clone());
         }
     }
+    let scene_ids: HashSet<_> = runtime
+        .scenes
+        .values()
+        .filter_map(|scene| scene.id)
+        .collect();
     // Discover image loader IDs without taking a strong handle or triggering I/O.
     for (resource, watch) in &mut runtime.watches {
         if runtime.prepared_resources.contains(resource) && watch.orphaned_frame.is_none() {
             continue;
         }
+        watch.claimable = watch.orphaned_frame.is_some()
+            && watch.unobserved_scenes.iter().any(|id| {
+                !scene_ids.contains(id) && !world.resource::<Assets<WorldAsset>>().contains(*id)
+            });
         if let Some(path) = &watch.texture_path {
             let mut current: Vec<_> = world
                 .resource::<AssetServer>()
@@ -1340,6 +1372,12 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
                 .collect();
             current.sort_unstable();
             current.dedup();
+            // Exactly one live image: with several, a load may not return the one that is charged.
+            watch.claimable |= watch.orphaned_frame.is_some()
+                && watch.unobserved_scenes.is_empty()
+                && matches!(current.as_slice(), [id]
+                    if watch.demand.images.iter().all(|charged| charged == id)
+                        && world.resource::<AssetServer>().get_id_handle(*id).is_some());
             if !current.is_empty() {
                 if watch.orphaned_frame.is_some() {
                     // A detached catalog image may still finish loading. Keep

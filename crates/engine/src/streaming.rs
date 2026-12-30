@@ -1910,7 +1910,8 @@ fn finish_streaming_commit_budget(
     loading_phase: Option<Res<LoadingPhase>>,
 ) {
     if let Some(runtime) = runtime.as_mut() {
-        runtime.previous_commit_ms = budget.frame_started.elapsed().as_secs_f64() * 1000.0;
+        let window_ms = budget.frame_started.elapsed().as_secs_f64() * 1000.0;
+        runtime.previous_commit_ms = (window_ms - runtime.bookkeeping_ms).max(0.0);
     }
     if budget.commits == 0 {
         return;
@@ -14670,6 +14671,37 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// The request bookkeeping costs the same at every budget. Counted as streaming work, it kept
+    /// the controller at its minimum budgets for as long as many placements waited.
+    #[test]
+    fn request_bookkeeping_is_not_streaming_work() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut app = App::new();
+        app.init_resource::<EngineConfig>()
+            .init_resource::<StreamingMetrics>()
+            .init_resource::<ProfilingState>()
+            .init_resource::<runtime::StreamingRuntime>()
+            .insert_resource(StreamingCommitBudget {
+                frame_started: Instant::now() - std::time::Duration::from_millis(20),
+                ..default()
+            });
+        let mut work = |bookkeeping_ms| {
+            app.world_mut()
+                .resource_mut::<runtime::StreamingRuntime>()
+                .bookkeeping_ms = bookkeeping_ms;
+            app.world_mut()
+                .run_system_once(finish_streaming_commit_budget)
+                .unwrap();
+            app.world()
+                .resource::<runtime::StreamingRuntime>()
+                .previous_commit_ms
+        };
+        assert!(work(0.0) >= 20.0);
+        // The clock runs on, so only a bookkeeping share beyond the whole window is exact.
+        assert_eq!(work(1_000_000.0), 0.0);
     }
 
     #[test]

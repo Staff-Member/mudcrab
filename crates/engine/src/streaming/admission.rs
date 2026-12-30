@@ -2,15 +2,19 @@
 //! dependency requests, decode memory, GPU residency, or frame duration.
 
 use bevy::{prelude::*, world_serialization::WorldAsset};
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 /// Caller supplies a canonical converted path within the one active asset pack.
 /// Identity fields prevent stale pack/chunk demand from reusing another record.
+/// The texts are shared because every reconcile pass clones the key of every live placement.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct SceneKey {
-    pub canonical_path: String,
-    pub build_identity: Option<String>,
-    pub content_identity: Option<String>,
+    pub canonical_path: Arc<str>,
+    pub build_identity: Option<Arc<str>>,
+    pub content_identity: Option<Arc<str>>,
 }
 
 #[derive(Clone)]
