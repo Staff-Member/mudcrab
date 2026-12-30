@@ -1007,6 +1007,34 @@ pub enum LightEntity {
     },
 }
 
+/// mudcrab: a camera with this component has no directional shadow maps of its own, and reads those
+/// of the camera it names (a main world entity).
+///
+/// Bevy gives every camera its own cascades, and each cascade is a whole view to cull, batch and
+/// draw. The maps are drawn once per frame, by whichever of the cameras renders first. What lies
+/// outside the other camera's cascades is lit without shadows. So is the whole view while the other
+/// camera is inactive, or while a light that casts shadows reaches only one of the two.
+#[derive(
+    Component, bevy_render::extract_component::ExtractComponent, Clone, Copy, Debug, PartialEq, Eq,
+)]
+pub struct DirectionalShadowMapsFrom(pub Entity);
+
+/// mudcrab: drops the cascades of cameras that borrow another's, so no shadow casters are collected
+/// for them.
+pub(crate) fn remove_borrowed_cascades(
+    borrowers: Query<Entity, With<DirectionalShadowMapsFrom>>,
+    mut lights: Query<&mut Cascades>,
+) {
+    if borrowers.is_empty() {
+        return;
+    }
+    for mut cascades in &mut lights {
+        cascades
+            .cascades
+            .retain(|camera, _| !borrowers.contains(*camera));
+    }
+}
+
 pub fn prepare_lights(
     mut commands: Commands,
     mut texture_cache: ResMut<TextureCache>,
@@ -1022,6 +1050,7 @@ pub fn prepare_lights(
             Option<&RenderLayers>,
             Has<NoIndirectDrawing>,
             Option<&AmbientLight>,
+            Option<&DirectionalShadowMapsFrom>,
         ),
         With<Camera3d>,
     >,
@@ -1353,16 +1382,43 @@ pub fn prepare_lights(
         );
     }
 
+    // mudcrab: the camera whose cascades a view uses, as its render and main world entities. `None`
+    // if the view borrows them from a camera that cannot lend them.
+    let cascade_owner = |entity: Entity,
+                         main_entity: Entity,
+                         layers: Option<&RenderLayers>,
+                         from: Option<&DirectionalShadowMapsFrom>| {
+        let Some(from) = from else {
+            return Some((entity, main_entity));
+        };
+        let (owner, owner_main_entity, _, _, owner_layers, ..) = views
+            .iter()
+            .find(|(_, main_entity, ..)| *main_entity == from.0)?;
+        let (layers, owner_layers) = (
+            layers.unwrap_or_default(),
+            owner_layers.unwrap_or_default(),
+        );
+        directional_lights
+            .iter()
+            .filter(|(_, _, light)| light.shadow_maps_enabled)
+            .all(|(_, _, light)| {
+                light.render_layers.intersects(layers)
+                    == light.render_layers.intersects(owner_layers)
+            })
+            .then_some((owner, owner_main_entity))
+    };
+
     // iterate the views once to find the maximum number of cascade shadowmaps we will need
     let mut num_directional_cascades_enabled = 0usize;
     for (
-        _entity,
-        _camera_main_entity,
+        entity,
+        camera_main_entity,
         _extracted_view,
         _clusters,
         maybe_layers,
         _no_indirect_drawing,
         _maybe_ambient_override,
+        shadow_maps_from,
     ) in sorted_cameras
         .0
         .iter()
@@ -1370,10 +1426,15 @@ pub fn prepare_lights(
     {
         let mut num_directional_cascades_for_this_view = 0usize;
         let render_layers = maybe_layers.unwrap_or_default();
+        let has_shadow_maps =
+            cascade_owner(entity, camera_main_entity, maybe_layers, shadow_maps_from).is_some();
 
         for light_entity in directional_light_entities.iter() {
             let light = directional_lights.get(*light_entity).unwrap().2;
-            if light.shadow_maps_enabled && light.render_layers.intersects(render_layers) {
+            if light.shadow_maps_enabled
+                && has_shadow_maps
+                && light.render_layers.intersects(render_layers)
+            {
                 num_directional_cascades_for_this_view += light
                     .cascade_shadow_config
                     .bounds
@@ -1628,6 +1689,9 @@ pub fn prepare_lights(
         live_shadow_mapping_lights.insert(retained_view_entity);
     }
 
+    // mudcrab: cameras whose cascades some view already draws this frame.
+    let mut drawn_cascade_owners = EntityHashSet::default();
+
     // set up light data for each view
     for (
         entity,
@@ -1637,12 +1701,17 @@ pub fn prepare_lights(
         maybe_layers,
         no_indirect_drawing,
         maybe_ambient_override,
+        shadow_maps_from,
     ) in sorted_cameras
         .0
         .iter()
         .filter_map(|sorted_camera| views.get(sorted_camera.entity).ok())
     {
         live_views.insert(entity);
+        let cascade_owner =
+            cascade_owner(entity, camera_main_entity, maybe_layers, shadow_maps_from);
+        let draws_cascades =
+            cascade_owner.is_some_and(|(owner, _)| drawn_cascade_owners.insert(owner));
 
         let view_layers = maybe_layers.unwrap_or_default();
         let mut view_lights = Vec::new();
@@ -1707,7 +1776,7 @@ pub fn prepare_lights(
 
             // Shadow enabled lights are second
             let mut num_cascades = 0;
-            if light.shadow_maps_enabled {
+            if light.shadow_maps_enabled && cascade_owner.is_some() {
                 let cascades = light
                     .cascade_shadow_config
                     .bounds
@@ -1847,15 +1916,25 @@ pub fn prepare_lights(
                 continue;
             }
 
+            // mudcrab: a view that borrows cascades has the flag above only if it found their owner.
+            let Some((cascade_owner, cascade_owner_main_entity)) = cascade_owner else {
+                continue;
+            };
+            if cascade_owner != entity
+                && let Some(entities) = light_view_entities.remove(&entity)
+            {
+                despawn_entities(&mut commands, entities);
+            }
+
             let cascades = light
                 .cascades
-                .get(&entity)
+                .get(&cascade_owner)
                 .unwrap()
                 .iter()
                 .take(MAX_CASCADES_PER_LIGHT);
             let frusta = light
                 .frusta
-                .get(&entity)
+                .get(&cascade_owner)
                 .unwrap()
                 .iter()
                 .take(MAX_CASCADES_PER_LIGHT);
@@ -1864,7 +1943,7 @@ pub fn prepare_lights(
                 .zip(frusta)
                 .zip(&light.cascade_shadow_config.bounds);
 
-            let light_view_entities = light_view_entities.entry(entity).or_insert_with(|| {
+            let light_view_entities = light_view_entities.entry(cascade_owner).or_insert_with(|| {
                 (0..iter.len())
                     .map(|_| commands.spawn_empty().id())
                     .collect()
@@ -1884,6 +1963,11 @@ pub fn prepare_lights(
                         texel_size: cascade.texel_size,
                         far_bound: *bound,
                     };
+
+                // mudcrab: another view draws these maps.
+                if !draws_cascades {
+                    continue;
+                }
 
                 let depth_texture_view =
                     directional_light_depth_texture
@@ -1917,7 +2001,7 @@ pub fn prepare_lights(
 
                 let retained_view_entity = RetainedViewEntity::new(
                     *light_main_entity,
-                    Some(camera_main_entity.into()),
+                    Some(cascade_owner_main_entity.into()),
                     cascade_index as u32,
                 );
 
@@ -1985,6 +2069,11 @@ pub fn prepare_lights(
                 .insert(OcclusionCullingSubviewEntities(
                     view_occlusion_culling_lights,
                 ));
+        } else if !draws_cascades {
+            // mudcrab: this view may have drawn the maps last frame.
+            commands
+                .entity(entity)
+                .remove::<OcclusionCullingSubviewEntities>();
         }
 
         // Set up rect lights.

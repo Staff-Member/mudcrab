@@ -39,6 +39,7 @@ so a still actor also keeps the base shape.
 | Add `MaterialExtension::instance_alpha_mode`: the alpha mode of one extended material, for an extension that picks the render phase per material. The default returns `alpha_mode()` | **Mudcrab's own addition, not a Bevy change** | `src/extended_material.rs` |
 | Retail sun shadow distance fade: `fetch_directional_shadow` returns `mix(1.0, shadow, 1 - (d/S)^16)`, `S` = the last cascade's far bound | **Mudcrab-only** (`RF-LIGHT-GPU-020`), not in Bevy | `src/render/shadows.wgsl` |
 | `apply_fog_with_receiver` gates the fog sun-shadow lookup on `MESH_FLAGS_SHADOW_RECEIVER_BIT` (`apply_fog` 5-arg wrapper stays for `grass.wgsl`) | **Mudcrab-only** (`RF-SHADER-013`, reported on the #794 review), not in Bevy | `src/render/pbr_functions.wgsl` |
+| `DirectionalShadowMapsFrom`: a camera reads another camera's directional shadow maps (the water reflection uses the main camera's) | **Mudcrab-only**, not in Bevy | `src/render/light.rs`, `src/lib.rs` |
 
 Every Mudcrab comment starts with `mudcrab:`, so `grep -rn "mudcrab:" src` lists the touched spots.
 

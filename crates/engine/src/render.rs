@@ -459,7 +459,11 @@ impl Plugin for VercidiumRendererPlugin {
         .add_systems(PostUpdate, animate_water_materials)
         .add_systems(
             Update,
-            (update_water_reflection_camera, sync_renderer_metrics)
+            (
+                update_water_reflection_camera,
+                share_sun_shadows_with_reflection,
+                sync_renderer_metrics,
+            )
                 .after(crate::settings_ui::SettingsUiSet),
         );
 
@@ -1868,6 +1872,28 @@ type WaterReflectionObserverView = (
     Option<&'static Exposure>,
 );
 
+/// Makes the reflection camera read the main camera's sun shadow maps instead of drawing its own.
+///
+/// The mirrored view shows the same places as the main one, so its own maps would nearly repeat
+/// them, at the cost of culling and drawing every shadow caster a second time.
+fn share_sun_shadows_with_reflection(
+    mut commands: Commands,
+    main_camera: Query<Entity, WaterReflectionObserver>,
+    reflection_camera: Query<
+        (Entity, Option<&bevy::pbr::DirectionalShadowMapsFrom>),
+        With<WaterReflectionCamera>,
+    >,
+) {
+    let (Ok(main), Ok((reflection, current))) = (main_camera.single(), reflection_camera.single())
+    else {
+        return;
+    };
+    let from = bevy::pbr::DirectionalShadowMapsFrom(main);
+    if current != Some(&from) {
+        commands.entity(reflection).insert(from);
+    }
+}
+
 fn update_water_reflection_camera(
     mut commands: Commands,
     main_camera: Query<WaterReflectionObserverView, WaterReflectionObserver>,
@@ -2316,6 +2342,34 @@ mod tests {
                     .ev100,
                 exposure.map_or(9.7, |value| value.ev100)
             );
+        }
+    }
+
+    #[test]
+    fn the_reflection_reads_the_sun_shadows_of_the_main_camera() {
+        use bevy::pbr::DirectionalShadowMapsFrom;
+        let mut app = App::new();
+        app.add_systems(Update, share_sun_shadows_with_reflection);
+        let reflection = app.world_mut().spawn(WaterReflectionCamera).id();
+        app.update();
+        // Without a main camera there is nothing to share, and the reflection keeps its own maps.
+        assert!(
+            app.world()
+                .get::<DirectionalShadowMapsFrom>(reflection)
+                .is_none()
+        );
+        for _ in 0..2 {
+            // The second round replaces the main camera, and the reflection follows it.
+            let main = app
+                .world_mut()
+                .spawn(crate::world::components::StreamingCamera)
+                .id();
+            app.update();
+            assert_eq!(
+                app.world().get::<DirectionalShadowMapsFrom>(reflection),
+                Some(&DirectionalShadowMapsFrom(main))
+            );
+            app.world_mut().despawn(main);
         }
     }
 
