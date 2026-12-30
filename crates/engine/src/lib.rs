@@ -108,6 +108,7 @@ mod test_support;
 pub mod texture_binding;
 pub mod texture_fallback;
 pub mod tone_mapping;
+mod undrawn_views;
 mod underwater;
 mod underwater_pass;
 #[cfg(test)]

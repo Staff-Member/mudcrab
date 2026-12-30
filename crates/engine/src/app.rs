@@ -794,6 +794,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             },
             AcceptanceMetricsPlugin,
             ProfilingPlugin,
+            crate::undrawn_views::UndrawnViewsPlugin,
         ))
         .add_plugins((
             VercidiumRendererPlugin,
