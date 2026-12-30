@@ -2,6 +2,6 @@
   "classification": "deferred",
   "format_version": 1,
   "owner": "Mudcrab maintainers (#298; publication #269)",
-  "reason": "The actor catalog uses the shared RACE authoring scan when selecting creature body parts. Unreadable authoring retains the existing body selection fallback. Field-level semantics remain deferred.",
+  "reason": "The actor catalog uses the shared RACE authoring scan when selecting creature body parts. Unreadable authoring retains the existing body selection fallback. The catalog also joins skin_texture_set_id of the body and hands slots to texture_sets, to put a race's own skin on its body; a database without the column keeps the human skin. Field-level semantics remain deferred.",
   "table": "actor_model_parts"
 }
