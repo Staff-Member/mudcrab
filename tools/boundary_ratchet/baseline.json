@@ -681,11 +681,11 @@
     "settings|config|foreign_field_reach|EngineConfig.io_threads": 3,
     "settings|config|foreign_field_reach|EngineConfig.lights": 4,
     "settings|config|foreign_field_reach|EngineConfig.matched_route": 1,
-    "settings|config|foreign_field_reach|EngineConfig.max_cell_commits_per_frame": 4,
-    "settings|config|foreign_field_reach|EngineConfig.max_cell_unloads_per_frame": 4,
+    "settings|config|foreign_field_reach|EngineConfig.max_cell_commits_per_frame": 5,
+    "settings|config|foreign_field_reach|EngineConfig.max_cell_unloads_per_frame": 5,
     "settings|config|foreign_field_reach|EngineConfig.max_commit_micros_per_frame": 4,
-    "settings|config|foreign_field_reach|EngineConfig.max_model_spawns_per_frame": 4,
-    "settings|config|foreign_field_reach|EngineConfig.max_upload_mib_per_frame": 4,
+    "settings|config|foreign_field_reach|EngineConfig.max_model_spawns_per_frame": 5,
+    "settings|config|foreign_field_reach|EngineConfig.max_upload_mib_per_frame": 5,
     "settings|config|foreign_field_reach|EngineConfig.retail_hdr": 1,
     "settings|config|foreign_field_reach|EngineConfig.settings_overrides": 3,
     "settings|config|foreign_field_reach|EngineConfig.shots": 1,
@@ -804,6 +804,7 @@
     "streaming|config|foreign_field_reach|EngineConfig.max_commit_micros_per_frame": 9,
     "streaming|config|foreign_field_reach|EngineConfig.max_model_spawns_per_frame": 3,
     "streaming|config|foreign_field_reach|EngineConfig.max_scene_loads": 4,
+    "streaming|config|foreign_field_reach|EngineConfig.max_streaming_backlog": 2,
     "streaming|config|foreign_field_reach|EngineConfig.no_object_lod": 1,
     "streaming|config|foreign_field_reach|EngineConfig.prioritize_streaming": 5,
     "streaming|config|foreign_field_reach|EngineConfig.stream_radius": 12,
@@ -963,5 +964,5 @@
     "world|streaming|non_pub_reach|creation_to_bevy": 2,
     "world|streaming|non_pub_reach|streaming::lod::verify_payload_hash": 2
   },
-  "revision": 10
+  "revision": 11
 }

@@ -14443,7 +14443,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "fn read_sun_timings(connection: &Connection) -> HashMap<u32, crate::sun::SunTiming> {"
+          "anchor": "fn read_sun_timings("
         },
         {
           "path": "crates/engine/src/sun.rs",
@@ -14474,7 +14474,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "fn read_sun_timings(connection: &Connection) -> HashMap<u32, crate::sun::SunTiming> {"
+          "anchor": "fn read_sun_timings("
         },
         {
           "path": "crates/engine/src/sun.rs",
@@ -14505,7 +14505,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "fn read_sun_timings(connection: &Connection) -> HashMap<u32, crate::sun::SunTiming> {"
+          "anchor": "fn read_sun_timings("
         },
         {
           "path": "crates/engine/src/sun.rs",
@@ -14536,7 +14536,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "fn read_sun_timings(connection: &Connection) -> HashMap<u32, crate::sun::SunTiming> {"
+          "anchor": "fn read_sun_timings("
         },
         {
           "path": "crates/engine/src/sun.rs",

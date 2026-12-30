@@ -25711,7 +25711,7 @@
           "path": "crates/converter/src/derive_outfits.rs"
         },
         {
-          "anchor": "fn read_outfits(root: &Path) -> shared::actor_outfits::ActorOutfitCatalog {",
+          "anchor": "fn read_outfits(",
           "path": "crates/engine/src/world/actor_catalog.rs"
         },
         {
