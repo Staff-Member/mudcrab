@@ -13072,6 +13072,7 @@ mod tests {
             arrival_rotation: [0.0, 0.0, 1.0],
             reference_flags: Some(0),
             base_flags: Some(0),
+            destination_name: None,
         };
         let mut door = lit_reference(0x110, None, None);
         door.door = Some(link(Some(500)));
@@ -13114,6 +13115,7 @@ mod tests {
             arrival_rotation: [0.0, 0.0, 1.0],
             reference_flags,
             base_flags,
+            destination_name: None,
         };
         let mut inaccessible = lit_reference(0x130, None, None);
         inaccessible.model_path = Some("Architecture/Riften/RiftenDoor01.nif".to_owned());
