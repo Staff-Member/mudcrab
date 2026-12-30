@@ -184,9 +184,17 @@ impl<'a> Dialogue<'a> {
                 }
             }
         }
-        // A stable sort: which of two equal topics comes first is not known.
-        menu.topics
-            .sort_by(|one, other| other.priority.total_cmp(&one.priority));
+        // Equal ones go by their editor ID, without looking at upper and lower case.
+        let mut named = Vec::new();
+        for topic in menu.topics {
+            let name = self.record(topic.id, "DIAL")?.find(b"EDID").and_then(text);
+            named.push((name.map(|name| name.to_ascii_lowercase()), topic));
+        }
+        named.sort_by(|(name, one), (other_name, other)| {
+            let by_priority = other.priority.total_cmp(&one.priority);
+            by_priority.then_with(|| name.cmp(other_name))
+        });
+        menu.topics = named.into_iter().map(|(_, topic)| topic).collect();
         // The quest with the highest priority wins, and the first one of several that are equal.
         blocking.sort_by_key(|(priority, _)| std::cmp::Reverse(*priority));
         let winner = blocking.into_iter().next();
@@ -1036,6 +1044,27 @@ mod tests {
         };
         assert_eq!(open.line, 0x302);
         assert!(open.reason.contains("a condition could not be decoded"));
+    }
+
+    #[test]
+    fn equal_topics_go_by_their_editor_id() {
+        let pack = Pack::new();
+        for (branch, name) in [(0x300, "bTopic"), (0x310, "Ctopic"), (0x320, "ATOPIC")] {
+            let topic = vec![
+                (*b"EDID", format!("{name}\0").into_bytes()),
+                (*b"PNAM", 50.0f32.to_le_bytes().to_vec()),
+                (*b"QNAM", link(RUNNING)),
+            ];
+            pack.branch(branch, TOP_LEVEL, RUNNING, 50.0);
+            pack.0
+                .execute("DELETE FROM records WHERE form_id = ?1", [branch + 1])
+                .unwrap();
+            pack.record(branch + 1, "DIAL", topic);
+            pack.line(branch + 2, branch + 1, 0, vec![]);
+        }
+        pack.branch(0x330, TOP_LEVEL, RUNNING, 60.0);
+        pack.line(0x332, 0x331, 0, vec![]);
+        assert_eq!(pack.topics(), [0x331, 0x321, 0x301, 0x311]);
     }
 
     #[test]

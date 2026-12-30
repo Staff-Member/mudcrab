@@ -49,8 +49,9 @@ the running game.
 | An actor without a name cannot be spoken to | Category:Dialogue, 23358 |
 
 The list is sorted by the priority of the topics (Topic/Choice Lists, 16779). The page does not say
-which end comes first: the highest first is unverified. The order of equal topics, and the winner of
-two blocking topics or greetings of quests with the same priority, are unverified too.
+which end comes first. The highest comes first here, and equal ones go by their editor ID from A to Z,
+without looking at upper and lower case. This has not been checked in the game. The winner of two
+blocking topics or greetings of quests with the same priority is unverified too.
 
 This engine's own choices, all unverified: an actor with nothing to offer says its greeting and the
 conversation is over; a dead actor cannot be spoken to; an
