@@ -2513,8 +2513,15 @@ impl GameState for EngineFacts<'_> {
             return Some(base);
         }
         let base = self.authored_base(reference)?;
-        // The function asks for the actor that the leveled list picked, and none was picked yet.
+        // This asks for the actor that the leveled list picked, and none was picked yet.
         (!self.is_leveled(base)?).then_some(FormId(base))
+    }
+
+    fn placed_record(&self, reference: FormId) -> Option<FormId> {
+        // Only a reference that the plugins do not place needs an observed record.
+        self.authored_base(reference)
+            .map(FormId)
+            .or_else(|| self.binding(|c| c.resolved_bases.get(&reference).copied()))
     }
 
     fn voice_type(&self, reference: FormId) -> Option<Option<FormId>> {

@@ -816,6 +816,12 @@ pub trait GameState {
         (Vec::new(), false)
     }
 
+    /// The record that `GetIsID` compares. For an actor from a leveled list this is the record that
+    /// was placed, and not the one that was picked.
+    fn placed_record(&self, reference: FormId) -> Option<FormId> {
+        self.base_record(reference)
+    }
+
     /// Direct membership reading, independent of the rank stored on an actor.
     fn observed_membership(&self, _reference: FormId, _faction: FormId) -> Option<bool> {
         None
@@ -1857,7 +1863,7 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             }
             ConditionFunction::GetIsID => {
                 let expected = record(call, 0)?;
-                let base = fact(game.base_record(subject(call)?), "the base record")?;
+                let base = fact(game.placed_record(subject(call)?), "the base record")?;
                 Ok(truth(base == expected))
             }
             ConditionFunction::GetGlobalValue => {

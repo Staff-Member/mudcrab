@@ -3852,3 +3852,29 @@ fn a_quest_without_an_event_has_no_event_data() {
     inputs.remove_reference(quest);
     assert!(inputs.has_story_event(Some(quest)));
 }
+
+#[test]
+fn get_is_id_compares_the_placed_record_of_a_leveled_actor() {
+    let connection = sources().connection;
+    let plain = EngineFacts::new(&connection, None, None);
+    let placed = FormId(plain.authored_base(FormId(GUARD)).unwrap());
+    // A known pick changes nothing.
+    let picked = format!("resolved-base.{GUARD:X}={COPY:X}");
+    let scenario = scenario::console_scenario(&[&picked]).unwrap().unwrap();
+    let picked = EngineFacts::new(&connection, None, None).with_scenario(scenario);
+    assert_eq!(picked.base_record(FormId(GUARD)), Some(FormId(COPY)));
+    for facts in [&plain, &picked] {
+        assert_eq!(facts.placed_record(FormId(GUARD)), Some(placed));
+        for (record, answer) in [(placed, true), (FormId(COPY), false)] {
+            let mut test = item(72);
+            test.parameters[0].form = Some(record);
+            test.comparison = Comparison::Value(1.0);
+            let scope = Scope {
+                subject: Some(FormId(GUARD)),
+                ..Scope::default()
+            };
+            let result = evaluate(&[test], scope, &Functions(facts)).strict();
+            assert_eq!(result.unwrap(), answer);
+        }
+    }
+}
