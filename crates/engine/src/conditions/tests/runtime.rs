@@ -2946,3 +2946,143 @@ fn additional_actor_values_keep_base_current_and_subject_separate() {
     assert!(scenario::console_scenario(&["av.200.Grabbed=0", "av.200.grabbed=1"]).is_err());
     assert!(scenario::console_scenario(&["av.200.Paralysis=NaN"]).is_err());
 }
+
+#[test]
+fn story_scheduling_respects_predecessors_limits_sharing_and_reset_hours() {
+    let db = pack();
+    let event = StoryEvent::new(*b"TEST");
+    insert(&db, 8000, "SMEN", vec![(*b"ENAM", event.kind.to_vec())]);
+    insert(
+        &db,
+        8001,
+        "SMBN",
+        vec![(*b"PNAM", link(8000)), (*b"XNAM", link(2))],
+    );
+    // The first node shares the event and can start two quests. The lower id comes later.
+    insert(
+        &db,
+        8003,
+        "SMQN",
+        vec![
+            (*b"PNAM", link(8001)),
+            (*b"DNAM", link(6 << 16)),
+            (*b"MNAM", link(2)),
+            (*b"NNAM", link(1)),
+            (*b"RNAM", link(4.0f32.to_bits())),
+            (*b"NNAM", link(2)),
+            (*b"NNAM", link(3)),
+        ],
+    );
+    insert(
+        &db,
+        8002,
+        "SMQN",
+        vec![
+            (*b"PNAM", link(8001)),
+            (*b"SNAM", link(8003)),
+            (*b"NNAM", link(4)),
+        ],
+    );
+    insert(
+        &db,
+        8004,
+        "SMQN",
+        vec![
+            (*b"PNAM", link(8000)),
+            (*b"SNAM", link(8001)),
+            (*b"NNAM", link(5)),
+        ],
+    );
+    let facts = EngineFacts::new(&db, None, None);
+    let plan = facts.schedule_story(&event).unwrap();
+    let mut history = StoryHistory::default();
+    let mut run = |clock, active: &[u32], reject: &[u32]| {
+        let mut attempts = Vec::new();
+        let count = plan.run(
+            &event,
+            &mut history,
+            clock,
+            |id| active.contains(&id),
+            |r| {
+                attempts.push(r.quest_id());
+                !reject.contains(&r.quest_id())
+            },
+        );
+        (count, attempts)
+    };
+    assert_eq!(run(Some(21.0), &[], &[2]), (3, vec![1, 2, 3, 4]));
+    assert_eq!(run(None, &[], &[]), (3, vec![2, 3, 4]));
+    assert_eq!(run(Some(24.99), &[2], &[4]), (2, vec![3, 4, 5]));
+    assert_eq!(run(Some(25.0), &[], &[]), (3, vec![1, 2, 4]));
+    assert_eq!(run(Some(26.0), &[2, 4], &[]), (1, vec![5]));
+    assert!(facts.schedule_story(&StoryEvent::new(*b"NONE")).is_none());
+}
+
+#[test]
+fn story_rotation_only_remembers_successful_starts_and_random_order_is_seeded() {
+    let db = pack();
+    let event = StoryEvent::dialogue(1, 2, None);
+    insert(&db, 8100, "SMEN", vec![(*b"ENAM", event.kind.to_vec())]);
+    insert(
+        &db,
+        8101,
+        "SMQN",
+        vec![
+            (*b"PNAM", link(8100)),
+            (*b"DNAM", link(1 | (1 << 16))),
+            (*b"NNAM", link(1)),
+            (*b"NNAM", link(2)),
+            (*b"NNAM", link(3)),
+        ],
+    );
+    let trial = |seed| {
+        let facts = EngineFacts::new(&db, None, None).with_random_numbers(seed);
+        let mut history = StoryHistory::default();
+        let mut winners = Vec::new();
+        for _ in 0..6 {
+            let plan = facts.schedule_story(&event).unwrap();
+            assert_eq!(
+                plan.run(
+                    &event,
+                    &mut history,
+                    None,
+                    |_| false,
+                    |r| {
+                        if r.quest_id() == 2 {
+                            return false;
+                        }
+                        winners.push(r.quest_id());
+                        true
+                    }
+                ),
+                1
+            );
+        }
+        winners
+    };
+    let winners = trial(27);
+    assert_eq!(trial(27), winners);
+    assert!(winners.windows(2).all(|pair| pair[0] != pair[1]));
+}
+
+#[test]
+fn a_story_location_change_preserves_old_and_new_slots() {
+    let event = StoryEvent::change_location(Some(7), 9);
+    assert_eq!(
+        event.members[&u16::from_le_bytes(*b"L1")],
+        StoryMember::Form(FormId(7))
+    );
+    assert_eq!(
+        event.members[&u16::from_le_bytes(*b"L2")],
+        StoryMember::Form(FormId(9))
+    );
+    assert_eq!(
+        event.members[&u16::from_le_bytes(*b"R1")],
+        StoryMember::Reference(FormId(PLAYER_REFERENCE))
+    );
+    assert!(
+        !StoryEvent::change_location(None, 9)
+            .members
+            .contains_key(&u16::from_le_bytes(*b"L1"))
+    );
+}

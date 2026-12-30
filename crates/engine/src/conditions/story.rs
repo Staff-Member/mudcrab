@@ -1,5 +1,5 @@
 //! Dispatch a selected Story Manager quest through its parent nodes and event aliases.
-//! The caller selects the candidate. No sibling priority or cooldown is inferred here.
+//! The scheduler orders candidates. This module validates one path and its aliases.
 use super::*;
 
 /// One candidate from a Story Manager quest node. Member keys come from the event.
@@ -24,73 +24,16 @@ impl StoryDispatch {
 }
 
 impl EngineFacts<'_> {
-    /// Resolve an unambiguous script event addressed by a single keyword condition.
-    /// Competing routes and nodes with scheduling flags require a scheduler.
     pub(crate) fn script_dispatch(
         &self,
         keyword: u32,
         location: Option<u32>,
         references: [Option<u32>; 2],
         values: [i32; 2],
-    ) -> Option<StoryDispatch> {
+    ) -> Option<StoryEvent> {
         let key = u16::from_le_bytes(*b"K1");
-        let raw = u32::from(key) << 16;
         if !self.is_record(keyword, "KYWD")? {
             return None;
-        }
-        let query = self
-            .connection
-            .prepare_cached(
-                "SELECT DISTINCT owner_id FROM record_conditions
-             WHERE owner_kind IN ('SMQN','SMBN') AND function_index=576
-             AND param1_raw=?1 AND param2_form_id=?2 LIMIT 2",
-            )
-            .and_then(|mut statement| {
-                statement
-                    .query_map([raw, keyword], |row| row.get::<_, u32>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            });
-        let candidates = match query {
-            Ok(ids) => ids,
-            Err(error) => {
-                self.faults.borrow_mut().push(error.to_string());
-                return None;
-            }
-        };
-        let [node] = candidates.as_slice() else {
-            return None;
-        };
-        let lists = self.story_lists(*node)?;
-        let [list] = lists.as_slice() else {
-            return None;
-        };
-        let [test] = list.items.as_deref()? else {
-            return None;
-        };
-        if test.operator != Operator::Equal
-            || test.comparison != Comparison::Value(1.0)
-            || test.flags.0 != 0
-            || test.run_on != RunOn::Subject
-        {
-            return None;
-        }
-        let entry = self.fields(*node, "SMQN")?;
-        let mut quests = entry.all(b"NNAM");
-        let quest = linked(quests.next()?)?;
-        if quests.next().is_some() || entry.find(b"RNAM").is_some() {
-            return None;
-        }
-        let root = self.fields(entry.link(b"PNAM")?, "SMEN")?;
-        let event = u32::from_le_bytes(*b"SCPT");
-        if root.link(b"ENAM") != Some(event) {
-            return None;
-        }
-        for fields in [&entry, &root] {
-            for tag in [b"DNAM", b"XNAM", b"MNAM", b"FNAM"] {
-                if fields.all(tag).any(|data| data.iter().any(|b| *b != 0)) {
-                    return None;
-                }
-            }
         }
         let mut members = HashMap::from([(key, StoryMember::Form(FormId(keyword)))]);
         if let Some(id) = location {
@@ -113,10 +56,8 @@ impl EngineFacts<'_> {
                 StoryMember::Number(single(f64::from(value))),
             );
         }
-        Some(StoryDispatch {
-            node: *node,
-            quest,
-            event,
+        Some(StoryEvent {
+            kind: *b"SCPT",
             members,
         })
     }
@@ -131,7 +72,7 @@ impl EngineFacts<'_> {
         }
     }
 
-    fn story_path(&self, request: &StoryDispatch) -> Option<()> {
+    fn story_path(&self, request: &StoryDispatch, checks: &mut HashMap<u32, bool>) -> Option<()> {
         let mut seen = HashSet::new();
         let mut node = request.node;
         let mut path = Vec::new();
@@ -158,17 +99,29 @@ impl EngineFacts<'_> {
             node = fields.link(b"PNAM")?;
         }
         for id in path.into_iter().rev() {
-            for list in self.story_lists(id)? {
-                if list.verdict(Scope::default(), self) != Verdict::True {
-                    return None;
-                }
+            let passed = if let Some(v) = checks.get(&id) {
+                *v
+            } else {
+                let v = self
+                    .story_lists(id)?
+                    .iter()
+                    .all(|list| list.verdict(Scope::default(), self) == Verdict::True);
+                checks.insert(id, v);
+                v
+            };
+            if !passed {
+                return None;
             }
         }
         Some(())
     }
 
     // This instance is private to one dispatch. Earlier fills are visible to later filters.
-    pub(crate) fn story_start(&mut self, request: &StoryDispatch) -> Option<BTreeMap<u16, Fill>> {
+    pub(crate) fn story_start(
+        &mut self,
+        request: &StoryDispatch,
+        checks: &mut HashMap<u32, bool>,
+    ) -> Option<BTreeMap<u16, Fill>> {
         if request.quest == 0
             || request.event == 0
             || request.members.values().any(|value| match value {
@@ -180,17 +133,17 @@ impl EngineFacts<'_> {
             return None;
         }
         let quest = FormId(request.quest);
-        let start = self.quest_start(quest.0)?;
-        let fields = self.fields(quest.0, "QUST")?;
-        if fields.link(b"ENAM") != Some(request.event) {
-            return None;
-        }
         let mut snapshot = ConditionScenario::default();
         let activity = snapshot.inputs.activity_mut();
         activity.replace_story_event(None, request.members.clone());
         activity.retain_story_event(quest);
         self.scenario = Some(Box::new(snapshot));
-        self.story_path(request)?;
+        self.story_path(request, checks)?;
+        let fields = self.fields(quest.0, "QUST")?;
+        if fields.link(b"ENAM") != Some(request.event) {
+            return None;
+        }
+        let start = self.quest_start(quest.0)?;
         let scope = Scope {
             quest: Some(quest),
             ..Scope::default()
@@ -301,6 +254,6 @@ impl EngineFacts<'_> {
     }
 }
 
-fn word(data: &[u8]) -> Option<u32> {
+pub(super) fn word(data: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(data.try_into().ok()?)) // silent-ok: malformed data prevents dispatch.
 }

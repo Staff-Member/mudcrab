@@ -13,8 +13,9 @@
 //! - Every entry into script code gets a fresh instruction budget.
 
 use crate::conditions::{
-    ConditionList, EngineFacts, GAME_DAYS_PASSED, RecordCache, StoryDispatch, StoryMember,
-    actor_value_number, is_clock, load_lists, single,
+    ConditionList, EngineFacts, GAME_DAYS_PASSED, PlayerPlace, RecordCache, StoryDispatch,
+    StoryEvent, StoryHistory, StoryMember, StorySchedule, actor_value_number, is_clock, load_lists,
+    single,
 };
 use crate::line_scripts::{LineScript, StageFunction, stage_functions};
 use crate::objectives::{ObjectiveChange, ObjectiveText};
@@ -146,7 +147,10 @@ pub struct WorldState {
     pub quests: HashMap<u32, QuestState>,
     /// The triggering payload lives through the shutdown fragments of this quest.
     pub(crate) story_events: HashMap<u32, HashMap<u16, StoryMember>>,
-    pending_story: Vec<StoryDispatch>,
+    pending_story: Vec<StoryEvent>,
+    story_history: StoryHistory,
+    last_location: Option<Option<u32>>,
+    player_place: Option<PlayerPlace>,
     pub map_markers: BTreeSet<u32>,
     /// References and quests whose scripts were attached. Their variables can have changed.
     attached: HashSet<u32>,
@@ -222,6 +226,31 @@ impl WorldState {
     /// Tell the scripts the time of the game.
     pub fn set_clock(&mut self, days: f64, hour: f64) {
         self.clock = Some((days, hour));
+    }
+
+    // A transfer tells us the base item and sometimes its previous container.
+    // Ownership and the acquisition method cannot be recovered from the count.
+    fn inventory_story(
+        &mut self,
+        forms: &dyn FormSource,
+        item: u32,
+        added: bool,
+        source: Option<u32>,
+    ) {
+        let mut event = StoryEvent::new(if added { *b"AIPL" } else { *b"REMP" })
+            .location(self.last_location.flatten());
+        if let Some(base) = forms.base_form(item) {
+            event = event.form(*b"F1", base);
+            if !added {
+                event = event.reference(*b"R2", item);
+            }
+        } else {
+            event = event.form(*b"F1", item);
+        }
+        if added && let Some(container) = source {
+            event = event.reference(*b"R2", container);
+        }
+        self.pending_story.push(event);
     }
 
     /// The key of two actors in [`Self::relationships`].
@@ -349,14 +378,21 @@ pub trait FormSource {
     fn quest_start(&self, _quest: u32) -> Option<Rc<QuestStart>> {
         None
     }
-    /// Select a supported route for a keyword sent by a script.
+    fn story_schedule(&self, _event: &StoryEvent) -> Option<StorySchedule> {
+        None
+    }
+    fn player_location(&self, _place: PlayerPlace) -> Option<Option<u32>> {
+        None
+    }
+
+    /// Package a keyword sent by a script for scheduling.
     fn script_dispatch(
         &self,
         _keyword: u32,
         _location: Option<u32>,
         _references: [Option<u32>; 2],
         _values: [i32; 2],
-    ) -> Option<StoryDispatch> {
+    ) -> Option<StoryEvent> {
         None
     }
     /// Resolve the entire candidate before changing script state.
@@ -364,6 +400,7 @@ pub trait FormSource {
         &self,
         _world: &WorldState,
         _request: &StoryDispatch,
+        _checks: &mut HashMap<u32, bool>,
     ) -> Option<BTreeMap<u16, Fill>> {
         None
     }
@@ -625,11 +662,49 @@ impl PapyrusHost {
         // A startup fragment can enqueue another event. Drain only the previous frame.
         let pending = std::mem::take(&mut self.world().pending_story);
         for event in pending {
-            if !self.dispatch_story(&event) {
-                self.note_once(
-                    "info",
-                    format!("script event did not start quest {:08X}", event.quest_id()),
-                );
+            self.schedule_story(&event);
+        }
+    }
+
+    pub fn schedule_story(&self, event: &StoryEvent) -> usize {
+        let Some(plan) = self.forms.story_schedule(event) else {
+            return 0;
+        };
+        let mut checks = HashMap::new();
+        let mut history = std::mem::take(&mut self.world().story_history);
+        let now = self
+            .world()
+            .clock
+            .map(|(days, hour)| days * 24.0 + hour)
+            .filter(|h| h.is_finite());
+        let count = plan.run(
+            event,
+            &mut history,
+            now,
+            // Event quests never start with a new game. The host records each start.
+            |id| {
+                self.world()
+                    .quests
+                    .get(&id)
+                    .is_some_and(|state| state.running)
+            },
+            |request| self.try_story(request, &mut checks),
+        );
+        self.world().story_history = history;
+        count
+    }
+
+    pub fn observe_player_location(&self, place: PlayerPlace) {
+        self.world().player_place = Some(place);
+        if let Some(current) = self.forms.player_location(place) {
+            let mut world = self.world();
+            if let Some(old) = world.last_location.replace(current)
+                && old != current
+                && let Some(new) = current
+            {
+                world
+                    .pending_story
+                    .push(StoryEvent::change_location(old, new));
             }
         }
     }
@@ -757,14 +832,23 @@ impl PapyrusHost {
 
     /// Dispatch one selected candidate. Rejection leaves all quest state untouched.
     pub fn dispatch_story(&self, request: &StoryDispatch) -> bool {
+        self.try_story(request, &mut HashMap::new())
+    }
+
+    fn try_story(&self, request: &StoryDispatch, checks: &mut HashMap<u32, bool>) -> bool {
         let quest = request.quest_id();
-        if quest_now(&self.world(), &*self.forms, quest).running {
+        if self
+            .world()
+            .quests
+            .get(&quest)
+            .is_some_and(|state| state.running)
+        {
             return false;
         }
-        let Some(start) = self.forms.quest_start(quest) else {
+        let Some(bindings) = self.forms.story_bindings(&self.world(), request, checks) else {
             return false;
         };
-        let Some(bindings) = self.forms.story_bindings(&self.world(), request) else {
+        let Some(start) = self.forms.quest_start(quest) else {
             return false;
         };
         {
@@ -2314,6 +2398,7 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
         },
     )?;
     let state = world.clone();
+    let added_forms = forms.clone();
     native(
         lua,
         runtime,
@@ -2330,6 +2415,11 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
                 .items
                 .entry((container, item))
                 .or_insert(0) += count;
+            if container == PLAYER_REFERENCE && count > 0 {
+                state
+                    .borrow_mut()
+                    .inventory_story(&*added_forms, item, true, None);
+            }
             Ok(Value::Nil)
         },
     )?;
@@ -2359,8 +2449,17 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
             let has = start.map_or(*added, |start| start + *added);
             let removed = wanted.clamp(0, has.max(0));
             *added -= removed;
-            if let Some(receiver) = form_arg(args.get(3)) {
+            let receiver = form_arg(args.get(3));
+            if let Some(receiver) = receiver {
                 *world.items.entry((receiver, item)).or_insert(0) += removed;
+            }
+            if removed > 0 && receiver != Some(container) {
+                if container == PLAYER_REFERENCE {
+                    world.inventory_story(&*source, item, false, None);
+                }
+                if receiver == Some(PLAYER_REFERENCE) {
+                    world.inventory_story(&*source, item, true, Some(container));
+                }
             }
             Ok(Value::Nil)
         },
@@ -2470,6 +2569,7 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
     )?;
 
     let state = world.clone();
+    let ranks = forms.clone();
     native(
         lua,
         runtime,
@@ -2484,7 +2584,18 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
                 ));
             };
             let pair = WorldState::pair(actor, other);
-            state.borrow_mut().relationships.insert(pair, rank);
+            let mut world = state.borrow_mut();
+            let previous = world
+                .relationships
+                .insert(pair, rank)
+                .or_else(|| ranks.relationship_rank(actor, other));
+            if let Some(old) = previous
+                && old != rank
+            {
+                world
+                    .pending_story
+                    .push(StoryEvent::relationship(actor, other, old, rank));
+            }
             Ok(Value::Nil)
         },
     )?;
@@ -2993,6 +3104,7 @@ impl SqliteForms {
     ) -> T {
         let clock = scripts.and_then(|scripts| scripts.clock);
         let mut facts = EngineFacts::new(&self.connection, scripts, clock.map(|(_, hour)| hour))
+            .with_player(scripts.and_then(|world| world.player_place))
             .with_days(clock.map(|(days, _)| days))
             .with_cache(self.cache.clone());
         // Without a clock for the first number, a condition that asks for chance stays unknown.
@@ -3208,13 +3320,21 @@ impl FormSource for SqliteForms {
         authored_properties(&self.connection, form_id, script_name)
     }
 
+    fn story_schedule(&self, event: &StoryEvent) -> Option<StorySchedule> {
+        self.ask(|facts| facts.schedule_story(event))
+    }
+
+    fn player_location(&self, place: PlayerPlace) -> Option<Option<u32>> {
+        self.ask_now(None, |facts| facts.location_at(place))
+    }
+
     fn script_dispatch(
         &self,
         keyword: u32,
         location: Option<u32>,
         references: [Option<u32>; 2],
         values: [i32; 2],
-    ) -> Option<StoryDispatch> {
+    ) -> Option<StoryEvent> {
         self.ask(|facts| facts.script_dispatch(keyword, location, references, values))
     }
 
@@ -3222,8 +3342,9 @@ impl FormSource for SqliteForms {
         &self,
         world: &WorldState,
         request: &StoryDispatch,
+        checks: &mut HashMap<u32, bool>,
     ) -> Option<BTreeMap<u16, Fill>> {
-        self.ask_now(Some(world), |facts| facts.story_start(request))
+        self.ask_now(Some(world), |facts| facts.story_start(request, checks))
     }
 
     fn quest_start(&self, quest: u32) -> Option<Rc<QuestStart>> {
@@ -6354,7 +6475,27 @@ return Script
         let key = u32::from(u16::from_le_bytes(*b"K1")) << 16;
         for (id, kind, fields) in [
             (81, "SMEN", vec![(*b"ENAM", event)]),
-            (82, "SMQN", vec![(*b"PNAM", 81), (*b"NNAM", QUEST)]),
+            (
+                82,
+                "SMQN",
+                vec![
+                    (*b"PNAM", 81),
+                    (*b"NNAM", CONTROL_QUEST),
+                    (*b"NNAM", QUEST),
+                    (*b"RNAM", 2.0f32.to_bits()),
+                ],
+            ),
+            // This candidate cannot fill its mandatory alias. The next one can start.
+            (
+                CONTROL_QUEST,
+                "QUST",
+                vec![
+                    (*b"DNAM", 0),
+                    (*b"ENAM", event),
+                    (*b"ALST", 1),
+                    (*b"ALED", 0),
+                ],
+            ),
             (83, "KYWD", vec![]),
             (QUEST, "QUST", vec![(*b"DNAM", 0), (*b"ENAM", event)]),
         ] {
@@ -6396,7 +6537,9 @@ return Script
         );
         assert!(!host.world().quests.contains_key(&QUEST));
         assert_eq!(host.world().pending_story.len(), 1);
+        host.set_game_time(1.0, 23.0);
         host.begin_frame();
+        assert!(!host.world().quests.contains_key(&CONTROL_QUEST));
         assert!(host.world().quests[&QUEST].running);
         let snapshot = host.world().story_events[&QUEST].clone();
         assert_eq!(
@@ -6416,12 +6559,16 @@ return Script
             StoryMember::Number(0.0)
         );
         assert!(host.world().pending_story.is_empty());
-        db.execute_batch("INSERT INTO record_conditions SELECT 99,owner_kind,parent_index,position,operator,flags,comparison_value,comparison_global_id,function_index,param1_raw,param1_form_id,param1_string,param2_raw,param2_form_id,param2_string,run_on,reference_id,param3 FROM record_conditions WHERE owner_id=82;").unwrap();
-        assert!(
-            forms
-                .script_dispatch(83, None, [None, None], [0, 0])
-                .is_none()
-        );
+        // No second instance while the first quest is running.
+        let event = forms
+            .script_dispatch(83, None, [None, None], [0, 0])
+            .unwrap();
+        assert_eq!(host.schedule_story(&event), 0);
+        host.stop_quest(QUEST);
+        host.set_game_time(2.0, 0.5);
+        assert_eq!(host.schedule_story(&event), 0);
+        host.set_game_time(2.0, 1.0);
+        assert_eq!(host.schedule_story(&event), 1);
     }
 
     #[test]

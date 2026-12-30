@@ -110,6 +110,7 @@ pub fn install(app: &mut App, host: PapyrusHost) {
     app.insert_non_send(PapyrusHostResource(host))
         .init_resource::<ReferenceEntities>()
         .add_message::<crate::conditions::StoryDispatch>()
+        .add_message::<crate::conditions::StoryEvent>()
         .add_message::<LineSaid>()
         .add_message::<ObjectiveNotice>()
         .add_systems(
@@ -121,6 +122,7 @@ pub fn install(app: &mut App, host: PapyrusHost) {
         .add_systems(
             Update,
             (
+                observe_story_location,
                 begin_script_frame,
                 dispatch_story,
                 attach_scripts,
@@ -135,10 +137,23 @@ pub fn install(app: &mut App, host: PapyrusHost) {
         );
 }
 
+fn observe_story_location(world: &mut World) {
+    if let Some(place) = crate::conditions::player_place(world) {
+        world
+            .non_send::<PapyrusHostResource>()
+            .0
+            .observe_player_location(place);
+    }
+}
+
 fn dispatch_story(
     host: NonSend<PapyrusHostResource>,
     mut requests: MessageReader<crate::conditions::StoryDispatch>,
+    mut events: MessageReader<crate::conditions::StoryEvent>,
 ) {
+    for event in events.read() {
+        host.0.schedule_story(event);
+    }
     for request in requests.read() {
         if !host.0.dispatch_story(request) {
             debug!(target: "papyrus", "story candidate did not start for quest {:08X}",request.quest_id());
@@ -148,10 +163,10 @@ fn dispatch_story(
 
 /// The per-frame script budget starts whole at the top of each frame's script systems.
 fn begin_script_frame(host: NonSend<PapyrusHostResource>, clock: Option<Res<GameClock>>) {
-    host.0.begin_frame();
     if let Some(clock) = clock {
         host.0.set_game_time(clock.days(), clock.hour());
     }
+    host.0.begin_frame();
 }
 
 /// Attach scripts to every reference the streamer just spawned.

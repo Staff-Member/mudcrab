@@ -12,6 +12,8 @@ mod activity;
 mod story;
 pub use activity::{ActivityContext, ReferenceActivity, StoryMember};
 pub use story::StoryDispatch;
+mod scheduler;
+pub use scheduler::{StoryEvent, StoryHistory, StorySchedule};
 mod inputs;
 mod scenario;
 pub use scenario::{ActorObservation, ActorPair, CameraObservation, ConditionScenario, Relation};
@@ -396,6 +398,7 @@ type MatchConditions = Option<Rc<Vec<ConditionItem>>>;
 /// as long as the pack is the same.
 #[derive(Default)]
 pub struct RecordCache {
+    story_tree: RefCell<Option<Rc<scheduler::StoryTree>>>,
     quest_starts: RefCell<HashMap<u32, Option<Rc<QuestStart>>>>,
     /// The placed references of each actor record, read when a unique actor is first needed.
     placed_actors: RefCell<Option<HashMap<u32, Vec<u32>>>>,
@@ -3982,7 +3985,7 @@ fn describe(
 }
 
 /// Where the player stands. `None` while the camera flies, because the player is nowhere then.
-fn player_place(world: &mut World) -> Option<PlayerPlace> {
+pub(crate) fn player_place(world: &mut World) -> Option<PlayerPlace> {
     if *world.get_resource::<MoveMode>()? != MoveMode::Walk {
         return None;
     }

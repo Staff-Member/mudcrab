@@ -43,24 +43,49 @@ On success, startup stages see the aliases and a private copy of the payload.
 Shutdown stages run before cleanup. Clearing the payload and aliases on stop
 is a lifecycle inference. A subsequent dispatch supplies a fresh snapshot.
 
-The producer selects the candidate and handles scheduling, reservations, sibling
-priority and cooldowns. The host does not generate events from conditions.
-Location filters may use event references and explicit aliases. A location
-cannot serve as a default reference subject. Forced alias chains are unsupported.
+### Scheduling an event
 
-### Script event producer
+The script host accepts a `StoryEvent` with a four-byte event type and typed
+members. It reads the event tree once per pack. Stacked nodes follow previous
+sibling links. Missing predecessors become roots of their sibling group, ties
+use ascending form ID and predecessor cycles remain unreachable. These are
+recovery choices for conflicting records. Random nodes shuffle their children
+or quest entries with the engine random source.
 
-The script host implements `Keyword.SendStoryEvent` (25823 and Script Event,
-15199) for a single direct quest node under the script event root. It requires
-a unique positive keyword equality, one quest and no scheduling flags or
-cooldown. More complex routes stay unsupported and log a warning. The host
-queues the event for the next frame so startup scripts cannot dispatch another
-event recursively. This timing is an implementation choice.
+The scheduler checks each node once per event. A running quest, a failed
+filter or an unresolved required alias lets another candidate try. A successful
+quest node consumes the event unless it shares it. The scheduler honors the
+number to start and checks concurrent limits across each node's descendants.
+For “Do all before repeating” it tries unstarted quests first, then the least
+recently started. A successful start records the game hour for that node and
+quest. A positive reset interval has to elapse before another start. Without
+a clock, a previous start with a cooldown stays ineligible. The history lasts
+for this host session. Timing from successful start and ordering within a
+repeat cycle are implementation choices (Story Manager, 23167 and SM Event
+Node, 23320). Explicit `StoryDispatch` messages still select a candidate
+directly, outside automatic scheduling.
 
-The payload carries the keyword, the supplied location, two reference slots
-and two numbers. Omitted reference arguments are explicitly empty and omitted
-numbers default to zero. An omitted location remains unavailable. The latent
-`SendStoryEventAndWait` function is outside this path.
+### Event producers
+
+`Keyword.SendStoryEvent` (25823 and Script Event, 15199) queues a keyword,
+optional location, two reference slots and two numeric values. Omitted
+references are explicitly empty and omitted numbers default to zero. The
+nonblocking queue drains at frame start. Work queued by startup fragments
+waits for another frame. The latent variant is unsupported.
+
+Walking into a new named location after an initial position sample produces
+a change event (8309, 25655). Script changes to player inventory and known
+relationship ranks supply the available members (25650, 25675, 25674).
+Transfer counts alone do not establish ownership or acquisition method.
+The host leaves those members missing. Reference, form and value slot order
+is inferred from the event declarations and the converted condition records.
+
+Dialogue, hellos, kills, assaults, arrests, discoveries, crafting and spell
+casts have typed event constructors (25659, 25663, 25669, 25652, 25651,
+25660, 25656, 25654). The corresponding gameplay systems must report the
+event. Selecting an actor or loading a placed reference does not imply that
+any of these actions occurred. Forced alias chains and cross-quest alias
+reservations remain unsupported.
 
 ## What fills an alias
 
