@@ -282,7 +282,8 @@ impl Plugin for StreamingPlugin {
                         finish_streaming_commit_budget,
                         update_render_origin,
                         validate_streaming_lifecycle,
-                        runtime::observe_streaming_ownership,
+                        runtime::observe_streaming_ownership
+                            .run_if(runtime::ownership_pass_due),
                     )
                         .chain()
                         .after(PlayerControlsSystems),

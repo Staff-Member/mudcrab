@@ -118,6 +118,17 @@ fn observe_at(app: &mut App, frame: u64) {
     observe_streaming_ownership(app.world_mut());
 }
 
+#[test]
+fn the_ownership_pass_is_thinned_out_only_while_nothing_is_wanted() {
+    let runs = |settled| {
+        (0..16)
+            .filter(|&frame| ownership_pass_runs(settled, frame))
+            .count()
+    };
+    assert_eq!(runs(false), 16);
+    assert_eq!(runs(true), 2);
+}
+
 fn cell_pipeline_fixture(
     capacity: usize,
 ) -> (

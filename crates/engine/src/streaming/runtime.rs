@@ -1101,6 +1101,27 @@ fn colliders_installed(world: &World, root: Entity) -> bool {
     true
 }
 
+/// Frames between ownership passes while no streaming demand is outstanding.
+const SETTLED_OWNERSHIP_INTERVAL: u64 = 8;
+
+/// Whether [`observe_streaming_ownership`] runs this frame.
+///
+/// The pass visits every scene, placement and texture claim. With demand outstanding it runs every
+/// frame, because admission waits for the reservations it releases. Once demand has settled it only
+/// reclaims what left the world, which can wait a few frames.
+pub(super) fn ownership_pass_due(runtime: Option<Res<StreamingRuntime>>) -> bool {
+    runtime.is_some_and(|runtime| {
+        let settled = runtime
+            .decision
+            .is_some_and(|decision| decision.reasons.demand_settled);
+        ownership_pass_runs(settled, runtime.frame)
+    })
+}
+
+const fn ownership_pass_runs(demand_settled: bool, frame: u64) -> bool {
+    !demand_settled || frame.is_multiple_of(SETTLED_OWNERSHIP_INTERVAL)
+}
+
 pub(super) fn observe_streaming_ownership(world: &mut World) {
     let Some(mut runtime) = world.remove_resource::<StreamingRuntime>() else {
         return;
