@@ -6211,8 +6211,15 @@ mod tests {
         let mut report = UnknownReport::default();
         let mut missing_subjects = std::collections::BTreeMap::new();
         let mut contexts = std::collections::BTreeMap::new();
+        let (mut story_lists, mut story_conditions) = (0, 0);
         for owner in owners {
             for list in load_lists(&connection, owner).unwrap() {
+                // Only the Story Manager asks these: about the player, and with an event.
+                if matches!(list.owner_kind.as_str(), "SMEN" | "SMBN" | "SMQN") {
+                    story_lists += 1;
+                    story_conditions += list.items.map_or(0, |items| items.len());
+                    continue;
+                }
                 let Some(items) = list.items else {
                     unknown += 1;
                     continue;
@@ -6271,6 +6278,7 @@ mod tests {
         let gaps: u64 = ranked.iter().map(|(_, count)| count).sum();
         println!("lists: {yes} true, {no} false, {unknown} unknown");
         println!("conditions: {conditions}, without an answer: {gaps}");
+        println!("not asked, of story nodes: {story_lists} lists, {story_conditions} conditions");
         for (key, count) in &ranked {
             println!("{count:6} function {}: {}", key.function, key.reason);
         }

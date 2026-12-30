@@ -679,6 +679,9 @@ MUDCRAB_CONDITION_PACK=<path of skyrim_world.db> MUDCRAB_CONDITION_SUBJECT=<refe
   cargo test -p engine --lib measure_a_real_pack -- --ignored --nocapture
 ```
 
+It leaves out the lists of story nodes and counts them on their own: the Story Manager asks them about
+the player and with an event, never about the subject of the measurement.
+
 The measurement asks in the first morning, in clear weather, with the player at the default start of the
 engine.
 
