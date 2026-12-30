@@ -189,9 +189,9 @@ fn every_function() -> Vec<ConditionItem> {
         condition(108, none(), none()),
         condition(398, none(), none()),
         condition(644, none(), none()),
-        condition(163, none(), none()),
-        condition(162, none(), none()),
-        condition(408, none(), none()),
+        condition(163, form(RECORD), none()),
+        condition(162, form(OTHER), none()),
+        condition(408, form(OTHER), none()),
         condition(1, form(RECORD), none()),
         condition(14, number(1), none()),
         condition(18, none(), none()),
@@ -1357,6 +1357,34 @@ fn functions_about_clothes_places_and_doors() {
         ask(584, form(OTHER), number(0)),
         Err(UnknownReason::Unsettled(_))
     ));
+    // Only here an empty reference is the target.
+    let angle = condition(584, number(0), number(i32::from(b'X')));
+    let turned = |target| {
+        let scope = Scope { target, ..SCOPE };
+        Functions(&Yard).function(Call {
+            item: &angle,
+            scope,
+        })
+    };
+    assert_eq!(turned(Some(OTHER)), Ok(355.0));
+    assert!(matches!(turned(None), Err(UnknownReason::Unsettled(_))));
+    // Both changes together leave the actor that runs the package.
+    let mut input = condition(611, number(1), none());
+    let scope = Scope {
+        package: Some(RECORD),
+        ..SCOPE
+    };
+    for (run_on, flags, known) in [
+        (RunOn::Subject, Flags(0), true),
+        (RunOn::Target, Flags::SWAP_SUBJECT_TARGET, true),
+        (RunOn::Target, Flags(0), false),
+        (RunOn::Subject, Flags::SWAP_SUBJECT_TARGET, false),
+    ] {
+        (input.run_on, input.flags) = (run_on, flags);
+        let item = &input;
+        let answer = Functions(&Yard).function(Call { item, scope });
+        assert_eq!(answer.is_ok(), known, "{run_on:?} {flags:?}");
+    }
     let item = condition(487, none(), none());
     assert_eq!(
         Functions(&Yard).function(Call {
@@ -1422,19 +1450,6 @@ fn a_distance_can_come_from_package_data() {
 }
 
 #[test]
-fn relative_angle_defaults_to_the_target() {
-    let item = condition(584, number(0), number(i32::from(b'X')));
-    let scope = Scope {
-        target: Some(OTHER),
-        ..SCOPE
-    };
-    assert_eq!(
-        Functions(&Yard).function(Call { item: &item, scope }),
-        Ok(355.0)
-    );
-}
-
-#[test]
 fn an_empty_reference_is_not_taken_for_the_target() {
     let item = condition(1, number(0), Parameter::default());
     let ask = |target| {
@@ -1466,6 +1481,9 @@ impl GameState for Fight {
             Activity::Attack => 2.0,
             _ => 0.0,
         })
+    }
+    fn activity_with(&self, reference: FormId, _: Activity, about: FormId) -> Option<f32> {
+        (reference == ACTOR).then_some(f32::from(u8::from(about == RECORD)))
     }
     fn weather(&self) -> Option<FormId> {
         Some(RECORD)
@@ -1527,6 +1545,16 @@ fn functions_about_the_moment() {
         (720, form(OTHER), -8.0),
     ] {
         assert_eq!(ask(function, first), Ok(expected), "{function}");
+    }
+    // These ask about one reference or record, which has to be there.
+    for function in [162, 163, 408, 707] {
+        assert_eq!(ask(function, form(OTHER)), Ok(0.0), "{function}");
+        assert_eq!(ask(function, form(RECORD)), Ok(1.0), "{function}");
+        assert_eq!(
+            ask(function, none()),
+            Err(UnknownReason::ParameterMissing(0)),
+            "{function}"
+        );
     }
     // The actor may ignore this fight, and then it would not count.
     assert!(matches!(ask(289, number(1)), Err(UnknownReason::Fact(_))));
