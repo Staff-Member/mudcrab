@@ -40548,17 +40548,17 @@
       ]
     },
     "NIF.NiBillboardNode.billboard_mode": {
-      "disposition": "dropped",
+      "disposition": "partial",
       "owner": "Mudcrab maintainers",
-      "reason": "Parsed into billboard_mode and never converted; billboard camera-facing behavior is absent in static exports.",
+      "reason": "Exported as a node extra, and the engine turns the node to the camera. Mode 5 and unlisted modes keep the authored orientation because their behavior is not known.",
       "evidence": [
         {
-          "path": "vendor/project-wormhole-nif/src/nif_block.rs",
-          "anchor": "pub billboard_mode: u16,"
+          "path": "crates/converter/src/mesh.rs",
+          "anchor": "fn billboard_nodes("
         },
         {
-          "path": "vendor/project-wormhole-nif/src/nif_file.rs",
-          "anchor": "NifBlock::BSMultiBoundNode(_)"
+          "path": "crates/engine/src/billboard.rs",
+          "anchor": "fn turn_billboards("
         }
       ],
       "issue": "#1071"

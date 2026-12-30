@@ -695,10 +695,14 @@ fn write_masked_hair_gltf(directory: &Path, cutoff: f32) {
 }
 
 fn load_scene_world(app: &mut App) -> World {
+    load_scene_world_from(app, "body.gltf")
+}
+
+fn load_scene_world_from(app: &mut App, path: &'static str) -> World {
     let scene: Handle<WorldAsset> = app
         .world()
         .resource::<AssetServer>()
-        .load(GltfAssetLabel::Scene(0).from_asset("body.gltf"));
+        .load(GltfAssetLabel::Scene(0).from_asset(path));
     wait_for_dependencies(app, &scene);
     app.world_mut()
         .resource_mut::<Assets<WorldAsset>>()
@@ -1075,6 +1079,62 @@ fn additive_glow_hides_only_when_its_declared_texture_cannot_be_sampled() {
         assert_eq!(visibility == Some(&Visibility::Hidden), hidden);
         assert_eq!(material.base.unlit, treated);
         assert_eq!(material.base.fog_enabled, !treated);
+    }
+}
+
+/// The glow of a fire takes its texture and vertex colour; the same surface elsewhere is unchanged.
+#[test]
+fn only_the_glow_of_a_fire_multiplies_its_emission_by_its_texture() {
+    for (folder, path, treated) in [
+        (
+            "meshes/clutter/woodfires",
+            "meshes/clutter/woodfires/body.gltf",
+            true,
+        ),
+        ("meshes/clutter", "meshes/clutter/body.gltf", false),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let model = directory.path().join(folder);
+        fs::create_dir_all(&model).unwrap();
+        write_model_space_gltf(&model, 0);
+        let file = model.join("body.gltf");
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        document["materials"][0] = serde_json::json!({
+            "alphaMode": "BLEND",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [1.0, 1.0, 1.0, 0.75],
+                "baseColorTexture": {"index": 1}
+            },
+            "emissiveFactor": [0.2, 0.4, 0.6],
+            "extras": {"openSkyrim": {
+                "shaderFamily": "effect",
+                "shaderFlags1": DEPTH_TEST,
+                "shaderFlags2": 0,
+                "alphaProperty": shared::nif_alpha::NifAlphaProperty::from_nif(0x0d, 128)
+            }}
+        });
+        fs::write(&file, serde_json::to_vec(&document).unwrap()).unwrap();
+
+        let mut app = loader_app(directory.path());
+        let mut scene = load_scene_world_from(&mut app, path);
+        let mut query = scene.query::<&MeshMaterial3d<StandardMaterial>>();
+        let handle = query.single(&scene).unwrap();
+        let material = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .get(&handle.0)
+            .unwrap();
+        assert_eq!(material.unlit, treated);
+        assert_eq!(material.fog_enabled, !treated);
+        assert!(material.base_color_texture.is_some());
+        if treated {
+            let colour = material.base_color.to_linear();
+            assert_eq!(
+                [colour.red, colour.green, colour.blue, colour.alpha],
+                [0.2, 0.4, 0.6, 0.75]
+            );
+        }
     }
 }
 

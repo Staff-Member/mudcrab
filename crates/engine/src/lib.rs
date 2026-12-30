@@ -12,6 +12,7 @@ pub mod app;
 mod background_window;
 #[cfg(test)]
 mod bevy_source;
+pub mod billboard;
 pub mod bug_report;
 mod capture_frame;
 pub mod cell_commands;

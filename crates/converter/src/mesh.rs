@@ -388,7 +388,7 @@ impl MeshConverter {
             retain_bodies_with_nodes(&mut collision, &[], false);
             return write_glb_atomic(
                 output,
-                &embed_scene_metadata(empty_scene_glb(&name), &collision, None, None, None)?,
+                &embed_scene_metadata(empty_scene_glb(&name), &collision, None, None, None, &[])?,
             );
         }
         let output = glb_output_path;
@@ -476,6 +476,11 @@ impl MeshConverter {
             .map(|node| node.name.clone().unwrap_or_default())
             .collect();
         retain_bodies_for_written_glb(&mut collision, &glb, Some(&source_order))?;
+        let billboards = if glb_node_names(&glb)?.starts_with(&source_order) {
+            billboard_nodes(&nif, &model.static_nodes)
+        } else {
+            Vec::new()
+        };
         let switch_geometry = nif
             .blocks
             .iter()
@@ -492,6 +497,7 @@ impl MeshConverter {
             room_sphere,
             switch_geometry,
             drawable_sources,
+            &billboards,
         )?;
         if !model.skeletal_meshes.is_empty() {
             validate_declared_skin_glb(&glb, nif_path)?;
@@ -512,7 +518,7 @@ impl MeshConverter {
         retain_bodies_for_written_glb(&mut collision, &glb, None)?;
         write_glb_atomic(
             glb_path,
-            &embed_scene_metadata(glb, &collision, None, None, None)?,
+            &embed_scene_metadata(glb, &collision, None, None, None, &[])?,
         )?;
         Ok(collision)
     }
@@ -1192,6 +1198,24 @@ fn retain_bodies_with_nodes(
     }
 }
 
+/// The scene nodes that turn towards the camera, by index in the static scene's node order, with
+/// their authored mode.
+fn billboard_nodes(
+    nif: &NifFile,
+    nodes: &[project_wormhole_nif::model::all::StaticSceneNode],
+) -> Vec<(usize, u16)> {
+    nodes
+        .iter()
+        .enumerate()
+        .filter_map(
+            |(index, node)| match nif.blocks.get(node.block_index as usize)? {
+                NifBlock::NiBillboardNode(billboard) => Some((index, billboard.billboard_mode)),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
 fn embed_scene_metadata(
     glb: Vec<u8>,
     collision: &CollisionAsset,
@@ -1202,8 +1226,13 @@ fn embed_scene_metadata(
         &[project_wormhole_nif::model::all::StaticMesh],
         &[u32],
     )>,
+    billboards: &[(usize, u16)],
 ) -> Result<Vec<u8>> {
     let mut document = glb_json_from_bytes(&glb)?;
+    for (node, mode) in billboards {
+        document["nodes"][*node]["extras"][shared::billboard::BILLBOARD_EXTRA] =
+            serde_json::json!(mode);
+    }
     let scene = document
         .get_mut("scenes")
         .and_then(serde_json::Value::as_array_mut)
@@ -6024,6 +6053,52 @@ mod tests {
             assert!((leaf.translation.x - 3.0).abs() < f32::EPSILON);
             assert_eq!(leaf.children, vec![1]);
         }
+    }
+
+    #[test]
+    fn a_billboard_node_exports_its_mode_and_no_other_node_does() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join("flame.nif");
+        fs::write(&input, static_nif()).unwrap();
+        let (mut nif, _, _) = open_nif_resilient(&input).unwrap();
+        let index = u32::try_from(nif.blocks.len()).unwrap();
+        let node = nif.blocks[0].as_node().unwrap().clone();
+        match &mut nif.blocks[0] {
+            NifBlock::BSFadeNode(root) => root.children = vec![index],
+            _ => unreachable!(),
+        }
+        nif.blocks.push(NifBlock::NiBillboardNode(
+            project_wormhole_nif::nif_block::NiBillboardNode {
+                node,
+                billboard_mode: 3,
+            },
+        ));
+        let model = nif_to_static_model(&nif).unwrap();
+        let billboards = billboard_nodes(&nif, &model.static_nodes);
+        let glb = model.to_glb("flame".to_owned()).unwrap();
+        let glb = embed_scene_metadata(
+            glb,
+            &CollisionAsset {
+                version: shared::collision::COLLISION_ASSET_VERSION,
+                authored: false,
+                shapes: Vec::new(),
+                skipped: Vec::new(),
+                bodies: Vec::new(),
+            },
+            None,
+            None,
+            None,
+            &billboards,
+        )
+        .unwrap();
+        let document = glb_json_from_bytes(&glb).unwrap();
+        let modes: Vec<_> = document["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|node| node["extras"].get(shared::billboard::BILLBOARD_EXTRA))
+            .collect();
+        assert_eq!(modes, [&serde_json::json!(3)]);
     }
 
     #[test]

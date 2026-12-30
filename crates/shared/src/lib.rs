@@ -3,6 +3,7 @@
 pub mod actor_idle_catalog;
 pub mod actor_outfits;
 pub mod asset_lock;
+pub mod billboard;
 pub mod collision;
 pub mod coordinates;
 pub mod creature_idle;
