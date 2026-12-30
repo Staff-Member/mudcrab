@@ -181,7 +181,7 @@ fn begin_script_frame(
     if let Some(clock) = clock {
         host.0.set_game_time(clock.days(), clock.hour());
     }
-    host.0.begin_frame();
+    host.0.run_queued_story();
 }
 
 /// Attach scripts to every reference the streamer just spawned.

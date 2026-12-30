@@ -660,6 +660,11 @@ impl PapyrusHost {
     /// Make the per-frame script budget whole again. Call once at the start of each frame.
     pub fn begin_frame(&self) {
         self.budget.begin_frame();
+    }
+
+    /// Process the story events that scripts queued. Call once per frame, after the clock and the
+    /// facts that the conditions read are up to date.
+    pub fn run_queued_story(&self) {
         // A startup fragment can enqueue another event. Drain only the previous frame.
         let pending = std::mem::take(&mut self.world().pending_story);
         for event in pending {
@@ -6623,8 +6628,12 @@ return Script
         );
         assert!(!host.world().quests.contains_key(&QUEST));
         assert_eq!(host.world().pending_story.len(), 1);
-        host.set_game_time(1.0, 23.0);
+        // The queue waits until the frame's clock and facts are set.
         host.begin_frame();
+        host.set_game_time(1.0, 23.0);
+        assert!(!host.world().quests.contains_key(&QUEST));
+        assert_eq!(host.world().pending_story.len(), 1);
+        host.run_queued_story();
         assert!(!host.world().quests.contains_key(&CONTROL_QUEST));
         assert!(host.world().quests[&QUEST].running);
         let snapshot = host.world().story_events[&QUEST].clone();
