@@ -6567,7 +6567,8 @@ return Script
                     (*b"PNAM", 81),
                     (*b"NNAM", CONTROL_QUEST),
                     (*b"NNAM", QUEST),
-                    (*b"RNAM", 2.0f32.to_bits()),
+                    // Two hours. The record has 24 times that.
+                    (*b"RNAM", 48.0f32.to_bits()),
                 ],
             ),
             // This candidate cannot fill its mandatory alias. The next one can start.

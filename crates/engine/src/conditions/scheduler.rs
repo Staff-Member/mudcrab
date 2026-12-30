@@ -119,14 +119,21 @@ struct Node {
     cap: u32,
     limit: u32,
     children: Vec<u32>,
+    /// The quests with their reset hours.
     entries: Vec<(u32, f32)>,
 }
 
+/// When each quest last started from each quest node, in game hours. The hour is `None` without a
+/// clock.
 #[derive(Clone, Default, Debug)]
-pub struct StoryHistory {
-    last: HashMap<(u32, u32), (u64, Option<f64>)>,
-    sequence: u64,
-}
+pub struct StoryHistory(HashMap<(u32, u32), Option<f64>>);
+
+/// The quests do not start a second time before all of them had their turn.
+const ALL_BEFORE_REPEATING: u32 = 1 << 16;
+/// The nodes after this one get the event too.
+const SHARES_EVENT: u32 = 2 << 16;
+/// The stored reset time is 24 times the hours: 576 for a day.
+const RESET_SCALE: f32 = 24.0;
 
 #[derive(Default)]
 pub struct StorySchedule(Vec<Batch>);
@@ -134,8 +141,33 @@ struct Batch {
     node: u32,
     flags: u32,
     limit: u32,
-    entries: Vec<(u32, f32)>,
+    entries: Vec<Entry>,
     caps: Vec<(u32, Rc<BTreeSet<u32>>)>,
+}
+struct Entry {
+    quest: u32,
+    /// The hours before the quest can start again. 0 is no limit.
+    hours: f32,
+    /// Whether the quest runs only once. `None` when its record cannot be read.
+    once: Option<bool>,
+}
+
+impl Entry {
+    /// Whether the hours since the last start are over. Without a clock they are not.
+    fn has_reset(&self, last: Option<f64>, now: Option<f64>) -> bool {
+        now.zip(last)
+            .is_some_and(|(now, last)| now - last >= f64::from(self.hours))
+    }
+
+    /// Whether an earlier start from this node leaves the quest free to start again.
+    fn may_repeat(&self, last: Option<f64>, now: Option<f64>) -> bool {
+        // "Run once" only counts without a reset time.
+        if self.hours > 0.0 {
+            self.has_reset(last, now)
+        } else {
+            self.once == Some(false)
+        }
+    }
 }
 
 impl StorySchedule {
@@ -148,53 +180,72 @@ impl StorySchedule {
         mut start: impl FnMut(&StoryDispatch) -> bool,
     ) -> usize {
         let mut total = 0;
+        // An event tries a quest once, also when several nodes have it.
+        let mut tried = HashSet::new();
         for batch in &self.0 {
-            let mut entries = batch.entries.clone();
-            if batch.flags & (1 << 16) != 0 {
-                // Keep the stacked or shuffled order for ties. Untried quests come first.
-                entries
-                    .sort_by_key(|(q, _)| history.last.get(&(batch.node, *q)).map(|pair| pair.0));
-            }
-            let mut count = 0;
-            for (quest, hours) in entries {
-                if count >= batch.limit
+            let is_full = |count: u32| {
+                count >= batch.limit
                     || batch.caps.iter().any(|(max, quests)| {
                         quests.iter().filter(|q| running(**q)).count()
                             >= usize::try_from(*max).unwrap_or(usize::MAX) // silent-ok: an unrepresentable cap cannot be reached.
                     })
-                {
+            };
+            let all_first = batch.flags & ALL_BEFORE_REPEATING != 0;
+            let mut count = 0;
+            loop {
+                for entry in &batch.entries {
+                    if is_full(count) {
+                        break;
+                    }
+                    if tried.contains(&entry.quest) || running(entry.quest) {
+                        continue;
+                    }
+                    let key = (batch.node, entry.quest);
+                    if let Some(last) = history.0.get(&key)
+                        && (all_first || !entry.may_repeat(*last, now))
+                    {
+                        continue;
+                    }
+                    tried.insert(entry.quest);
+                    let request = StoryDispatch {
+                        node: batch.node,
+                        quest: entry.quest,
+                        event: u32::from_le_bytes(event.kind),
+                        members: event.members.clone(),
+                    };
+                    if start(&request) {
+                        history.0.insert(key, now);
+                        count += 1;
+                        total += 1;
+                    }
+                }
+                // When a whole pass started nothing, the quests get another turn.
+                if !all_first || count > 0 || is_full(count) || !batch.forget(history, now) {
                     break;
                 }
-                if running(quest) {
-                    continue;
-                }
-                let key = (batch.node, quest);
-                if hours > 0.0
-                    && let Some((_, then)) = history.last.get(&key)
-                    && !now
-                        .zip(*then)
-                        .is_some_and(|(a, b)| a - b >= f64::from(hours))
-                {
-                    continue;
-                }
-                let request = StoryDispatch {
-                    node: batch.node,
-                    quest,
-                    event: u32::from_le_bytes(event.kind),
-                    members: event.members.clone(),
-                };
-                if start(&request) {
-                    history.sequence = history.sequence.saturating_add(1);
-                    history.last.insert(key, (history.sequence, now));
-                    count += 1;
-                    total += 1;
-                }
             }
-            if count > 0 && batch.flags & (2 << 16) == 0 {
+            if count > 0 && batch.flags & SHARES_EVENT == 0 {
                 break;
             }
         }
         total
+    }
+}
+
+impl Batch {
+    /// Forget the starts of the quests that may repeat. Returns whether there was one.
+    fn forget(&self, history: &mut StoryHistory, now: Option<f64>) -> bool {
+        let mut any = false;
+        for entry in &self.entries {
+            let key = (self.node, entry.quest);
+            if let Some(last) = history.0.get(&key)
+                && entry.may_repeat(*last, now)
+            {
+                history.0.remove(&key);
+                any = true;
+            }
+        }
+        any
     }
 }
 
@@ -245,7 +296,7 @@ impl EngineFacts<'_> {
                         if !hours.is_finite() || hours < 0.0 {
                             return None;
                         }
-                        node.entries.last_mut()?.1 = hours;
+                        node.entries.last_mut()?.1 = hours / RESET_SCALE;
                     }
                     _ => {}
                 }
@@ -315,6 +366,14 @@ impl EngineFacts<'_> {
                     .map(|child| (child, caps.clone())),
             );
             if !entries.is_empty() {
+                let entries = entries
+                    .into_iter()
+                    .map(|(quest, hours)| Entry {
+                        quest,
+                        hours,
+                        once: self.quest_start(quest).map(|start| start.runs_once()),
+                    })
+                    .collect();
                 plan.0.push(Batch {
                     node: id,
                     flags: node.flags,

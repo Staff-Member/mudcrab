@@ -12,6 +12,7 @@ use crate::papyrus_host::QuestState;
 
 /// `QUST/DNAM` flag of a quest that starts with a new game.
 const START_GAME_ENABLED: u16 = 0x1;
+const RUN_ONCE: u16 = 0x100;
 /// `INDX` flag of a stage that runs each time the quest starts.
 const START_UP_STAGE: u8 = 0x2;
 /// The stage runs when the quest stops.
@@ -119,6 +120,7 @@ pub struct QuestStart {
     with_game: bool,
     /// Whether an event starts the quest.
     with_event: bool,
+    once: bool,
     /// Whether every alias that the quest needs is known to be filled.
     unmet: Vec<Option<u16>>,
     stages: BTreeSet<i64>,
@@ -220,6 +222,7 @@ impl QuestStart {
             .any(|field| field.tag == *b"ENAM" && field.data.iter().any(|byte| *byte != 0));
         let mut start = Self {
             with_event: has_event,
+            once: u16::from_le_bytes([low, high]) & RUN_ONCE != 0,
             with_game: !has_event && u16::from_le_bytes([low, high]) & START_GAME_ENABLED != 0,
             repeats: u16::from_le_bytes([low, high]) & REPEATED_STAGES != 0,
             ..Self::default()
@@ -558,6 +561,11 @@ impl QuestStart {
     /// Whether an event of the Story Manager starts the quest. Nothing else can start it then.
     pub fn starts_with_event(&self) -> bool {
         self.with_event
+    }
+
+    /// Whether the Story Manager starts the quest only once. A reset time of the node goes first.
+    pub fn runs_once(&self) -> bool {
+        self.once
     }
 
     /// The state in a new game before any script ran. `None` when the engine cannot tell whether the

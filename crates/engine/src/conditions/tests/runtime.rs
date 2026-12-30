@@ -3030,6 +3030,12 @@ fn additional_actor_values_keep_base_current_and_subject_separate() {
     assert!(scenario::console_scenario(&["av.200.Paralysis=NaN"]).is_err());
 }
 
+fn story_quest(db: &Connection, id: u32, flags: u8) {
+    let mut general = vec![0; 12];
+    general[1] = flags;
+    insert(db, id, "QUST", vec![(*b"DNAM", general)]);
+}
+
 #[test]
 fn story_scheduling_respects_predecessors_limits_sharing_and_reset_hours() {
     let db = pack();
@@ -3055,7 +3061,7 @@ fn story_scheduling_respects_predecessors_limits_sharing_and_reset_hours() {
             (*b"DNAM", link(6 << 16)),
             (*b"MNAM", link(2)),
             (*b"NNAM", link(1)),
-            (*b"RNAM", link(4.0f32.to_bits())),
+            (*b"RNAM", link(96.0f32.to_bits())),
             (*b"NNAM", link(2)),
             (*b"NNAM", link(3)),
         ],
@@ -3080,6 +3086,9 @@ fn story_scheduling_respects_predecessors_limits_sharing_and_reset_hours() {
             (*b"NNAM", link(5)),
         ],
     );
+    for quest in 1..=5 {
+        story_quest(&db, quest, 0);
+    }
     let facts = EngineFacts::new(&db, None, None);
     let plan = facts.schedule_story(&event).unwrap();
     let mut history = StoryHistory::default();
@@ -3122,6 +3131,9 @@ fn story_rotation_only_remembers_successful_starts_and_random_order_is_seeded() 
             (*b"NNAM", link(3)),
         ],
     );
+    for quest in 1..=3 {
+        story_quest(&db, quest, 0);
+    }
     let trial = |seed| {
         let facts = EngineFacts::new(&db, None, None).with_random_numbers(seed);
         let mut history = StoryHistory::default();
@@ -3150,6 +3162,89 @@ fn story_rotation_only_remembers_successful_starts_and_random_order_is_seeded() 
     let winners = trial(27);
     assert_eq!(trial(27), winners);
     assert!(winners.windows(2).all(|pair| pair[0] != pair[1]));
+}
+
+#[test]
+fn a_story_quest_starts_again_only_when_its_node_and_its_record_allow_it() {
+    const RUN_ONCE: u8 = 1;
+    const ALL_FIRST: u32 = 1 << 16;
+    const SHARES: u32 = 2 << 16;
+    const ONCE: u32 = 1;
+    const FREE: u32 = 2;
+    const TIMED: u32 = 3;
+    const NO_RECORD: u32 = 4;
+    let db = pack();
+    story_quest(&db, ONCE, RUN_ONCE);
+    story_quest(&db, FREE, 0);
+    // The reset time goes before "run once".
+    story_quest(&db, TIMED, RUN_ONCE);
+    let event = |name: &[u8; 4]| StoryEvent::new(*name);
+    let node = |id: u32, parent: u32, before: u32, flags: u32, quests: &[u32]| {
+        let mut fields = vec![
+            (*b"PNAM", link(parent)),
+            (*b"SNAM", link(before)),
+            (*b"DNAM", link(flags)),
+        ];
+        for quest in quests {
+            fields.push((*b"NNAM", link(*quest)));
+            if *quest == TIMED {
+                // A day.
+                fields.push((*b"RNAM", link(576.0f32.to_bits())));
+            }
+        }
+        insert(&db, id, "SMQN", fields);
+    };
+    let root = |id, name: &[u8; 4]| insert(&db, id, "SMEN", vec![(*b"ENAM", name.to_vec())]);
+    let all = [ONCE, FREE, TIMED, NO_RECORD];
+    root(8200, b"PLAI");
+    node(8201, 8200, 0, 0, &all);
+    root(8300, b"ALLF");
+    node(8301, 8300, 0, ALL_FIRST, &all);
+    root(8400, b"TWIC");
+    node(8401, 8400, 0, SHARES, &[FREE]);
+    node(8402, 8400, 8401, 0, &[FREE, TIMED]);
+    let facts = EngineFacts::new(&db, None, None);
+    let mut history = StoryHistory::default();
+    // The quests that an event tries. Those in the second list start.
+    let mut tries = |name, clock, starts: &[u32]| {
+        let mut tried = Vec::new();
+        let plan = facts.schedule_story(&event(name)).unwrap();
+        plan.run(
+            &event(name),
+            &mut history,
+            clock,
+            |_| false,
+            |request| {
+                tried.push(request.quest_id());
+                starts.contains(&request.quest_id())
+            },
+        );
+        tried
+    };
+    // In their order. "Run once" is over after the first start, not after a try.
+    assert_eq!(tries(b"PLAI", Some(1.0), &[]), all);
+    assert_eq!(tries(b"PLAI", Some(1.0), &[ONCE]), [ONCE]);
+    assert_eq!(tries(b"PLAI", Some(2.0), &[TIMED]), [FREE, TIMED]);
+    assert_eq!(tries(b"PLAI", Some(25.0), &[]), [FREE, NO_RECORD]);
+    assert_eq!(tries(b"PLAI", None, &[]), [FREE, NO_RECORD]);
+    assert_eq!(
+        tries(b"PLAI", Some(26.0), &[NO_RECORD]),
+        [FREE, TIMED, NO_RECORD]
+    );
+    // Nobody can tell whether the last one runs once.
+    assert_eq!(tries(b"PLAI", Some(26.0), &[]), [FREE, TIMED]);
+
+    // The other node has its own history. Each quest has its turn before one repeats.
+    assert_eq!(tries(b"ALLF", Some(1.0), &all), [ONCE]);
+    assert_eq!(tries(b"ALLF", Some(2.0), &all), [FREE]);
+    assert_eq!(tries(b"ALLF", Some(3.0), &all), [TIMED]);
+    assert_eq!(tries(b"ALLF", Some(4.0), &[]), [NO_RECORD, FREE]);
+    // The day of the third quest is over, but the second one has its turn again first.
+    assert_eq!(tries(b"ALLF", Some(27.0), &all), [FREE]);
+    assert_eq!(tries(b"ALLF", Some(27.0), &all), [NO_RECORD]);
+    assert_eq!(tries(b"ALLF", Some(28.0), &[TIMED]), [FREE, TIMED]);
+    // A quest that this event tried gets no other turn.
+    assert_eq!(tries(b"TWIC", Some(1.0), &[]), [FREE, TIMED]);
 }
 
 #[test]
