@@ -3779,11 +3779,17 @@ impl GameState for EngineFacts<'_> {
     fn run_on(&self, call: Call<'_>) -> Result<Option<FormId>, UnknownReason> {
         let unknown = Err(UnknownReason::RunOn(call.item.run_on));
         match call.item.run_on {
-            RunOn::CombatTarget => call
-                .scope
-                .subject
-                .and_then(|actor| self.opponent(actor))
-                .map_or(unknown, Ok),
+            RunOn::CombatTarget => {
+                let Some(subject) = call.scope.subject else {
+                    return unknown;
+                };
+                match self.opponent(subject) {
+                    Some(opponent) => Ok(opponent),
+                    // Only an actor has one.
+                    None if self.is_actor(subject) == Some(false) => Ok(None),
+                    None => unknown,
+                }
+            }
             RunOn::EventData => {
                 match self.story_member(call.scope.quest, call.item.run_on_argument) {
                     Some(StoryMember::Reference(id)) => Ok(Some(id)),

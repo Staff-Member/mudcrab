@@ -30,6 +30,7 @@ struct Fake {
     answer: f32,
     globals: HashMap<FormId, f32>,
     found: Option<Option<FormId>>,
+    needs_subject: bool,
     asked: RefCell<Vec<Scope>>,
 }
 
@@ -48,6 +49,10 @@ impl Facts for Fake {
 
     fn run_on(&self, call: Call<'_>) -> Result<Option<FormId>, UnknownReason> {
         self.found.ok_or(UnknownReason::RunOn(call.item.run_on))
+    }
+
+    fn needs_subject(&self, _function: u16) -> bool {
+        self.needs_subject
     }
 }
 
@@ -330,6 +335,44 @@ fn what_a_run_on_finds_has_its_own_target() {
             );
         }
     }
+}
+
+#[test]
+fn a_run_on_that_finds_nothing_fails_the_condition() {
+    let facts = |found| Fake {
+        found,
+        needs_subject: true,
+        ..answering(1.0)
+    };
+    for number in 3..=7 {
+        for operator in 0..=6 {
+            let mut item = condition(KNOWN);
+            item.run_on = RunOn::from_number(number);
+            item.operator = Operator::from_number(operator);
+            let ask = |found| evaluate(std::slice::from_ref(&item), BOTH, &facts(found));
+            assert_eq!(ask(Some(None)).strict(), Ok(false), "{number} {operator}");
+            // Not to know who it is, is something else.
+            assert_eq!(ask(None).verdict, Verdict::Unknown);
+        }
+        let mut other = condition(UNKNOWN);
+        other.run_on = RunOn::from_number(number);
+        assert_eq!(
+            reason(other, BOTH, &facts(Some(None))),
+            UnknownReason::Function
+        );
+    }
+    // The caller has no subject, and may just not know it.
+    let mut nobody = facts(None);
+    let list = [condition(KNOWN)];
+    assert_eq!(
+        evaluate(&list, Scope::default(), &nobody).strict(),
+        Ok(true)
+    );
+    nobody.answer = 0.0;
+    assert_eq!(
+        evaluate(&list, Scope::default(), &nobody).strict(),
+        Ok(false)
+    );
 }
 
 #[test]

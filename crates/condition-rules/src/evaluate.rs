@@ -46,6 +46,12 @@ pub trait Facts {
     fn run_on(&self, call: Call<'_>) -> Result<Option<FormId>, UnknownReason> {
         Err(UnknownReason::RunOn(call.item.run_on))
     }
+
+    /// Whether the condition fails when its run-on is known to find nothing. The default is that the
+    /// function is asked without a subject.
+    fn needs_subject(&self, _function: u16) -> bool {
+        false
+    }
 }
 
 /// Why a condition has no answer.
@@ -206,7 +212,15 @@ fn check(
 ) -> Result<bool, UnknownReason> {
     let scope = resolve_scope(item, scope, facts)?;
     // The function comes first, so that one without a provider is always reported as that.
-    let answer = facts.function(Call { item, scope })?;
+    let answer = facts.function(Call { item, scope });
+    // Whatever the comparison is: `== 0` fails too.
+    if found_nothing(item, scope)
+        && answer != Err(UnknownReason::Function)
+        && facts.needs_subject(item.function)
+    {
+        return Ok(false);
+    }
+    let answer = answer?;
     let expected = match item.comparison {
         Comparison::Value(value) => value,
         Comparison::Global(global) => facts.global(global).ok_or(UnknownReason::Global(global))?,
@@ -221,6 +235,20 @@ fn check(
         return Err(UnknownReason::Fact("a finite comparison value"));
     }
     Ok(item.operator.compare(answer, expected))
+}
+
+/// Whether the run-on looked for the subject and there is none. A caller without a subject may just
+/// not know it, so that does not count.
+fn found_nothing(item: &ConditionItem, scope: Scope) -> bool {
+    scope.subject.is_none()
+        && matches!(
+            item.run_on,
+            RunOn::CombatTarget
+                | RunOn::LinkedReference
+                | RunOn::QuestAlias
+                | RunOn::PackageData
+                | RunOn::EventData
+        )
 }
 
 /// Apply run-on and swap.

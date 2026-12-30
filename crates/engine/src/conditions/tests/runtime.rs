@@ -2040,8 +2040,10 @@ fn package_reference_and_null_checks_share_the_actors_input() {
 }
 
 #[test]
-fn empty_run_on_matches_still_use_the_comparison_and_require_a_known_slot() {
+fn a_known_empty_run_on_fails_every_comparison_but_an_unread_one_stays_open() {
+    const THING: u32 = 0x543;
     let sources = sources();
+    insert(&sources.connection, THING, "REFR", vec![]);
     let mut live = RuntimeConditions::default();
     let c = live.inputs_mut().activity_mut();
     let actor = FormId(INSIDE);
@@ -2086,11 +2088,11 @@ fn empty_run_on_matches_still_use_the_comparison_and_require_a_known_slot() {
             let mut test = item(id);
             test.run_on = run_on;
             test.run_on_argument = 1;
-            assert!(ask(&test, scope).is_err());
             test.parameters[0].form = Some(other);
-            assert!(ask(&test, scope).unwrap());
-            test.comparison = Comparison::Value(1.0);
-            assert!(!ask(&test, scope).unwrap());
+            for expected in [0.0, 1.0] {
+                test.comparison = Comparison::Value(expected);
+                assert_eq!(ask(&test, scope), Ok(false), "{id} {run_on:?}");
+            }
             test.run_on_argument = 9;
             if run_on != RunOn::LinkedReference {
                 assert!(
@@ -2108,31 +2110,26 @@ fn empty_run_on_matches_still_use_the_comparison_and_require_a_known_slot() {
             assert!(ask(&test, Scope::default()).is_err());
         }
     }
-    let mut sex = item(70);
-    sex.run_on = RunOn::CombatTarget;
-    for value in [0, 1] {
-        sex.parameters[0].raw = Some(value);
-        assert!(ask(&sex, scope).unwrap());
+    for id in [1, 70, 73, 566] {
+        let mut test = item(id);
+        test.run_on = RunOn::CombatTarget;
+        assert_eq!(ask(&test, scope), Ok(false), "{id}");
     }
-    sex.parameters[0].raw = Some(2);
-    assert!(ask(&sex, scope).is_err());
-    let mut alias = item(566);
-    alias.run_on = RunOn::CombatTarget;
-    alias.parameters[0].raw = Some(1);
-    assert!(ask(&alias, scope).is_err());
-    alias.parameters[0].raw = Some(2);
-    assert!(ask(&alias, scope).unwrap());
-    alias.parameters[0].raw = Some(3);
-    assert!(ask(&alias, scope).is_err());
-    let mut distance = item(1);
-    distance.run_on = RunOn::CombatTarget;
-    distance.parameters[0].form = Some(other);
-    assert!(ask(&distance, scope).is_err());
-    let mut test = item(136);
-    test.run_on = RunOn::CombatTarget;
-    test.flags = Flags::USE_ALIASES;
-    test.parameters[0].raw = Some(1);
-    assert!(ask(&test, scope).is_err());
+    // Only an actor fights.
+    let mut thing = item(72);
+    thing.run_on = RunOn::CombatTarget;
+    thing.parameters[0].form = Some(other);
+    let ask_thing = |id| {
+        let subject = Some(FormId(id));
+        ask(&thing, Scope { subject, ..scope })
+    };
+    assert_eq!(ask_thing(THING), Ok(false));
+    assert!(ask_thing(OUTSIDE).is_err());
+    // This one is not about a reference.
+    let mut global = item(74);
+    global.run_on = RunOn::CombatTarget;
+    global.parameters[0].form = Some(other);
+    assert!(ask(&global, scope).is_err());
     for pair in [
         ["combat.200=201", "combat.200=none"],
         ["combat.200=none", "combat.200=201"],

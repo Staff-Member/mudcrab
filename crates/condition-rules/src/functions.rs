@@ -1345,21 +1345,6 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                 )
                 .map(truth)
             }
-            // A resolved empty slot cannot supply an actor or object that matches
-            // a particular form. Still require the comparison operand.
-            ConditionFunction::GetInFaction
-            | ConditionFunction::HasKeyword
-            | ConditionFunction::GetIsRace
-            | ConditionFunction::GetInCell
-            | ConditionFunction::GetInCurrentLoc
-            | ConditionFunction::HasMagicEffect
-            | ConditionFunction::HasMagicEffectKeyword
-            | ConditionFunction::IsSpellTarget
-                if empty_run_on(call) =>
-            {
-                record(call, 0)?;
-                Ok(truth(false))
-            }
             ConditionFunction::GetInFaction => is_member(game, subject(call)?, record(call, 0)?),
             // Creation Kit wiki, `WornHasKeyword` (revision 18055).
             ConditionFunction::WornHasKeyword => yes_no(
@@ -1577,9 +1562,6 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             }
             ConditionFunction::GetIsID => {
                 let expected = record(call, 0)?;
-                if empty_run_on(call) {
-                    return Ok(truth(false));
-                }
                 let base = fact(game.base_record(subject(call)?), "the base record")?;
                 Ok(truth(base == expected))
             }
@@ -1601,14 +1583,6 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             .map(truth),
             ConditionFunction::GetIsAliasRef => {
                 let quest = call.scope.quest.ok_or(UnknownReason::NoQuest)?;
-                if empty_run_on(call) {
-                    fact(
-                        game.alias_reference(quest, number(call, 0)?),
-                        "the reference in the quest alias",
-                    )?
-                    .ok_or(EMPTY_ALIAS)?;
-                    return Ok(truth(false));
-                }
                 let subject = subject(call)?;
                 let is_in_alias = game.is_in_alias(quest, number(call, 0)?, subject);
                 fact(is_in_alias, "the reference in the quest alias").map(truth)
@@ -1763,9 +1737,6 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             }
             ConditionFunction::GetIsSex => {
                 let expected = sex(call)?;
-                if empty_run_on(call) {
-                    return Ok(truth(false));
-                }
                 let actual = fact(game.sex(subject(call)?), "the sex of the subject")?;
                 Ok(truth(actual == expected))
             }
@@ -1776,9 +1747,8 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             }
             ConditionFunction::GetFactionRank => {
                 let faction = record(call, 0)?;
-                // Creation Kit wiki 10718 gives -1 for a non-actor. Extend that
-                // case only to a confirmed empty binding, never an unknown one.
-                if empty_run_on(call) || game.is_actor(subject(call)?) == Some(false) {
+                // Creation Kit wiki 10718 gives -1 for a non-actor.
+                if game.is_actor(subject(call)?) == Some(false) {
                     return Ok(-1.0);
                 }
                 fact(
@@ -1789,11 +1759,6 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                 .map(|rank| rank.map_or(-1.0, f32::from))
             }
             ConditionFunction::GetIsReference => {
-                if empty_run_on(call) {
-                    // Two empty slots have no established identity comparison.
-                    reference(game, call)?;
-                    return Ok(truth(false));
-                }
                 let subject = subject(call)?;
                 match reference(game, call) {
                     // GetIsReference (Creation Kit wiki 10921) tests reference identity.
@@ -1828,10 +1793,6 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                 )
             }
             ConditionFunction::GetInCurrentLocAlias => {
-                if empty_run_on(call) {
-                    alias_location(game, call)?.ok_or(EMPTY_LOCATION_ALIAS)?;
-                    return Ok(truth(false));
-                }
                 let subject = subject(call)?;
                 let Some(location) = alias_location(game, call)? else {
                     return not_in_empty_alias(game.location(subject), "the current location");
@@ -2017,10 +1978,6 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             }
             ConditionFunction::GetInSameCell => {
                 let cell = |reference| fact(game.cell(reference), "the current cell");
-                if empty_run_on(call) {
-                    cell(reference(game, call)?)?;
-                    return Ok(truth(false));
-                }
                 let subject = subject(call)?;
                 match reference(game, call) {
                     Err(EMPTY_ALIAS | EMPTY_PACKAGE_REFERENCE) => {
@@ -2127,10 +2084,6 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             ),
             ConditionFunction::IsInList => {
                 let list = record(call, 0)?;
-                if empty_run_on(call) {
-                    expand(game, list)?;
-                    return Ok(truth(false));
-                }
                 let base = fact(game.base_record(subject(call)?), "the base record")?;
                 let list = expand(game, list)?;
                 Ok(truth(list.contains(&base)))
@@ -2160,25 +2113,26 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
     fn run_on(&self, call: Call<'_>) -> Result<Option<FormId>, UnknownReason> {
         self.0.run_on(call)
     }
+
+    fn needs_subject(&self, function: u16) -> bool {
+        RUN_WITHOUT_SUBJECT.binary_search(&function).is_err()
+    }
 }
+
+/// The functions that are asked although their run-on finds nothing. A condition with any other
+/// function fails then. This has not been checked in the game.
+const RUN_WITHOUT_SUBJECT: [u16; 99] = [
+    12, 18, 36, 53, 56, 58, 59, 62, 74, 75, 77, 79, 84, 98, 117, 129, 130, 131, 132, 147, 148, 149,
+    170, 172, 175, 176, 190, 192, 193, 195, 197, 199, 224, 225, 228, 229, 230, 235, 246, 247, 248,
+    250, 265, 266, 267, 309, 312, 315, 318, 358, 366, 367, 368, 373, 381, 391, 407, 410, 454, 463,
+    493, 500, 501, 520, 521, 530, 533, 534, 535, 543, 547, 550, 554, 555, 576, 591, 592, 598, 600,
+    601, 605, 606, 608, 610, 625, 626, 629, 630, 659, 660, 691, 692, 693, 696, 697, 713, 716, 726,
+    733,
+];
 
 /// Name a fact that is not available.
 fn fact<T>(answer: Option<T>, name: &'static str) -> Result<T, UnknownReason> {
     answer.ok_or(UnknownReason::Fact(name))
-}
-
-/// These lookups return an error for an unknown binding. Only a successful
-/// lookup of an empty slot reaches dispatch without a subject.
-fn empty_run_on(call: Call<'_>) -> bool {
-    call.scope.subject.is_none()
-        && matches!(
-            call.item.run_on,
-            RunOn::QuestAlias
-                | RunOn::PackageData
-                | RunOn::LinkedReference
-                | RunOn::CombatTarget
-                | RunOn::EventData
-        )
 }
 
 /// The reference that the function is about.

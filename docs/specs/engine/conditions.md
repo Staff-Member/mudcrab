@@ -498,32 +498,17 @@ When a quest's observed running state differs from its initial state, the
 initial reference and location aliases are stale. An explicit observation or
 script binding still applies. A running flag alone cannot identify the new fill.
 
-A confirmed empty quest alias, package reference, linked reference or combat
-target cannot supply the concrete reference or base form requested by
-GetIsReference or GetIsID. Mudcrab infers a numeric zero for those identity
-tests from revisions 10921 and 10911. Retail dispatch on an empty subject
-still needs confirmation. The normal comparison follows. An unavailable
-binding, absent ordinary subject or two empty identity operands stay unknown.
+When a run-on is known to find nothing, the condition fails, whatever the comparison is: `== 0` fails
+too. That covers a quest alias, package data, event data, a linked reference and a combat target. A
+reference that is known not to be an actor has no combat target. About a hundred functions are asked
+all the same, such as GetGlobalValue, GetStage and GetEventData. They say nothing about a reference.
+`RUN_WITHOUT_SUBJECT` in `crates/condition-rules/src/functions.rs` lists them. This rule has not been
+checked in the game.
 
-Mudcrab applies the same inference to positive matches against a specified
-cell, current location, race, sex, faction, keyword, form list or filled
-reference alias. The Creation Kit wiki describes these tests in revisions
-22833, 23300, 10920, 10922, 10869, 11817, 12381 and 10888. It does not
-document dispatch on an empty subject. Revision 10869 also cautions that
-GetInFaction can behave differently in conditions. Keep missing operands,
-unresolved lookups, unsupported sex codes and empty-to-empty alias comparisons
-unknown. No distance, rank, actor state or inventory count follows from absence.
+A binding that is not available is something else, and so is a list that is asked without a subject.
+Both leave the condition without an answer.
 
-HasMagicEffect (11837), HasMagicEffectKeyword (11845) and IsSpellTarget
-(12566) require a reference affected by a matching source. For a confirmed
-empty run-on, Mudcrab infers no match when the operand is present. This
-does not establish how the game dispatches these calls on empty slots.
-
-GetFactionRank (10718) specifies -1 for non-actors. Applying that value to
-a known empty run-on is an inference. A missing ordinary subject or faction
-still gives no answer. GetInSameCell (10871) and GetInCurrentLocAlias (23299)
-infer no match between an empty slot and a resolved cell or location. Two
-missing places have no established comparison.
+GetFactionRank (10718) gives -1 for a subject that is not an actor.
 
 Runtime snapshots can supply directed distances and signed faction ranks.
 The scenario key `faction-rank.200.131=-1` names a single actor and faction.
@@ -662,8 +647,8 @@ by quest 120 (hexadecimal). The member number is decimal. A separate
 only. The two scopes never borrow members from each other.
 
 A `ref` member can supply a run-on subject. Use `story.120.12626.ref=none`
-only when the producer observed an empty reference slot. The same limited
-empty-subject rules apply as for a known empty alias. An omitted member
+only when the producer observed an empty reference slot. The same rule
+applies as for a known empty alias. An omitted member
 stays unresolved. An empty alias alone cannot establish the original event
 payload. For spawned references, keyword tests accept runtime observations
 even when the reference has no record in the pack.
