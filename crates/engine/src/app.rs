@@ -825,6 +825,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
         // and the lights setting (on unless `--no-lights`) is what `streaming::spawn_cell` reads to place anything for it to budget.
         .add_plugins(crate::lights::LightsPlugin)
         .add_plugins(crate::actor_animation::ActorAnimationPlugin)
+        .add_plugins(crate::actor_rest_pose::ActorRestPosePlugin)
         .add_plugins(crate::actor_drive::ActorDrivePlugin)
         .add_plugins(crate::actor_head::ActorHeadPlugin)
         .add_plugins(crate::actor_outfit::ActorOutfitPlugin)

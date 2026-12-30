@@ -3,6 +3,7 @@ pub mod actor_body_weight;
 pub mod actor_drive;
 pub mod actor_head;
 pub mod actor_outfit;
+pub mod actor_rest_pose;
 pub mod actor_skin_tone;
 pub mod actors;
 #[cfg(test)]

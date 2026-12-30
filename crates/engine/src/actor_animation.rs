@@ -99,7 +99,7 @@ pub struct AuthoredIdleRequest {
 }
 
 #[derive(Component)]
-struct IdlePlayback {
+pub(crate) struct IdlePlayback {
     repeat: bool,
 }
 
@@ -301,7 +301,7 @@ fn clip_animation(gltf: Option<&Gltf>, gait: Gait) -> Option<Handle<AnimationCli
 /// An unusable idle clip is reported once and removes the request. Bone transforms keep
 /// their last evaluated pose; switching a request does not restore the bind pose.
 /// An unusable walk or run clip is reported once and falls back to the nearest loaded gait.
-fn start_actor_animations(
+pub(crate) fn start_actor_animations(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     gltfs: Res<Assets<Gltf>>,

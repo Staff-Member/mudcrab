@@ -229,6 +229,7 @@
         "actor_drive",
         "actor_head",
         "actor_outfit",
+        "actor_rest_pose",
         "actor_skin_tone"
       ],
       "paths": [

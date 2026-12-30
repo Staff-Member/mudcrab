@@ -1391,6 +1391,30 @@
         }
       ]
     },
+    "ACHR.XRGD.bones": {
+      "disposition": "partial",
+      "owner": "Mudcrab maintainers",
+      "reason": "The engine lays an actor that starts dead down in this pose when it lists the 18 bones of the humanoid skeleton. Other bone lists, such as those of creatures, and living actors do not use it.",
+      "evidence": [
+        {
+          "path": "crates/engine/src/actor_rest_pose.rs",
+          "anchor": "fn read(data: &[u8]) -> Option<Self> {"
+        }
+      ],
+      "issue": "#1028"
+    },
+    "ACHR.XRGD.bones_bone_bone_id": {
+      "disposition": "respected",
+      "owner": "Mudcrab maintainers",
+      "reason": "Names the posed part. A pose is used only when these parts are the 18 of the humanoid skeleton in their known order.",
+      "evidence": [
+        {
+          "path": "crates/engine/src/actor_rest_pose.rs",
+          "anchor": "fn read(data: &[u8]) -> Option<Self> {"
+        }
+      ],
+      "issue": "#1028"
+    },
     "ACHR.XRGD.bones_bone_unused": {
       "disposition": "not-applicable",
       "owner": "Mudcrab maintainers",
@@ -79698,8 +79722,6 @@
         "ACHR.XOWN.owner",
         "ACHR.XPPA.patrol_script_marker",
         "ACHR.XPRD.idle_time",
-        "ACHR.XRGD.bones",
-        "ACHR.XRGD.bones_bone_bone_id",
         "ACHR.XRNK.faction_rank"
       ]
     },
