@@ -75,6 +75,11 @@ refresh these files: it extracts only the three paths from the existing matched
 plugin archive selection and applies loose overrides, retaining verified
 GLB/KTX2/Luau bytes. Existing metadata restrictions still apply (complete
 compatible source pack, matching plugins, disjoint new output, no MO2 mode).
+`interface/fontconfig.txt` and `interface/fonts_en.swf` are read the same way but are not copied:
+the font that the map gives `$EverywhereMediumFont` is written as the TrueType file
+`interface/fonts/hud.ttf` for the HUD. Without both inputs there is no font and no warning; a map
+or movie that does not give the font warns. The provenance sidecar does not list it.
+
 An ingestion-only extraction does not publish runtime files. Normal conversion
 also refreshes the files while reusing unrelated compatible assets; a full
 mesh/texture reconversion is unnecessary for this addition.
@@ -735,9 +740,8 @@ Rows come from every placeable base type with a world model: `STAT`, `MSTT`, `FU
 `KEYM`, `SCRL`, `ARMO`, `APPA`, `ADDN`, `ARTO`, `PROJ`, `HAZD`, and `LIGH` when it has a model. `TACT`
 (talking activators), `APPA` (apparatus), `ADDN` (addon nodes) and `ARTO` (art objects) were
 added for #269; before that their references had no row and did not render. The engine still
-skips models under `effects/`, `sky/` or `markers/`, with one drawable activator exception for
-`effects/fxcobwebroundwall01.nif`
-(`converted_model_path` in `crates/engine/src/streaming.rs`), which covers many `ADDN` and `ARTO`
+skips models under `effects/`, `sky/` or `markers/`, except one cobweb and the hearth fires that
+`DRAWN_EFFECTS` lists (`crates/shared/src/world_assets.rs`), which covers many `ADDN` and `ARTO`
 models; that is render policy, not data the table lacks. Marker filenames alone are not excluded:
 the base record's `Is Marker` flag controls editor-marker admission. They are additive
 rows, so no `shared::WORLD_DATABASE_SCHEMA_VERSION` bump: an older database keeps loading and

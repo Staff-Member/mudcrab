@@ -48,8 +48,8 @@ pub struct ReferenceRow {
     /// A versioned interior room rule initially attaches this reference to a named room.
     pub named_room_target: bool,
     /// The winning `ACHR` header's `Starts Dead` flag (`0x200`). Only actor references read it;
-    /// other record types assign that bit another meaning. The engine has no death pose or
-    /// ragdoll, so a corpse keeps its bind pose instead of playing a standing idle.
+    /// other record types assign that bit another meaning. `actor_rest_pose` lays a
+    /// human-shaped corpse down; another corpse keeps its bind pose or its idle clip.
     pub starts_dead: bool,
     pub cell_id: u32,
     pub base_form_id: u32,
@@ -2187,7 +2187,7 @@ const REFERENCE_ENABLE_START: usize = 37;
 /// distance (`RF-LIGHT-CPU-007`).
 const REFERENCE_NEVER_FADES: u32 = 0x0001_0000;
 /// `ACHR` record header flag: the actor is placed as a corpse.
-const ACTOR_STARTS_DEAD: u32 = 0x200;
+pub const ACTOR_STARTS_DEAD: u32 = 0x200;
 
 /// The `lights` row of the reference's base record: one `LIGH` record can be placed many times,
 /// each reference lighting the space at its own radius.

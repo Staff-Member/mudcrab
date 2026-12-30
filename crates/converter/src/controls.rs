@@ -1,8 +1,10 @@
-//! Optional, byte-preserving PC control files with effective-provider provenance.
+//! Optional, byte-preserving PC control files with effective-provider provenance, and the HUD font
+//! that travels the same way because it also lives in `interface`.
 
 use crate::{
     archive::{ArchiveExtractor, ExtractedFile},
     cache::hash_bytes,
+    interface_font,
     pipeline::PipelineReport,
 };
 use color_eyre::{Result, eyre::eyre};
@@ -20,6 +22,16 @@ pub(crate) const PATHS: [&str; 3] = [
     "interface/controls/pc/gamepad.txt",
 ];
 
+/// The two files that give the HUD its font: which font it is, and the movie that holds it.
+const FONT_CONFIG: &str = "interface/fontconfig.txt";
+const FONT_MOVIE: &str = "interface/fonts_en.swf";
+/// The name `hudmenu.swf` gives the font of all its texts.
+const HUD_FONT_ALIAS: &str = "$EverywhereMediumFont";
+
+fn inputs() -> impl Iterator<Item = &'static str> {
+    PATHS.into_iter().chain([FONT_CONFIG, FONT_MOVIE])
+}
+
 /// A winning input path, kept separate from the portable provider description.
 pub(crate) struct Source {
     pub(crate) path: PathBuf,
@@ -27,13 +39,13 @@ pub(crate) struct Source {
     expected_sha256: Option<String>,
 }
 
-/// Accept exactly the three optional runtime control files, case-insensitively.
+/// Accept exactly the optional runtime control and font files, case-insensitively.
 pub(crate) fn input_key(path: &Path) -> Option<String> {
     let key = path
         .to_string_lossy()
         .replace('\\', "/")
         .to_ascii_lowercase();
-    PATHS.contains(&key.as_str()).then_some(key)
+    inputs().any(|path| path == key).then_some(key)
 }
 
 /// Report whether this module publishes the path, so inventory does not count it as ignored.
@@ -80,7 +92,7 @@ pub(crate) fn extract_archive(
         }
     };
     let mut warnings = Vec::new();
-    for key in PATHS {
+    for key in inputs() {
         let path = PathBuf::from(key);
         if !paths.contains(&path) {
             continue;
@@ -126,6 +138,8 @@ pub(crate) fn publish(
     report: &mut PipelineReport,
 ) -> Result<()> {
     let mut provenance = BTreeMap::new();
+    let mut font_config = None;
+    let mut font_movie = None;
     for (key, source) in sources {
         let bytes = match fs::read(&source.path) {
             Ok(bytes) => bytes,
@@ -144,6 +158,17 @@ pub(crate) fn publish(
         {
             report.warnings.push(format!("{key}: winning archive input was overwritten by an incomplete provider; file omitted"));
             continue;
+        }
+        match key.as_str() {
+            FONT_CONFIG => {
+                font_config = Some(bytes);
+                continue;
+            }
+            FONT_MOVIE => {
+                font_movie = Some(bytes);
+                continue;
+            }
+            _ => {}
         }
         let (output, skipped_lines) = sanitize(&key, &bytes);
         if let Some(first) = skipped_lines.first() {
@@ -172,7 +197,27 @@ pub(crate) fn publish(
         )?;
         report.artifacts.push(PathBuf::from(path));
     }
+    if let Some((config, movie)) = font_config.zip(font_movie) {
+        match hud_font(&config, &movie) {
+            Ok(font) => {
+                replace(&staging.join(shared::world_assets::HUD_FONT), &font)?;
+                report
+                    .artifacts
+                    .push(PathBuf::from(shared::world_assets::HUD_FONT));
+            }
+            Err(error) => report
+                .warnings
+                .push(format!("{FONT_MOVIE}: no HUD font converted: {error:#}")),
+        }
+    }
     Ok(())
+}
+
+fn hud_font(config: &[u8], movie: &[u8]) -> Result<Vec<u8>> {
+    let config = String::from_utf8_lossy(config);
+    let choice = interface_font::font_choice(&config, HUD_FONT_ALIAS)
+        .ok_or_else(|| eyre!("{FONT_CONFIG} does not name {HUD_FONT_ALIAS}"))?;
+    interface_font::true_type_from_movie(movie, &choice)
 }
 
 /// Atomically replace a resumed file without writing through a previous pack's hard link.
@@ -395,6 +440,45 @@ mod tests {
         publish(temp.path(), BTreeMap::new(), &mut report).unwrap();
         assert!(report.artifacts.is_empty());
         assert!(report.warnings.is_empty());
+    }
+
+    /// The HUD font is made from its two inputs; without one of them there is none.
+    #[test]
+    fn the_hud_font_needs_its_map_and_its_movie() {
+        let input = tempfile::tempdir().unwrap();
+        let map = input.path().join("map.txt");
+        let movie = input.path().join("movie.swf");
+        fs::write(
+            &map,
+            "map \"$EverywhereMediumFont\" = \"Narrow\" Normal\r\n",
+        )
+        .unwrap();
+        fs::write(&movie, interface_font::tests::movie("Narrow")).unwrap();
+        let run = |files: &[(&str, &Path)]| {
+            let output = tempfile::tempdir().unwrap();
+            let mut sources = BTreeMap::new();
+            for (key, path) in files {
+                record_loose(&mut sources, Path::new(key), path);
+            }
+            let mut report = PipelineReport::default();
+            publish(output.path(), sources, &mut report).unwrap();
+            let font = output.path().join(shared::world_assets::HUD_FONT).is_file();
+            (font, report.artifacts, report.warnings)
+        };
+        let (font, artifacts, warnings) = run(&[
+            ("Interface/FontConfig.txt", &map),
+            ("Interface/fonts_en.swf", &movie),
+        ]);
+        assert!(font && warnings.is_empty(), "{warnings:?}");
+        assert!(artifacts.contains(&PathBuf::from(shared::world_assets::HUD_FONT)));
+
+        let (font, artifacts, warnings) = run(&[(FONT_CONFIG, &map)]);
+        assert!(!font && artifacts.is_empty() && warnings.is_empty());
+
+        fs::write(&movie, interface_font::tests::movie("Other")).unwrap();
+        let (font, _, warnings) = run(&[(FONT_CONFIG, &map), (FONT_MOVIE, &movie)]);
+        assert!(!font);
+        assert!(warnings[0].contains("Narrow"), "{warnings:?}");
     }
 
     /// A partial failed archive cannot be attributed to a previous successful provider.

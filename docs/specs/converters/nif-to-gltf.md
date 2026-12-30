@@ -24,9 +24,10 @@ This document details the technical specification for converting Bethesda NetImm
 | **`NiSkinInstance` / `BSDismemberSkinInstance`** | `skins`                 | Map bone indices (`JOINTS_0`) and vertex weights (`WEIGHTS_0`); see §7             |
 
 `BSMultiBoundNode`, `BSOrderedNode`, `NiBillboardNode` and `BSValueNode` are `NiNode`s with a few
-trailing fields, and convert like `NiNode`: their transform and children join the scene, and the
-extra fields are read but not exported. A billboard keeps its authored orientation instead of
-turning to face the camera. Before these node types were parsed, shapes under them lost every
+trailing fields, and convert like `NiNode`: their transform and children join the scene. Of the
+extra fields only a billboard's mode is exported: its node keeps its authored orientation and
+carries the mode number in `extras.mudcrabBillboard` (`shared::billboard::BILLBOARD_EXTRA`), and
+the engine turns it to the camera. The engine leaves modes it does not know as authored. Before these node types were parsed, shapes under them lost every
 parent transform and sat at the scene root (#288): a forge's glow, flames and quench water
 floated about 170 units away from the forge.
 There is no converter schema bump: conversions made before this change keep their cached GLBs
@@ -397,6 +398,7 @@ The mesh settings contract appends `skin-static-fallback` after the contracts th
 `MESH_OUTPUT_CONTRACTS` (the list ended with `nif-root-transform-ignored`). Normal caches
 rebuild older same-producer meshes, and metadata retention rejects an older or missing mesh proof
 until normal conversion regenerates it. Texture/script producer identities are unchanged.
+`billboard-modes` is appended the same way for `extras.mudcrabBillboard`.
 
 The scene-depth bound, the cycle check and the unparsable-skin refusal append no contract name,
 so the `nif` proof is unchanged. Vanilla and Creation Club output is unchanged by them. A GLB

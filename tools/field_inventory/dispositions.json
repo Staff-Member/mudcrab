@@ -1391,6 +1391,30 @@
         }
       ]
     },
+    "ACHR.XRGD.bones": {
+      "disposition": "partial",
+      "owner": "Mudcrab maintainers",
+      "reason": "The engine lays an actor that starts dead down in this pose when it lists the 18 bones of the humanoid skeleton. Other bone lists, such as those of creatures, and living actors do not use it.",
+      "evidence": [
+        {
+          "path": "crates/engine/src/actor_rest_pose.rs",
+          "anchor": "fn read(data: &[u8]) -> Option<Self> {"
+        }
+      ],
+      "issue": "#1028"
+    },
+    "ACHR.XRGD.bones_bone_bone_id": {
+      "disposition": "respected",
+      "owner": "Mudcrab maintainers",
+      "reason": "Names the posed part. A pose is used only when these parts are the 18 of the humanoid skeleton in their known order.",
+      "evidence": [
+        {
+          "path": "crates/engine/src/actor_rest_pose.rs",
+          "anchor": "fn read(data: &[u8]) -> Option<Self> {"
+        }
+      ],
+      "issue": "#1028"
+    },
     "ACHR.XRGD.bones_bone_unused": {
       "disposition": "not-applicable",
       "owner": "Mudcrab maintainers",
@@ -40524,17 +40548,17 @@
       ]
     },
     "NIF.NiBillboardNode.billboard_mode": {
-      "disposition": "dropped",
+      "disposition": "partial",
       "owner": "Mudcrab maintainers",
-      "reason": "Parsed into billboard_mode and never converted; billboard camera-facing behavior is absent in static exports.",
+      "reason": "Exported as a node extra, and the engine turns the node to the camera. Mode 5 and unlisted modes keep the authored orientation because their behavior is not known.",
       "evidence": [
         {
-          "path": "vendor/project-wormhole-nif/src/nif_block.rs",
-          "anchor": "pub billboard_mode: u16,"
+          "path": "crates/converter/src/mesh.rs",
+          "anchor": "fn billboard_nodes("
         },
         {
-          "path": "vendor/project-wormhole-nif/src/nif_file.rs",
-          "anchor": "NifBlock::BSMultiBoundNode(_)"
+          "path": "crates/engine/src/billboard.rs",
+          "anchor": "fn turn_billboards("
         }
       ],
       "issue": "#1071"
@@ -47615,7 +47639,7 @@
         },
         {
           "path": "crates/converter/src/actor_outfits.rs",
-          "anchor": "model.race_id,"
+          "anchor": "body.race_id,"
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
@@ -47641,7 +47665,7 @@
     "NPC_.TPLT.template": {
       "disposition": "partial",
       "owner": "Mudcrab maintainers",
-      "reason": "Follows NPC_ TPLT chains for Use Traits (sex, race, skin, FaceGen) and Use Inventory (DOFT), but rejects LVLN leveled templates, ignores other template flags (Model/Animation, Stats, Script, etc.), and bails on player traits inheritance in physics.rs.",
+      "reason": "Follows NPC_ TPLT chains for Use Traits (sex, race, skin, FaceGen) and Use Inventory (DOFT), follows LVLN leveled templates with one pick per base record (shared/leveled.rs, #661), but ignores other template flags (Model/Animation, Stats, Script, etc.), and bails on player traits inheritance in physics.rs.",
       "evidence": [
         {
           "path": "crates/converter/src/esm/mod.rs",
@@ -79698,8 +79722,6 @@
         "ACHR.XOWN.owner",
         "ACHR.XPPA.patrol_script_marker",
         "ACHR.XPRD.idle_time",
-        "ACHR.XRGD.bones",
-        "ACHR.XRGD.bones_bone_bone_id",
         "ACHR.XRNK.faction_rank"
       ]
     },
@@ -84602,7 +84624,7 @@
       "evidence": [
         {
           "path": "crates/converter/src/actor_outfits/leveled.rs",
-          "anchor": "Some(record) if &record.record_type == b\"LVLI\" => {"
+          "anchor": "leveled_list(records, b\"LVLI\", id)"
         },
         {
           "path": "crates/engine/src/room_culling.rs",
@@ -84634,9 +84656,9 @@
     },
     "LVLN": {
       "disposition": "system-not-implemented",
-      "missing_system": "Leveled NPC spawning and LVLN template resolution are not implemented in Mudcrab; actor_models",
+      "missing_system": "Leveled NPC spawning for a player level, per placed reference and with chances and conditions is not implemented in Mudcrab",
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled NPC spawning and LVLN template resolution are not implemented in Mudcrab; actor_models.rs:401 rejects LVLN templates as LeveledTraitsTemplate.",
+      "reason": "Leveled NPC spawning is not implemented in Mudcrab. For the body and default outfit of an NPC_ whose template is an LVLN, shared/leveled.rs picks one entry per base record at a fixed level (#661).",
       "evidence": [
         {
           "path": "crates/converter/src/actor_models.rs",

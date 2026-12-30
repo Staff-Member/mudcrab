@@ -835,6 +835,31 @@ fn is_additive_emittance_decal(source: &gltf::Material<'_>, state: NifDepthState
         && has_external_emittance(source)
 }
 
+/// The glow card of a fire: an additive effect surface without a palette, whose warm colour is in
+/// its vertices. As a lit surface it would draw its emission in plain white, because glTF emission
+/// takes neither the source texture nor the vertex colour.
+fn is_fire_glow(path: &std::path::Path, source: &gltf::Material<'_>) -> bool {
+    shared::world_assets::is_fire_model(&path.to_string_lossy().replace('\\', "/"))
+        && native_tag(source, "shaderFamily", "effect")
+        && authored_blend_factors(source) == Some(crate::nif_depth::SOURCE_ALPHA_ADDITIVE)
+        && source
+            .pbr_metallic_roughness()
+            .base_color_texture()
+            .is_some()
+        && palette_lookup(source).is_none()
+}
+
+/// Multiplies the source texture and the vertex colour by the packed emission, without lighting.
+fn emit_through_texture(material: &mut StandardMaterial) {
+    let alpha = material.base_color.to_linear().alpha;
+    material.base_color = Color::LinearRgba(LinearRgba {
+        alpha,
+        ..material.emissive
+    });
+    material.unlit = true;
+    material.fog_enabled = false;
+}
+
 fn native_depth_state(
     material: &gltf::Material<'_>,
     alpha_mode: AlphaMode,
@@ -918,7 +943,8 @@ impl GltfExtensionHandler for NativeMaterialHandler {
         label: &str,
     ) {
         let palette = self.palette(source);
-        if !self.needs_native(source) && palette.is_none() {
+        let fire_glow = is_fire_glow(context.path().path(), source);
+        if !self.needs_native(source) && palette.is_none() && !fire_glow {
             return;
         }
         // Reuse Bevy's fully constructed standard material instead of duplicating
@@ -986,13 +1012,11 @@ impl GltfExtensionHandler for NativeMaterialHandler {
             // Sample the source colour and alpha without lighting the overlay as a solid wall.
             // STAND-IN(#984): Use the packed emission as the source multiplier and skip
             // surface fog until the retail effect's tint and fog evaluation are traced.
-            let alpha = material.base_color.to_linear().alpha;
-            material.base_color = Color::LinearRgba(LinearRgba {
-                alpha,
-                ..material.emissive
-            });
-            material.unlit = true;
-            material.fog_enabled = false;
+            emit_through_texture(&mut material);
+        } else if fire_glow {
+            // STAND-IN(#984): The tint and fog of the same decals, for the glow of a fire. Other
+            // additive effects without a palette still draw their emission in plain white.
+            emit_through_texture(&mut material);
         }
         if let Some(state) = depth {
             self.depth_states.insert(label.to_owned(), state);
@@ -1125,7 +1149,7 @@ impl GltfExtensionHandler for NativeMaterialHandler {
         if self.raw_colour_texels && retail::refracts(material) {
             entity.insert(Visibility::Hidden);
         }
-        if palette || self.needs_native(material) {
+        if palette || self.needs_native(material) || is_fire_glow(context.path().path(), material) {
             let source = entity
                 .get::<MeshMaterial3d<StandardMaterial>>()
                 .expect("NifMaterialPlugin requires the stock PBR glTF handler before it")

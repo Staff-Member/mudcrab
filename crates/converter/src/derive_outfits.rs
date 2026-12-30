@@ -4,7 +4,7 @@
 //! the file to an APFS clone of a registered pack, without a conversion.
 //!
 //! The worn-outfit catalog reads only data the pack already holds: the winning `NPC_`, `RACE`,
-//! `OTFT`, `ARMO`, `ARMA`, `LVLI` and `GLOB` records in `skyrim_world.db`, the published `actor_models`
+//! `OTFT`, `ARMO`, `ARMA`, `LVLI`, `LVLN` and `GLOB` records in `skyrim_world.db`, the published `actor_models`
 //! rows, and the converted `.glb` files. The command reads no Skyrim game data. It writes two new
 //! files into the clone, the catalog and a receipt, and nothing else.
 //!
@@ -37,8 +37,8 @@ pub const RECEIPT_FILE: &str = "actor-outfits-receipt.json";
 /// Receipt format name, so a reader can recognise the file.
 pub const RECEIPT_FORMAT: &str = "actor-outfits-receipt/1";
 
-/// Record types the resolver follows. `LVLI` is loaded only so a leveled list is counted as one.
-const RECORD_TYPES: &str = "'NPC_','RACE','OTFT','ARMO','ARMA','LVLI','GLOB'";
+/// Record types the resolver follows.
+const RECORD_TYPES: &str = "'NPC_','RACE','OTFT','ARMO','ARMA','LVLI','LVLN','GLOB'";
 
 /// Inputs of `derive-outfits`.
 #[derive(Debug, Clone)]

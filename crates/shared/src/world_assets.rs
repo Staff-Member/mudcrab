@@ -4,6 +4,34 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use std::path::Path;
 
+/// The font of the game's HUD, in the asset folder. Packs converted before this file existed, and
+/// games without the font movie, do not have it.
+pub const HUD_FONT: &str = "interface/fonts/hud.ttf";
+
+/// The models under `effects/` that are drawn: a cobweb, and the fires of hearths and fire pits.
+/// The fires are cards whose converted shapes and materials the engine draws; their particles,
+/// where they have some, are not converted.
+const DRAWN_EFFECTS: [&str; 5] = [
+    "effects/fxcobwebroundwall01.nif",
+    "effects/fxfirewithembers01.nif",
+    "effects/fxfirewithembers02.nif",
+    "effects/fxfirewithembers03.nif",
+    "effects/fxfirewithemberslogs01.nif",
+];
+
+/// Whether a converted model is the fire of a hearth, a fire pit or a campfire. `path` is its
+/// place in the asset folder, with forward slashes.
+#[must_use]
+pub fn is_fire_model(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    [
+        "meshes/clutter/woodfires/",
+        "meshes/effects/fxfirewithembers",
+    ]
+    .iter()
+    .any(|start| path.starts_with(start))
+}
+
 /// Converts a stored model path to the GLB requested by world streaming.
 pub fn streamed_model_path(path: &str) -> Option<String> {
     // silent-ok: ordinary streaming uses the presence of a drawable path.
@@ -48,7 +76,9 @@ pub fn classify_streamed_model_path(path: &str) -> Result<String, StreamedModelE
         return Err(StreamedModelExclusion::Sky);
     }
     if relative.starts_with("effects")
-        && relative != std::path::Path::new("effects/fxcobwebroundwall01.nif")
+        && !DRAWN_EFFECTS
+            .iter()
+            .any(|drawn| relative == std::path::Path::new(drawn))
     {
         return Err(StreamedModelExclusion::Effects);
     }
@@ -210,4 +240,36 @@ fn is_canonical_sha256(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_wood_fires_and_ember_fires_are_fire_models() {
+        assert!(is_fire_model(
+            "meshes/clutter/woodfires/campfire01burning.glb"
+        ));
+        assert!(is_fire_model("meshes/Effects/FXfireWithEmbers02.glb"));
+        assert!(!is_fire_model("meshes/effects/fxmist01.glb"));
+        assert!(!is_fire_model("meshes/clutter/bucket01.glb"));
+    }
+
+    #[test]
+    fn fires_are_drawn_and_other_effects_are_not() {
+        for fire in ["01", "02", "03", "Logs01"] {
+            let name = format!("FXfireWithEmbers{fire}");
+            assert_eq!(
+                streamed_model_path(&format!("Effects\\{name}.nif")),
+                Some(format!("meshes/effects/{}.glb", name.to_ascii_lowercase()))
+            );
+        }
+        for path in ["Effects/FXRapids.nif", "Effects/Ambient/FXMistLow01.nif"] {
+            assert_eq!(
+                classify_streamed_model_path(path),
+                Err(StreamedModelExclusion::Effects)
+            );
+        }
+    }
 }

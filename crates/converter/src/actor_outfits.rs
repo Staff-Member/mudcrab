@@ -11,17 +11,16 @@
 //! Skipped items never fail the catalog. They are counted by reason, so an empty draw or a model
 //! that is not in the pack is visible without stopping the actor from spawning.
 
-use crate::actor_models::{ActorModelCatalog, partition_armatures};
+use crate::actor_models::{ActorModelCatalog, ActorModelRow, partition_armatures};
 use crate::esm::{extractors::SubrecordView, records::RawRecord};
 use shared::actor_outfits::{ActorOutfit, ActorOutfitCatalog, OutfitPart, VERSION};
+use shared::leveled::{TemplatePick, USE_INVENTORY, USE_TRAITS};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod leveled;
 
-/// `NPC_/ACBS` template flag: the actor uses its template's inventory and outfit.
-const USE_INVENTORY: u16 = 0x0100;
-
-/// Resolves the default outfit of every resolved `NPC_` base.
+/// Resolves the default outfit of every `NPC_` base that has a body: its own, or the one of the
+/// actor its leveled template gives it. The engine picks the same actor for the body.
 ///
 /// `scene_exists` receives a canonical `meshes/**.glb` key and says whether the converted pack
 /// holds it. A part whose scene is absent is skipped, so the engine is never told to draw a model
@@ -36,18 +35,26 @@ pub fn resolve_actor_outfits(
         version: VERSION,
         ..Default::default()
     };
+    let resolved: HashMap<u32, &ActorModelRow> = models
+        .models
+        .iter()
+        // An unresolved row has no body, and a row without a race cannot match armatures.
+        .filter(|model| model.resolution != "unresolved" && model.race_id != 0)
+        .map(|model| (model.id, model))
+        .collect();
     for model in &models.models {
-        // An unresolved row never spawns, and a row without a race cannot match armatures.
-        if model.resolution == "unresolved" || model.race_id == 0 {
-            continue;
-        }
-        let Some(outfit_id) = effective_outfit(records, model.id) else {
+        let pick = leveled::template_pick(records, model.id);
+        let traits = pick.filter(|pick| model.race_id == 0 && pick.supplies(USE_TRAITS));
+        let Some(body) = resolved.get(&traits.map_or(model.id, |pick| pick.npc_id)) else {
             continue;
         };
-        let female = model.sex == "female";
+        let Some(outfit_id) = effective_outfit(records, model.id, pick) else {
+            continue;
+        };
+        let female = body.sex == "female";
         let mut parts = Vec::new();
         let mut skipped = BTreeMap::new();
-        let mut draw = leveled::Draw::new(records, model.id);
+        let mut draw = leveled::outfit_draw(records, model.id, pick);
         let mut items = Vec::new();
         for item in outfit_items(records, outfit_id) {
             if !records
@@ -67,7 +74,7 @@ pub fn resolve_actor_outfits(
             resolve_item(
                 records,
                 item,
-                model.race_id,
+                body.race_id,
                 female,
                 scene_exists,
                 &mut parts,
@@ -89,9 +96,17 @@ pub fn resolve_actor_outfits(
     catalog
 }
 
-/// The `OTFT` an actor wears by default: its own `DOFT`, else the one its Use Inventory template
-/// chain supplies. A cycle or a non-`NPC_` template ends the chain.
-fn effective_outfit(records: &HashMap<u32, RawRecord>, npc_id: u32) -> Option<u32> {
+/// The `OTFT` an actor wears by default: the one its leveled `pick` supplies, else its own `DOFT`,
+/// else the one its Use Inventory template chain supplies. A cycle or a non-`NPC_` template ends the
+/// chain.
+fn effective_outfit(
+    records: &HashMap<u32, RawRecord>,
+    npc_id: u32,
+    pick: Option<TemplatePick>,
+) -> Option<u32> {
+    let npc_id = pick
+        .filter(|pick| pick.supplies(USE_INVENTORY))
+        .map_or(npc_id, |pick| pick.npc_id);
     let mut current = npc_id;
     let mut visited = HashSet::from([npc_id]);
     loop {
