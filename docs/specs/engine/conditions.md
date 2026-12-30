@@ -666,6 +666,12 @@ converter's conditions.json. A producer supplies the event that actually
 occurred. The evaluator does not generate an event from the comparison
 being tested.
 
+A quest has the event that started it until it stops. A quest that no event starts never has one, and
+neither has a quest that is not running. GetEventData gives 0 then for every question, and the run-on
+finds nothing. An event with a member that was not observed leaves the question about it open. A list
+without a quest asks about the current event, which has to be observed. This has not been checked in
+the game.
+
 ## Measuring a pack
 
 ```text

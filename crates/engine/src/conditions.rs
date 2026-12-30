@@ -2334,6 +2334,25 @@ impl EngineFacts<'_> {
             .or_else(|| self.binding(|c| read(&c.opponents, &c.no_opponent)))
     }
 
+    /// Whether it is certain that no event started this quest. An event belongs to a quest from its
+    /// start until it stops.
+    fn has_no_story_event(&self, quest: FormId) -> bool {
+        let observed = |inputs: Option<&ActivityContext>| {
+            inputs.is_some_and(|context| context.has_story_event(Some(quest)))
+        };
+        if observed(self.scenario.as_ref().and_then(|s| s.inputs.activity()))
+            || observed(self.providers.and_then(|p| p.inputs.activity()))
+            || self
+                .scripts
+                .is_some_and(|scripts| scripts.story_events.contains_key(&quest.0))
+        {
+            return false;
+        }
+        self.quest_start(quest.0)
+            .is_some_and(|start| !start.starts_with_event())
+            || self.is_quest_running(quest) == Some(false)
+    }
+
     // Both run-on and GetEventData must see the same typed member. An unscoped
     // reference belongs only to the current event, never a retained quest event.
     fn story_member(&self, owner: Option<FormId>, index: i32) -> Option<StoryMember> {
@@ -3748,7 +3767,10 @@ impl GameState for EngineFacts<'_> {
         let [a, b, c, d] = parameters[0].raw?.to_le_bytes();
         let operation = u16::from_le_bytes([a, b]);
         let index = u16::from_le_bytes([c, d]);
-        let member = self.story_member(scope.quest, i32::from(index))?;
+        let Some(member) = self.story_member(scope.quest, i32::from(index)) else {
+            // Without an event every question about it gives 0.
+            return self.has_no_story_event(scope.quest?).then_some(0.0);
+        };
         if let StoryMember::Number(value) = member {
             return (operation == 2 && value.is_finite()).then_some(value);
         }
@@ -3794,6 +3816,13 @@ impl GameState for EngineFacts<'_> {
                 match self.story_member(call.scope.quest, call.item.run_on_argument) {
                     Some(StoryMember::Reference(id)) => Ok(Some(id)),
                     Some(StoryMember::EmptyReference) => Ok(None),
+                    None if call
+                        .scope
+                        .quest
+                        .is_some_and(|quest| self.has_no_story_event(quest)) =>
+                    {
+                        Ok(None)
+                    }
                     _ => unknown,
                 }
             }

@@ -3,7 +3,7 @@
 //! mechanics the producer supplies the measured quantity, never a guessed formula.
 
 use super::{
-    ACBS_PROTECTED, EngineFacts, FormId, GameState, Gift, HashMap, RuntimeQuery, Scope,
+    ACBS_PROTECTED, EngineFacts, FormId, GameState, Gift, HashMap, HashSet, RuntimeQuery, Scope,
     USE_BASE_DATA, UnknownReason,
 };
 
@@ -182,6 +182,8 @@ pub struct ActivityContext {
     pub events: HashMap<i32, FormId>,
     /// Event members by owning quest and member number. None denotes an unowned list.
     pub story: HashMap<(Option<FormId>, u16), StoryMember>,
+    /// The owners of the observed events. An event stays known when none of its members is.
+    pub story_owners: HashSet<Option<FormId>>,
     /// Known quest alias fills. An absent key retains the engine lookup.
     pub aliases: HashMap<(FormId, u16), Option<FormId>>,
     /// Known location alias fills, kept distinct from reference aliases.
@@ -306,6 +308,7 @@ impl ActivityContext {
             self.events.clear();
         }
         self.story.retain(|(quest, _), _| *quest != owner);
+        self.story_owners.insert(owner);
         self.story.extend(
             members
                 .into_iter()
@@ -328,6 +331,11 @@ impl ActivityContext {
             }
         }
         self.replace_story_event(Some(quest), members);
+    }
+
+    /// Whether there is an event with this owner, also when its members are not known.
+    pub(super) fn has_story_event(&self, owner: Option<FormId>) -> bool {
+        self.story_owners.contains(&owner) || self.story.keys().any(|(quest, _)| *quest == owner)
     }
 
     /// Forget all readings involving this reference, including incoming links.
@@ -636,6 +644,7 @@ impl ActivityContext {
                     "number" => StoryMember::Number(number()?),
                     _ => return Err(()),
                 };
+                self.story_owners.insert(owner);
                 self.story
                     .insert((owner, index.parse().map_err(|_| ())?), member)
                     .is_some()

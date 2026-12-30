@@ -117,6 +117,8 @@ pub enum Gift {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QuestStart {
     with_game: bool,
+    /// Whether an event starts the quest.
+    with_event: bool,
     /// Whether every alias that the quest needs is known to be filled.
     unmet: Vec<Option<u16>>,
     stages: BTreeSet<i64>,
@@ -217,6 +219,7 @@ impl QuestStart {
             .iter()
             .any(|field| field.tag == *b"ENAM" && field.data.iter().any(|byte| *byte != 0));
         let mut start = Self {
+            with_event: has_event,
             with_game: !has_event && u16::from_le_bytes([low, high]) & START_GAME_ENABLED != 0,
             repeats: u16::from_le_bytes([low, high]) & REPEATED_STAGES != 0,
             ..Self::default()
@@ -550,6 +553,11 @@ impl QuestStart {
     /// Whether the quest starts with a new game.
     pub fn starts_with_game(&self) -> bool {
         self.with_game
+    }
+
+    /// Whether an event of the Story Manager starts the quest. Nothing else can start it then.
+    pub fn starts_with_event(&self) -> bool {
+        self.with_event
     }
 
     /// The state in a new game before any script ran. `None` when the engine cannot tell whether the

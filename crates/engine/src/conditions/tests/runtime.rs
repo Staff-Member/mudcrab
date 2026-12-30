@@ -3173,3 +3173,57 @@ fn a_story_location_change_preserves_old_and_new_slots() {
             .contains_key(&u16::from_le_bytes(*b"L1"))
     );
 }
+
+#[test]
+fn a_quest_without_an_event_has_no_event_data() {
+    const BY_EVENT: u32 = 0x544;
+    const PLAIN: u32 = 0x545;
+    let sources = sources();
+    let general = || (*b"DNAM", vec![0; 12]);
+    let kind = (*b"ENAM", b"SCPT".to_vec());
+    insert(&sources.connection, BY_EVENT, "QUST", vec![general(), kind]);
+    insert(&sources.connection, PLAIN, "QUST", vec![general()]);
+    let ask = |observations: &[&str], quest: Option<u32>| {
+        let mut facts = EngineFacts::new(&sources.connection, None, None);
+        if !observations.is_empty() {
+            let scenario = scenario::console_scenario(observations).unwrap().unwrap();
+            facts = facts.with_scenario(scenario);
+        }
+        let scope = Scope {
+            quest: quest.map(FormId),
+            ..Scope::default()
+        };
+        let mut data = item(576);
+        data.parameters[0].raw = Some(2 | (7 << 16));
+        let mut who = item(74);
+        who.run_on = RunOn::EventData;
+        who.run_on_argument = 7;
+        let reference = facts.run_on(Call { item: &who, scope });
+        (
+            facts.scoped_event_data(scope, &data.parameters),
+            reference.ok(),
+        )
+    };
+    let nothing = (Some(0.0), Some(None));
+    let open = (None, None);
+    // Neither quest runs in a new game.
+    assert_eq!(ask(&[], Some(BY_EVENT)), nothing);
+    assert_eq!(ask(&[], Some(PLAIN)), nothing);
+    // Only an event starts the first one, and it is not known which. Nothing starts the other so.
+    assert_eq!(ask(&["running.544=1"], Some(BY_EVENT)), open);
+    assert_eq!(ask(&["running.545=1"], Some(PLAIN)), nothing);
+    // The event is known, but not all of it.
+    let started = ["running.544=1", "story.544.8.number=3"];
+    assert_eq!(ask(&started, Some(BY_EVENT)), open);
+    let late = ["running.544=0", "story.544.8.number=3"];
+    assert_eq!(ask(&late, Some(BY_EVENT)), open);
+    // Without a quest nobody says which event is meant.
+    assert_eq!(ask(&[], None), open);
+    assert_eq!(ask(&[], Some(0x999)), open);
+    let mut inputs = ActivityContext::default();
+    let quest = FormId(BY_EVENT);
+    inputs.replace_story_event(None, HashMap::from([(1, StoryMember::Reference(quest))]));
+    inputs.retain_story_event(quest);
+    inputs.remove_reference(quest);
+    assert!(inputs.has_story_event(Some(quest)));
+}
