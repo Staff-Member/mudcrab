@@ -17,7 +17,7 @@ use crate::{
         IngestionSelection, StagedOutput, StagingJournal, asset_configuration_hash_for_schema,
         body_compose_inputs, can_reuse_meshes, can_reuse_scripts_and_archives, configuration_hash,
         configuration_hash_for_schema, current_configuration_hash_for_schema, default_gait_inputs,
-        hash_bytes, hash_file, link_or_copy, load_staged_outputs,
+        hard_link_warning, hash_bytes, hash_file, link_or_copy, load_staged_outputs,
     },
     compose::{self, BodyPart, BodyPartKind},
     config::{PipelineConfig, TextureEncoder},
@@ -491,6 +491,16 @@ impl AssetPipeline {
             .wrap_err_with(|| format!("failed to create {}", staging.join("vfs").display()))?;
         if config.resume_staging.is_some() {
             invalidate_staged_generated_outputs(&staging)?;
+        }
+        // Publication links staging into a sibling of the output, and cache persistence links it
+        // into the cache directory. One warning covers both.
+        if let Some(output_parent) = config.output_dir.parent()
+            && let Some(message) = [output_parent, &config.ingestion_cache_dir()]
+                .into_iter()
+                .find_map(|destination| hard_link_warning(&staging, destination))
+        {
+            send_notice(&progress_tx, ProgressStage::Discovering, None, &message).await;
+            manifest_notices.push(message);
         }
 
         // A run that stops keeps its staging folder, whether it failed or was interrupted: the
@@ -1917,27 +1927,6 @@ impl AssetPipeline {
         report.phase_elapsed_ms.insert(
             "database_asset_integration".into(),
             integration_started.elapsed().as_millis(),
-        );
-        let runtime_support_started = Instant::now();
-        let runtime_path = staging.join("scripts/papyrus_runtime.luau");
-        if let Some(parent) = runtime_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        // The output tree holds hard links (a `vfs` entry and its cache blob, a runtime texture
-        // and its sRGB alias), so every writer replaces its path instead of writing through it.
-        if runtime_path.exists() {
-            fs::remove_file(&runtime_path)?;
-        }
-        fs::write(
-            &runtime_path,
-            include_str!("../../shared/src/papyrus_runtime.luau"),
-        )?;
-        report
-            .artifacts
-            .push(PathBuf::from("scripts/papyrus_runtime.luau"));
-        report.phase_elapsed_ms.insert(
-            "runtime_support".into(),
-            runtime_support_started.elapsed().as_millis(),
         );
         let artifact_validation_started = Instant::now();
         send(
@@ -6786,6 +6775,9 @@ fn verify_package_seal(
 
 /// Most stale backups one destination keeps a name for; past this, publication stops and asks
 /// for them to be deleted instead of growing the list without bound.
+/// Runtime copy that packs published before #787 carry. The engine embeds its own, so it is
+/// never written, hashed or copied; old packs may keep it.
+pub(crate) const LEGACY_PACK_RUNTIME: &str = "scripts/papyrus_runtime.luau";
 const MAX_PUBLICATION_LEFTOVERS: usize = 64;
 
 /// Previous packs a run published over and then could not delete. They are owned (this
@@ -6936,10 +6928,6 @@ fn validate_publication_package(backup: &Path) -> Result<()> {
             .contains(&manifest.schema_version),
         "backup has an unsupported conversion manifest"
     );
-    ensure!(
-        !manifest.entries.is_empty() || root.join("scripts/papyrus_runtime.luau").is_file(),
-        "backup has no converted or generated runtime artifacts"
-    );
     for entry in manifest.entries.values() {
         let path = resolve_asset_uri(&root, &root.join("conversion-manifest.json"), &entry.output)?;
         ensure!(
@@ -6959,6 +6947,16 @@ fn validate_publication_package(backup: &Path) -> Result<()> {
         ]
         .iter()
         .any(|name| root.join(name).exists());
+    // Packs published before #787 carry a runtime copy, which alone counted as an artifact.
+    // An incomplete asset-only pack may have no converted entries when every conversion failed
+    // with `fail_fast` disabled.
+    ensure!(
+        !manifest.entries.is_empty()
+            || has_world
+            || !manifest.complete
+            || root.join(LEGACY_PACK_RUNTIME).is_file(),
+        "backup has no converted or generated runtime artifacts"
+    );
     if has_world {
         let database = Connection::open_with_flags(
             root.join("skyrim_world.db"),
@@ -12656,7 +12654,7 @@ mod tests {
         drain.await.unwrap();
         assert_eq!(first.converted, 2);
         assert!(output.join("scripts/one.luau").is_file());
-        assert!(output.join("scripts/papyrus_runtime.luau").is_file());
+        assert!(!output.join("scripts/papyrus_runtime.luau").exists());
 
         let (tx, mut rx) = mpsc::channel(64);
         let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
