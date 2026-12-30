@@ -87,10 +87,10 @@ pub(crate) const WATER_FRAME_FLAG: f32 = 1.0;
 #[cfg(test)]
 pub(crate) const WATER_DISTANCE_LITERAL: f32 = 8192.0;
 
-/// `fWaterSSRIntensity:Display`: 0.5 in this install's `Skyrim.ini`; the executable's own default
-/// is 1.3. The install value is followed (RF-WATER-009, `verify-report.md` apply item 1).
+/// `fWaterSSRIntensity:Display`: 1.3 is the executable's own default (RF-WATER-009). One player's
+/// `Skyrim.ini` had 0.5, which is not Skyrim's default (#964).
 #[cfg(test)]
-pub(crate) const WATER_SSR_INTENSITY: f32 = 0.5;
+pub(crate) const WATER_SSR_INTENSITY: f32 = 1.3;
 
 /// The retail distance term of the reflection mix (RF-SHADER-008).
 #[cfg(test)]
@@ -100,7 +100,7 @@ pub(crate) fn water_dist_t(eye_distance: f32, noise_falloff: f32, flag: f32) -> 
     (flag + (1.0 - flag) * ratio).clamp(0.0, 1.0)
 }
 
-/// The share of the sampled reflection image in the environment, as the retail pixel shader weights
+/// The share of the screen-space reflection in the environment, as the retail pixel shader weights
 /// its screen-space reflection (RF-WATER-009): `sat(distT * fWaterSSRIntensity * ssr.a)`.
 #[cfg(test)]
 pub(crate) fn water_reflection_share(dist_t: f32, coverage: f32) -> f32 {
@@ -389,10 +389,9 @@ pub const MAIN_VIEW_LAYERS: &[Layer] = &[WORLD_LAYER, WATER_LAYER, PLACED_OBJECT
 /// Vanilla Skyrim builds its water reflection from the LOD world - LOD land, LOD objects and LOD
 /// trees - plus the sky, selected by the `[Water]` settings `bReflectLODLand`, `bReflectLODObjects`,
 /// `bReflectLODTrees` and `bReflectSky`; full-detail placed objects, actors and grass are not in it
-/// (SE adds screen-space reflections for near geometry, which this engine does not have). This
-/// engine has no LOD and no sky yet, so what vanilla reflects is the terrain: the world layer only.
-/// LOD and the sky join [`WORLD_LAYER`] when they land, and a full-detail object stays out of the
-/// reflection because it is on [`PLACED_OBJECT_LAYER`].
+/// (SE adds screen-space reflections for near geometry; `screen_reflection` in `water.wgsl` does
+/// that here). A full-detail object stays out of the reflection camera because it is on
+/// [`PLACED_OBJECT_LAYER`].
 pub const REFLECTION_VIEW_LAYERS: &[Layer] = &[WORLD_LAYER];
 
 /// What every scene light belongs to: the sun today, and any point light a cell adds later.
@@ -3374,24 +3373,24 @@ mod tests {
 
     #[test]
     fn the_reflection_weight_follows_the_retail_ssr_weighting() {
-        // RF-WATER-009: sat(distT * fWaterSSRIntensity * coverage), 0.5 in this install.
-        assert_eq!(WATER_SSR_INTENSITY, 0.5);
-        assert_eq!(water_reflection_share(1.0, 1.0), 0.5);
+        // RF-WATER-009: sat(distT * fWaterSSRIntensity * coverage), 1.3 in the executable.
+        assert_eq!(WATER_SSR_INTENSITY, 1.3);
+        assert_eq!(water_reflection_share(1.0, 1.0), 1.0);
         assert_eq!(water_reflection_share(1.0, 0.0), 0.0);
-        assert_eq!(water_reflection_share(0.5, 1.0), 0.25);
-        // The share never exceeds one, even with the executable's own intensity of 1.3 scaled up.
+        assert!((water_reflection_share(0.5, 1.0) - 0.65).abs() < 1.0e-6);
+        // The share never exceeds one.
         assert_eq!(water_reflection_share(10.0, 1.0), 1.0);
         // Coverage below one, as at the edge of a mirrored mountain, lowers it in proportion.
-        assert!((water_reflection_share(1.0, 0.4) - 0.2).abs() < 1.0e-6);
+        assert!((water_reflection_share(1.0, 0.4) - 0.52).abs() < 1.0e-6);
     }
 
     #[test]
     fn the_flat_colour_is_only_the_part_the_reflection_amount_leaves() {
         // RF-WATER-050: refl = lerp(ReflectionColor, env, DNAM 0x14); env = lerp(sky, ssr, share).
-        // A river (DNAM 0x14 = 0.8) at distT 1 with full image coverage: share = 0.5. The flat
+        // A river (DNAM 0x14 = 0.8) at distT 1 with half the reflection covered: share = 0.5. The flat
         // colour's weight is 1 - 0.8 = 0.2 and nothing else; before the sky it was
         // 0.2 + 0.8 * 0.5 = 0.6 (RF-WATER-050 correction, WATER5 section 1).
-        let share = water_reflection_share(1.0, 1.0);
+        let share = 0.5;
         let only_flat = water_reflection_colour(1.0, 0.0, 0.0, share, 0.8);
         assert!((only_flat - 0.2).abs() < 1.0e-6);
         let only_sky = water_reflection_colour(0.0, 1.0, 0.0, share, 0.8);
@@ -3743,11 +3742,9 @@ mod tests {
         // The shader holds the same terms.
         let source = include_str!("shaders/water.wgsl");
         assert!(source.contains("const WATER_DISTANCE_LITERAL: f32 = 8192.0;"));
-        assert!(source.contains("const WATER_SSR_INTENSITY: f32 = 0.5;"));
+        assert!(source.contains("const WATER_SSR_INTENSITY: f32 = 1.3;"));
         assert!(source.contains("const WATER_FRAME_FLAG: f32 = 1.0;"));
-        assert!(
-            source.contains("clamp(dist_t * WATER_SSR_INTENSITY * reflection_sample.a, 0.0, 1.0)")
-        );
+        assert!(source.contains("clamp(dist_t * WATER_SSR_INTENSITY * near.a, 0.0, 1.0)"));
         assert!(source.contains(
             "let m = mix(1.0, fresnel * depth_reflections * water.fresnel_reflectivity.z, dist_t);"
         ));

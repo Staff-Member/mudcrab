@@ -102,10 +102,9 @@ const BOTTOMLESS_PATH: f32 = 1.0e7;
 const FRAMEBUFFER_RANGE: f32 = 1.2;
 // The retail literal of the near-camera distance ratio (RF-SHADER-008, RF-WATER-009).
 const WATER_DISTANCE_LITERAL: f32 = 8192.0;
-// fWaterSSRIntensity:Display, weighting the reflection image the way the retail pixel shader weights
-// its screen-space reflection (RF-WATER-009). 0.5 is this install's Skyrim.ini value; the
-// executable's own default is 1.3. The install value is followed.
-const WATER_SSR_INTENSITY: f32 = 0.5;
+// fWaterSSRIntensity:Display, weighting the screen-space reflection (RF-WATER-009). 1.3 is the
+// executable's own default; one player's Skyrim.ini had 0.5, which is not Skyrim's default (#964).
+const WATER_SSR_INTENSITY: f32 = 1.3;
 // The main pass's frame flag `w` in `distT = sat(lerp(w, 1, ratio))`. UNVERIFIED (#698); 1 makes
 // `distT` 1 at every distance, as the arithmetic does for any flag up to 4007 units.
 const WATER_FRAME_FLAG: f32 = 1.0;
@@ -398,6 +397,80 @@ fn reflection_image_uv(world_direction: vec3<f32>) -> vec2<f32> {
 // with LOD land: near and far water get it, and water has no lowering (SPEC-9 rows RF-S9-A2-4 and
 // RF-S9-A2-1, unreviewed transfer). The world position stays unbiased, so shading and fog do not
 // move. Water is drawn in the transmissive phase only, so no prepass has to agree with this depth.
+// The screen-space reflection's own numbers. Retail's march (`ISWaterSSR`) is not traced, so these
+// are engineering guards: how far a ray looks in world units, its steps across the screen, the
+// halvings that place a hit, how thick a surface may be, and the share of the screen that fades out
+// at each edge.
+const SSR_REACH: f32 = 16384.0;
+const SSR_STEPS: u32 = 40u;
+const SSR_REFINE_STEPS: u32 = 5u;
+const SSR_THICKNESS: f32 = 96.0;
+const SSR_THICKNESS_PER_UNIT: f32 = 0.02;
+const SSR_EDGE: f32 = 0.08;
+
+// How far the opaque scene lies in front of a ray point, in view units: positive when the point is
+// hidden behind something. The point is in NDC. Empty sky and an unwritten snapshot hide nothing.
+fn scene_in_front(point: vec3<f32>) -> f32 {
+    let uv = vec2<f32>(0.5 + 0.5 * point.x, 0.5 - 0.5 * point.y);
+    let size = vec2<i32>(textureDimensions(bed_depth));
+    let texel = clamp(vec2<i32>(uv * view.viewport.zw + view.viewport.xy), vec2<i32>(0), size - vec2<i32>(1));
+    let scene = textureLoad(bed_depth, texel, 0).x;
+    if scene <= 0.0 {
+        return -1.0;
+    }
+    return depth_ndc_to_view_z(scene) - depth_ndc_to_view_z(max(point.z, WATER_DEPTH_FLOOR));
+}
+
+// What the reflected ray meets among the things already on the screen: rgb from the scene copy, a
+// its coverage. Special Edition reflects near geometry this way; the reflection camera draws the
+// distant world only.
+fn screen_reflection(origin: vec3<f32>, direction: vec3<f32>) -> vec4<f32> {
+    let miss = vec4<f32>(0.0);
+    let origin_view = position_world_to_view(origin);
+    let toward_camera = (view.view_from_world * vec4<f32>(direction, 0.0)).z;
+    if view.world_position.y <= origin.y {
+        return miss;
+    }
+    var reach = SSR_REACH;
+    if toward_camera > 0.0 {
+        // Stop short of the camera plane, where the projection turns over.
+        reach = min(reach, 0.9 * max(-origin_view.z, 0.0) / toward_camera);
+    }
+    let start_clip = position_world_to_clip(origin);
+    let end_clip = position_world_to_clip(origin + direction * reach);
+    let start = start_clip.xyz / start_clip.w;
+    // Depth is linear across the screen in NDC, so the whole ray is one straight line there.
+    let along = end_clip.xyz / end_clip.w - start;
+    let to_edge = (sign(along.xy) - start.xy) / select(along.xy, vec2<f32>(1.0e-6), abs(along.xy) < vec2<f32>(1.0e-6));
+    let span = min(1.0, min(select(1.0, to_edge.x, abs(along.x) >= 1.0e-6), select(1.0, to_edge.y, abs(along.y) >= 1.0e-6)));
+    var before = 0.0;
+    for (var step = 1u; step <= SSR_STEPS; step += 1u) {
+        let at = span * f32(step) / f32(SSR_STEPS);
+        if scene_in_front(start + along * at) > 0.0 {
+            var near = before;
+            var far = at;
+            for (var halving = 0u; halving < SSR_REFINE_STEPS; halving += 1u) {
+                let middle = 0.5 * (near + far);
+                if scene_in_front(start + along * middle) > 0.0 {
+                    far = middle;
+                } else {
+                    near = middle;
+                }
+            }
+            let hit = start + along * far;
+            let distance = -depth_ndc_to_view_z(max(hit.z, WATER_DEPTH_FLOOR));
+            if scene_in_front(hit) < SSR_THICKNESS + SSR_THICKNESS_PER_UNIT * distance {
+                let uv = vec2<f32>(0.5 + 0.5 * hit.x, 0.5 - 0.5 * hit.y);
+                let border = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+                let colour = textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv, 0.0).rgb;
+                return vec4<f32>(colour, clamp(border / SSR_EDGE, 0.0, 1.0));
+            }
+        }
+        before = at;
+    }
+    return miss;
+}
+
 @vertex
 fn vertex(in: Vertex) -> VertexOutput {
     var out: VertexOutput;
@@ -503,10 +576,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let sky_ray = reflect(view_direction, reflected_normal);
     let sky_elevation = degrees(asin(clamp(sky_ray.y, -1.0, 1.0)));
     let sky = select(flat_reflection, sky_dome_colour(sky_elevation), water.depth_params.w > 0.5);
+    // Behind it all the sky, then the distant world of the reflection camera, then what is on the
+    // screen, weighted as retail weights its screen-space reflection (RF-WATER-009).
+    let distant = mix(sky, reflection_sample.rgb, reflection_sample.a);
+    var near = vec4<f32>(0.0);
+    if !interior && path >= 0.0 {
+        near = screen_reflection(in.world_position.xyz, reflected);
+    }
     let environment = mix(
-        sky,
-        reflection_sample.rgb,
-        clamp(dist_t * WATER_SSR_INTENSITY * reflection_sample.a, 0.0, 1.0),
+        distant,
+        near.rgb,
+        clamp(dist_t * WATER_SSR_INTENSITY * near.a, 0.0, 1.0),
     );
     let reflection_planar = mix(flat_reflection, environment, water.fresnel_reflectivity.y);
 
