@@ -1,8 +1,11 @@
-//! Derive `actor-outfits.json` into an APFS clone of a registered pack, without a conversion.
+//! Derive `actor-outfits.json`, for a conversion and for a pack that was converted before it existed.
+//!
+//! A conversion calls [`write_catalog`] on its staging directory. The `derive-outfits` command adds
+//! the file to an APFS clone of a registered pack, without a conversion.
 //!
 //! The worn-outfit catalog reads only data the pack already holds: the winning `NPC_`, `RACE`,
-//! `OTFT`, `ARMO`, `ARMA` and `LVLI` records in `skyrim_world.db`, the published `actor_models`
-//! rows, and the converted `.glb` files. This command reads no Skyrim game data. It writes two new
+//! `OTFT`, `ARMO`, `ARMA`, `LVLI` and `GLOB` records in `skyrim_world.db`, the published `actor_models`
+//! rows, and the converted `.glb` files. The command reads no Skyrim game data. It writes two new
 //! files into the clone, the catalog and a receipt, and nothing else.
 //!
 //! The command fails closed. It refuses a target that is a registered pack, that is inside or
@@ -35,7 +38,7 @@ pub const RECEIPT_FILE: &str = "actor-outfits-receipt.json";
 pub const RECEIPT_FORMAT: &str = "actor-outfits-receipt/1";
 
 /// Record types the resolver follows. `LVLI` is loaded only so a leveled list is counted as one.
-const RECORD_TYPES: &str = "'NPC_','RACE','OTFT','ARMO','ARMA','LVLI'";
+const RECORD_TYPES: &str = "'NPC_','RACE','OTFT','ARMO','ARMA','LVLI','GLOB'";
 
 /// Inputs of `derive-outfits`.
 #[derive(Debug, Clone)]
@@ -88,20 +91,20 @@ pub fn run(options: &DeriveOutfitsOptions) -> Result<DeriveOutfitsReport> {
     let database = options.target.join("skyrim_world.db");
     let connection = open_database_read_only(&database)?;
     let schema = check_world_inputs(&connection)?;
+    require_outfits(&connection)?;
 
     let protected = protected_files(&options.target)?;
     let before = top_level_names(&options.target)?;
-    let (records, headers) = load_records(&connection)?;
-    let models = load_models(&connection)?;
-    let target = options.target.clone();
-    let catalog = resolve_actor_outfits(&records, &models, &|scene| target.join(scene).is_file());
-    catalog
-        .validate()
-        .map_err(|reason| color_eyre::eyre::eyre!("the derived catalog is invalid: {reason}"))?;
+    let Derived {
+        catalog,
+        text,
+        records,
+        headers,
+        models,
+    } = derive(&options.target, &connection)?;
 
     let catalog_path = options.target.join(CATALOG_FILE);
     let receipt_path = options.target.join(RECEIPT_FILE);
-    let text = serde_json::to_string_pretty(&catalog)? + "\n";
     write_atomic(&catalog_path, text.as_bytes())?;
     // A partial overlay would pass for a complete one at the next engine start. Remove it when
     // anything after the write goes wrong.
@@ -130,9 +133,9 @@ pub fn run(options: &DeriveOutfitsOptions) -> Result<DeriveOutfitsReport> {
         },
         "world_database_schema": schema,
         "inputs": {
-            "records_loaded": records.len(),
+            "records_loaded": records,
             "record_flags_from_source_headers": headers,
-            "actor_models": models.models.len(),
+            "actor_models": models,
         },
         "catalog": {
             "file": CATALOG_FILE,
@@ -159,6 +162,46 @@ pub fn run(options: &DeriveOutfitsOptions) -> Result<DeriveOutfitsReport> {
         actors_with_outfit: catalog.outfits.len(),
         parts,
         skipped: catalog.skipped,
+    })
+}
+
+/// Write the catalog of the pack in `staging`, which already holds its database and models. This is
+/// how a conversion produces it. Returns the name of the file.
+pub fn write_catalog(staging: &Path) -> Result<PathBuf> {
+    // An ordinary connection: the conversion wrote this database a moment ago, and its latest rows
+    // can still be in the write-ahead log, which the read-only connection below ignores.
+    let connection = Connection::open_with_flags(
+        staging.join("skyrim_world.db"),
+        OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
+    check_world_inputs(&connection)?;
+    let derived = derive(staging, &connection)?;
+    write_atomic(&staging.join(CATALOG_FILE), derived.text.as_bytes())?;
+    Ok(PathBuf::from(CATALOG_FILE))
+}
+
+/// A valid catalog, its file text, and what it was made from.
+struct Derived {
+    catalog: ActorOutfitCatalog,
+    text: String,
+    records: usize,
+    headers: bool,
+    models: usize,
+}
+
+fn derive(pack: &Path, connection: &Connection) -> Result<Derived> {
+    let (records, headers) = load_records(connection)?;
+    let models = load_models(connection)?;
+    let catalog = resolve_actor_outfits(&records, &models, &|scene| pack.join(scene).is_file());
+    catalog
+        .validate()
+        .map_err(|reason| color_eyre::eyre::eyre!("the derived catalog is invalid: {reason}"))?;
+    Ok(Derived {
+        text: serde_json::to_string_pretty(&catalog)? + "\n",
+        catalog,
+        records: records.len(),
+        headers,
+        models: models.models.len(),
     })
 }
 
@@ -380,6 +423,12 @@ fn check_world_inputs(connection: &Connection) -> Result<u32> {
             "refused: world database table `{table}` lacks columns {missing:?}, which the derive reads"
         );
     }
+    Ok(schema)
+}
+
+/// The command exists to add outfits to a pack, so a pack with nothing to derive is a wrong target.
+/// A conversion writes an empty catalog for it.
+fn require_outfits(connection: &Connection) -> Result<()> {
     let count = |sql: &str| -> Result<i64> { Ok(connection.query_row(sql, [], |row| row.get(0))?) };
     ensure!(
         count("SELECT count(*) FROM actor_models")? > 0,
@@ -389,7 +438,7 @@ fn check_world_inputs(connection: &Connection) -> Result<u32> {
         count("SELECT count(*) FROM records WHERE record_type='OTFT'")? > 0,
         "refused: the world database has no OTFT records, so there is no outfit to derive"
     );
-    Ok(schema)
+    Ok(())
 }
 
 /// The winning actor and armor records with their exact header flags.

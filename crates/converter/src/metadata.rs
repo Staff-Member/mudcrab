@@ -1029,6 +1029,7 @@ async fn rebuild_into(
     }
     report.warnings.extend(grass_warnings);
     report.artifacts.push(PathBuf::from("grass_cache.rkyv"));
+    crate::pipeline::write_actor_outfits(staging, &mut report);
     report
         .artifacts
         .push(PathBuf::from("integration-report.json"));

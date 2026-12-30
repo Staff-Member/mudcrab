@@ -47375,7 +47375,7 @@
         },
         {
           "path": "crates/converter/src/derive_outfits.rs",
-          "anchor": "let catalog = resolve_actor_outfits(&records, &models, &|scene| target.join(scene).is_file());"
+          "anchor": "let catalog = resolve_actor_outfits(&records, &models, &|scene| pack.join(scene).is_file());"
         },
         {
           "path": "crates/converter/src/esm/mod.rs",
@@ -48779,7 +48779,7 @@
     "OTFT.INAM.items": {
       "disposition": "partial",
       "owner": "Mudcrab maintainers",
-      "reason": "ARMO entries in OTFT/INAM are resolved into actor-outfits.json for composed humanoid actors, but LVLI leveled-list entries are skipped as leveled_list, legacy esm/mod.rs does not remap OTFT/INAM FormIDs, and outfits are only built by derive-outfits.",
+      "reason": "ARMO and LVLI entries in OTFT/INAM are resolved into actor-outfits.json by the conversion and by derive-outfits, but an LVLI entry is drawn once per NPC_ base at conversion time instead of per placed actor, and legacy esm/mod.rs does not remap OTFT/INAM FormIDs.",
       "evidence": [
         {
           "path": "crates/converter/src/actor_outfits.rs",
@@ -48787,7 +48787,7 @@
         },
         {
           "path": "crates/converter/src/derive_outfits.rs",
-          "anchor": "let catalog = resolve_actor_outfits(&records, &models, &|scene| target.join(scene).is_file());"
+          "anchor": "let catalog = resolve_actor_outfits(&records, &models, &|scene| pack.join(scene).is_file());"
         },
         {
           "path": "crates/converter/src/esm/mod.rs",
@@ -48803,7 +48803,7 @@
     "OTFT.INAM.items_item": {
       "disposition": "partial",
       "owner": "Mudcrab maintainers",
-      "reason": "ARMO entries in OTFT/INAM are resolved into actor-outfits.json for composed humanoid actors, but LVLI leveled-list entries are skipped as leveled_list, legacy esm/mod.rs does not remap OTFT/INAM FormIDs, and outfits are only built by derive-outfits.",
+      "reason": "ARMO and LVLI entries in OTFT/INAM are resolved into actor-outfits.json by the conversion and by derive-outfits, but an LVLI entry is drawn once per NPC_ base at conversion time instead of per placed actor, and legacy esm/mod.rs does not remap OTFT/INAM FormIDs.",
       "evidence": [
         {
           "path": "crates/converter/src/actor_outfits.rs",
@@ -48811,7 +48811,7 @@
         },
         {
           "path": "crates/converter/src/derive_outfits.rs",
-          "anchor": "let catalog = resolve_actor_outfits(&records, &models, &|scene| target.join(scene).is_file());"
+          "anchor": "let catalog = resolve_actor_outfits(&records, &models, &|scene| pack.join(scene).is_file());"
         },
         {
           "path": "crates/converter/src/esm/mod.rs",
@@ -84596,13 +84596,13 @@
     },
     "LVLI": {
       "disposition": "system-not-implemented",
-      "missing_system": "Leveled item resolution is not implemented in Mudcrab; actor_outfits",
+      "missing_system": "Leveled item resolution into inventories, containers and merchants is not implemented in Mudcrab",
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled item resolution is not implemented in Mudcrab; actor_outfits.rs skips LVLI and room_culling.rs exempts by record_type only.",
+      "reason": "Leveled items are not resolved into inventories, containers or merchants. Only the converter reads LVLI, to draw the armor of an NPC_ default outfit (actor_outfits/leveled.rs); room_culling.rs exempts by record_type only.",
       "evidence": [
         {
-          "path": "crates/converter/src/actor_outfits.rs",
-          "anchor": "b\"LVLI\" => return skip(\"leveled_list\"),"
+          "path": "crates/converter/src/actor_outfits/leveled.rs",
+          "anchor": "Some(record) if &record.record_type == b\"LVLI\" => {"
         },
         {
           "path": "crates/engine/src/room_culling.rs",

@@ -64,6 +64,7 @@ expression: report
     }
   },
   "artifacts": [
+    "actor-outfits.json",
     "cell_cache.rkyv",
     "cell_cache_preserved.rkyv",
     "conversion-manifest.json",

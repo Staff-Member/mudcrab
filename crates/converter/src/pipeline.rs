@@ -1920,6 +1920,7 @@ impl AssetPipeline {
             }
             report.warnings.extend(grass_warnings);
             report.artifacts.push(PathBuf::from("grass_cache.rkyv"));
+            write_actor_outfits(staging, &mut report);
             report
                 .artifacts
                 .push(PathBuf::from("integration-report.json"));
@@ -4084,6 +4085,17 @@ fn files_are_identical(left: &Path, right: &Path) -> bool {
     }
 }
 
+/// Writes what each actor wears. The engine draws actors without clothes when the file is missing,
+/// but such a pack is playable, so a failure is a warning and does not stop the run.
+pub(crate) fn write_actor_outfits(staging: &Path, report: &mut PipelineReport) {
+    match crate::derive_outfits::write_catalog(staging) {
+        Ok(outfits) => report.artifacts.push(outfits),
+        Err(error) => report
+            .warnings
+            .push(format!("actor outfits were not written: {error:#}")),
+    }
+}
+
 /// Checks the generated artifacts on a pool of `jobs` threads, up to the first failure. Decoding and hashing a KTX2 is
 /// CPU work and reading each file waits on the disk, so one file at a time left most cores idle.
 /// `jobs` is handed to the pool exactly as the conversion stage hands it `cpu_jobs`, where 0
@@ -4768,6 +4780,7 @@ fn invalidate_staged_generated_outputs(staging: &Path) -> Result<()> {
         "skyrim_world.db-shm",
         "cell_cache.rkyv",
         "cell_cache_preserved.rkyv",
+        shared::actor_outfits::PATH,
         "record-reader.json",
         "inhouse-reader-diagnostics.json",
         crate::esm::inhouse::DATABASE_PROFILE_FILE,

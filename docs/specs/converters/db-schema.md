@@ -2277,20 +2277,30 @@ Each row is `npc_id`, `outfit_id` and `parts`. A part is `armo_id`, `armature_id
 (`ARMA/BOD2` slots: body bit 2, hands bit 3, feet bit 7), `armature_race_id` and `scene`. A race
 armature wins its slots over a `DefaultRace` armature of the same `ARMO`. A part whose scene is not
 in the pack is skipped. `skipped` counts every item that did not become a part, by reason:
-`leveled_list`, `not_armor`, `item_missing`, `armor_without_armature`, `no_compatible_armature`,
+`leveled_list_empty`, `not_armor`, `item_missing`, `armor_without_armature`, `no_compatible_armature`,
 `armature_without_slots`, `armature_without_model`, `invalid_model_path`,
 `converted_model_missing`.
 
-Scope: the default outfit only. Leveled lists, inventory armor (`CNTO`) and the sleeping outfit
-(`SOFT`) are not resolved. An actor with a Use Inventory template and no own `DOFT` takes the
+A leveled list in the outfit is drawn once, at the actor's level with the player at level 1, by the
+rules in [Q9](../../research/retail/q9-leveled-lists.md). The game draws again each time it creates
+the actor. STAND-IN(#661): here the draw is seeded with the base's FormID, so a base always wears
+the same draw and its references match.
+
+Scope: the default outfit only. Inventory armor (`CNTO`) and the sleeping outfit (`SOFT`) are not
+resolved. An actor with a Use Inventory template and no own `DOFT` takes the
 template's outfit. The own `DOFT` wins when both exist (9 retail bases differ; not checked against
 the game).
 
-Producer: `converter derive-outfits <clone> --registry <packs.json> --clone-of <pack>` reads the
+Producer: every conversion writes the file from its finished database and models; a failure is a
+warning in the report. Game data without outfit records gives an empty catalog. For a pack converted
+earlier, `converter derive-outfits <clone> --registry <packs.json> --clone-of <pack>` reads the
 records the pack already holds and writes `actor-outfits.json` and `actor-outfits-receipt.json`
 into an APFS clone of a registered pack. It reads no game data, needs no conversion, and refuses a
-registered pack as target. The engine reads the file if present, validates it whole, and spawns
-actors in their skin when it is absent or invalid.
+registered pack as target.
+
+The engine reads the file if present, validates it whole, and dresses every actor that has a row,
+whichever body model the actor draws. When the file is absent or invalid, actors spawn in their
+skin, with a start-up warning.
 
 ### 19. Projection Omissions (`projection_omission_stats`, `projection_omission_samples`)
 

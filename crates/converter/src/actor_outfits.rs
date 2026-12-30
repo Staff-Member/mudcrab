@@ -6,13 +6,17 @@
 //! record map and the already-resolved actor models, so race and sex come from one place, and the
 //! race match is the same rule skin armor uses ([`crate::actor_models::partition_armatures`]).
 //!
-//! Skipped items never fail the catalog. They are counted by reason, so a leveled list or a model
+//! A leveled list in the outfit is drawn once per actor; see [`leveled`].
+//!
+//! Skipped items never fail the catalog. They are counted by reason, so an empty draw or a model
 //! that is not in the pack is visible without stopping the actor from spawning.
 
 use crate::actor_models::{ActorModelCatalog, partition_armatures};
 use crate::esm::{extractors::SubrecordView, records::RawRecord};
 use shared::actor_outfits::{ActorOutfit, ActorOutfitCatalog, OutfitPart, VERSION};
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+mod leveled;
 
 /// `NPC_/ACBS` template flag: the actor uses its template's inventory and outfit.
 const USE_INVENTORY: u16 = 0x0100;
@@ -43,7 +47,23 @@ pub fn resolve_actor_outfits(
         let female = model.sex == "female";
         let mut parts = Vec::new();
         let mut skipped = BTreeMap::new();
+        let mut draw = leveled::Draw::new(records, model.id);
+        let mut items = Vec::new();
         for item in outfit_items(records, outfit_id) {
+            if !records
+                .get(&item)
+                .is_some_and(|record| &record.record_type == b"LVLI" && !record.is_deleted())
+            {
+                items.push(item);
+                continue;
+            }
+            let drawn = draw.items(item);
+            if drawn.is_empty() {
+                *skipped.entry("leveled_list_empty").or_default() += 1;
+            }
+            items.extend(drawn);
+        }
+        for item in items {
             resolve_item(
                 records,
                 item,
@@ -125,7 +145,6 @@ fn resolve_item(
     };
     match &record.record_type {
         b"ARMO" => {}
-        b"LVLI" => return skip("leveled_list"),
         _ => return skip("not_armor"),
     }
     let armatures = SubrecordView::new(&record.subrecords).get_form_ids(b"MODL");

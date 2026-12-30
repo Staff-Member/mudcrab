@@ -191,7 +191,7 @@ fn derives_the_catalog_and_a_receipt_into_the_clone_only() {
     );
     assert_eq!(report.parts, 1, "the shoes model is not in the pack");
     assert_eq!(report.skipped["converted_model_missing"], 1);
-    assert_eq!(report.skipped["leveled_list"], 1);
+    assert_eq!(report.skipped["leveled_list_empty"], 1);
 
     let catalog: ActorOutfitCatalog =
         serde_json::from_slice(&fs::read(fixture.clone.join(CATALOG_FILE)).unwrap()).unwrap();
@@ -223,6 +223,37 @@ fn derives_the_catalog_and_a_receipt_into_the_clone_only() {
     let names = top_level_names(&fixture.clone).unwrap();
     assert!(names.contains(CATALOG_FILE) && names.contains(RECEIPT_FILE));
     assert!(!names.contains("actor-outfits.json.tmp"));
+}
+
+/// A conversion gets the same catalog as the command, also from rows that are still in the
+/// write-ahead log of its new database, and no receipt.
+#[test]
+fn a_conversion_writes_the_same_catalog() {
+    let fixture = Fixture::new();
+    let writer = Connection::open(fixture.registered.join("skyrim_world.db")).unwrap();
+    writer.pragma_update(None, "journal_mode", "wal").unwrap();
+    writer
+        .execute("UPDATE actor_models SET resolution='body' WHERE id=257", [])
+        .unwrap();
+    let name = write_catalog(&fixture.registered).unwrap();
+    assert_eq!(name, Path::new(CATALOG_FILE));
+    let catalog: ActorOutfitCatalog =
+        serde_json::from_slice(&fs::read(fixture.registered.join(name)).unwrap()).unwrap();
+    assert_eq!(
+        catalog.find(0x100).unwrap().parts[0].scene,
+        "meshes/clothes/blacksmith/m/torso_1.glb"
+    );
+    assert!(catalog.find(0x101).is_some(), "a row in the log counts");
+    assert!(!fixture.registered.join(RECEIPT_FILE).exists());
+
+    // Game data without outfits is complete: nobody wears anything.
+    writer
+        .execute_batch("DELETE FROM records WHERE record_type='OTFT'; DELETE FROM actor_models")
+        .unwrap();
+    let name = write_catalog(&fixture.registered).unwrap();
+    let catalog: ActorOutfitCatalog =
+        serde_json::from_slice(&fs::read(fixture.registered.join(name)).unwrap()).unwrap();
+    assert!(catalog.outfits.is_empty());
 }
 
 #[test]

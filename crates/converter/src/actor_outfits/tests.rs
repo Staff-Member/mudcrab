@@ -5,7 +5,11 @@ use shared::actor_outfits::{BIPED_BODY, BIPED_FEET, BIPED_HANDS};
 const NORD: u32 = 0x200;
 const ARGONIAN: u32 = 0x201;
 
-fn record(kind: &[u8; 4], id: u32, subrecords: Vec<(&[u8; 4], Vec<u8>)>) -> (u32, RawRecord) {
+pub(super) fn record(
+    kind: &[u8; 4],
+    id: u32,
+    subrecords: Vec<(&[u8; 4], Vec<u8>)>,
+) -> (u32, RawRecord) {
     (
         id,
         RawRecord {
@@ -29,7 +33,7 @@ fn text(value: &str) -> Vec<u8> {
     bytes
 }
 
-fn ids(ids: &[u32]) -> Vec<u8> {
+pub(super) fn ids(ids: &[u32]) -> Vec<u8> {
     ids.iter().flat_map(|id| id.to_le_bytes()).collect()
 }
 
@@ -301,7 +305,7 @@ fn skipped_items_are_counted_and_never_fatal() {
     assert_eq!(result.find(0x100).unwrap().parts.len(), 1);
     let expected: BTreeMap<String, usize> = [
         ("converted_model_missing", 1),
-        ("leveled_list", 1),
+        ("leveled_list_empty", 1),
         ("not_armor", 1),
         ("armor_without_armature", 1),
         ("item_missing", 1),
@@ -392,4 +396,23 @@ fn a_deleted_outfit_record_is_ignored() {
         &["meshes/a/b.glb"],
     );
     assert!(result.outfits.is_empty());
+}
+
+#[test]
+fn a_leveled_list_in_the_outfit_dresses_the_actor() {
+    let body = |id| armature(id, DEFAULT_RACE_FORM_ID, BIPED_BODY, Some("a\\b.nif"), None);
+    let entry = |item: u32| [1u32, item, 1].map(u32::to_le_bytes).concat();
+    let result = resolve(
+        vec![
+            npc(0x100, Some(0x300), None),
+            outfit(0x300, &[0x600]),
+            record(b"LVLI", 0x600, vec![(b"LVLO", entry(0x400))]),
+            armor(0x400, &[0x500]),
+            body(0x500),
+        ],
+        vec![model(0x100, NORD, "male", "body")],
+        &["meshes/a/b.glb"],
+    );
+    assert_eq!(result.find(0x100).unwrap().parts[0].armo_id, 0x400);
+    assert!(result.skipped.is_empty());
 }
