@@ -445,6 +445,14 @@ impl StreamingWorld {
         (side * side, resident, failed)
     }
 
+    /// Whether the cell at `key` is loaded and in the world.
+    pub(crate) fn is_resident(&self, key: CellKey) -> bool {
+        matches!(
+            self.cells.get(&key),
+            Some(CellStatus::Resident { .. } | CellStatus::Retiring { .. })
+        )
+    }
+
     /// Residency of the space the planner currently wants, including a single active interior.
     pub(crate) fn active_residency(
         &self,

@@ -32,6 +32,18 @@ the end of standard input release every key. Keys are named by their place on a 
 `5`, `F3`, `Space`, `Shift`, `Ctrl`, `Alt`, `Tab`, `Enter`, `Esc`, `Up`, `Down`, `Left`, `Right`.
 `coc` and `coe` place the player; they are no movement test.
 
+`coc` also enters interiors: the player arrives where the load door with the lowest id that leads into
+the cell would put them. An interior that no load door leads into is refused, because the pack does
+not carry COC markers. Leaving an interior, or going to another worldspace, uses the same fade and
+landing as a load door. So does `coc` or `coe` to an exterior cell that is not loaded: the black
+screen lifts the streaming limits that protect the frame rate, so the surroundings arrive in seconds.
+The player keeps looking in the same direction.
+
+To test without a window in the way, add `--hidden-window` to `--stdin-console`: nothing appears on
+screen, the player walks and talks as usual, and `Snap` still takes pictures. `--start-minimized`
+opens an ordinary window minimised, for a game that a person opens later; it draws nothing until
+then, so `Snap` refuses.
+
 ## Reference selection
 
 With the console open, left-click an object in the world above the overlay. The selection row
@@ -67,7 +79,7 @@ qualification remains required.
 | Taylor's click, highlight, and reference-ID recommendation | Implemented locally here; CPU execution and native visual qualification still pending. |
 | Screenshot and local diagnostic bundle, with path sanitation | Merged in [#243](https://github.com/Mudcrab-Team/mudcrab/pull/243); no duplicate reporting implementation. |
 | Existing debug actions exposed as commands | `ToggleCollision` (`tcl`) and `ToggleCollisionGeometry` (`tcg`) exist. Debug tankard spawn/pickup/drop remain key-only (`T`/`E`), an unfulfilled part of the original issue. |
-| Cell travel | `CenterOnExterior` (`coe`) and `CenterOnCell` (`coc`) merged in [#124](https://github.com/Mudcrab-Team/mudcrab/pull/124). Active [#454](https://github.com/Mudcrab-Team/mudcrab/pull/454) owns travel guards; this slice changes neither travel nor landing behavior. COC markers and safe walk-mode arrival remain separate qualification/work. |
+| Cell travel | `CenterOnExterior` (`coe`) and `CenterOnCell` (`coc`) merged in [#124](https://github.com/Mudcrab-Team/mudcrab/pull/124). Active [#454](https://github.com/Mudcrab-Team/mudcrab/pull/454) owns travel guards; travel into and out of interiors and between worldspaces goes through the door crossing. COC markers and safe walk-mode arrival remain separate qualification/work. |
 | Condition lists | `ConditionCoverage` and `EvaluateConditions` show what the condition evaluator answers; see [conditions](conditions.md). They are not Skyrim commands. |
 | Dialogue | `Topics` lists what an actor can talk about, or its answer to a topic; see [dialogue](dialogue.md). It is not a Skyrim command. |
 | Maintained Skyrim command inventory and eventual parity | Still incomplete. This table tracks #88's requests, not a complete Skyrim command catalog. Inventory, quests, scripts, arbitrary spawning, and remaining commands need their own scoped work. |

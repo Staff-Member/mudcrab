@@ -15,7 +15,8 @@ background; screenshots still read the same render target. This option also
 works with benchmark `--acceptance-screenshot` captures. It keeps an actual
 rendering window, whereas `--headless` normally removes that window. When both
 are supplied, `--hidden-window` retains the hidden render target. Hidden runs
-do not capture interactive mouse/controller input.
+do not capture interactive mouse/controller input. With `--stdin-console` a hidden run has a player
+that the [console](developer-console.md) controls.
 
 Use the same shots file and asset pack with `--shots-no-room-culling` for a full-camera control.
 The capture still waits for room graph reads. In `shots.log`, `room_culling.drawn` equals

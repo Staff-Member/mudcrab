@@ -259,11 +259,71 @@ impl DoorCrossing {
             .is_some_and(|active| matches!(active.stage, Stage::Recovery))
     }
 
+    /// Start going through `door` from the place in `restore`.
+    fn start(&mut self, door: LoadDoor, restore: Restore) {
+        let target = landing_for(&door, &restore.space, restore.configured_worldspace);
+        // The player stands at both ends of the crossing until they step away from them.
+        self.suppressed.insert(door.ref_id);
+        self.suppressed.insert(door.destination.destination_ref_id);
+        debug!(
+            door = format_args!("{:08X}", door.ref_id),
+            "door crossing started"
+        );
+        self.active = Some(Crossing {
+            door,
+            target,
+            restore,
+            since_press: 0.0,
+            stage: Stage::FadeOut { elapsed: 0.0 },
+        });
+    }
+
     /// Release the movement guard after the caller has disabled the walking body.
     pub(crate) fn finish_recovery(&mut self) {
         debug_assert!(self.needs_recovery());
         self.active = None;
     }
+}
+
+/// Go where `door` leads without standing at it, for the console's `coc` and `coe`. The fade, the
+/// loading and the way back after a failure are those of a door the player opens.
+pub fn travel_through(world: &mut World, door: LoadDoor) -> Result<(), String> {
+    const NO_WORLD: &str = "no world is streaming in this run";
+    let mut cameras = world.query_filtered::<&Transform, With<StreamingCamera>>();
+    let view = *cameras
+        .single(world)
+        .map_err(|_| "no player to move in this run".to_owned())?;
+    let mut bodies = world.query_filtered::<&Transform, With<PlayerBody>>();
+    // silent-ok: a flying camera has no body
+    let body = bodies.single(world).ok().map(|body| body.translation);
+    let space = *world.get_resource::<ActiveSpace>().ok_or(NO_WORLD)?;
+    let origin = world.get_resource::<RenderOrigin>().ok_or(NO_WORLD)?.0;
+    let camera_space = *world.get_resource::<CameraSpace>().ok_or(NO_WORLD)?;
+    let configured_worldspace = world
+        .get_resource::<crate::config::EngineConfig>()
+        .ok_or(NO_WORLD)?
+        .worldspace_id;
+    let walking =
+        world.get_resource::<crate::physics::MoveMode>() == Some(&crate::physics::MoveMode::Walk);
+    let tuning = world.get_resource::<MovementTuning>().ok_or(NO_WORLD)?;
+    let feet = crossing_feet(walking, body, view.translation, tuning);
+    let restore = Restore {
+        space,
+        camera_space,
+        configured_worldspace,
+        feet: if space.interior_cell().is_some() {
+            feet
+        } else {
+            absolute_feet(feet, origin)
+        },
+        yaw: view.rotation.to_euler(EulerRot::YXZ).0,
+    };
+    let mut crossing = world.get_resource_mut::<DoorCrossing>().ok_or(NO_WORLD)?;
+    if crossing.is_active() {
+        return Err("the player is already on the way through a door".to_owned());
+    }
+    crossing.start(door, restore);
+    Ok(())
 }
 
 /// Run condition for the player's movement systems: true unless a door crossing is in progress (a
@@ -315,6 +375,16 @@ impl WalkLanding<'_, '_> {
 
 #[cfg(test)]
 impl DoorCrossing {
+    /// The space, feet position and render origin that the crossing in progress leads to.
+    pub(crate) fn target_for_test(&self) -> Option<(ActiveSpace, Vec3, Option<IVec2>)> {
+        let target = self.active.as_ref()?.target;
+        Some((target.space, target.position, target.origin))
+    }
+
+    pub(crate) fn target_yaw_for_test(&self) -> Option<f32> {
+        Some(self.active.as_ref()?.target.yaw)
+    }
+
     pub(crate) fn recovery_for_test() -> Self {
         let mut crossing = Self::holding_for_test();
         crossing.active.as_mut().unwrap().stage = Stage::Recovery;
@@ -1031,23 +1101,7 @@ fn drive_door_crossing(
             },
             yaw,
         };
-        let target = landing_for(door, &space, config.worldspace_id);
-        // The player stands at both ends of the crossing until they step away from them.
-        crossing.suppressed.insert(door.ref_id);
-        crossing
-            .suppressed
-            .insert(door.destination.destination_ref_id);
-        debug!(
-            door = format_args!("{:08X}", door.ref_id),
-            "door crossing started"
-        );
-        crossing.active = Some(Crossing {
-            door: door.clone(),
-            target,
-            restore,
-            since_press: 0.0,
-            stage: Stage::FadeOut { elapsed: 0.0 },
-        });
+        crossing.start(door.clone(), restore);
         set_alpha(&mut overlay, 0.0);
         return;
     };

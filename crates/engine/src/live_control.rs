@@ -242,9 +242,14 @@ fn send_keys(
 }
 
 fn player_state(world: &mut World) -> serde_json::Value {
-    let origin = world
-        .get_resource::<RenderOrigin>()
-        .map_or(IVec2::ZERO, |origin| origin.0);
+    let interior = world
+        .get_resource::<ActiveSpace>()
+        .and_then(ActiveSpace::interior_cell);
+    // The coordinates of an interior are its own. Only the exterior is shifted by the origin.
+    let origin = match world.get_resource::<RenderOrigin>() {
+        Some(origin) if interior.is_none() => origin.0,
+        _ => IVec2::ZERO,
+    };
     // Skyrim's axes: x is east, y is north and z is up.
     let place = |at: Vec3| {
         let east = f64::from(at.x) + f64::from(origin.x) * f64::from(CELL_SIZE);
@@ -273,7 +278,6 @@ fn player_state(world: &mut World) -> serde_json::Value {
         .and_then(|door| world.get::<LoadDoor>(door))
         .map(|door| json!({"reference": format!("{:08X}", door.ref_id), "to": door.destination_name()}));
     let look = world.get_resource::<LookIntent>().map(LookIntent::degrees);
-    let space = world.get_resource::<ActiveSpace>();
     let streaming = world.get_resource::<StreamingMetrics>();
     json!({
         "control": world.resource::<LiveControl>().on,
@@ -286,7 +290,7 @@ fn player_state(world: &mut World) -> serde_json::Value {
             .and_then(|status| status.blocked_reason.clone()),
         "yaw": look.map(|(yaw, _)| yaw),
         "pitch": look.map(|(_, pitch)| pitch),
-        "interior": space.and_then(ActiveSpace::interior_cell).map(|cell| format!("{cell:08X}")),
+        "interior": interior.map(|cell| format!("{cell:08X}")),
         "loading_cells": streaming.map(StreamingMetrics::cells_loading),
         "pending_objects": streaming.map(StreamingMetrics::objects_pending),
         "paused": world.get_resource::<Time<Virtual>>().map(Time::is_paused),
@@ -503,6 +507,14 @@ mod tests {
             .spawn((StreamingCamera, Transform::from_xyz(10.0, 300.0, -20.0)));
         let state: serde_json::Value = serde_json::from_str(&run(&mut app, "PlayerState")).unwrap();
         assert_eq!(state["camera"], json!([16394.0, -49132.0, 300.0]));
+        app.insert_resource(ActiveSpace {
+            interior: Some(0x133C9),
+            ..default()
+        });
+        let inside: serde_json::Value =
+            serde_json::from_str(&run(&mut app, "PlayerState")).unwrap();
+        assert_eq!(inside["camera"], json!([10.0, 20.0, 300.0]));
+        assert_eq!(inside["interior"], json!("000133C9"));
         assert_eq!(state["control"], json!(false));
         assert_eq!(state["paused"], json!(true));
     }

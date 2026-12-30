@@ -1,15 +1,15 @@
-//! Skyrim's `CenterOnExterior` (`coe`) and `CenterOnCell` (`coc`) console commands, exterior
-//! cells only.
+//! Skyrim's `CenterOnExterior` (`coe`) and `CenterOnCell` (`coc`) console commands.
 //!
 //! Both read the world database for the target cell, take its ground height from the cell cache, and
 //! send a [`TeleportPlayer`]; [`crate::physics`] places the player and the camera, and the
 //! streaming plugin loads the new area around the camera (re-centring its render origin as
 //! needed). Skyrim puts the player on the cell's COC marker; the converter does not export those
-//! yet, so the player lands on the cell centre instead.
+//! yet, so the player lands on the cell centre instead, or, in an interior, where the first load
+//! door that leads into it puts the player. An interior that no load door leads into is refused.
 //!
-//! Both are refused from inside an interior cell, and from a worldspace other than the configured
-//! one: the streaming planner keeps only the active space resident, so the render-space landing
-//! point would be empty air with nothing under it.
+//! The streaming planner keeps only the active space resident. A target in another space (into or
+//! out of an interior, or to another worldspace) is therefore reached with a door crossing
+//! ([`crate::door_crossing`]), which switches the space behind black.
 
 use bevy::prelude::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -17,9 +17,11 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use crate::{
     config::EngineConfig,
     console::{AppConsoleExt, ConsoleCommand},
+    door_crossing::travel_through,
+    doors::{DoorDestination, LoadDoor},
     physics::{LookIntent, TeleportPlayer},
-    streaming::{ActiveSpace, RenderOrigin},
-    world::{cache::CellCache, components::CELL_SIZE},
+    streaming::{ActiveSpace, RenderOrigin, StreamingWorld},
+    world::{cache::CellCache, components::CELL_SIZE, database::CellKey},
 };
 
 /// Add `CenterOnExterior` and `CenterOnCell` to the console registry.
@@ -50,13 +52,22 @@ fn center_on_cell_command() -> ConsoleCommand {
         name: "CenterOnCell",
         short: Some("coc"),
         usage: "CenterOnCell <cell editor id>",
-        help: "move the player to an exterior cell by editor id (interiors: not yet)",
+        help: "move the player to a cell by editor id",
         handler: Box::new(|world, args| {
             let name = parse_cell_name(args)?;
             let (worldspace_id, connection) = open_world(world)?;
             let cell = find_cell_by_editor_id(&connection, name, worldspace_id)?
                 .ok_or_else(|| format!("no cell named {name}"))?;
-            let (grid_x, grid_y) = exterior_target(&cell, worldspace_id, name)?;
+            let Some(worldspace_id) = cell.worldspace_id else {
+                let destination = interior_arrival(&connection, cell.id)?.ok_or_else(|| {
+                    format!("no load door leads into {name}, so it has no known place to stand")
+                })?;
+                travel_through(world, LoadDoor::unplaced(destination, name))?;
+                return Ok(format!("moving to {name} (interior cell {:08X})", cell.id));
+            };
+            let (grid_x, grid_y) = cell
+                .grid
+                .ok_or_else(|| format!("{name} is an exterior cell with no grid position"))?;
             // Read the height from the cell streaming would load at that square, which is the
             // named cell unless the database holds two cells for it.
             let cell_id =
@@ -98,7 +109,8 @@ pub struct CellRow {
 /// The cell with this editor id, ignoring case. `cells.interior_name` holds the editor id of
 /// interiors and of named exteriors alike, and is not unique: when two cells share a name, a
 /// cell with a grid position in `streaming_worldspace` wins, then one in that worldspace without
-/// a grid, then the lowest id, so the answer is stable.
+/// a grid, then one that is not an exterior without a grid (no place to go), then the lowest id,
+/// so the answer is stable.
 pub fn find_cell_by_editor_id(
     connection: &Connection,
     name: &str,
@@ -109,7 +121,8 @@ pub fn find_cell_by_editor_id(
             "SELECT id, worldspace_id, grid_x, grid_y FROM cells \
              WHERE interior_name = ?1 COLLATE NOCASE \
              ORDER BY (worldspace_id IS ?2 AND grid_x IS NOT NULL AND grid_y IS NOT NULL) DESC, \
-                      worldspace_id IS ?2 DESC, id LIMIT 1",
+                      worldspace_id IS ?2 DESC, \
+                      (worldspace_id IS NOT NULL AND (grid_x IS NULL OR grid_y IS NULL)), id LIMIT 1",
             params![name, streaming_worldspace],
             |row| {
                 let grid_x: Option<i32> = row.get(2)?;
@@ -142,28 +155,31 @@ pub fn find_exterior_cell(
         .map_err(|e| format!("world database query failed: {e}"))
 }
 
-/// The grid square `coc` moves to, or why it cannot.
-pub fn exterior_target(
-    cell: &CellRow,
-    streaming_worldspace: u32,
-    name: &str,
-) -> Result<(i32, i32), String> {
-    let Some(worldspace_id) = cell.worldspace_id else {
-        return Err(format!(
-            "{name} is an interior cell; interior cells are not supported yet"
-        ));
-    };
-    let Some(grid) = cell.grid else {
-        return Err(format!("{name} is an exterior cell with no grid position"));
-    };
-    if worldspace_id != streaming_worldspace {
-        return Err(format!(
-            "{name} is in worldspace {worldspace_id:08X}, but this run streams {streaming_worldspace:08X}"
-        ));
-    }
-    Ok(grid)
+/// Where the player arrives in this interior: the arrival point of a load door that leads into it,
+/// the door with the lowest id for a stable answer.
+pub fn interior_arrival(
+    connection: &Connection,
+    cell_id: u32,
+) -> Result<Option<DoorDestination>, String> {
+    connection
+        .query_row(
+            "SELECT destination_ref_id, pos_x, pos_y, pos_z, rot_x, rot_y, rot_z FROM door_links \
+             WHERE destination_cell_id = ?1 ORDER BY ref_id LIMIT 1",
+            params![cell_id],
+            |row| {
+                Ok(DoorDestination::interior(
+                    cell_id,
+                    row.get(0)?,
+                    [row.get(1)?, row.get(2)?, row.get(3)?],
+                    [row.get(4)?, row.get(5)?, row.get(6)?],
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| format!("world database query failed: {e}"))
 }
 
+/// The worldspace the player is in, or left to enter an interior, and the world database.
 fn open_world(world: &World) -> Result<(u32, Connection), String> {
     let config = world
         .get_resource::<EngineConfig>()
@@ -171,7 +187,11 @@ fn open_world(world: &World) -> Result<(u32, Connection), String> {
     let path = config.assets_dir.join("skyrim_world.db");
     let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    Ok((config.worldspace_id, connection))
+    let configured = config.worldspace_id;
+    let worldspace_id = world
+        .get_resource::<ActiveSpace>()
+        .map_or(configured, |space| space.exterior_worldspace(configured));
+    Ok((worldspace_id, connection))
 }
 
 /// Render-space feet position for the centre of grid square `grid` at `ground`.
@@ -193,31 +213,20 @@ pub const LANDING_CLEARANCE: f32 = 16.0;
 /// The teleport itself, kept apart so it can be swapped for another way of placing the player.
 /// A cell with no terrain in the cache is refused rather than guessed at: worldspaces sit
 /// thousands of units above or below 0, so a made-up height can drop the player under the world.
-/// The player's space is checked first, because the landing point is relative to the render origin
-/// of the space the planner is streaming: from an interior, or from a worldspace the cell lookup
-/// did not use, the teleport would move the camera into empty air with no cell resident there.
+/// The landing point is relative to the render origin of the space the planner is streaming, so a
+/// player in another space goes there with a door crossing instead. So does one who goes to a cell
+/// that is not loaded: the loading then runs behind the black screen, without the per-frame limits
+/// that keep play smooth, and the player does not stand in an empty world meanwhile.
 fn teleport_to_cell(
     world: &mut World,
     cell_id: u32,
     grid_x: i32,
     grid_y: i32,
-    configured_worldspace: u32,
+    worldspace_id: u32,
 ) -> Result<(), String> {
     let space = *world
         .get_resource::<ActiveSpace>()
         .ok_or("no world is streaming in this run")?;
-    if let Some(interior) = space.interior {
-        return Err(format!(
-            "cannot coc/coe from inside an interior cell ({interior}); leave the interior first"
-        ));
-    }
-    let active_worldspace = space.exterior_worldspace(configured_worldspace);
-    if active_worldspace != configured_worldspace {
-        return Err(format!(
-            "cannot coc/coe in worldspace {active_worldspace:08X}: this run looks cells up in \
-             worldspace {configured_worldspace:08X}"
-        ));
-    }
     let origin = world
         .get_resource::<RenderOrigin>()
         .ok_or("no world is streaming in this run")?
@@ -226,9 +235,32 @@ fn teleport_to_cell(
         .get_resource::<CellCache>()
         .and_then(|cache| cache.centre_height(cell_id))
         .ok_or_else(|| format!("cell {grid_x} {grid_y} has no terrain height to stand on"))?;
+    let configured = world
+        .get_resource::<EngineConfig>()
+        .map_or(worldspace_id, |config| config.worldspace_id);
+    let loaded = world
+        .get_resource::<StreamingWorld>()
+        .is_none_or(|streaming| {
+            streaming.is_resident(CellKey::Exterior {
+                worldspace_id,
+                grid_x,
+                grid_y,
+            })
+        });
     let yaw = world
         .get_resource::<LookIntent>()
         .map_or(0.0, |look| look.yaw);
+    if space.interior.is_some() || space.exterior_worldspace(configured) != worldspace_id || !loaded
+    {
+        let centre = |square: i32| (square as f32 + 0.5) * CELL_SIZE;
+        let destination = DoorDestination::open_ground(
+            worldspace_id,
+            [centre(grid_x), centre(grid_y), ground + LANDING_CLEARANCE],
+            // The game turns clockwise around its up axis, the engine counter-clockwise.
+            -yaw,
+        );
+        return travel_through(world, LoadDoor::unplaced(destination, "the outdoors"));
+    }
     let Some(mut teleports) = world.get_resource_mut::<Messages<TeleportPlayer>>() else {
         return Err("no player to move in this run".to_owned());
     };
@@ -245,7 +277,9 @@ mod tests {
     use super::*;
     use crate::{
         console::{ConsoleState, execute_line},
+        door_crossing::DoorCrossing,
         physics::headless,
+        sky::CameraSpace,
         world::components::StreamingCamera,
     };
 
@@ -270,7 +304,16 @@ mod tests {
                  -- A name shared by a gridless cell of the streaming worldspace (lower id) and its
                  -- real exterior: the one with a grid must win.
                  INSERT INTO cells VALUES(7,60,NULL,NULL,'SharedName');
-                 INSERT INTO cells VALUES(8,60,9,9,'SharedName');",
+                 INSERT INTO cells VALUES(8,60,9,9,'SharedName');
+                 -- An interior with two load doors into it, and the door back out.
+                 INSERT INTO cells VALUES(9,NULL,NULL,NULL,'RiverwoodTrader');
+                 CREATE TABLE door_links(ref_id INTEGER PRIMARY KEY, destination_ref_id INTEGER NOT NULL,
+                     pos_x REAL NOT NULL, pos_y REAL NOT NULL, pos_z REAL NOT NULL,
+                     rot_x REAL NOT NULL, rot_y REAL NOT NULL, rot_z REAL NOT NULL,
+                     destination_cell_id INTEGER NOT NULL, destination_worldspace_id INTEGER);
+                 INSERT INTO door_links VALUES(21,30,7,7,7,0,0,0,9,NULL);
+                 INSERT INTO door_links VALUES(20,30,10,20,30,0,0,1.5,9,NULL);
+                 INSERT INTO door_links VALUES(30,20,1,2,3,0,0,0,1,60);",
             )
             .unwrap();
         directory
@@ -358,31 +401,16 @@ mod tests {
     }
 
     #[test]
-    fn interiors_and_other_worldspaces_are_refused() {
+    fn an_interior_is_entered_where_its_lowest_load_door_leads() {
         let directory = database();
         let connection = connection(&directory);
-        let interior = find_cell_by_editor_id(&connection, "whiterunbanneredmare", 60)
-            .unwrap()
-            .unwrap();
-        let error = exterior_target(&interior, 60, "WhiterunBanneredMare").unwrap_err();
-        assert!(
-            error.contains("interior cells are not supported yet"),
-            "{error}"
-        );
-        let no_grid = find_cell_by_editor_id(&connection, "NoGrid", 60)
-            .unwrap()
-            .unwrap();
-        let error = exterior_target(&no_grid, 60, "NoGrid").unwrap_err();
-        assert!(error.contains("no grid position"), "{error}");
-        let other = find_cell_by_editor_id(&connection, "OtherWorldCell", 60)
-            .unwrap()
-            .unwrap();
-        let error = exterior_target(&other, 60, "OtherWorldCell").unwrap_err();
-        assert!(error.contains("worldspace"), "{error}");
-        let own = find_cell_by_editor_id(&connection, "Riverwood", 60)
-            .unwrap()
-            .unwrap();
-        assert_eq!(exterior_target(&own, 60, "Riverwood"), Ok((4, -12)));
+        let arrival = interior_arrival(&connection, 9).unwrap().unwrap();
+        assert_eq!(arrival.destination_ref_id, 30);
+        assert_eq!(arrival.interior_cell_id, Some(9));
+        assert_eq!(arrival.worldspace_id, None);
+        assert_eq!(arrival.arrival_position, [10.0, 20.0, 30.0]);
+        assert_eq!(arrival.arrival_rotation, [0.0, 0.0, 1.5]);
+        assert_eq!(interior_arrival(&connection, 3).unwrap(), None);
     }
 
     /// Expected values are written out from the engine's convention: the origin cell's centre is
@@ -457,7 +485,7 @@ mod tests {
         };
         let source = shared::CellCache {
             version: shared::CELL_CACHE_VERSION,
-            cells: vec![land(1, 0.0), land(2, 100.0)],
+            cells: vec![land(1, 0.0), land(2, 100.0), land(8, 50.0)],
         };
         let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&source).unwrap();
         std::fs::write(&path, bytes).unwrap();
@@ -476,6 +504,8 @@ mod tests {
                 })
                 .insert_resource(RenderOrigin(IVec2::new(4, -12)))
                 .init_resource::<ActiveSpace>()
+                .init_resource::<CameraSpace>()
+                .init_resource::<DoorCrossing>()
                 .init_resource::<ConsoleState>();
             register_cell_commands(app);
         });
@@ -535,7 +565,7 @@ mod tests {
         let text = scrollback(&app);
         assert_eq!(text.matches("error:").count(), 12, "{text}");
         assert!(
-            text.contains("interior cells are not supported yet"),
+            text.contains("no load door leads into WhiterunBanneredMare"),
             "{text}"
         );
         assert_eq!(
@@ -560,55 +590,101 @@ mod tests {
         assert!((at - camera).length() < 1e-2, "{at:?} vs {camera:?}");
     }
 
-    /// From inside an interior the planner keeps only that interior resident, so a render-relative
-    /// exterior landing would be empty air. Both commands must refuse instead of teleporting.
-    #[test]
-    fn coc_and_coe_refuse_from_inside_an_interior() {
-        let directory = database();
-        let mut app = command_app(&directory);
-        app.insert_resource(ActiveSpace {
-            worldspace_id: Some(60),
-            interior: Some(3),
-        });
-        app.update();
-        let before = camera_position(&mut app);
-        execute_line(app.world_mut(), "coe 5 -12");
-        execute_line(app.world_mut(), "coc riverwood");
-        app.update();
-        assert_eq!(camera_position(&mut app), before);
-        let text = scrollback(&app);
-        assert_eq!(
-            text.matches("cannot coc/coe from inside an interior cell")
-                .count(),
-            2,
-            "{text}"
-        );
-        assert!(text.contains("leave the interior first"), "{text}");
+    fn target(app: &App) -> Option<(ActiveSpace, Vec3, Option<IVec2>)> {
+        app.world().resource::<DoorCrossing>().target_for_test()
     }
 
-    /// `coe` and `coc` look cells up in the configured worldspace, while the planner streams the
-    /// active one: a teleport in another worldspace would also land in empty space.
     #[test]
-    fn coc_and_coe_refuse_in_a_worldspace_they_do_not_look_up() {
+    fn coc_goes_into_an_interior_through_a_door_crossing() {
+        let directory = database();
+        let mut app = command_app(&directory);
+        let before = camera_position(&mut app);
+        execute_line(app.world_mut(), "coc riverwoodtrader");
+        let inside = ActiveSpace {
+            worldspace_id: Some(60),
+            interior: Some(9),
+        };
+        assert_eq!(
+            target(&app),
+            Some((inside, Vec3::new(10.0, 30.0, -20.0), None))
+        );
+        assert_eq!(
+            camera_position(&mut app),
+            before,
+            "nothing moves before black"
+        );
+        // A second move cannot start until the first has ended.
+        execute_line(app.world_mut(), "coc riverwoodtrader");
+        assert!(scrollback(&app).contains("already on the way"));
+    }
+
+    /// The planner keeps only the active space resident, so a move out of an interior switches the
+    /// space instead of teleporting into empty air.
+    #[test]
+    fn coc_and_coe_leave_an_interior_through_a_door_crossing() {
+        for (line, grid, ground) in [
+            ("coe 5 -12", IVec2::new(5, -12), 100.0),
+            ("coc riverwood", IVec2::new(4, -12), 0.0),
+        ] {
+            let directory = database();
+            let mut app = command_app(&directory);
+            app.insert_resource(ActiveSpace {
+                worldspace_id: Some(60),
+                interior: Some(3),
+            });
+            execute_line(app.world_mut(), line);
+            let outside = ActiveSpace {
+                worldspace_id: Some(60),
+                interior: None,
+            };
+            let feet = Vec3::new(2048.0, ground + LANDING_CLEARANCE, -2048.0);
+            assert_eq!(target(&app), Some((outside, feet, Some(grid))), "{line}");
+        }
+    }
+
+    /// An unloaded cell of the same worldspace loads behind the black screen, and the player keeps
+    /// looking the same way.
+    #[test]
+    fn coe_goes_to_a_cell_that_is_not_loaded_through_a_door_crossing() {
+        let directory = database();
+        let mut app = command_app(&directory);
+        app.init_resource::<StreamingWorld>();
+        app.world_mut().resource_mut::<LookIntent>().yaw = 0.75;
+        execute_line(app.world_mut(), "coe 5 -12");
+        let here = ActiveSpace {
+            worldspace_id: Some(60),
+            interior: None,
+        };
+        let feet = Vec3::new(2048.0, 100.0 + LANDING_CLEARANCE, -2048.0);
+        assert_eq!(target(&app), Some((here, feet, Some(IVec2::new(5, -12)))));
+        let yaw = app
+            .world()
+            .resource::<DoorCrossing>()
+            .target_yaw_for_test()
+            .unwrap();
+        assert!((yaw - 0.75).abs() < 1e-4, "{yaw}");
+    }
+
+    /// `coe` counts squares in the worldspace the player is in. `coc` prefers that worldspace and
+    /// crosses over to another one when only that has the cell.
+    #[test]
+    fn cells_are_looked_up_in_the_players_worldspace_first() {
         let directory = database();
         let mut app = command_app(&directory);
         app.insert_resource(ActiveSpace {
             worldspace_id: Some(61),
             interior: None,
         });
-        app.update();
-        let before = camera_position(&mut app);
         execute_line(app.world_mut(), "coe 5 -12");
-        execute_line(app.world_mut(), "coc riverwood");
-        app.update();
-        assert_eq!(camera_position(&mut app), before);
-        let text = scrollback(&app);
-        assert_eq!(
-            text.matches("cannot coc/coe in worldspace").count(),
-            2,
-            "{text}"
-        );
-        assert!(text.contains("looks cells up in worldspace"), "{text}");
+        assert!(scrollback(&app).contains("no exterior cell at 5 -12"));
+        assert_eq!(target(&app), None);
+        execute_line(app.world_mut(), "coc SharedName");
+        let other = ActiveSpace {
+            worldspace_id: Some(60),
+            interior: None,
+        };
+        let feet = Vec3::new(2048.0, 50.0 + LANDING_CLEARANCE, -2048.0);
+        assert_eq!(target(&app), Some((other, feet, Some(IVec2::new(9, 9)))));
     }
 
     #[derive(Resource)]
@@ -699,6 +775,18 @@ mod tests {
             .query_filtered::<&mut Transform, With<StreamingCamera>>();
         camera.single_mut(app.world_mut()).unwrap().translation =
             Vec3::new(2.25 * CELL_SIZE, 200.0, 0.0);
+        // A loaded cell: the player goes there at once, not through the black screen.
+        let root = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .resource_mut::<StreamingWorld>()
+            .set_resident_for_test(
+                CellKey::Exterior {
+                    worldspace_id: 60,
+                    grid_x: 5,
+                    grid_y: -12,
+                },
+                root,
+            );
         app.world_mut().resource_mut::<QueuedCommand>().0 = Some("coe 5 -12");
         app.update();
 
