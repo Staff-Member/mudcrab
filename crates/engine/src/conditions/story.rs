@@ -24,6 +24,103 @@ impl StoryDispatch {
 }
 
 impl EngineFacts<'_> {
+    /// Resolve an unambiguous script event addressed by a single keyword condition.
+    /// Competing routes and nodes with scheduling flags require a scheduler.
+    pub(crate) fn script_dispatch(
+        &self,
+        keyword: u32,
+        location: Option<u32>,
+        references: [Option<u32>; 2],
+        values: [i32; 2],
+    ) -> Option<StoryDispatch> {
+        let key = u16::from_le_bytes(*b"K1");
+        let raw = u32::from(key) << 16;
+        if !self.is_record(keyword, "KYWD")? {
+            return None;
+        }
+        let query = self
+            .connection
+            .prepare_cached(
+                "SELECT DISTINCT owner_id FROM record_conditions
+             WHERE owner_kind IN ('SMQN','SMBN') AND function_index=576
+             AND param1_raw=?1 AND param2_form_id=?2 LIMIT 2",
+            )
+            .and_then(|mut statement| {
+                statement
+                    .query_map([raw, keyword], |row| row.get::<_, u32>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            });
+        let candidates = match query {
+            Ok(ids) => ids,
+            Err(error) => {
+                self.faults.borrow_mut().push(error.to_string());
+                return None;
+            }
+        };
+        let [node] = candidates.as_slice() else {
+            return None;
+        };
+        let lists = self.story_lists(*node)?;
+        let [list] = lists.as_slice() else {
+            return None;
+        };
+        let [test] = list.items.as_deref()? else {
+            return None;
+        };
+        if test.operator != Operator::Equal
+            || test.comparison != Comparison::Value(1.0)
+            || test.flags.0 != 0
+            || test.run_on != RunOn::Subject
+        {
+            return None;
+        }
+        let entry = self.fields(*node, "SMQN")?;
+        let mut quests = entry.all(b"NNAM");
+        let quest = linked(quests.next()?)?;
+        if quests.next().is_some() || entry.find(b"RNAM").is_some() {
+            return None;
+        }
+        let root = self.fields(entry.link(b"PNAM")?, "SMEN")?;
+        let event = u32::from_le_bytes(*b"SCPT");
+        if root.link(b"ENAM") != Some(event) {
+            return None;
+        }
+        for fields in [&entry, &root] {
+            for tag in [b"DNAM", b"XNAM", b"MNAM", b"FNAM"] {
+                if fields.all(tag).any(|data| data.iter().any(|b| *b != 0)) {
+                    return None;
+                }
+            }
+        }
+        let mut members = HashMap::from([(key, StoryMember::Form(FormId(keyword)))]);
+        if let Some(id) = location {
+            if !self.is_record(id, "LCTN")? {
+                return None;
+            }
+            members.insert(u16::from_le_bytes(*b"L1"), StoryMember::Form(FormId(id)));
+        }
+        for (tag, id) in [*b"R1", *b"R2"].into_iter().zip(references) {
+            members.insert(
+                u16::from_le_bytes(tag),
+                id.map_or(StoryMember::EmptyReference, |r| {
+                    StoryMember::Reference(FormId(r))
+                }),
+            );
+        }
+        for (tag, value) in [*b"V1", *b"V2"].into_iter().zip(values) {
+            members.insert(
+                u16::from_le_bytes(tag),
+                StoryMember::Number(single(f64::from(value))),
+            );
+        }
+        Some(StoryDispatch {
+            node: *node,
+            quest,
+            event,
+            members,
+        })
+    }
+
     fn story_lists(&self, owner: u32) -> Option<Vec<ConditionList>> {
         match load_lists(self.connection, owner) {
             Ok(lists) => Some(lists),

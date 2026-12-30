@@ -146,6 +146,7 @@ pub struct WorldState {
     pub quests: HashMap<u32, QuestState>,
     /// The triggering payload lives through the shutdown fragments of this quest.
     pub(crate) story_events: HashMap<u32, HashMap<u16, StoryMember>>,
+    pending_story: Vec<StoryDispatch>,
     pub map_markers: BTreeSet<u32>,
     /// References and quests whose scripts were attached. Their variables can have changed.
     attached: HashSet<u32>,
@@ -346,6 +347,16 @@ pub trait FormSource {
     fn initially_enabled(&self, reference: u32) -> bool;
     /// How a quest starts. `None` when the form is no quest or the source has no records.
     fn quest_start(&self, _quest: u32) -> Option<Rc<QuestStart>> {
+        None
+    }
+    /// Select a supported route for a keyword sent by a script.
+    fn script_dispatch(
+        &self,
+        _keyword: u32,
+        _location: Option<u32>,
+        _references: [Option<u32>; 2],
+        _values: [i32; 2],
+    ) -> Option<StoryDispatch> {
         None
     }
     /// Resolve the entire candidate before changing script state.
@@ -611,6 +622,16 @@ impl PapyrusHost {
     /// Make the per-frame script budget whole again. Call once at the start of each frame.
     pub fn begin_frame(&self) {
         self.budget.begin_frame();
+        // A startup fragment can enqueue another event. Drain only the previous frame.
+        let pending = std::mem::take(&mut self.world().pending_story);
+        for event in pending {
+            if !self.dispatch_story(&event) {
+                self.note_once(
+                    "info",
+                    format!("script event did not start quest {:08X}", event.quest_id()),
+                );
+            }
+        }
     }
 
     pub fn budget(&self) -> &ExecutionBudget {
@@ -2134,6 +2155,48 @@ fn bind_objectives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Resul
 
 fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<()> {
     let (world, forms) = (parts.world.clone(), parts.forms.clone());
+    // Creation Kit wiki SendStoryEvent - Keyword (25823), Script Event (15199).
+    let sender = parts.clone();
+    native(
+        lua,
+        runtime,
+        "Keyword",
+        "SendStoryEvent",
+        move |lua, target, args| {
+            let host = sender.host(lua, runtime_of(target)?);
+            let keyword = form_of(target)?;
+            let form = |i: usize| match args.get(i) {
+                None | Some(Value::Nil) => Ok(None),
+                value => form_arg(value)
+                    .map(Some)
+                    .ok_or_else(|| mlua::Error::runtime("story argument requires a form")),
+            };
+            let value = |i: usize| match args.get(i) {
+                None | Some(Value::Nil) => Ok(0),
+                arg => {
+                    let n = int_arg(arg).ok_or_else(|| {
+                        mlua::Error::runtime("story argument requires an integer")
+                    })?;
+                    i32::try_from(n).map_err(mlua::Error::external)
+                }
+            };
+            let event = host.forms.script_dispatch(
+                keyword,
+                form(0)?,
+                [form(1)?, form(2)?],
+                [value(3)?, value(4)?],
+            );
+            if let Some(event) = event {
+                host.world().pending_story.push(event);
+            } else {
+                host.note_once(
+                    "warn",
+                    format!("no supported story route for keyword {keyword:08X}"),
+                );
+            }
+            Ok(Value::Nil)
+        },
+    )?;
     // Game
     native(lua, runtime, "Game", "GetPlayer", {
         move |lua, target, _| proxy(lua, &runtime_of(target)?, PLAYER_REFERENCE, "Actor")
@@ -3143,6 +3206,16 @@ impl FormSource for SqliteForms {
 
     fn script_properties(&self, form_id: u32, script_name: &str) -> Vec<ScriptProperty> {
         authored_properties(&self.connection, form_id, script_name)
+    }
+
+    fn script_dispatch(
+        &self,
+        keyword: u32,
+        location: Option<u32>,
+        references: [Option<u32>; 2],
+        values: [i32; 2],
+    ) -> Option<StoryDispatch> {
+        self.ask(|facts| facts.script_dispatch(keyword, location, references, values))
     }
 
     fn story_bindings(
@@ -6270,6 +6343,85 @@ return Script
             )
             .unwrap();
         connection
+    }
+
+    #[test]
+    fn a_keyword_queues_a_typed_story_event_for_the_next_frame() {
+        let dir = fixture_dir();
+        more_natives(dir.path(), &[("Keyword", "Form", &[("SendStoryEvent", 5)])]);
+        let db = quest_database(dir.path());
+        let event = u32::from_le_bytes(*b"SCPT");
+        let key = u32::from(u16::from_le_bytes(*b"K1")) << 16;
+        for (id, kind, fields) in [
+            (81, "SMEN", vec![(*b"ENAM", event)]),
+            (82, "SMQN", vec![(*b"PNAM", 81), (*b"NNAM", QUEST)]),
+            (83, "KYWD", vec![]),
+            (QUEST, "QUST", vec![(*b"DNAM", 0), (*b"ENAM", event)]),
+        ] {
+            let data = shared::records::ArchivedRecordData {
+                subrecords: fields
+                    .into_iter()
+                    .map(|(tag, n)| shared::records::ArchivedSubRecord {
+                        tag,
+                        data: n.to_le_bytes().to_vec(),
+                    })
+                    .collect(),
+            };
+            let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&data).unwrap();
+            db.execute(
+                "INSERT INTO records VALUES (?1,?2,?3)",
+                rusqlite::params![id, kind, bytes.as_slice()],
+            )
+            .unwrap();
+        }
+        db.execute_batch(&format!(
+            "INSERT INTO condition_lists VALUES (82,'SMQN',0,'CITC',0,1);
+             INSERT INTO record_conditions VALUES (82,'SMQN',0,0,0,0,1,NULL,576,{key},NULL,NULL,83,83,NULL,0,NULL,-1);"
+        )).unwrap();
+        let forms = Rc::new(SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap());
+        let host = host_with_source(dir.path(), forms.clone());
+        let player = proxy(host.lua(), host.runtime(), PLAYER_REFERENCE, "Actor").unwrap();
+        call(
+            &host,
+            83,
+            "Keyword",
+            "SendStoryEvent",
+            &[
+                Value::Nil,
+                player,
+                Value::Nil,
+                Value::Integer(-4),
+                Value::Integer(0),
+            ],
+        );
+        assert!(!host.world().quests.contains_key(&QUEST));
+        assert_eq!(host.world().pending_story.len(), 1);
+        host.begin_frame();
+        assert!(host.world().quests[&QUEST].running);
+        let snapshot = host.world().story_events[&QUEST].clone();
+        assert_eq!(
+            snapshot[&u16::from_le_bytes(*b"R1")],
+            StoryMember::Reference(FormId(PLAYER_REFERENCE))
+        );
+        assert_eq!(
+            snapshot[&u16::from_le_bytes(*b"R2")],
+            StoryMember::EmptyReference
+        );
+        assert_eq!(
+            snapshot[&u16::from_le_bytes(*b"V1")],
+            StoryMember::Number(-4.0)
+        );
+        assert_eq!(
+            snapshot[&u16::from_le_bytes(*b"V2")],
+            StoryMember::Number(0.0)
+        );
+        assert!(host.world().pending_story.is_empty());
+        db.execute_batch("INSERT INTO record_conditions SELECT 99,owner_kind,parent_index,position,operator,flags,comparison_value,comparison_global_id,function_index,param1_raw,param1_form_id,param1_string,param2_raw,param2_form_id,param2_string,run_on,reference_id,param3 FROM record_conditions WHERE owner_id=82;").unwrap();
+        assert!(
+            forms
+                .script_dispatch(83, None, [None, None], [0, 0])
+                .is_none()
+        );
     }
 
     #[test]

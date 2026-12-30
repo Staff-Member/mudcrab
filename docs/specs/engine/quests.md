@@ -48,6 +48,20 @@ priority and cooldowns. The host does not generate events from conditions.
 Location filters may use event references and explicit aliases. A location
 cannot serve as a default reference subject. Forced alias chains are unsupported.
 
+### Script event producer
+
+The script host implements `Keyword.SendStoryEvent` (25823 and Script Event,
+15199) for a single direct quest node under the script event root. It requires
+a unique positive keyword equality, one quest and no scheduling flags or
+cooldown. More complex routes stay unsupported and log a warning. The host
+queues the event for the next frame so startup scripts cannot dispatch another
+event recursively. This timing is an implementation choice.
+
+The payload carries the keyword, the supplied location, two reference slots
+and two numbers. Omitted reference arguments are explicitly empty and omitted
+numbers default to zero. An omitted location remains unavailable. The latent
+`SendStoryEventAndWait` function is outside this path.
+
 ## What fills an alias
 
 The aliases are filled in the order of the record (Quest Alias Tab, 26283).
