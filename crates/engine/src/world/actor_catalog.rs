@@ -29,7 +29,7 @@ use shared::leveled::{
     LeveledList, NpcTemplate, TemplatePick, USE_INVENTORY, USE_STATS, USE_TRAITS, pick_template,
 };
 use shared::records::ArchivedRecordData;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// One `actor_models` row plus its `actor_model_parts` rows.
@@ -120,6 +120,11 @@ fn normalized_part_path(path: &str) -> String {
         .to_owned()
 }
 
+/// Whether `path` lies in the folder of the human character: its body parts and animation project.
+fn is_human_character_path(path: &str) -> bool {
+    normalized_part_path(path).starts_with("actors/character/")
+}
+
 /// Everything the spawn path needs for one actor: the components and the scene it draws.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActorSpawnPlan {
@@ -141,7 +146,7 @@ pub struct ActorSpawnPlan {
 
 impl ActorSpawnPlan {
     /// Whether [`Self::scene_path`] is the shared composed humanoid body rather than a catalog
-    /// body part. Only such an actor can be driven by the shared gait clips.
+    /// body part. The human clips fit more bodies: see [`ActorCatalog::uses_human_gait`].
     pub fn uses_composed_body(&self) -> bool {
         self.scene_path == composed_body_scene(self.actor.sex)
     }
@@ -152,6 +157,8 @@ pub struct ActorCatalog {
     models: HashMap<u32, ActorModel>,
     assets_root: Option<PathBuf>,
     idle_catalog: shared::actor_idle_catalog::ActorIdleCatalog,
+    /// The race and sex pairs whose animation project is the human one.
+    human_animated: HashSet<(u32, ActorSex)>,
     outfits: shared::actor_outfits::ActorOutfitCatalog,
     movement: ActorMovementCatalog,
     startup_diagnostics: super::startup_diagnostics::StartupDiagnostics,
@@ -242,6 +249,11 @@ impl ActorCatalog {
                 race_sources.insert((race, sex), (skeleton, project));
             }
         }
+        let human_animated = race_sources
+            .iter()
+            .filter(|(_, (_, project))| is_human_character_path(project))
+            .filter_map(|((race, sex), _)| Some((*race, ActorSex::parse(sex)?)))
+            .collect::<HashSet<_>>();
         idle_catalog.bindings.retain(|row| {
             let valid = race_sources.get(&(row.race_id,row.sex.clone()))
                 .is_some_and(|(skeleton,project)| skeleton == &row.race_skeleton_nif && project == &row.project);
@@ -378,6 +390,7 @@ impl ActorCatalog {
                         models: HashMap::new(),
                         assets_root,
                         idle_catalog,
+                        human_animated,
                         outfits,
                         movement: ActorMovementCatalog::default(),
                         startup_diagnostics,
@@ -392,6 +405,7 @@ impl ActorCatalog {
                     models: HashMap::new(),
                     assets_root,
                     idle_catalog,
+                    human_animated,
                     outfits,
                     movement: ActorMovementCatalog::default(),
                     startup_diagnostics,
@@ -419,6 +433,7 @@ impl ActorCatalog {
             models,
             assets_root,
             idle_catalog,
+            human_animated,
             outfits,
             movement,
             startup_diagnostics,
@@ -483,6 +498,22 @@ impl ActorCatalog {
             .join(&row.scene)
             .is_file()
             .then_some(row.scene.as_str())
+    }
+
+    /// Whether an actor that draws its own body part plays the human gait clips.
+    ///
+    /// Khajiit and Argonians (their hands are not the shared ones), children and Astrid have a body
+    /// of their own over the bone tree the human clips address, and their race names the human
+    /// animation project. Mannequins name it too, but their model lies elsewhere: a script poses
+    /// them, so a breathing idle would be wrong.
+    pub fn uses_human_gait(&self, plan: &ActorSpawnPlan) -> bool {
+        self.human_animated
+            .contains(&(plan.actor.race_id, plan.actor.sex))
+            && is_human_character_path(&plan.scene_path)
+            && self.assets_root.as_ref().is_some_and(|root| {
+                root.join(crate::actor_animation::idle_clip_scene(plan.actor.sex))
+                    .is_file()
+            })
     }
 
     /// The explicit cow/chicken contract for packs without a generic idle catalog binding.

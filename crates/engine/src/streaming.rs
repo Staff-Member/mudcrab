@@ -2521,14 +2521,16 @@ fn spawn_cell(
                     // scale (`XSCL * race height * NAM6`), which `reference_placement` resolved.
                     entity.insert(speeds.scaled(transform.scale.x));
                 }
-                if plan.uses_composed_body() {
+                if plan.uses_composed_body()
+                    || (!reference.starts_dead && actor_catalog.uses_human_gait(plan))
+                {
                     entity.insert((
                         crate::actor_animation::ActorClips::load(asset_server, plan.actor.sex),
                         crate::actor_drive::ActorDrive::default(),
                     ));
                 } else if reference.starts_dead {
-                    // No death pose or ragdoll exists yet. A placed corpse keeps its bind
-                    // pose; a standing idle loop would make it look alive.
+                    // `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its
+                    // bind pose; a standing idle loop would make it look alive.
                     debug!(
                         reference_form_id = format_args!("{:08X}", reference.form_id),
                         base_form_id = format_args!("{:08X}", plan.actor.base_form_id),
@@ -14172,6 +14174,65 @@ mod tests {
         let path = root.join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"clip").unwrap();
+    }
+
+    /// Children, Astrid and beast-race actors draw their own body part and play the human clips.
+    /// A corpse, a mannequin, a race with another project and a pack without the clip do not.
+    #[test]
+    fn a_human_character_body_of_its_own_plays_the_human_gait_clips() {
+        const HUMAN: &str = "meshes/actors/character/defaultmale.hkx";
+        const CHILD: &str = "Actors\\Character\\Character Assets\\ChildBody.nif";
+        let clip = crate::actor_animation::idle_clip_scene(crate::actors::ActorSex::Male);
+        for (body, project, starts_dead, has_clip, animated) in [
+            (CHILD, HUMAN, false, true, true),
+            (CHILD, HUMAN, true, true, false),
+            (CHILD, HUMAN, false, false, false),
+            (
+                CHILD,
+                "meshes/actors/custom/project.hkx",
+                false,
+                true,
+                false,
+            ),
+            ("Actors\\Manekin\\Manekin.nif", HUMAN, false, true, false),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            if has_clip {
+                write_asset(directory.path(), clip);
+            }
+            let connection = creature_catalog_connection(body);
+            connection
+                .execute_batch(
+                    "CREATE TABLE race_animation_sources(race_id INTEGER,sex TEXT,skeleton_nif TEXT,project_hkx TEXT);",
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO race_animation_sources VALUES (0x1000,'male','skeleton.nif',?1)",
+                    [project],
+                )
+                .unwrap();
+            let catalog =
+                ActorCatalog::from_connection_with_assets_root(&connection, directory.path());
+            let app = spawn_reference_cell_app_with_catalog(
+                vec![creature_reference(starts_dead)],
+                false,
+                catalog,
+            );
+            let entity = app.world().entity(reference_entity(&app, 0x2001));
+            let case = format!("{body} {project} dead={starts_dead} clip={has_clip}");
+            let clips = entity.get::<crate::actor_animation::ActorClips>();
+            assert_eq!(clips.is_some(), animated, "{case}");
+            assert_eq!(
+                entity.get::<crate::actor_drive::ActorDrive>().is_some(),
+                animated,
+                "{case}"
+            );
+            if let Some(clips) = clips {
+                assert_eq!(clips.idle.path().unwrap().path().to_str(), Some(clip));
+                assert_ne!(clips.idle, clips.walk);
+            }
+        }
     }
 
     /// Verified creature bodies select their own idle and retain their standalone geometry.
