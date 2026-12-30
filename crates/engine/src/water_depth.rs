@@ -183,7 +183,12 @@ fn prepare_water_depth_snapshot(
         );
         *reported_extra_view = true;
     }
-    let Some(size) = camera.physical_target_size() else {
+    // A minimised window is zero pixels wide, and no texture can be. Nothing draws until it is
+    // restored, so the last snapshot stays.
+    let Some(size) = camera
+        .physical_target_size()
+        .filter(|size| size.x > 0 && size.y > 0)
+    else {
         return;
     };
     let samples = msaa.samples();
@@ -540,5 +545,37 @@ mod tests {
         app.world_mut().resource_mut::<WaterDepthSnapshot>().handle = None;
         app.update();
         assert_eq!(bed_depth_of(&app, &water), None);
+    }
+
+    /// Minimising the window used to end the game: the snapshot followed it to zero pixels.
+    #[test]
+    fn a_minimised_window_keeps_the_last_snapshot() {
+        use bevy::camera::{ComputedCameraValues, RenderTargetInfo};
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<WaterDepthSnapshot>()
+            .add_systems(Update, prepare_water_depth_snapshot);
+        let camera = app
+            .world_mut()
+            .spawn((Camera::default(), Msaa::Off, WaterDepthView))
+            .id();
+        let mut snapshot_at = |size: UVec2| {
+            app.world_mut().get_mut::<Camera>(camera).unwrap().computed = ComputedCameraValues {
+                target_info: Some(RenderTargetInfo {
+                    physical_size: size,
+                    scale_factor: 1.0,
+                }),
+                ..default()
+            };
+            app.update();
+            let snapshot = app.world().resource::<WaterDepthSnapshot>();
+            (snapshot.handle.clone(), snapshot.size)
+        };
+        let before = snapshot_at(UVec2::new(64, 32));
+        assert!(before.0.is_some());
+        assert_eq!(snapshot_at(UVec2::ZERO), before);
+        assert_eq!(snapshot_at(UVec2::new(64, 32)), before);
+        assert_ne!(snapshot_at(UVec2::new(32, 32)), before);
     }
 }

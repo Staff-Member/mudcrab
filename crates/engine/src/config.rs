@@ -646,6 +646,8 @@ pub struct EngineConfig {
     pub hidden_window: bool,
     /// Open the window below other windows and leave focus where it was.
     pub background_window: bool,
+    /// Open the window minimised to the taskbar, without covering or taking focus from anything.
+    pub start_minimized: bool,
     /// Whole color pipeline; fixed for the run because stages never mix across profiles.
     pub visual_profile: VisualProfile,
     /// Select the cinematic A/B experiment without changing scene lighting.
@@ -959,6 +961,7 @@ impl Default for EngineConfig {
             headless: false,
             hidden_window: false,
             background_window: false,
+            start_minimized: false,
             visual_profile: VisualProfile::Mudcrab,
             color_grade: SceneGradeMode::SnapshotSrgb,
             visual_preset: SceneVisualPreset::CoolGray,
@@ -1066,6 +1069,7 @@ Assets and start position:
   --headless                            run without opening a window
   --hidden-window                       render screenshots without showing a window
   --background-window                   open the window behind other windows without taking focus
+  --start-minimized                     open the window minimised, without taking focus; it draws nothing until restored
   --lights                              place a point light for each streamed LIGH reference (the default)
   --no-lights                           place no point lights, for example for profiling
   --papyrus-scripts                     run the first slice of converted Papyrus scripts
@@ -1522,6 +1526,11 @@ impl EngineConfig {
         (self.grass_fade_start * (end / self.grass_fade_end), end)
     }
 
+    /// Whether the window opens minimised and behind the others (`--start-minimized`).
+    pub fn starts_minimized(&self) -> bool {
+        self.start_minimized
+    }
+
     /// The per-frame render-asset upload budget in bytes, or `None` when
     /// uploads are unlimited (`--max-upload-mib-per-frame 0`).
     pub fn max_upload_bytes_per_frame(&self) -> Option<usize> {
@@ -1539,7 +1548,8 @@ impl EngineConfig {
             return true;
         }
         !self.headless
-            && !self.hidden_window
+            // Nobody can play a hidden window by hand, but the console can drive its player.
+            && (!self.hidden_window || self.stdin_console)
             && self.benchmark_jump.is_none()
             && !self.benchmark_only
             && self.benchmark_frames.is_none()
@@ -1799,6 +1809,7 @@ impl EngineConfig {
                     grass_options.add_numeric(argument, value);
                 }
                 "--background-window" => config.background_window = true,
+                "--start-minimized" => config.start_minimized = true,
                 "--max-unloads-per-frame" => {
                     config.max_cell_unloads_per_frame = take_value(
                         "--max-unloads-per-frame",
@@ -3849,6 +3860,30 @@ mod tests {
         assert!(config.background_window);
         assert!(!config.hidden_window);
         assert!(!config.headless);
+    }
+
+    /// The console can drive the player of a window nobody sees; captures keep their own camera.
+    #[test]
+    fn a_hidden_window_has_a_player_only_with_the_console() {
+        assert!(!run_config(&["--hidden-window"]).interactive_world_physics());
+        assert!(run_config(&["--hidden-window", "--stdin-console"]).interactive_world_physics());
+        assert!(
+            !run_config(&[
+                "--hidden-window",
+                "--stdin-console",
+                "--acceptance-screenshot",
+                "capture.png",
+            ])
+            .interactive_world_physics()
+        );
+    }
+
+    #[test]
+    fn parses_start_minimized() {
+        assert!(!EngineConfig::default().start_minimized);
+        let config = run_config(&["--start-minimized"]);
+        assert!(config.start_minimized);
+        assert!(!config.hidden_window && !config.background_window);
     }
 
     /// Hidden capture selects rendering without enabling interactive mouse ownership.

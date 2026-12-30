@@ -681,8 +681,9 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
         // capture run never covers or interrupts whatever is on screen. On macOS
         // `background_window` also keeps the window on every Space and gives focus back to the
         // app that had it (`crate::background_window`).
-        focused: !config.background_window,
-        window_level: if config.background_window {
+        focused: !config.background_window && !config.starts_minimized(),
+        // A minimised start is behind the other windows for the moment before it is minimised.
+        window_level: if config.background_window || config.starts_minimized() {
             WindowLevel::AlwaysOnBottom
         } else {
             WindowLevel::Normal
@@ -827,7 +828,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
         .add_plugins(crate::actor_head::ActorHeadPlugin)
         .add_plugins(crate::actor_outfit::ActorOutfitPlugin)
         .add_plugins(room_culling)
-        .add_systems(PostUpdate, keep_windows_hidden)
+        .add_systems(PostUpdate, (keep_windows_hidden, start_minimized))
         .add_systems(Update, crate::sun::update_sun)
         .add_systems(Update, crate::background_window::hold_focus_with_the_user)
         .add_plugins(crate::terrain_merge::TerrainMergePlugin::new(
@@ -1255,6 +1256,28 @@ fn keep_windows_hidden(config: Res<EngineConfig>, mut windows: Query<&mut Window
             if window.visible {
                 window.visible = false;
             }
+        }
+    }
+}
+
+/// Minimise the window once at the start of a `--start-minimized` run, and give it an ordinary place
+/// in the window stack when the user opens it.
+fn start_minimized(
+    config: Res<EngineConfig>,
+    mut windows: Query<&mut Window>,
+    mut minimized: Local<bool>,
+    mut opened: Local<bool>,
+) {
+    if !config.starts_minimized() || *opened {
+        return;
+    }
+    for mut window in &mut windows {
+        if !*minimized {
+            window.set_minimized(true);
+            *minimized = true;
+        } else if window.focused {
+            window.window_level = WindowLevel::Normal;
+            *opened = true;
         }
     }
 }
@@ -4261,6 +4284,44 @@ mod tests {
             assert_eq!(sampler.lod_min_clamp, default_sampler.lod_min_clamp);
             assert_eq!(sampler.lod_max_clamp, default_sampler.lod_max_clamp);
         }
+    }
+
+    #[test]
+    fn a_minimised_start_minimises_once_and_becomes_an_ordinary_window_when_opened() {
+        let mut app = App::new();
+        let crate::config::ConfigAction::Run(config) =
+            EngineConfig::from_args(["--start-minimized".to_owned()]).unwrap()
+        else {
+            panic!("the option starts the game");
+        };
+        app.insert_resource(*config)
+            .add_systems(PostUpdate, start_minimized);
+        let window = app
+            .world_mut()
+            .spawn(Window {
+                focused: false,
+                window_level: WindowLevel::AlwaysOnBottom,
+                ..default()
+            })
+            .id();
+        let request = |app: &mut App| {
+            app.world_mut()
+                .get_mut::<Window>(window)
+                .unwrap()
+                .internal
+                .take_minimize_request()
+        };
+        app.update();
+        assert_eq!(request(&mut app), Some(true));
+        app.update();
+        assert_eq!(request(&mut app), None, "asked for once");
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        app.update();
+        assert_eq!(
+            app.world().get::<Window>(window).unwrap().window_level,
+            WindowLevel::Normal
+        );
+        assert_eq!(request(&mut app), None);
     }
 
     #[test]

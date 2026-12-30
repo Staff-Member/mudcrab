@@ -307,6 +307,13 @@ fn snap(world: &mut World, args: &[&str]) -> Result<String, String> {
     if path.exists() {
         return Err("Snap does not replace a file".into());
     }
+    if world
+        .query::<&Window>()
+        .iter(world)
+        .any(|window| window.physical_width() == 0 || window.physical_height() == 0)
+    {
+        return Err("the window is minimised and draws nothing; restore it, or start the game with --hidden-window".into());
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
