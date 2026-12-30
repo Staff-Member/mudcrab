@@ -26,7 +26,7 @@ use bevy::{
     },
 };
 
-pub(crate) struct UndrawnViewsPlugin;
+pub struct UndrawnViewsPlugin;
 
 impl Plugin for UndrawnViewsPlugin {
     fn build(&self, app: &mut App) {
@@ -125,7 +125,9 @@ mod tests {
         app.world_mut().spawn(extracted(drawn));
         app.update();
         let binned = app.world().resource::<ViewBinnedRenderPhases<Opaque3d>>();
-        let sorted = app.world().resource::<ViewSortedRenderPhases<Transparent3d>>();
+        let sorted = app
+            .world()
+            .resource::<ViewSortedRenderPhases<Transparent3d>>();
         assert!(binned.contains_key(&drawn) && sorted.contains_key(&drawn));
         assert!(!binned.contains_key(&minimised) && !sorted.contains_key(&minimised));
     }

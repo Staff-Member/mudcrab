@@ -108,9 +108,9 @@ mod test_support;
 pub mod texture_binding;
 pub mod texture_fallback;
 pub mod tone_mapping;
-mod undrawn_views;
 mod underwater;
 mod underwater_pass;
+pub mod undrawn_views;
 #[cfg(test)]
 mod vendored_bevy_patches;
 #[cfg(test)]
