@@ -2143,7 +2143,11 @@ fn empty_run_on(call: Call<'_>) -> bool {
     call.scope.subject.is_none()
         && matches!(
             call.item.run_on,
-            RunOn::QuestAlias | RunOn::PackageData | RunOn::LinkedReference | RunOn::CombatTarget
+            RunOn::QuestAlias
+                | RunOn::PackageData
+                | RunOn::LinkedReference
+                | RunOn::CombatTarget
+                | RunOn::EventData
         )
         && !call.item.flags.contains(Flags::SWAP_SUBJECT_TARGET)
 }

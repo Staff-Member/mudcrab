@@ -644,7 +644,14 @@ by quest 120 (hexadecimal). The member number is decimal. A separate
 `story.current.12630.number=4` supplies the current event for unowned lists
 only. The two scopes never borrow members from each other.
 
-A `ref` member can supply a run-on subject. A `form` member such as
+A `ref` member can supply a run-on subject. Use `story.120.12626.ref=none`
+only when the producer observed an empty reference slot. The same limited
+empty-subject rules apply as for a known empty alias. An omitted member
+stays unresolved. An empty alias alone cannot establish the original event
+payload. For spawned references, keyword tests accept runtime observations
+even when the reference has no record in the pack.
+
+A `form` member such as
 `story.120.12619.form=650` supplies a record directly. GetEventData reads
 the function and member from the low and high words of its first parameter.
 The reader supports identity, list membership, numeric value and keyword

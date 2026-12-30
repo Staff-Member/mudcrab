@@ -143,6 +143,8 @@ impl ReferenceActivity {
 pub enum StoryMember {
     /// A reference can also serve as a run-on subject.
     Reference(FormId),
+    /// The producer explicitly reported an empty reference slot.
+    EmptyReference,
     /// A form such as a keyword, location or item.
     Form(FormId),
     /// A numeric value, including explicit zero.
@@ -618,6 +620,7 @@ impl ActivityContext {
                     Some(id(owner)?)
                 };
                 let member = match *kind {
+                    "ref" if value == "none" => StoryMember::EmptyReference,
                     "ref" => StoryMember::Reference(id(value)?),
                     "form" => StoryMember::Form(id(value)?),
                     "number" => StoryMember::Number(number()?),

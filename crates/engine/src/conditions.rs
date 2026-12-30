@@ -3636,10 +3636,16 @@ impl GameState for EngineFacts<'_> {
         }
         let argument = parameters[1].form?;
         let form = match member {
-            StoryMember::Reference(r) if operation == 3 => r,
+            StoryMember::Reference(r) if operation == 3 => {
+                // A spawned reference can have observed keywords without a pack record.
+                if !self.is_record(argument.0, "KYWD")? {
+                    return None;
+                }
+                return Some(f32::from(u8::from(self.has_keyword(r, argument)?)));
+            }
             StoryMember::Reference(r) => self.base_record(r)?,
             StoryMember::Form(f) => f,
-            StoryMember::Number(_) => return None,
+            StoryMember::EmptyReference | StoryMember::Number(_) => return None,
         };
         let yes = match operation {
             0 => form == argument,
@@ -3663,6 +3669,7 @@ impl GameState for EngineFacts<'_> {
             RunOn::EventData => {
                 match self.story_member(call.scope.quest, call.item.run_on_argument) {
                     Some(StoryMember::Reference(id)) => Ok(Some(id)),
+                    Some(StoryMember::EmptyReference) => Ok(None),
                     _ => unknown,
                 }
             }

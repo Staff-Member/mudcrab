@@ -2333,6 +2333,11 @@ fn story_members_are_typed_and_retained_by_the_owning_quest() {
         "story.current.12630.number=8",
         "story.120.12623.form=651",
         "story.120.12614.ref=200",
+        "story.120.12626.ref=none",
+        "story.current.12626.ref=200",
+        "story.120.12882.ref=FF000001",
+        "keyword.FF000001.650=1",
+        "keyword.FF000001.651=1",
     ])
     .unwrap()
     .unwrap();
@@ -2363,6 +2368,9 @@ fn story_members_are_typed_and_retained_by_the_owning_quest() {
         assert_eq!(ask(quest, op, 12623, Some(arg)), Ok(v));
     }
     assert_eq!(ask(quest, 0, 12614, Some(COPY)), Ok(1.0));
+    assert_eq!(ask(quest, 3, 12882, Some(0x650)), Ok(1.0));
+    assert!(ask(quest, 3, 12882, Some(0x651)).is_err());
+    assert!(ask(quest, 0, 12626, Some(COPY)).is_err());
     assert!(ask(quest, 4, 12623, Some(0x650)).is_err());
     assert!(ask(quest, 1, 12623, Some(0x651)).is_err());
     assert!(ask(quest, 3, 12630, Some(0x650)).is_err());
@@ -2378,6 +2386,26 @@ fn story_members_are_typed_and_retained_by_the_owning_quest() {
         facts.run_on(Call { item: &test, scope }),
         Ok(Some(FormId(INSIDE)))
     );
+    test.run_on_argument = 12626;
+    assert_eq!(facts.run_on(Call { item: &test, scope }), Ok(None));
+    let mut check = item(560);
+    check.run_on = RunOn::EventData;
+    check.run_on_argument = 12626;
+    check.parameters[0].form = Some(FormId(0x650));
+    assert_eq!(
+        Functions(&facts).function(Call {
+            item: &check,
+            scope
+        }),
+        Ok(0.0)
+    );
+    assert!(
+        Functions(&facts)
+            .function(Call { item: &test, scope })
+            .is_err()
+    );
+    test.run_on_argument = 12627;
+    assert!(facts.run_on(Call { item: &test, scope }).is_err());
     test.run_on_argument = 12623;
     assert!(facts.run_on(Call { item: &test, scope }).is_err());
     for arg in [
