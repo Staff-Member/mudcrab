@@ -11,16 +11,32 @@ use bevy_ecs::query::{FilteredAccessSet, QueryData, QueryFilter, QueryState};
 use bevy_ecs::system::{
     Deferred, SystemBuffer, SystemMeta, SystemParam, SystemParamValidationError,
 };
-use bevy_ecs::world::unsafe_world_cell::UnsafeWorldCell;
 use bevy_ecs::world::DeferredWorld;
+use bevy_ecs::world::unsafe_world_cell::UnsafeWorldCell;
 #[cfg(feature = "trace")]
 use bevy_log::info_span;
 use core::marker::PhantomData;
 use wgpu::CommandBuffer;
 
+/// Commands recorded by a render system, in submission order.
+enum PendingCommands {
+    Finished(CommandBuffer),
+    Recorded(CommandEncoder),
+}
+
+impl PendingCommands {
+    fn finish(self) -> CommandBuffer {
+        match self {
+            Self::Finished(buffer) => buffer,
+            Self::Recorded(encoder) => encoder.finish(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct PendingCommandBuffersInner {
-    buffers: Vec<CommandBuffer>,
+    commands: Vec<PendingCommands>,
+    /// Encoders that are submitted after all of `commands`.
     encoders: Vec<CommandEncoder>,
 }
 
@@ -36,27 +52,56 @@ impl Default for PendingCommandBuffers {
 
 impl PendingCommandBuffers {
     pub fn push(&mut self, buffers: impl IntoIterator<Item = CommandBuffer>) {
-        self.0.buffers.extend(buffers);
+        self.0
+            .commands
+            .extend(buffers.into_iter().map(PendingCommands::Finished));
+    }
+
+    /// Adds an encoder that keeps its place among the pushed buffers, to be finished by
+    /// [`Self::take`].
+    fn push_recorded(&mut self, encoder: CommandEncoder) {
+        self.0.commands.push(PendingCommands::Recorded(encoder));
     }
 
     pub fn push_encoder(&mut self, encoder: CommandEncoder) {
         self.0.encoders.push(encoder);
     }
 
+    /// Takes every pending command buffer in submission order.
+    ///
+    /// mudcrab: `wgpu` encodes the recorded passes when an encoder is finished, which is most
+    /// of the render graph's CPU time. The encoders are independent, so they are finished on the
+    /// compute pool at once instead of one after another on the render thread.
     pub fn take(&mut self) -> Vec<CommandBuffer> {
-        let encoders: Vec<_> = self.0.encoders.drain(..).collect();
-        for encoder in encoders {
-            self.0.buffers.push(encoder.finish());
+        let mut commands = core::mem::take(&mut self.0.commands);
+        commands.extend(self.0.encoders.drain(..).map(PendingCommands::Recorded));
+
+        let recorded = commands
+            .iter()
+            .filter(|command| matches!(command, PendingCommands::Recorded(_)))
+            .count();
+        // On the web, `wgpu` objects stay on the thread that made them.
+        #[cfg(not(target_arch = "wasm32"))]
+        if recorded > 1 {
+            // `scope` returns the results in the order of the spawns.
+            return bevy_tasks::ComputeTaskPool::get().scope(|scope| {
+                for command in commands {
+                    scope.spawn(async move { command.finish() });
+                }
+            });
         }
-        core::mem::take(&mut self.0.buffers)
+        #[cfg(target_arch = "wasm32")]
+        let _ = recorded;
+
+        commands.into_iter().map(PendingCommands::finish).collect()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.buffers.is_empty() && self.0.encoders.is_empty()
+        self.0.commands.is_empty() && self.0.encoders.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.0.buffers.len() + self.0.encoders.len()
+        self.0.commands.len() + self.0.encoders.len()
     }
 }
 
@@ -111,14 +156,13 @@ impl SystemBuffer for RenderContextState {
 
         let inner = &mut *self.0;
 
-        // flush to ensure correct submission order
-        if let Some(encoder) = inner.command_encoder.take() {
-            inner.command_buffers.push(encoder.finish());
-        }
-
-        if !inner.command_buffers.is_empty() {
+        if !inner.command_buffers.is_empty() || inner.command_encoder.is_some() {
             let mut pending = world.resource_mut::<PendingCommandBuffers>();
             pending.push(core::mem::take(&mut inner.command_buffers));
+            // Last, to keep the submission order.
+            if let Some(encoder) = inner.command_encoder.take() {
+                pending.push_recorded(encoder);
+            }
         }
 
         inner.render_device = None;
