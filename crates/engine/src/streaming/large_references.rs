@@ -581,6 +581,8 @@ struct Handoff {
     promoted_ready: bool,
     promotion_pending: bool,
     incomplete: bool,
+    /// The cell is resident and no model of it is still loading, so a missing one stays missing.
+    ordinary_settled: bool,
     lod: LargeReferenceLod,
 }
 
@@ -588,6 +590,15 @@ impl Handoff {
     // STAND-IN(#913): Ownership waits for a drawable replacement. Retail attachment, refresh
     // and release timing are unverified.
     fn owner(self, previous: Owner) -> Owner {
+        // Beside the player one missing model must not leave the whole cell to its LOD: the real
+        // models win as soon as nothing more will arrive. Farther out the LOD is the better picture.
+        if self.near
+            && self.ordinary_settled
+            && self.ordinary_drawable
+            && self.lod != LargeReferenceLod::Coarse
+        {
+            return Owner::Ordinary;
+        }
         if self.lod == LargeReferenceLod::Coarse
             || (self.incomplete && self.lod == LargeReferenceLod::Segmented)
         {
@@ -730,6 +741,7 @@ pub(super) fn resolve_visibility(
             incomplete: ordinary_incomplete
                 || catalog.large_references.omissions(key) != 0
                 || matches!(large.cells.get(&key), Some(Cell::Failed)),
+            ordinary_settled: ordinary_resident && !ordinary_pending,
             lod: lod.large_reference_lod(key, drawable_lod.contains(&key)),
         };
         let owner = handoff.owner(large.owner(key));
@@ -1318,7 +1330,7 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_ordinary_bucket_keeps_marked_lod_with_a_ready_model() {
+    fn incomplete_ordinary_bucket_keeps_marked_lod_until_nothing_more_will_load() {
         let mut rig = HandoffRig::new(false);
         rig.pass_deadline();
         rig.expect_owner(Owner::Promoted);
@@ -1335,7 +1347,23 @@ mod tests {
             .get_mut::<LargeReferenceModel>(rig.model)
             .unwrap()
             .ready = true;
+        world.entity_mut(rig.model).insert(PendingAssetProfile {
+            started: Instant::now(),
+            scene_spawned: false,
+            path: String::new(),
+            form_id: 7,
+            base_form_id: 7,
+            base_record_type: None,
+            static_physics: false,
+            cell_id: 1,
+            actor_scene: false,
+        });
         rig.expect_owner(Owner::Lod);
+        rig.app
+            .world_mut()
+            .entity_mut(rig.model)
+            .remove::<PendingAssetProfile>();
+        rig.expect_owner(Owner::Ordinary);
     }
 
     #[test]

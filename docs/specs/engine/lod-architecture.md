@@ -237,6 +237,9 @@ object path (`streaming/lod_objects.rs`) works as follows.
   cap of one cell by default. The marked tier-4 filter uses a strict deadline comparison
   after a 1,200 ms delay. See [reviewed retail facts, G01–G04](https://github.com/Mudcrab-Team/skyrim_decomp/pull/821/files).
   The engine keeps marked LOD when projected membership or model readiness is incomplete.
+  Cells of the ordinary near grid are the exception: once such a cell is resident and none of its
+  models is still loading, its full models are drawn even if one is missing from the pack, because
+  the coarse stand-in of the whole cell looks worse there than one absent model.
   STAND-IN(#913): Mudcrab sweeps the outer ring around the camera's cell and uses the configured
   width (11 by default) across profiles. It uses Bevy virtual time and switches ownership when a replacement can draw.
   Same-worldspace moves share the demotion cap, with cells retired in sorted order and
