@@ -12,7 +12,7 @@
 //! The vanilla records use it often, so it is answered here.
 
 use crate::evaluate::{Call, Facts, Scope, UnknownReason};
-use crate::item::{ConditionItem, Flags, FormId, Parameter, RunOn};
+use crate::item::{Flags, FormId, Parameter, RunOn};
 
 /// Something that an actor does or that is done to it, which one condition function reports. The
 /// numbers are the ones of the function. 0 always means that nothing of the kind goes on.
@@ -1305,7 +1305,7 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                 parameters: &call.item.parameters,
                 uses_aliases: flags.contains(Flags::USE_ALIASES),
                 uses_package_data: flags.contains(Flags::USE_PACKAGE_DATA),
-                subject_runs_package: subject_runs_package(call.item),
+                subject_runs_package: subject_runs_package(call),
             })?;
             return if value.is_finite() {
                 Ok(value)
@@ -1443,7 +1443,7 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                 let input = number(call, 0)?;
                 package(call)?;
                 subject(call)?;
-                if !subject_runs_package(call.item) {
+                if !subject_runs_package(call) {
                     return Err(UnknownReason::Fact("the actor running the package"));
                 }
                 yes_no(
@@ -1493,17 +1493,7 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             }
             // GetRelativeAngle (11445) subtracts the target angle and wraps at 360.
             ConditionFunction::GetRelativeAngle => {
-                let named = parameter(call, 0);
-                let is_bound =
-                    flags.contains(Flags::USE_ALIASES) || flags.contains(Flags::USE_PACKAGE_DATA);
-                let other = if named.raw == Some(0) && named.form.is_none() && !is_bound {
-                    // The same page: an empty reference is the target.
-                    call.scope.target.ok_or(UnknownReason::Unsettled(
-                        "what an empty reference gives without a target",
-                    ))?
-                } else {
-                    reference(game, call)?
-                };
+                let other = reference(game, call)?;
                 let axis = axis(call, 1)?;
                 let own = fact(game.angles(subject(call)?), "the subject rotation")?;
                 let target = fact(game.angles(other), "the target rotation")?;
@@ -2189,7 +2179,6 @@ fn empty_run_on(call: Call<'_>) -> bool {
                 | RunOn::CombatTarget
                 | RunOn::EventData
         )
-        && !call.item.flags.contains(Flags::SWAP_SUBJECT_TARGET)
 }
 
 /// The reference that the function is about.
@@ -2255,13 +2244,15 @@ const EMPTY_PACKAGE_REFERENCE: UnknownReason =
     UnknownReason::Unsettled("what package data without a reference gives");
 
 /// Whether the subject is still the actor that runs the package. A run-on or a swap puts someone else
-/// in its place, except when `RunOn::Target` and `SWAP_SUBJECT_TARGET` cancel each other out.
-fn subject_runs_package(item: &ConditionItem) -> bool {
-    match item.run_on {
-        RunOn::Subject => !item.flags.contains(Flags::SWAP_SUBJECT_TARGET),
-        RunOn::Target => item.flags.contains(Flags::SWAP_SUBJECT_TARGET),
+/// in its place, except when the swap brings back what the run-on made the target. Without a target
+/// nothing was swapped.
+fn subject_runs_package(call: Call<'_>) -> bool {
+    let swapped =
+        call.item.flags.contains(Flags::SWAP_SUBJECT_TARGET) && call.scope.target.is_some();
+    match call.item.run_on {
+        RunOn::Subject => !swapped,
+        RunOn::Target | RunOn::CombatTarget => swapped,
         RunOn::Reference
-        | RunOn::CombatTarget
         | RunOn::LinkedReference
         | RunOn::QuestAlias
         | RunOn::PackageData
@@ -2285,7 +2276,7 @@ fn reference(game: &(impl GameState + ?Sized), call: Call<'_>) -> Result<FormId,
     if flags.contains(Flags::USE_PACKAGE_DATA) {
         let input = number(call, 0)?;
         package(call)?;
-        let is_owner = subject_runs_package(call.item);
+        let is_owner = subject_runs_package(call);
         let scope = Scope {
             subject: call.scope.subject.filter(|_| is_owner),
             ..call.scope
@@ -2295,8 +2286,11 @@ fn reference(game: &(impl GameState + ?Sized), call: Call<'_>) -> Result<FormId,
     }
     let named = parameter(call, 0);
     if named.raw == Some(0) && named.form.is_none() {
-        // The Creation Kit wiki tells this only for `GetRelativeAngle` (revision 11445).
-        return Err(UnknownReason::Unsettled("what an empty reference gives"));
+        // The target after run-on and swap. The Creation Kit wiki tells this for `GetRelativeAngle`
+        // (revision 11445), and it holds for every function with a reference here.
+        return call.scope.target.ok_or(UnknownReason::Unsettled(
+            "what an empty reference gives without a target",
+        ));
     }
     record(call, 0)
 }

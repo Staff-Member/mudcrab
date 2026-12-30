@@ -109,8 +109,15 @@ Two actors without a relationship record are acquaintances, rank 0. The page of 
 say so, but [the page about disposition](https://en.uesp.net/wiki/Skyrim:Disposition) names it as the
 default.
 
-A parameter for a reference that is empty stands for the target of the condition. The wiki says so for
-`GetRelativeAngle` (11445); that it holds for the other functions is unverified.
+Run-on comes first and the swap after it. Run-on target makes the subject the target. For the combat
+target, the target is the original subject. A linked reference, and what an alias, package data or
+event data holds, has no target. The swap needs both a subject and a target. When one is missing,
+nothing changes places and the condition goes on. A comparison operator without a meaning passes.
+
+A first parameter for a reference that is empty stands for the target, after run-on and swap. The wiki
+says so for `GetRelativeAngle` (11445), and Mudcrab does it for every function. It does not apply with
+the flags for aliases and package data. Without a target the condition has no answer. None of the
+rules in these two paragraphs has been checked in the game.
 
 The flags for aliases and package data say how to read a parameter that names a reference. They have
 nothing to change for a function without a parameter, or for a parameter that is the number of an alias

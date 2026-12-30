@@ -1123,7 +1123,14 @@ impl<'a> EngineFacts<'a> {
             self.alias_reference(quest, alias)
                 .ok_or(UnknownReason::Fact("the reference in the quest alias"))?
         } else {
-            Some(parameter.form.ok_or(missing)?)
+            Some(match (parameter.form, parameter.raw) {
+                (Some(form), _) => form,
+                // As in every function with a reference: an empty one is the target.
+                (None, Some(0)) => query.scope.target.ok_or(UnknownReason::Unsettled(
+                    "what an empty reference gives without a target",
+                ))?,
+                (None, _) => return Err(missing),
+            })
         };
         Ok(other)
     }

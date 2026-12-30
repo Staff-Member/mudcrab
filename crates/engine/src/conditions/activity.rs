@@ -418,7 +418,9 @@ impl EngineFacts<'_> {
         let answer = match query.function {
             27 | 624 | 522 | 523 => {
                 let camera = matches!(query.function, 522 | 523);
+                // The target of the condition goes before the one of the camera.
                 let other = if camera
+                    && query.scope.target.is_none()
                     && p.raw == Some(0)
                     && p.form.is_none()
                     && !query.uses_aliases

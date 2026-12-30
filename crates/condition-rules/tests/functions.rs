@@ -1357,7 +1357,6 @@ fn functions_about_clothes_places_and_doors() {
         ask(584, form(OTHER), number(0)),
         Err(UnknownReason::Unsettled(_))
     ));
-    // Only here an empty reference is the target.
     let angle = condition(584, number(0), number(i32::from(b'X')));
     let turned = |target| {
         let scope = Scope { target, ..SCOPE };
@@ -1370,18 +1369,33 @@ fn functions_about_clothes_places_and_doors() {
     assert!(matches!(turned(None), Err(UnknownReason::Unsettled(_))));
     // Both changes together leave the actor that runs the package.
     let mut input = condition(611, number(1), none());
-    let scope = Scope {
-        package: Some(RECORD),
-        ..SCOPE
-    };
-    for (run_on, flags, known) in [
-        (RunOn::Subject, Flags(0), true),
-        (RunOn::Target, Flags::SWAP_SUBJECT_TARGET, true),
-        (RunOn::Target, Flags(0), false),
-        (RunOn::Subject, Flags::SWAP_SUBJECT_TARGET, false),
+    for (run_on, flags, target, known) in [
+        (RunOn::Subject, Flags(0), Some(OTHER), true),
+        (RunOn::Target, Flags::SWAP_SUBJECT_TARGET, Some(OTHER), true),
+        (
+            RunOn::CombatTarget,
+            Flags::SWAP_SUBJECT_TARGET,
+            Some(OTHER),
+            true,
+        ),
+        (RunOn::Target, Flags(0), Some(OTHER), false),
+        (
+            RunOn::Subject,
+            Flags::SWAP_SUBJECT_TARGET,
+            Some(OTHER),
+            false,
+        ),
+        // Nothing was swapped.
+        (RunOn::Subject, Flags::SWAP_SUBJECT_TARGET, None, true),
+        (RunOn::Target, Flags::SWAP_SUBJECT_TARGET, None, false),
     ] {
         (input.run_on, input.flags) = (run_on, flags);
         let item = &input;
+        let scope = Scope {
+            target,
+            package: Some(RECORD),
+            ..SCOPE
+        };
         let answer = Functions(&Yard).function(Call { item, scope });
         assert_eq!(answer.is_ok(), known, "{run_on:?} {flags:?}");
     }
@@ -1450,14 +1464,28 @@ fn a_distance_can_come_from_package_data() {
 }
 
 #[test]
-fn an_empty_reference_is_not_taken_for_the_target() {
-    let item = condition(1, number(0), Parameter::default());
-    let ask = |target| {
+fn an_empty_reference_is_the_target() {
+    let empty = condition(136, number(0), Parameter::default());
+    let ask = |item: &ConditionItem, target| {
         let scope = Scope { target, ..SCOPE };
-        Functions(&Yard).function(Call { item: &item, scope })
+        Functions(&Yard).function(Call { item, scope })
     };
-    for target in [Some(OTHER), None] {
-        assert!(matches!(ask(target), Err(UnknownReason::Unsettled(_))));
+    assert_eq!(ask(&empty, Some(ACTOR)), Ok(1.0));
+    assert_eq!(ask(&empty, Some(OTHER)), Ok(0.0));
+    assert!(matches!(
+        ask(&empty, None),
+        Err(UnknownReason::Unsettled(_))
+    ));
+    // A parameter that did not survive is not an empty one, and with a flag 0 is a number.
+    let lost = condition(136, Parameter::default(), Parameter::default());
+    assert_eq!(
+        ask(&lost, Some(ACTOR)),
+        Err(UnknownReason::ParameterMissing(0))
+    );
+    for flags in [Flags::USE_ALIASES, Flags::USE_PACKAGE_DATA] {
+        let mut slot = empty.clone();
+        slot.flags = flags;
+        assert_ne!(ask(&slot, Some(ACTOR)), Ok(1.0));
     }
 }
 
