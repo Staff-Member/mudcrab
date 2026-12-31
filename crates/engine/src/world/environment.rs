@@ -1312,7 +1312,7 @@ fn read_weathers(
             entry.directional_ambient.insert(time, block);
         }
     }
-    for (weather, layer) in read_cloud_layers(connection) {
+    for (weather, layer) in read_cloud_layers(connection, diagnostics) {
         if let Some(entry) = weathers.get_mut(&weather) {
             entry.clouds.push(layer);
         }
@@ -1325,7 +1325,10 @@ const MAX_REPORTED_CLOUD_ROWS: usize = 8;
 
 /// Reads what it can from `weather_cloud_layers`. A bad row gets skipped with a warning, so it only
 /// costs one layer rather than every weather's clouds.
-fn read_cloud_layers(connection: &Connection) -> Vec<(u32, CloudLayer)> {
+fn read_cloud_layers(
+    connection: &Connection,
+    diagnostics: &mut super::startup_diagnostics::StartupDiagnostics,
+) -> Vec<(u32, CloudLayer)> {
     let rows = read_rows(
         connection,
         "SELECT weather_id, layer, texture, speed_x, speed_y, \
@@ -1334,6 +1337,7 @@ fn read_cloud_layers(connection: &Connection) -> Vec<(u32, CloudLayer)> {
          FROM weather_cloud_layers ORDER BY weather_id, layer",
         "weather_cloud_layers",
         |row| Ok(cloud_layer(row).map_err(|error| (row_label(row), error))),
+        diagnostics,
     );
     let mut layers = Vec::with_capacity(rows.len());
     let mut refused = 0usize;
@@ -1343,14 +1347,17 @@ fn read_cloud_layers(connection: &Connection) -> Vec<(u32, CloudLayer)> {
             Err((label, error)) => {
                 refused += 1;
                 if refused <= MAX_REPORTED_CLOUD_ROWS {
-                    // Logging isn't set up yet when the catalogue opens, so use stderr.
-                    eprintln!("warning: weather_cloud_layers {label}: {error}; layer left out");
+                    diagnostics.warn(format!(
+                        "weather_cloud_layers {label}: {error}; layer left out"
+                    ));
                 }
             }
         }
     }
     if refused > MAX_REPORTED_CLOUD_ROWS {
-        eprintln!("warning: weather_cloud_layers: {refused} unreadable layers left out in all");
+        diagnostics.warn(format!(
+            "weather_cloud_layers: {refused} unreadable layers left out in all"
+        ));
     }
     layers
 }
@@ -1430,7 +1437,7 @@ mod tests {
                  VALUES (1, 100, 2147483648), (2, 200, 4), (3, 300, -1), (4, 400, 'many');",
             )
             .unwrap();
-        let weathers = read_weathers(&connection);
+        let weathers = read_weathers(&connection, &mut Default::default());
         let read = |id: u32| (weathers[&id].fog.day_far, weathers[&id].cloud_layer_count);
         assert_eq!(read(1), (Some(100.0), None));
         assert_eq!(read(2), (Some(200.0), Some(4)));
@@ -1454,7 +1461,7 @@ mod tests {
                  (1, 2, 'c.dds', 'fast', 1.0), (1, 400, 'd.dds', 1, 1.0), (2, 0, 'e.dds', 127, 1.0);",
             )
             .unwrap();
-        let layers = read_cloud_layers(&connection);
+        let layers = read_cloud_layers(&connection, &mut Default::default());
         let keys: Vec<_> = layers
             .iter()
             .map(|(weather, cloud)| (*weather, cloud.layer))
@@ -1467,7 +1474,7 @@ mod tests {
     #[test]
     fn a_pack_without_the_cloud_table_has_no_layers() {
         let connection = Connection::open_in_memory().unwrap();
-        assert!(read_cloud_layers(&connection).is_empty());
+        assert!(read_cloud_layers(&connection, &mut Default::default()).is_empty());
     }
 
     /// An older pack's `cell_lighting` has fewer columns, or no table exists: the catalog reports
