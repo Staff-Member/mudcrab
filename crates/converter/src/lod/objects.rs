@@ -34,7 +34,7 @@ use shared::lod::{
     ChunkKey, LodOrigin, LodTier, OBJECT_ATLAS_URI, nodes, object_atlas_path,
     object_chunk_payload_path,
 };
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 /// Explicit producer revision of the object chunk compiler. Terrain chunk reuse is unaffected.
 /// Version 6 kept the authored basis for sampling the object normal atlas; version 7 compacts
@@ -1245,6 +1245,92 @@ pub(crate) fn publish_lod_atlas_file(
     Ok((relative, hash))
 }
 
+/// Sizes of an object atlas, the full one included. The atlas is a grid of tiles, 128 texels wide
+/// at the smallest, so halving four times never mixes two tiles and leaves 8 texels of each.
+const OBJECT_ATLAS_LEVELS: usize = 5;
+
+/// Gives a retail object atlas the smaller sizes it lacks.
+///
+/// The retail atlases store their full size only (their normal maps have all of them). Drawn far
+/// away, its fine lines (roof tiles, steps, masonry) then shimmer when the camera moves. An atlas
+/// that already has smaller sizes, or is not plain 8-bit colour, is returned as it is.
+pub(crate) fn object_atlas_with_smaller_sizes(dds_bytes: &[u8]) -> Result<Cow<'_, [u8]>> {
+    let dds = crate::texture_gpu::read_header(dds_bytes).wrap_err("invalid object atlas DDS")?;
+    let (width, height) = (dds.get_width(), dds.get_height());
+    let smallest = 1 << (OBJECT_ATLAS_LEVELS - 1);
+    if dds.get_num_mipmap_levels() > 1
+        || !width.is_multiple_of(smallest)
+        || !height.is_multiple_of(smallest)
+    {
+        return Ok(Cow::Borrowed(dds_bytes));
+    }
+    let dds =
+        ddsfile::Dds::read(std::io::Cursor::new(dds_bytes)).wrap_err("invalid object atlas DDS")?;
+    if !crate::texture::is_packed_rgba8(&dds) {
+        return Ok(Cow::Borrowed(dds_bytes));
+    }
+    let (_, _, full) = crate::texture::decode_packed_rgba8_mips(&dds)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| color_eyre::eyre::eyre!("the object atlas has no pixels"))?;
+
+    let mut result = ddsfile::Dds::new_d3d(ddsfile::NewD3dParams {
+        height,
+        width,
+        depth: None,
+        format: ddsfile::D3DFormat::A8B8G8R8,
+        mipmap_levels: Some(u32::try_from(OBJECT_ATLAS_LEVELS)?),
+        caps2: None,
+    })?;
+    let mut pixels = full.clone();
+    let mut level = full;
+    let mut side = width as usize;
+    for _ in 1..OBJECT_ATLAS_LEVELS {
+        level = half_size(&level, side);
+        side /= 2;
+        pixels.extend_from_slice(&level);
+    }
+    ensure!(
+        pixels.len() == result.data.len(),
+        "the object atlas sizes hold {} bytes, expected {}",
+        pixels.len(),
+        result.data.len()
+    );
+    result.data = pixels;
+    let mut bytes = Vec::with_capacity(result.data.len() + 128);
+    result.write(&mut bytes)?;
+    Ok(Cow::Owned(bytes))
+}
+
+/// Halves an sRGB RGBA8 image. Colours are averaged as light and weighted by alpha, so the black
+/// under a cut-out does not darken its edge.
+fn half_size(rgba: &[u8], width: usize) -> Vec<u8> {
+    use super::albedo::{linear_to_srgb, srgb_to_linear};
+    let light: Vec<f32> = (0..=u8::MAX).map(srgb_to_linear).collect();
+    let row = width * 4;
+    let mut half = Vec::with_capacity(rgba.len() / 4);
+    for rows in rgba.chunks_exact(row * 2) {
+        for x in (0..row).step_by(8) {
+            let texels = [x, x + 4, row + x, row + x + 4].map(|at| &rows[at..at + 4]);
+            let alpha: u16 = texels.iter().map(|texel| u16::from(texel[3])).sum();
+            for channel in 0..3 {
+                let sum: f32 = texels
+                    .iter()
+                    .map(|texel| {
+                        let weight = if alpha == 0 { 1 } else { texel[3] };
+                        light[usize::from(texel[channel])] * f32::from(weight)
+                    })
+                    .sum();
+                let weights = if alpha == 0 { 4 } else { alpha };
+                half.push(linear_to_srgb(sum / f32::from(weights)));
+            }
+            #[allow(clippy::cast_possible_truncation, reason = "a mean of four u8 values")]
+            half.push(((alpha + 2) / 4) as u8);
+        }
+    }
+    half
+}
+
 /// Writes the worldspace's shared atlas, validates what was written and records its row in
 /// `lod_object_atlases`. Returns the payload path and the SHA-256 of the file.
 pub fn publish_object_atlas(
@@ -1648,6 +1734,71 @@ mod tests {
                 .unwrap()
             })
             .clone()
+    }
+
+    fn atlas_dds(levels: u32, pixels: Vec<u8>) -> Vec<u8> {
+        let mut dds = ddsfile::Dds::new_d3d(ddsfile::NewD3dParams {
+            height: 32,
+            width: 32,
+            depth: None,
+            format: ddsfile::D3DFormat::A8B8G8R8,
+            mipmap_levels: Some(levels),
+            caps2: None,
+        })
+        .unwrap();
+        assert!(pixels.len() <= dds.data.len());
+        dds.data[..pixels.len()].copy_from_slice(&pixels);
+        let mut bytes = Vec::new();
+        dds.write(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn an_object_atlas_with_one_size_gets_the_smaller_ones() {
+        // Left: rows of black and white, like roof tiles. Right: red beside clear black.
+        let mut pixels = Vec::new();
+        for y in 0..32 {
+            for x in 0..32 {
+                pixels.extend_from_slice(&match (x < 16, y % 2 == 0, x % 2 == 0) {
+                    (true, true, _) => [255, 255, 255, 255],
+                    (true, false, _) => [0, 0, 0, 255],
+                    (false, _, true) => [255, 0, 0, 255],
+                    (false, _, false) => [0, 0, 0, 0],
+                });
+            }
+        }
+        let source = atlas_dds(1, pixels.clone());
+        let bytes = object_atlas_with_smaller_sizes(&source).unwrap();
+        let dds = ddsfile::Dds::read(std::io::Cursor::new(&*bytes)).unwrap();
+        let levels = crate::texture::decode_packed_rgba8_mips(&dds).unwrap();
+        assert_eq!(levels.len(), OBJECT_ATLAS_LEVELS);
+        assert_eq!(levels[0], (32, 32, pixels));
+        for (level, (width, height, rgba)) in levels.iter().enumerate().skip(1) {
+            assert_eq!((*width, *height), (32 >> level, 32 >> level));
+            // Half black and half white is 188 as light, not 128; red stays red.
+            assert_eq!(rgba[..4], [188, 188, 188, 255], "level {level}");
+            assert_eq!(rgba[rgba.len() - 4..][..3], [255, 0, 0], "level {level}");
+            assert_eq!(rgba[rgba.len() - 1], 128, "level {level}");
+        }
+        let ktx2 = crate::texture::TextureConverter::convert(
+            &bytes,
+            crate::texture::TextureEncoding::ColorSrgb,
+        )
+        .unwrap();
+        validate_atlas_ktx2(&ktx2).unwrap();
+        assert_eq!(
+            ktx2::Reader::new(&ktx2).unwrap().header().level_count,
+            u32::try_from(OBJECT_ATLAS_LEVELS).unwrap()
+        );
+    }
+
+    #[test]
+    fn an_object_atlas_with_smaller_sizes_is_kept() {
+        let source = atlas_dds(2, vec![7; 32 * 32 * 4]);
+        assert!(matches!(
+            object_atlas_with_smaller_sizes(&source).unwrap(),
+            Cow::Borrowed(bytes) if bytes == source
+        ));
     }
 
     const ORIGIN: LodOrigin = LodOrigin::new(-96, -96);

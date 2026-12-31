@@ -271,7 +271,8 @@ object path (`streaming/lod_objects.rs`) works as follows.
 - **Shared atlas.** When the worldspace has a row in `lod_object_atlases`, its chunks reference one
   KTX2 file (`lod/<world>/objects_atlas.opensky-srgb.ktx2`). The engine hash-checks it like a chunk, loads it
   once and keeps the handle, so every chunk shares the image. A chunk that embeds its atlas (an
-  earlier pack) loads as before.
+  earlier pack) loads as before. The retail atlases have their full size only; the converter adds
+  four smaller ones, because fine lines on distant buildings shimmer without them.
 - **Normal atlas material.** Compiler 6 preserves the BTO vertex basis and lists the optional linear
   atlas and its hash in `lod-manifest.json`. After the normal image loads, the object material uses
   signed RGB with blue as Z and transforms the result through the vertex basis for diffuse lighting.
