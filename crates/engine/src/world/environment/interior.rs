@@ -2536,14 +2536,14 @@ mod tests {
             visual_profile: crate::visual_profile::VisualProfile::Mudcrab,
             ..Default::default()
         })
-            .insert_resource(crate::settings::RenderingSettings::default())
-            .insert_resource(crate::settings::SettingsFile::session_only())
-            .insert_resource(crate::color_pipeline::SceneGradeMode::SnapshotSrgb)
-            .insert_resource(crate::color_pipeline::SceneVisualPreset::CoolGray)
-            .insert_resource(crate::color_pipeline::SceneGradeSource::mudcrab())
-            .insert_resource(crate::tone_mapping::SceneToneMapSource::default())
-            .insert_resource(crate::sky::SkyPalette::default())
-            .add_systems(Update, crate::settings::apply_render_settings);
+        .insert_resource(crate::settings::RenderingSettings::default())
+        .insert_resource(crate::settings::SettingsFile::session_only())
+        .insert_resource(crate::color_pipeline::SceneGradeMode::SnapshotSrgb)
+        .insert_resource(crate::color_pipeline::SceneVisualPreset::CoolGray)
+        .insert_resource(crate::color_pipeline::SceneGradeSource::mudcrab())
+        .insert_resource(crate::tone_mapping::SceneToneMapSource::default())
+        .insert_resource(crate::sky::SkyPalette::default())
+        .add_systems(Update, crate::settings::apply_render_settings);
         let sun = spawn_world_sun(&mut app);
         app.world_mut()
             .entity_mut(sun)

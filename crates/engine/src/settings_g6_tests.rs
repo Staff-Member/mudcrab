@@ -272,7 +272,7 @@ fn g6_saved_grass_maximum_stays_within_menu_and_terrain_caps() {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         saved["exposure_ev100"] = 8.5.into();
         // The exposure control steers only the mudcrab profile.
-        saved["visual_profile"] = VisualProfile::Mudcrab.index().into();
+        saved["visual_profile"] = crate::visual_profile::VisualProfile::Mudcrab.index().into();
         std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
         let mut launch = config(&[]);
         let (settings, mut file) = prepare_settings_at(&mut launch, Some(path.clone()));

@@ -4324,7 +4324,11 @@ mod tests {
     fn an_older_vertical_field_of_view_is_ignored() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
-        std::fs::write(&path, br#"{"version":1,"visual_profile":0,"fov_degrees":45.0}"#).unwrap();
+        std::fs::write(
+            &path,
+            br#"{"version":1,"visual_profile":0,"fov_degrees":45.0}"#,
+        )
+        .unwrap();
         let mut config = EngineConfig::default();
         let (settings, file) = prepare_settings_at(&mut config, Some(path));
         assert_eq!(settings.horizontal_fov_degrees, 80.0);
