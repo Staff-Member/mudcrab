@@ -627,6 +627,11 @@ impl CloudReadiness {
     pub fn is_pending(&self) -> bool {
         self.pending
     }
+
+    /// Whether the view lacks clouds that did not load.
+    pub fn has_failed(&self) -> bool {
+        self.failed
+    }
 }
 
 /// Waits for the model and textures to load or fail. A failure is final and reported apart. Loaded

@@ -567,7 +567,7 @@ impl SettleCounts {
     pub fn with_clouds(self, clouds: Option<&crate::clouds::CloudReadiness>) -> Self {
         Self {
             cloud_pending: clouds.is_some_and(crate::clouds::CloudReadiness::is_pending),
-            cloud_failed: clouds.is_some_and(|clouds| clouds.failed),
+            cloud_failed: clouds.is_some_and(crate::clouds::CloudReadiness::has_failed),
             ..self
         }
     }

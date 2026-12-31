@@ -1142,7 +1142,8 @@ mod tests {
 
     fn pack_with(rows: &[(u32, &str, Vec<u8>)]) -> tempfile::TempDir {
         let directory = tempfile::tempdir().unwrap();
-        let connection = Connection::open(directory.path().join("skyrim_world.db")).unwrap();
+        let connection =
+            rusqlite::Connection::open(directory.path().join("skyrim_world.db")).unwrap();
         connection
             .execute_batch(
                 "CREATE TABLE records (form_id INTEGER PRIMARY KEY, record_type TEXT NOT NULL, \

@@ -4777,14 +4777,9 @@ mod tests {
             config.settings_overrides,
             run_config(&[]).settings_overrides
         );
-        let settings = |text: &str| {
-            std::fs::write(&prefs, text).unwrap();
-            let mut config = parse(&[]);
-            let (settings, _) = crate::settings::prepare_settings_at(&mut config, None);
-            (config, settings)
-        };
         // Skyrim takes a grass radius that the menu does not offer. It holds, and is not saved.
-        let (config, _) = settings("[Grass]\niGrassCellRadius=3\n");
+        std::fs::write(&prefs, "[Grass]\niGrassCellRadius=3\n").unwrap();
+        let config = parse(&[]);
         assert_eq!(config.grass_radius, 3);
         assert!(
             config
