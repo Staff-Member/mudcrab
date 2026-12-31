@@ -29,8 +29,18 @@ pub struct Rules {
     pub graph: Graph,
     conditions: HashMap<String, Formula>,
     statements: HashMap<NodeId, Vec<Ready>>,
+    /// Where an event leads to in a machine that does not listen now: the state, by its place, that
+    /// holds the machine with a [`Transition::FROM_ANYWHERE`], or that such a transition names.
+    jumps: HashMap<(NodeId, u32), Jump>,
     /// Formulas that do not parse. Their transitions never happen.
     pub refused: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Jump {
+    state: usize,
+    duration: f32,
+    condition: Option<String>,
 }
 
 enum Ready {
@@ -43,6 +53,7 @@ impl Rules {
         let mut rules = Self {
             conditions: HashMap::new(),
             statements: HashMap::new(),
+            jumps: HashMap::new(),
             refused: Vec::new(),
             graph,
         };
@@ -91,7 +102,89 @@ impl Rules {
                 _ => {}
             }
         }
+        rules.jumps = jumps(&rules.graph);
         rules
+    }
+}
+
+fn jumps(graph: &Graph) -> HashMap<(NodeId, u32), Jump> {
+    let mut jumps = HashMap::new();
+    let machines: Vec<_> = (0..graph.nodes.len() as u32)
+        .map(NodeId)
+        .filter_map(|id| match &graph.node(id).part {
+            Part::StateMachine(machine) => Some((id, machine)),
+            _ => None,
+        })
+        .collect();
+    for (id, machine) in &machines {
+        for transition in &machine.from_any {
+            let wanted =
+                |state: &crate::behavior::State| state.id == transition.to_state && state.enabled;
+            if transition.has(Transition::FROM_ANYWHERE)
+                && !transition.has(Transition::DISABLED)
+                && let Some(event) = transition.event
+                && let Some(state) = machine.states.iter().position(wanted)
+            {
+                let conditional = !transition.has(Transition::NO_CONDITION);
+                jumps.entry((*id, event)).or_insert(Jump {
+                    state,
+                    duration: transition
+                        .effect
+                        .as_ref()
+                        .map_or(0.0, |effect| effect.duration),
+                    condition: transition.condition.clone().filter(|_| conditional),
+                });
+            }
+        }
+    }
+    // The machines directly below each state, whatever lies between.
+    let below: Vec<_> = machines
+        .iter()
+        .flat_map(|(id, machine)| {
+            machine.states.iter().enumerate().map(|(at, state)| {
+                let mut found = Vec::new();
+                let mut seen = BTreeSet::new();
+                let mut open: Vec<_> = state.generator.into_iter().collect();
+                while let Some(next) = open.pop() {
+                    let part = &graph.node(next).part;
+                    if !seen.insert(next) {
+                        continue;
+                    }
+                    match part {
+                        Part::StateMachine(_) => found.push(next),
+                        part => open.extend(part.generators().into_iter().rev()),
+                    }
+                }
+                (*id, at, state.enabled, found)
+            })
+        })
+        .collect();
+    let mut events: HashMap<NodeId, BTreeSet<u32>> = HashMap::new();
+    for (id, event) in jumps.keys() {
+        events.entry(*id).or_default().insert(*event);
+    }
+    // Each round carries the events one machine further up.
+    loop {
+        let mut more = false;
+        for (id, state, enabled, machines) in &below {
+            for inner in machines.iter().filter(|_| *enabled) {
+                for event in events.get(inner).cloned().unwrap_or_default() {
+                    if jumps.contains_key(&(*id, event)) {
+                        continue;
+                    }
+                    let jump = Jump {
+                        state: *state,
+                        ..jumps[&(*inner, event)].clone()
+                    };
+                    jumps.insert((*id, event), jump);
+                    events.entry(*id).or_default().insert(event);
+                    more = true;
+                }
+            }
+        }
+        if !more {
+            return jumps;
+        }
     }
 }
 
@@ -406,7 +499,13 @@ impl Player {
     ) {
         let visit = self.visit(id);
         if visit == Visit::Starts || !self.machines.contains_key(&id) {
-            let Some(state) = self.first_state(id, machine, bindings) else {
+            let wanted = self.wanted.contains_key(&id);
+            let jump = self.jump(walk, id).filter(|_| way.live && !wanted);
+            let first = match jump {
+                Some(jump) => Some(jump.state),
+                None => self.first_state(id, machine, bindings),
+            };
+            let Some(state) = first else {
                 return;
             };
             self.machines.insert(id, Machine { state, fade: None });
@@ -420,6 +519,22 @@ impl Player {
                 break;
             }
             let Some((transition, to)) = self.transition(walk, machine, now) else {
+                // The state machine that listens may already run below this state.
+                if let Some(jump) = self.jump(walk, id)
+                    && jump.state != now
+                    && !self.listens(walk, machine.states[now].generator)
+                {
+                    let sent = &mut walk.done.sent;
+                    sent.extend_from_slice(&machine.states[now].on_leave);
+                    sent.extend_from_slice(&machine.states[jump.state].on_enter);
+                    let fade = (jump.duration > 0.0).then_some(Fade {
+                        from: now,
+                        passed: 0.0,
+                        duration: jump.duration,
+                    });
+                    let state = jump.state;
+                    self.machines.insert(id, Machine { state, fade });
+                }
                 break;
             };
             let (from, target) = (&machine.states[now], &machine.states[to]);
@@ -481,6 +596,25 @@ impl Player {
             };
             self.generate(walk, generator, way);
         }
+    }
+
+    fn jump<'a, L>(&self, walk: &Walk<'a, L>, id: NodeId) -> Option<&'a Jump> {
+        let rules = walk.rules;
+        let mut jumps = (walk.events.iter()).filter_map(|event| rules.jumps.get(&(id, *event)));
+        jumps.find(|jump| match &jump.condition {
+            Some(text) => {
+                let formula = rules.conditions.get(text);
+                formula.is_some_and(|formula| formula.is_true(&|variable| self.value(variable)))
+            }
+            None => true,
+        })
+    }
+
+    /// Whether the next state machine below knows where to go itself.
+    fn listens<L>(&self, walk: &Walk<L>, generator: Option<NodeId>) -> bool {
+        generator
+            .and_then(|generator| self.machine_below(walk.rules, generator, 0))
+            .is_some_and(|inner| self.jump(walk, inner).is_some())
     }
 
     fn first_state(
@@ -931,7 +1065,180 @@ fn parametric(places: &[f32], parameter: f32, cycle: Option<[f32; 2]>) -> Vec<f3
 
 #[cfg(test)]
 mod tests {
-    use super::parametric;
+    use super::*;
+    use crate::behavior::{Effect, Node, State};
+
+    const WALK: u32 = 0;
+    const SIT: u32 = 1;
+    const SAT: u32 = 2;
+    const STEP: u32 = 3;
+
+    fn state(id: i32, generator: u32, transitions: Vec<Transition>) -> State {
+        State {
+            name: format!("state {id}"),
+            id,
+            probability: 1.0,
+            enabled: true,
+            generator: Some(NodeId(generator)),
+            on_enter: Vec::new(),
+            on_leave: Vec::new(),
+            transitions,
+        }
+    }
+
+    fn to(state: i32, event: u32, seconds: f32) -> Transition {
+        Transition {
+            event: Some(event),
+            to_state: state,
+            to_nested: None,
+            from_nested: None,
+            condition: None,
+            effect: Some(Effect {
+                name: String::new(),
+                bindings: Vec::new(),
+                duration: seconds,
+                start_fraction: 0.0,
+                flags: 0,
+            }),
+            priority: 0,
+            flags: Transition::NO_CONDITION,
+        }
+    }
+
+    fn machine(name: &str, from_any: Vec<Transition>, states: Vec<State>) -> Node {
+        part(
+            name,
+            Part::StateMachine(StateMachine {
+                start_state: states[0].id,
+                start: StartState::Chosen,
+                returns_to_previous: None,
+                random_transition: None,
+                next_higher: None,
+                next_lower: None,
+                sync_variable: None,
+                states,
+                from_any,
+            }),
+        )
+    }
+
+    fn part(name: &str, part: Part) -> Node {
+        Node {
+            name: name.into(),
+            bindings: Vec::new(),
+            enabled: true,
+            part,
+        }
+    }
+
+    fn clip(name: &str, triggers: Vec<crate::behavior::Trigger>) -> Node {
+        part(
+            name,
+            Part::Clip(Clip {
+                path: name.into(),
+                crop_start: 0.0,
+                crop_end: 0.0,
+                start_time: 0.0,
+                speed: 1.0,
+                duration: 0.0,
+                mode: Playback::Loop,
+                flags: 0,
+                triggers,
+            }),
+        )
+    }
+
+    /// Someone who stands, walks, and sits in a machine of its own below the third state.
+    fn rules() -> Rules {
+        let step = crate::behavior::Trigger {
+            time: 0.5,
+            from_end: false,
+            notice: Notice {
+                event: STEP,
+                payload: None,
+            },
+        };
+        let instantly = Transition {
+            flags: Transition::NO_CONDITION | Transition::FROM_ANYWHERE,
+            ..to(1, SAT, 0.0)
+        };
+        let nodes = vec![
+            machine(
+                "body",
+                vec![to(2, SIT, 0.0)],
+                vec![
+                    state(0, 1, vec![to(1, WALK, 1.0)]),
+                    state(1, 2, Vec::new()),
+                    state(2, 3, Vec::new()),
+                ],
+            ),
+            clip("stand", Vec::new()),
+            clip("walk", vec![step]),
+            machine(
+                "chair",
+                vec![instantly],
+                vec![state(0, 4, Vec::new()), state(1, 5, Vec::new())],
+            ),
+            clip("sit down", Vec::new()),
+            clip("seated", Vec::new()),
+        ];
+        Rules::new(Graph {
+            root: NodeId(0),
+            nodes,
+            events: ["walk", "sit", "sat", "step"].map(String::from).to_vec(),
+            variables: Vec::new(),
+            properties: Vec::new(),
+        })
+    }
+
+    fn step(player: &mut Player, rules: &Rules) -> (Vec<(String, f32, f32)>, usize) {
+        let update = player.update(rules, 0.25, |_| Some(1.0));
+        let clips = update.clips.iter();
+        let clips = clips.map(|clip| {
+            let name = rules.graph.node(clip.node).name.clone();
+            (name, clip.time, clip.weight)
+        });
+        (clips.collect(), update.sent.len())
+    }
+
+    #[test]
+    fn an_event_fades_one_clip_into_the_next() {
+        let rules = rules();
+        let mut player = Player::new(&rules);
+        assert_eq!(step(&mut player, &rules).0, [("stand".into(), 0.25, 1.0)]);
+        player.send(WALK);
+        let (clips, _) = step(&mut player, &rules);
+        assert_eq!(
+            clips,
+            [("walk".into(), 0.25, 0.25), ("stand".into(), 0.5, 0.75)]
+        );
+        // The step sounds once in each round of the clip.
+        let sent: Vec<_> = (0..8).map(|_| step(&mut player, &rules).1).collect();
+        assert_eq!(sent, [1, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(step(&mut player, &rules).0, [("walk".into(), 0.5, 1.0)]);
+    }
+
+    #[test]
+    fn an_event_can_lead_into_a_machine_that_does_not_run() {
+        let rules = rules();
+        let mut player = Player::new(&rules);
+        step(&mut player, &rules);
+        player.send(SIT);
+        assert_eq!(step(&mut player, &rules).0[0].0, "sit down");
+        for before in [None, Some(WALK), Some(SIT)] {
+            let mut player = Player::new(&rules);
+            step(&mut player, &rules);
+            if let Some(before) = before {
+                player.send(before);
+                step(&mut player, &rules);
+            }
+            player.send(SAT);
+            assert_eq!(step(&mut player, &rules).0[0].0, "seated", "{before:?}");
+        }
+        let mut player = Player::new(&rules);
+        player.send(SAT);
+        assert_eq!(step(&mut player, &rules).0[0].0, "seated", "at once");
+    }
 
     #[test]
     fn neighbours_share_the_parameter() {

@@ -224,6 +224,70 @@ fn a_person_stands_walks_and_stops() {
     println!("{feet} footsteps; not run yet: {:#?}", player.skipped);
 }
 
+#[test]
+#[ignore = "needs an installed Skyrim"]
+fn a_person_uses_furniture_and_gets_up() {
+    let (graph, _) = person();
+    let rules = Rules::new(graph);
+    let event = |name: &str| rules.graph.event(name).expect(name);
+    for (enter, stays, leave) in [
+        ("IdleChairFrontEnter", "chair_", "IdleChairFrontExit"),
+        ("IdleChairEnterInstant", "chair_", "idleChairLeftExit"),
+        ("IdleStoolEnter", "aobarstoolidle", "IdleStoolBackExit"),
+        (
+            "IdleStoolEnterInstant",
+            "aobarstoolidle",
+            "IdleStoolBackExit",
+        ),
+        ("IdleBedLeftEnterStart", "bed_leftsleep", "IdleBedExitStart"),
+        (
+            "IdleBedLeftEnterInstant",
+            "bed_leftsleep",
+            "IdleBedExitStart",
+        ),
+        (
+            "IdleBlackSmithingEnterStart",
+            "blacksmith",
+            "IdleChairExitStart",
+        ),
+    ] {
+        let mut player = Player::new(&rules);
+        player.set(rules.graph.variable("IsNPC").unwrap(), 1.0);
+        let mut sent = Vec::new();
+        let mut run = |player: &mut Player, seconds: u32| {
+            let mut clips = Vec::new();
+            sent.clear();
+            for _ in 0..seconds * 30 {
+                let update = player.update(&rules, 1.0 / 30.0, |_| Some(2.0));
+                sent.extend(update.sent.iter().map(|sent| sent.event));
+                clips = update.clips;
+            }
+            let path = |clip: &Playing| match &rules.graph.node(clip.node).part {
+                Part::Clip(clip) => clip.path.to_lowercase(),
+                other => panic!("{other:?} plays"),
+            };
+            let clips: Vec<_> = clips.iter().map(path).collect();
+            (clips, sent.clone())
+        };
+        run(&mut player, 1);
+        player.send(event(enter));
+        let (clips, sent) = run(&mut player, 6);
+        assert!(
+            clips.iter().all(|clip| clip.contains(stays)),
+            "{enter}: {clips:?}"
+        );
+        let settled = [event("IdleChairSitting"), event("IdleBedSleeping")];
+        assert!(settled.iter().any(|on| sent.contains(on)), "{enter}");
+        player.send(event(leave));
+        let (clips, sent) = run(&mut player, 6);
+        assert!(
+            clips.iter().any(|clip| clip.contains("mt_idle.hkx")),
+            "{leave}: {clips:?}"
+        );
+        assert!(sent.contains(&event("IdleFurnitureExit")), "{leave}");
+    }
+}
+
 /// Prints how long all clips take, which decides whether the game can read them itself.
 #[test]
 #[ignore = "needs an installed Skyrim"]

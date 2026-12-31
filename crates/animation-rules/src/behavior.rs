@@ -75,6 +75,29 @@ pub enum Source {
     Property(u32),
 }
 
+impl Part {
+    /// The parts whose pose this one can show.
+    pub fn generators(&self) -> Vec<NodeId> {
+        match self {
+            Self::StateMachine(machine) => machine
+                .states
+                .iter()
+                .filter_map(|state| state.generator)
+                .collect(),
+            Self::Blend(blend) => blend
+                .children
+                .iter()
+                .filter_map(|child| child.generator)
+                .collect(),
+            Self::Select { generators, .. } => generators.clone(),
+            Self::Modified { generator, .. }
+            | Self::TagState { generator, .. }
+            | Self::CyclicBlend { generator, .. } => vec![*generator],
+            _ => Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Part {
     StateMachine(StateMachine),
@@ -185,6 +208,8 @@ impl Transition {
     pub const NO_CONDITION: u16 = 0x100;
     /// A state may lead to itself.
     pub const TO_ITSELF: u16 = 0x200;
+    /// Its event reaches a machine that does not run, by way of the machines above it.
+    pub const FROM_ANYWHERE: u16 = 0x400;
     const FROM_NESTED: u16 = 0x1000;
     const TO_NESTED: u16 = 0x2000;
 
