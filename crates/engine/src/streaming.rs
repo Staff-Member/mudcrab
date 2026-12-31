@@ -2504,6 +2504,9 @@ fn spawn_cell(
                     });
                 }
                 entity.insert(plan.actor);
+                if !reference.starts_dead {
+                    entity.insert(crate::actor_behavior::Lives);
+                }
                 if !plan.parts.is_empty() {
                     entity.insert(plan.parts.clone());
                 }

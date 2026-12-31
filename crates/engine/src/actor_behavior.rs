@@ -1,16 +1,18 @@
-//! People move by the game's own animation rules.
+//! People and animals move by the game's own animation rules.
 //!
 //! The behaviour files say which clips play and how they blend ([`animation_rules::player`]). Both
 //! come straight from the game's archive; a clip is decoded the first time that somebody needs it.
-//! Until the rules are read, and without the game's files, people keep the converted idle, walk
-//! and run clips of [`crate::actor_animation`].
+//! The race of an actor names its project, which leads to all of its files; the first actor of a
+//! project starts reading them. Until then, and without the game's files, actors keep the converted
+//! clips of [`crate::actor_animation`].
 //!
-//! Not done yet: archives and loose files of mods, creatures, additive clips, and the parts that
-//! [`Player::skipped`] names. A woman takes the clip of the `female` folder where the rules name one
-//! in `male`; which file of the game says so is not read yet.
+//! Not done yet: archives and loose files of mods, additive clips, and the parts that
+//! [`Player::skipped`] names.
 
 use crate::{
-    actor_animation::{ActorBodyReady, ActorClips, animation_targets, idle_start},
+    actor_animation::{
+        ActorBodyReady, ActorClips, ActorIdleLibrary, IdleSequence, animation_targets, idle_start,
+    },
     actor_drive::{ActorDrive, ActorGait, ActorGaitNodes},
     actors::{Actor, ActorSex},
     config::EngineConfig,
@@ -18,6 +20,7 @@ use crate::{
 };
 use animation_rules::{
     behavior::{Behavior, Part},
+    character::{Character, plain, read_project},
     clip::{AnimationClip, decode_clip, decode_skeleton},
     graph::Graph,
     player::{Player, Rules},
@@ -34,22 +37,26 @@ use game_files::{
     detection,
     source::ArchiveSource,
 };
+use rusqlite::{Connection, OpenFlags};
 use std::{
     collections::HashMap,
     fs::File,
     path::{Path, PathBuf},
-    sync::{Arc, PoisonError, RwLock},
+    sync::{Arc, OnceLock, PoisonError, RwLock},
     thread::JoinHandle,
 };
-
-const PERSON: &str = "meshes\\actors\\character\\";
-const FIRST_FILE: &str = "Behaviors\\0_Master.hkx";
-const SKELETON: &str = "character assets\\skeleton.hkx";
 
 /// The animation files of the game.
 struct Files {
     archive: File,
     entries: HashMap<String, BsaEntry>,
+    clips: RwLock<HashMap<String, Stored>>,
+}
+
+enum Stored {
+    Loading,
+    Ready(Arc<AnimationClip>),
+    Missing,
 }
 
 impl Files {
@@ -63,101 +70,16 @@ impl Files {
                 .into_iter()
                 .map(|entry| (plain(&entry.name), entry))
                 .collect(),
+            clips: RwLock::default(),
         })
     }
 
-    /// A file of people, by the path that a behaviour file names.
     fn read(&self, path: &str) -> Result<Vec<u8>> {
-        let path = plain(&format!("{PERSON}{path}"));
+        let path = plain(path);
         let entry = self.entries.get(&path);
         entry
             .ok_or_else(|| eyre!("the game has no {path}"))?
             .read_from(&self.archive)
-    }
-
-    fn has(&self, path: &str) -> bool {
-        self.entries
-            .contains_key(&plain(&format!("{PERSON}{path}")))
-    }
-}
-
-fn plain(path: &str) -> String {
-    path.to_lowercase().replace('/', "\\")
-}
-
-enum Stored {
-    Loading,
-    Ready(Arc<AnimationClip>),
-    Missing,
-}
-
-/// What all people share.
-struct People {
-    rules: Rules,
-    bones: Vec<String>,
-    files: Files,
-    clips: RwLock<HashMap<String, Stored>>,
-    variables: Variables,
-    events: Events,
-}
-
-struct Variables {
-    speed: u32,
-    is_player: u32,
-    is_npc: u32,
-}
-
-struct Events {
-    move_start: u32,
-    move_stop: u32,
-}
-
-#[derive(Resource, Clone)]
-struct SharedPeople(Arc<People>);
-
-impl People {
-    fn read(data: &Path) -> Result<Self> {
-        let files = Files::open(data)?;
-        let graph = Graph::join(FIRST_FILE, |path| Behavior::read(&files.read(path)?))?;
-        let rules = Rules::new(graph);
-        for refused in &rules.refused {
-            warn!("an animation rule of people is left out: {refused}");
-        }
-        let variable = |name: &str| {
-            let at = rules.graph.variable(name);
-            at.ok_or_else(|| eyre!("the rules have no variable {name}"))
-        };
-        let event = |name: &str| {
-            let at = rules.graph.event(name);
-            at.ok_or_else(|| eyre!("the rules have no event {name}"))
-        };
-        Ok(Self {
-            variables: Variables {
-                speed: variable("Speed")?,
-                is_player: variable("IsPlayer")?,
-                is_npc: variable("IsNPC")?,
-            },
-            events: Events {
-                move_start: event("moveStart")?,
-                move_stop: event("moveStop")?,
-            },
-            bones: decode_skeleton(&files.read(SKELETON)?)?.bone_names,
-            clips: RwLock::default(),
-            rules,
-            files,
-        })
-    }
-
-    /// The file of a clip for a person of this sex.
-    fn clip_path(&self, path: &str, sex: ActorSex) -> String {
-        let path = plain(path);
-        if sex == ActorSex::Female {
-            let female = path.replace("\\male\\", "\\female\\");
-            if female != path && self.files.has(&female) {
-                return female;
-            }
-        }
-        path
     }
 
     /// A clip that is read already. The first call for a clip starts reading it.
@@ -169,17 +91,17 @@ impl People {
         }
         let before = self.store(path, Stored::Loading);
         if before.is_none() {
-            let (people, path) = (self.clone(), path.to_owned());
+            let (files, path) = (self.clone(), path.to_owned());
             let read = async move {
-                let clip = people.files.read(&path).and_then(|file| decode_clip(&file));
+                let clip = files.read(&path).and_then(|file| decode_clip(&file));
                 let stored = match clip {
                     Ok(clip) => Stored::Ready(Arc::new(clip)),
                     Err(error) => {
-                        warn!("people do without the clip {path}: {error:#}");
+                        warn!("actors do without the clip {path}: {error:#}");
                         Stored::Missing
                     }
                 };
-                people.store(&path, stored);
+                files.store(&path, stored);
             };
             AsyncComputeTaskPool::get().spawn(read).detach();
         }
@@ -193,15 +115,178 @@ impl People {
 
     fn store(&self, path: &str, stored: Stored) -> Option<Stored> {
         let mut clips = self.clips.write().unwrap_or_else(PoisonError::into_inner);
-        clips.insert(path.to_owned(), stored)
+        let before = clips.insert(path.to_owned(), stored);
+        // Two actors can ask for a new clip at once, and one of them may have read it already.
+        match before {
+            Some(Stored::Ready(clip)) => {
+                clips.insert(path.to_owned(), Stored::Ready(clip));
+                Some(Stored::Loading)
+            }
+            before => before,
+        }
     }
 }
 
-/// A person whose bones follow the rules.
+/// What all actors of one project share.
+struct Kind {
+    files: Arc<Files>,
+    rules: Rules,
+    bones: Vec<String>,
+    /// The file of each clip that the rules name.
+    clips: HashMap<String, String>,
+    // Not every creature has all of them; a sphere has no variable for people.
+    speed: Option<u32>,
+    is_player: Option<u32>,
+    is_npc: Option<u32>,
+    move_start: Option<u32>,
+    move_stop: Option<u32>,
+}
+
+impl Kind {
+    /// `others` are the projects of the same folder. One of them can be the one whose clips the
+    /// shared rules name.
+    fn read(files: &Arc<Files>, project: &str, others: &[String]) -> Result<Self> {
+        let project = plain(project);
+        let (folder, _) = project
+            .rsplit_once('\\')
+            .ok_or_else(|| eyre!("{project} is in no folder"))?;
+        let below = |path: &str| format!("{folder}\\{path}");
+        let character = |project: &str| -> Result<Character> {
+            let names = read_project(&files.read(project)?)?;
+            let name = names
+                .first()
+                .ok_or_else(|| eyre!("{project} names no character"))?;
+            Character::read(&files.read(&below(name))?)
+        };
+        let own = character(&project)?;
+        let graph = Graph::join(&own.behavior, |path| {
+            Behavior::read(&files.read(&below(path))?)
+        })?;
+        let mut instead = HashMap::new();
+        for other in others.iter().filter(|other| **other != project) {
+            let other = character(other)?;
+            if plain(&other.behavior) == plain(&own.behavior) {
+                instead.extend(own.stand_for(&other));
+            }
+        }
+        let clips = graph.nodes.iter().filter_map(|node| match &node.part {
+            Part::Clip(clip) => {
+                let named = plain(&clip.path);
+                let file = instead.get(&named).unwrap_or(&named);
+                Some((clip.path.clone(), plain(&below(file))))
+            }
+            _ => None,
+        });
+        let clips = clips.collect();
+        let rules = Rules::new(graph);
+        for refused in &rules.refused {
+            debug!("{project} does without a rule: {refused}");
+        }
+        Ok(Self {
+            speed: rules.graph.variable("Speed"),
+            is_player: rules.graph.variable("IsPlayer"),
+            is_npc: rules.graph.variable("IsNPC"),
+            move_start: rules.graph.event("moveStart"),
+            move_stop: rules.graph.event("moveStop"),
+            bones: decode_skeleton(&files.read(&below(&own.skeleton))?)?.bone_names,
+            files: files.clone(),
+            clips,
+            rules,
+        })
+    }
+
+    fn clip(&self, path: &str) -> Option<Arc<AnimationClip>> {
+        self.files.clip(self.clips.get(path)?)
+    }
+
+    fn player(&self) -> Player {
+        let mut player = Player::new(&self.rules);
+        for (variable, value) in [(self.is_player, 0.0), (self.is_npc, 1.0)] {
+            if let Some(variable) = variable {
+                player.set(variable, value);
+            }
+        }
+        player
+    }
+}
+
+/// `None` inside stands for a project that cannot be read.
+type Slot = Arc<OnceLock<Option<Arc<Kind>>>>;
+
+/// The game's files and the projects of all races.
+#[derive(Resource)]
+struct Kinds {
+    files: Arc<Files>,
+    projects: HashMap<(u32, ActorSex), String>,
+    slots: HashMap<String, Slot>,
+}
+
+impl Kinds {
+    fn open(data: &Path, database: &Path) -> Result<Self> {
+        let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut statement = connection.prepare(
+            "SELECT race_id, sex, project_hkx FROM race_animation_sources
+             WHERE project_hkx IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let sex = match row.get::<_, String>(1)?.as_str() {
+                "female" => ActorSex::Female,
+                _ => ActorSex::Male,
+            };
+            Ok(((row.get(0)?, sex), plain(&row.get::<_, String>(2)?)))
+        })?;
+        Ok(Self {
+            projects: rows.collect::<rusqlite::Result<_>>()?,
+            files: Arc::new(Files::open(data)?),
+            slots: HashMap::new(),
+        })
+    }
+
+    /// The first call for a project starts reading it.
+    fn of(&mut self, actor: &Actor) -> Option<Slot> {
+        let project = self.projects.get(&(actor.race_id, actor.sex))?;
+        if let Some(slot) = self.slots.get(project) {
+            return Some(slot.clone());
+        }
+        let slot = Slot::default();
+        self.slots.insert(project.clone(), slot.clone());
+        let folder = |project: &str| {
+            project
+                .rsplit_once('\\')
+                .map(|(folder, _)| folder.to_owned())
+        };
+        let mut others: Vec<_> = (self.projects.values())
+            .filter(|other| folder(other) == folder(project))
+            .cloned()
+            .collect();
+        others.sort();
+        others.dedup();
+        let (files, project, result) = (self.files.clone(), project.clone(), slot.clone());
+        let read = async move {
+            let kind = match Kind::read(&files, &project, &others) {
+                Ok(kind) => Some(Arc::new(kind)),
+                Err(error) => {
+                    warn!("the actors of {project} keep their converted clips: {error:#}");
+                    None
+                }
+            };
+            // Nobody else fills this slot.
+            let _ = result.set(kind);
+        };
+        AsyncComputeTaskPool::get().spawn(read).detach();
+        Some(slot)
+    }
+}
+
+/// An actor that was not placed dead.
+#[derive(Component)]
+pub(crate) struct Lives;
+
+/// An actor whose bones follow the rules.
 #[derive(Component)]
 pub(crate) struct Behaving {
+    kind: Arc<Kind>,
     player: Player,
-    sex: ActorSex,
     /// The entity of each bone of the skeleton that the body has.
     bones: Vec<Option<Entity>>,
     placed: Vec<(Entity, Transform)>,
@@ -211,7 +296,7 @@ pub(crate) struct Behaving {
 }
 
 #[derive(Resource)]
-struct ReadingPeople(Option<JoinHandle<Result<People>>>);
+struct ReadingKinds(Option<JoinHandle<Result<Kinds>>>);
 
 /// Register after `EngineConfig` is inserted.
 pub struct ActorBehaviorPlugin;
@@ -223,20 +308,21 @@ impl Plugin for ActorBehaviorPlugin {
             return;
         }
         let given = config.texture_folders().1.map(Path::to_owned);
+        let database = config.assets_dir().join("skyrim_world.db");
         let read = move || {
             let data: PathBuf = given
                 .or_else(detection::find_skyrim_data_dir)
                 .ok_or_else(|| eyre!("the game is not found"))?;
-            People::read(&data)
+            Kinds::open(&data, &database)
         };
-        app.insert_resource(ReadingPeople(Some(std::thread::spawn(read))))
+        app.insert_resource(ReadingKinds(Some(std::thread::spawn(read))))
             .add_systems(
                 Update,
                 (
-                    receive_people.run_if(resource_exists::<ReadingPeople>),
-                    (take_over, animate_people, place_bones)
+                    receive_kinds.run_if(resource_exists::<ReadingKinds>),
+                    (take_over, animate_actors, place_bones)
                         .chain()
-                        .run_if(resource_exists::<SharedPeople>),
+                        .run_if(resource_exists::<Kinds>),
                 )
                     .chain()
                     .before(crate::actor_animation::start_actor_animations),
@@ -244,34 +330,45 @@ impl Plugin for ActorBehaviorPlugin {
     }
 }
 
-fn receive_people(mut commands: Commands, mut reading: ResMut<ReadingPeople>) {
+fn receive_kinds(mut commands: Commands, mut reading: ResMut<ReadingKinds>) {
     let Some(worker) = reading.0.take_if(|worker| worker.is_finished()) else {
         return;
     };
-    commands.remove_resource::<ReadingPeople>();
+    commands.remove_resource::<ReadingKinds>();
     match worker.join() {
-        Ok(Ok(people)) => {
+        Ok(Ok(kinds)) => {
             info!(
-                "people follow the game's animation rules: {} parts",
-                people.rules.graph.nodes.len()
+                "actors follow the game's animation rules: {} races",
+                kinds.projects.len()
             );
-            commands.insert_resource(SharedPeople(Arc::new(people)));
+            commands.insert_resource(kinds);
         }
-        Ok(Err(error)) => warn!("people keep the converted clips: {error:#}"),
-        Err(_) => error!("people keep the converted clips: reading the rules panicked"),
+        Ok(Err(error)) => warn!("actors keep the converted clips: {error:#}"),
+        Err(_) => error!("actors keep the converted clips: reading the game's files panicked"),
     }
 }
 
-type ReadyPeople<'w, 's> = Query<
+/// An actor that the rules cannot move.
+#[derive(Component)]
+struct Unruled;
+
+type ReadyActors<'w, 's> = Query<
     'w,
     's,
     (Entity, &'static Actor, Option<&'static FormId>),
-    (With<ActorDrive>, With<ActorBodyReady>, Without<Behaving>),
+    (
+        With<Lives>,
+        With<ActorBodyReady>,
+        Without<Behaving>,
+        Without<Unruled>,
+    ),
 >;
 
 /// Everything that would move the same bones.
 type ConvertedClips = (
     ActorClips,
+    ActorIdleLibrary,
+    IdleSequence,
     ActorGait,
     ActorGaitNodes,
     AnimationPlayer,
@@ -279,17 +376,29 @@ type ConvertedClips = (
     AnimationTransitions,
 );
 
+/// What makes an actor move.
+pub(crate) type Moving = (Lives, Behaving);
+
 fn take_over(
     mut commands: Commands,
-    people: Res<SharedPeople>,
-    ready: ReadyPeople,
+    mut kinds: ResMut<Kinds>,
+    ready: ReadyActors,
     names: Query<&Name>,
     children: Query<&Children>,
 ) {
-    let people = &people.0;
     for (entity, actor, reference) in &ready {
+        let kind = match kinds.of(actor).as_deref().map(OnceLock::get) {
+            // Its files are being read.
+            Some(None) => continue,
+            Some(Some(Some(kind))) => kind.clone(),
+            Some(Some(None)) | None => {
+                commands.entity(entity).insert(Unruled);
+                continue;
+            }
+        };
         // `start_actor_animations` reports a body without an animation root.
         let Ok(targets) = animation_targets(entity, &names, &children) else {
+            commands.entity(entity).insert(Unruled);
             continue;
         };
         let mut known = HashMap::new();
@@ -298,18 +407,24 @@ fn take_over(
                 known.entry(name.to_lowercase()).or_insert(target.entity);
             }
         }
-        let bones = people.bones.iter();
+        let bones = kind.bones.iter();
         let bones = bones.map(|bone| known.get(&bone.to_lowercase()).copied());
-        let mut player = Player::new(&people.rules);
-        player.set(people.variables.is_player, 0.0);
-        player.set(people.variables.is_npc, 1.0);
+        let bones: Vec<_> = bones.collect();
+        if bones.iter().all(Option::is_none) {
+            warn!(
+                "actor base {:08X} keeps its converted clips: its body has none of the bones",
+                actor.base_form_id
+            );
+            commands.entity(entity).insert(Unruled);
+            continue;
+        }
         commands
             .entity(entity)
             .remove::<ConvertedClips>()
             .insert(Behaving {
-                player,
-                sex: actor.sex,
-                bones: bones.collect(),
+                player: kind.player(),
+                kind,
+                bones,
                 placed: Vec::new(),
                 moves: false,
                 // Longer than the longest idle that people start with.
@@ -318,36 +433,36 @@ fn take_over(
     }
 }
 
-fn animate_people(
-    people: Res<SharedPeople>,
-    time: Res<Time>,
-    mut actors: Query<(&ActorDrive, &mut Behaving)>,
-) {
-    let people = &people.0;
+fn animate_actors(time: Res<Time>, mut actors: Query<(Option<&ActorDrive>, &mut Behaving)>) {
     let seconds = time.delta_secs();
     actors.par_iter_mut().for_each(|(drive, mut behaving)| {
-        behaving.step(people, drive.animation_speed().unwrap_or(0.0), seconds);
+        let speed = drive.and_then(ActorDrive::animation_speed);
+        behaving.step(speed.unwrap_or(0.0), seconds);
     });
 }
 
 impl Behaving {
-    fn step(&mut self, people: &Arc<People>, speed: f32, seconds: f32) {
-        self.player.set(people.variables.speed, speed);
+    fn step(&mut self, speed: f32, seconds: f32) {
+        let kind = &self.kind;
+        if let Some(variable) = kind.speed {
+            self.player.set(variable, speed);
+        }
         let moves = speed > 0.0;
         if moves != self.moves {
             self.moves = moves;
-            self.player.send(if moves {
-                people.events.move_start
+            let event = if moves {
+                kind.move_start
             } else {
-                people.events.move_stop
-            });
+                kind.move_stop
+            };
+            if let Some(event) = event {
+                self.player.send(event);
+            }
         }
-        let sex = self.sex;
-        let clip = |path: &str| people.clip(&people.clip_path(path, sex));
         let update = self
             .player
-            .update(&people.rules, seconds + self.ahead, |path| {
-                clip(path).map(|clip| clip.duration_seconds)
+            .update(&kind.rules, seconds + self.ahead, |path| {
+                kind.clip(path).map(|clip| clip.duration_seconds)
             });
         self.placed.clear();
         // Until the first clips are read, the body keeps its pose.
@@ -355,11 +470,11 @@ impl Behaving {
             return;
         }
         self.ahead = 0.0;
-        let graph = &people.rules.graph;
+        let graph = &kind.rules.graph;
         let mut playing = Vec::new();
         for layer in &update.clips {
             if let Part::Clip(part) = &graph.node(layer.node).part
-                && let Some(clip) = clip(&part.path)
+                && let Some(clip) = kind.clip(&part.path)
             {
                 playing.push((clip, layer));
             }
@@ -396,7 +511,7 @@ impl Behaving {
     }
 }
 
-fn place_bones(actors: Query<&Behaving, With<ActorDrive>>, mut transforms: Query<&mut Transform>) {
+fn place_bones(actors: Query<&Behaving, With<Lives>>, mut transforms: Query<&mut Transform>) {
     for behaving in &actors {
         for (bone, placed) in &behaving.placed {
             if let Ok(mut transform) = transforms.get_mut(*bone) {
@@ -414,26 +529,28 @@ mod tests {
 
     #[test]
     #[ignore = "needs an installed Skyrim"]
-    fn a_person_of_the_game_steps_with_both_legs() {
+    fn a_woman_of_the_game_steps_with_both_legs() {
         AsyncComputeTaskPool::get_or_init(TaskPool::new);
         let start = Instant::now();
-        let people = People::read(&detection::find_skyrim_data_dir().unwrap()).unwrap();
+        let files = Files::open(&detection::find_skyrim_data_dir().unwrap()).unwrap();
+        let folder = "meshes\\actors\\character";
+        let projects = ["female", "male"].map(|sex| format!("{folder}\\default{sex}.hkx"));
+        let kind = Kind::read(&Arc::new(files), &projects[0], &projects).unwrap();
         println!("read in {:?}", start.elapsed());
-        let people = Arc::new(people);
+        assert!(kind.clips["Animations\\male\\MT_Idle.HKX"].ends_with("female\\mt_idle.hkx"));
+        let kind = Arc::new(kind);
         let mut person = Behaving {
-            player: Player::new(&people.rules),
-            sex: ActorSex::Female,
-            bones: (0..people.bones.len() as u32)
+            player: kind.player(),
+            kind: kind.clone(),
+            bones: (0..kind.bones.len() as u32)
                 .map(|at| Entity::from_raw_u32(at + 1))
                 .collect(),
             placed: Vec::new(),
             moves: false,
             ahead: 0.0,
         };
-        person.player.set(people.variables.is_player, 0.0);
-        person.player.set(people.variables.is_npc, 1.0);
         let thigh = |side: &str| {
-            let bone = people.bones.iter().position(|bone| bone.contains(side));
+            let bone = kind.bones.iter().position(|bone| bone.contains(side));
             Entity::from_raw_u32(bone.unwrap() as u32 + 1).unwrap()
         };
         let legs = [thigh("L Thigh"), thigh("R Thigh")];
@@ -443,7 +560,7 @@ mod tests {
             let mut spent = std::time::Duration::ZERO;
             for frame in 0..240 {
                 let start = Instant::now();
-                person.step(&people, speed, 1.0 / 60.0);
+                person.step(speed, 1.0 / 60.0);
                 spent += start.elapsed();
                 if frame < 60 {
                     // The clips are read meanwhile.
