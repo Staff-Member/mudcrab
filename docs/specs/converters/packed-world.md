@@ -22,7 +22,8 @@ binary search over sorted keys, with no statement, no lock and no page cache in 
 - `LAND` and `NAVM` records are listed without their data. The ground and the paths come from elsewhere.
 - Without a usable file, the areas come from the database and the records are packed in memory at the
   start. Both are slow and log a warning.
-- An area that is damaged inside a file comes from the database as well. A damaged value among the
+- A damaged list of areas makes the whole file unusable, so that no place seems to be missing. An area
+  that is damaged inside a file comes from the database as well. A damaged value among the
   records is an error in the log and an unknown answer: making them all again would stop the game for
   seconds. `converter pack` repairs the file.
 - `converter pack` takes the exclusive lock of the folder, so it does not run beside the game, and it

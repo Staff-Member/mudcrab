@@ -28,10 +28,10 @@ pub const FILE_NAME: &str = "world_areas.pack";
 
 const MAGIC: [u8; 8] = *b"MCAREAS\0";
 /// Raise this with every change of the layout, of [`ReferenceRow`], or of how a row is made.
-const VERSION: u32 = 2;
-/// Magic, version, the source stamp, the start and length of the two lists, and the sample of the
-/// source.
-const HEADER: usize = 64;
+const VERSION: u32 = 3;
+/// Magic, version, the source stamp, the start and length of the two lists, the sample of the source,
+/// and the sum of the lists. A multiple of 16, so that the first area is aligned.
+const HEADER: usize = 80;
 const AREA_ENTRY: usize = 32;
 const REFERENCE_ENTRY: usize = 12;
 
@@ -51,6 +51,17 @@ struct Area {
 }
 
 type Key = (u32, u32, i32, i32);
+
+/// A sum of the lists. A damaged key would otherwise look like a place that does not exist.
+fn sum(lists: &[u8]) -> u64 {
+    lists.chunks(8).fold(0xcbf2_9ce4_8422_2325, |sum, part| {
+        let mut word = [0; 8];
+        word[..part.len()].copy_from_slice(part);
+        (sum ^ u64::from_le_bytes(word))
+            .wrapping_mul(0x100_0000_01b3)
+            .rotate_left(29)
+    })
+}
 
 fn key_of(key: CellKey) -> Key {
     match key {
@@ -180,20 +191,22 @@ pub fn write(database: &Path, path: &Path) -> Result<Packed> {
         sorted_place[number] = u32::try_from(place)?;
     }
     let areas_at = at;
+    let mut lists = Vec::with_capacity(areas.len() * AREA_ENTRY + places.len() * REFERENCE_ENTRY);
     for number in order {
         let ((kind, id, x, y), start, length) = areas[number];
         for value in [kind, id, x.cast_unsigned(), y.cast_unsigned()] {
-            file.write_all(&value.to_le_bytes())?;
+            lists.extend(value.to_le_bytes());
         }
-        file.write_all(&start.to_le_bytes())?;
-        file.write_all(&length.to_le_bytes())?;
+        lists.extend(start.to_le_bytes());
+        lists.extend(length.to_le_bytes());
     }
     let references_at = areas_at + (areas.len() * AREA_ENTRY) as u64;
     for (id, (number, row)) in &places {
         for value in [*id, sorted_place[*number as usize], *row] {
-            file.write_all(&value.to_le_bytes())?;
+            lists.extend(value.to_le_bytes());
         }
     }
+    file.write_all(&lists)?;
     file.seek(SeekFrom::Start(0))?;
     file.write_all(&MAGIC)?;
     file.write_all(&VERSION.to_le_bytes())?;
@@ -205,6 +218,7 @@ pub fn write(database: &Path, path: &Path) -> Result<Packed> {
         references_at,
         places.len() as u64,
         stamp.sample,
+        sum(&lists),
     ] {
         file.write_all(&value.to_le_bytes())?;
     }
@@ -320,6 +334,11 @@ impl Areas {
                 "the packed areas are cut short"
             );
         }
+        let lists = areas.0..references.0 + references.1 * REFERENCE_ENTRY;
+        ensure!(
+            map.get(lists).map(sum) == Some(u64::from_le_bytes(array(&map, 64))),
+            "the lists of the packed areas are damaged"
+        );
         Ok(Self {
             map,
             areas,
@@ -571,6 +590,12 @@ mod tests {
         let whole = std::fs::read(&file).unwrap();
         std::fs::write(&file, &whole[..whole.len() - 4]).unwrap();
         assert!(Areas::open(&path).is_err());
+        let mut damaged = whole.clone();
+        let areas_at = u64::from_le_bytes(array(&whole, 24)) as usize;
+        damaged[areas_at + 4] ^= 1;
+        std::fs::write(&file, &damaged).unwrap();
+        let error = Areas::open(&path).unwrap_err().to_string();
+        assert!(error.contains("damaged"), "{error}");
         std::fs::write(&file, &whole).unwrap();
         Connection::open(&path)
             .unwrap()

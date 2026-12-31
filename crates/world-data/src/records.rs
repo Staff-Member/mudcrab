@@ -31,7 +31,7 @@ pub const FILE_NAME: &str = "world_records.pack";
 
 const MAGIC: [u8; 8] = *b"MCRECOR\0";
 /// Raise this with every change of the layout, of a value, or of how one is made.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// Magic, version, the source stamp with its sample at the end, and where the directory of the tables
 /// starts. A multiple of 16, so that the first value is aligned.
 const HEADER: usize = 48;
@@ -685,17 +685,21 @@ fn script_properties(
     connection: &Connection,
     damage: &mut Vec<String>,
 ) -> Result<Vec<(u64, Vec<Script>)>> {
-    type Key = (u32, String, i64);
-    // A row whose owner cannot be read belongs to nothing.
-    let mut key = |row: &Row<'_>| -> Option<Key> {
-        let key = || -> rusqlite::Result<Key> { Ok((row.get(0)?, row.get(1)?, row.get(2)?)) };
-        key()
+    type Owner = (u32, String);
+    // A row whose owner cannot be read belongs to nothing. Without its place it still belongs to
+    // the script, which then has a property that nobody can read.
+    let mut key = |row: &Row<'_>| -> Option<(Owner, Readable<i64>)> {
+        let owner = || -> rusqlite::Result<Owner> { Ok((row.get(0)?, row.get(1)?)) };
+        let index = row.get(2).map_err(|error| error.to_string());
+        owner()
+            .map(|owner| (owner, index))
             .map_err(|error| {
                 damage.push(format!("a script property has no readable owner: {error}"))
             })
             .ok() // silent-ok: the error is kept with the damage.
     };
-    let mut values: BTreeMap<Key, Vec<Readable<PropertyValue>>> = BTreeMap::new();
+    let mut scripts: BTreeMap<Owner, Vec<Readable<Property>>> = BTreeMap::new();
+    let mut values: BTreeMap<(Owner, i64), Vec<Readable<PropertyValue>>> = BTreeMap::new();
     let found = rows(
         connection,
         "SELECT form_id, script_name, property_index, value_index, object_form_id, alias_id,
@@ -716,8 +720,12 @@ fn script_properties(
             Ok(key(row).map(|key| (key, value().map_err(|error| error.to_string()))))
         },
     )?;
-    for (key, value) in found.into_iter().flatten() {
-        values.entry(key).or_default().push(value);
+    let mut lost = Vec::new();
+    for ((owner, index), value) in found.into_iter().flatten() {
+        match index {
+            Ok(index) => values.entry((owner, index)).or_default().push(value),
+            Err(reason) => lost.push((owner, reason)),
+        }
     }
     let properties = rows(
         connection,
@@ -730,35 +738,34 @@ fn script_properties(
             Ok(key(row).map(|key| (key, header().map_err(|error| error.to_string()))))
         },
     )?;
-    let mut owners: Vec<(u64, Vec<Script>)> = Vec::new();
-    for (key, header) in properties.into_iter().flatten() {
-        // silent-ok: a property without rows has no values, and its reader compares the count.
-        let values = values.remove(&key).unwrap_or_default();
-        let (owner, script, index) = key;
-        let property = header.map(|(name, kind, status, value_count)| Property {
-            index,
-            name,
-            kind,
-            status,
-            value_count,
-            values,
-        });
-        let owner = u64::from(owner);
-        if owners.last().is_none_or(|(last, _)| *last != owner) {
-            owners.push((owner, Vec::new()));
-        }
-        let Some((_, scripts)) = owners.last_mut() else {
-            continue;
+    for ((owner, index), header) in properties.into_iter().flatten() {
+        let property = match (index, header) {
+            (Ok(index), Ok((name, kind, status, value_count))) => {
+                let key = (owner, index);
+                // silent-ok: a property without rows has no values, and its reader compares the count.
+                let values = values.remove(&key).unwrap_or_default();
+                let property = Property {
+                    index,
+                    name,
+                    kind,
+                    status,
+                    value_count,
+                    values,
+                };
+                scripts.entry(key.0).or_default().push(Ok(property));
+                continue;
+            }
+            (Err(reason), _) | (_, Err(reason)) => Err(reason),
         };
-        match scripts.last_mut() {
-            Some(last) if last.name == script => last.properties.push(property),
-            _ => scripts.push(Script {
-                name: script,
-                properties: vec![property],
-            }),
-        }
+        scripts.entry(owner).or_default().push(property);
     }
-    Ok(owners)
+    for (owner, reason) in lost {
+        scripts.entry(owner).or_default().push(Err(reason));
+    }
+    let scripts = scripts
+        .into_iter()
+        .map(|((owner, name), properties)| (u64::from(owner), Script { name, properties }));
+    Ok(grouped(scripts.collect()))
 }
 
 #[derive(Debug)]
@@ -1215,10 +1222,12 @@ mod tests {
                     boolean_value INTEGER);
                  INSERT INTO script_properties VALUES (30, 'S', 0, 'Good', 3, 1, 1),
                     (30, 'S', 1, 'Bad', 3, 1, 1), (30, 'S', 2, x'00ff', 3, 1, 1),
+                    (30, 'S', 'bad', 'Placeless', 3, 1, 1), (31, 'S', 0, 'Good', 3, 1, 1),
                     ('nobody', 'S', 0, 'Lost', 3, 1, 1);
                  INSERT INTO script_property_values VALUES
                     (30, 'S', 0, 0, NULL, NULL, NULL, 7, NULL, NULL),
-                    (30, 'S', 1, 0, NULL, NULL, NULL, 'bad', NULL, NULL);",
+                    (30, 'S', 1, 0, NULL, NULL, NULL, 'bad', NULL, NULL),
+                    (31, 'S', 'bad', 0, NULL, NULL, NULL, 7, NULL, NULL);",
             )
             .unwrap();
         let records = Records::from_connection(&connection).unwrap();
@@ -1226,7 +1235,10 @@ mod tests {
         let value = |place: usize| properties[place].as_ref().unwrap().values[0].clone();
         assert_eq!(value(0).unwrap().integer, Some(7));
         assert!(value(1).is_err());
-        assert!(properties[2].is_err());
+        assert!(properties[2].is_err() && properties[3].is_err());
+        assert_eq!(properties.len(), 4);
+        let placeless_value = records.script_properties(31, "S").unwrap();
+        assert!(placeless_value[0].is_ok() && placeless_value[1].is_err());
         assert_eq!(records.damage().unwrap().len(), 1);
     }
 
