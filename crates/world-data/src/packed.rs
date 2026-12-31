@@ -28,8 +28,9 @@ pub const FILE_NAME: &str = "world_areas.pack";
 
 const MAGIC: [u8; 8] = *b"MCAREAS\0";
 /// Raise this with every change of the layout, of [`ReferenceRow`], or of how a row is made.
-const VERSION: u32 = 1;
-/// Magic, version, the source stamp, and the start and length of the two lists.
+const VERSION: u32 = 2;
+/// Magic, version, the source stamp, the start and length of the two lists, and the sample of the
+/// source.
 const HEADER: usize = 64;
 const AREA_ENTRY: usize = 32;
 const REFERENCE_ENTRY: usize = 12;
@@ -62,12 +63,18 @@ fn key_of(key: CellKey) -> Key {
     }
 }
 
-/// What tells one database from another: its length and SQLite's count of changes. A copy keeps it.
+/// What tells one database from another: its length, SQLite's count of changes, and a sum over pages
+/// spread through the file, because two databases can agree in the first two. A copy keeps them all.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Stamp {
     pub(crate) length: u64,
     pub(crate) changes: u32,
+    pub(crate) sample: u64,
 }
+
+/// The pages that a stamp reads. A small database is read whole.
+const SAMPLED_PAGES: u64 = 64;
+const PAGE: usize = 4096;
 
 impl Stamp {
     pub(crate) fn of(database: &Path) -> Result<Self> {
@@ -75,9 +82,26 @@ impl Stamp {
         let mut header = [0; 28];
         file.read_exact(&mut header)
             .wrap_err("the database has no header")?;
+        let length = file.metadata()?.len();
+        let pages = length.div_ceil(PAGE as u64);
+        let mut sample = 0xcbf2_9ce4_8422_2325_u64;
+        let mut page = Vec::with_capacity(PAGE);
+        for number in 0..pages.min(SAMPLED_PAGES) {
+            let place = number * pages / pages.min(SAMPLED_PAGES);
+            file.seek(SeekFrom::Start(place * PAGE as u64))?;
+            page.clear();
+            Read::by_ref(&mut file)
+                .take(PAGE as u64)
+                .read_to_end(&mut page)?;
+            // FNV-1a.
+            for byte in &page {
+                sample = (sample ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
+            }
+        }
         Ok(Self {
-            length: file.metadata()?.len(),
+            length,
             changes: u32::from_be_bytes([header[24], header[25], header[26], header[27]]),
+            sample,
         })
     }
 }
@@ -180,6 +204,7 @@ pub fn write(database: &Path, path: &Path) -> Result<Packed> {
         areas.len() as u64,
         references_at,
         places.len() as u64,
+        stamp.sample,
     ] {
         file.write_all(&value.to_le_bytes())?;
     }
@@ -279,6 +304,7 @@ impl Areas {
         let stamp = Stamp {
             changes: u32::from_le_bytes(array(&map, 12)),
             length: u64::from_le_bytes(array(&map, 16)),
+            sample: u64::from_le_bytes(array(&map, 56)),
         };
         ensure!(
             stamp == Stamp::of(database)?,

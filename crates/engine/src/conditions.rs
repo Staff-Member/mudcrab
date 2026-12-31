@@ -1917,7 +1917,13 @@ impl<'a> EngineFacts<'a> {
 
     /// The scripts of a record.
     fn script_names(&self, record: u32) -> Option<Vec<String>> {
-        self.read(self.records.scripts(record).map(Some))
+        let scripts = self.read(self.records.scripts(record).map(Some))?;
+        // Without all of them nobody knows which one a variable belongs to.
+        if !scripts.unreadable.is_empty() {
+            self.faults.borrow_mut().extend(scripts.unreadable);
+            return None;
+        }
+        Some(scripts.names)
     }
 
     /// The value of a script variable before any script ran. A later owner of the script, such as the
@@ -5580,6 +5586,14 @@ mod tests {
             Some(7.0)
         );
         assert_eq!(without.quest_variable(FormId(RUNNING), "Ready"), None);
+
+        // Another script of the reference has no readable name, and could have the variable too.
+        connection
+            .execute_batch("INSERT INTO scripts VALUES (512, x'00ff');")
+            .unwrap();
+        let facts = EngineFacts::new(&connection, None, None).with_script_defaults(&defaults);
+        assert_eq!(facts.script_variable(FormId(INSIDE), "::Count_var"), None);
+        assert!(facts.take_faults()[0].contains("cannot be read"));
     }
 
     #[test]

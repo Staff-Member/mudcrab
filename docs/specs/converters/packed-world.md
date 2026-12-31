@@ -15,13 +15,18 @@ binary search over sorted keys, with no statement, no lock and no page cache in 
   `world_records.pack` or make another file for a hot lookup. Do not add a query to the engine.
 - **Raise `VERSION`** in the module with every change of the layout, a stored type or how a value is
   made. The game refuses a file of another version.
-- Each file names the database it was made from (length and SQLite's change counter). After a change of
+- Each file names the database it was made from (length, SQLite's change counter and a sum over 64 of its pages). After a change of
   the database, `converter pack <converted folder>` makes both again.
 - A table that the database lacks is absent in the file, and a question about it is an error, not an
   empty answer.
 - `LAND` and `NAVM` records are listed without their data. The ground and the paths come from elsewhere.
 - Without a usable file, the areas come from the database and the records are packed in memory at the
   start. Both are slow and log a warning.
+- An area that is damaged inside a file comes from the database as well. A damaged value among the
+  records is an error in the log and an unknown answer: making them all again would stop the game for
+  seconds. `converter pack` repairs the file.
+- `converter pack` takes the exclusive lock of the folder, so it does not run beside the game, and it
+  refuses a registered pack like every other command that writes into one.
 - Tests build a small database, and `Records::from_connection` packs it the same way before the code
   under test reads it.
 

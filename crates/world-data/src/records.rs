@@ -31,15 +31,18 @@ pub const FILE_NAME: &str = "world_records.pack";
 
 const MAGIC: [u8; 8] = *b"MCRECOR\0";
 /// Raise this with every change of the layout, of a value, or of how one is made.
-const VERSION: u32 = 1;
-/// Magic, version, the source stamp, and where the directory of the tables starts.
-const HEADER: usize = 32;
+const VERSION: u32 = 2;
+/// Magic, version, the source stamp with its sample at the end, and where the directory of the tables
+/// starts. A multiple of 16, so that the first value is aligned.
+const HEADER: usize = 48;
 /// Key, start, length and tag.
 const ENTRY: usize = 24;
 /// Start and count.
 const DIRECTORY_ENTRY: usize = 16;
 /// Stands for the count of a table that the database does not have.
 const ABSENT: u64 = u64::MAX;
+/// Stands for the count of a table that lacks columns.
+const UNSUPPORTED: u64 = u64::MAX - 1;
 /// Stands for the length of a record whose data is left out.
 const NOT_HELD: u32 = u32::MAX;
 
@@ -142,11 +145,23 @@ struct SquareCell {
     is_persistent: bool,
 }
 
+/// The scripts of a record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Archive, Serialize, Deserialize)]
+pub struct Scripts {
+    /// Sorted.
+    pub names: Vec<String>,
+    /// Why others cannot be read. The names are not all of them then.
+    pub unreadable: Vec<String>,
+}
+
+/// A row that cannot be read keeps the reason in its place.
+type Readable<T> = Result<T, String>;
+
 /// The properties that a record gives one of its scripts.
 #[derive(Debug, Clone, PartialEq, Eq, Archive, Serialize, Deserialize)]
 struct Script {
     name: String,
-    properties: Vec<Property>,
+    properties: Vec<Readable<Property>>,
 }
 
 /// A row of `script_properties` with its values.
@@ -157,7 +172,7 @@ pub struct Property {
     pub kind: i64,
     pub status: i64,
     pub value_count: i64,
-    pub values: Vec<PropertyValue>,
+    pub values: Vec<Result<PropertyValue, String>>,
 }
 
 /// One `script_property_values` row exactly as stored. A NULL column stays `None`: no column is ever
@@ -190,11 +205,18 @@ struct Entry {
     tag: [u8; 4],
 }
 
+/// What the database has for a table.
+enum Source {
+    Rows(Vec<Entry>),
+    Absent,
+    Unsupported,
+}
+
 /// Writes values, and keeps the entries of the tables until the end.
 struct Packer<W> {
     out: W,
     at: u64,
-    tables: [Option<Vec<Entry>>; TABLES],
+    tables: [Source; TABLES],
     absent: Vec<String>,
     damage: Vec<String>,
 }
@@ -227,10 +249,19 @@ impl<W: Write> Packer<W> {
                     entries.windows(2).all(|pair| pair[0].key != pair[1].key),
                     "{table:?} has a key twice"
                 );
-                self.tables[table as usize] = Some(entries);
+                self.tables[table as usize] = Source::Rows(entries);
             }
-            Err(error) if is_absent(&error) => self.absent.push(format!("{table:?}: {error}")),
-            Err(error) => return Err(error.wrap_err(format!("cannot pack {table:?}"))),
+            Err(error) => {
+                let text = error.to_string();
+                self.tables[table as usize] = if text.contains("no such table") {
+                    Source::Absent
+                } else if text.contains("no such column") {
+                    Source::Unsupported
+                } else {
+                    return Err(error.wrap_err(format!("cannot pack {table:?}")));
+                };
+                self.absent.push(format!("{table:?}: {text}"));
+            }
         }
         Ok(())
     }
@@ -250,11 +281,6 @@ impl<W: Write> Packer<W> {
         });
         self.keep(table, entries)
     }
-}
-
-fn is_absent(error: &color_eyre::Report) -> bool {
-    let text = error.to_string();
-    text.contains("no such table") || text.contains("no such column")
 }
 
 fn rows<T>(
@@ -330,7 +356,7 @@ fn pack<W: Write + Seek>(connection: &Connection, out: W, stamp: Stamp) -> Resul
     let mut packer = Packer {
         out,
         at: HEADER as u64,
-        tables: [const { None }; TABLES],
+        tables: [const { Source::Absent }; TABLES],
         absent: Vec::new(),
         damage: Vec::new(),
     };
@@ -345,9 +371,16 @@ fn pack<W: Write + Seek>(connection: &Connection, out: W, stamp: Stamp) -> Resul
 
     let mut directory = Vec::with_capacity(TABLES);
     for table in &packer.tables {
-        let Some(entries) = table else {
-            directory.push((0, ABSENT));
-            continue;
+        let entries = match table {
+            Source::Rows(entries) => entries,
+            Source::Absent => {
+                directory.push((0, ABSENT));
+                continue;
+            }
+            Source::Unsupported => {
+                directory.push((0, UNSUPPORTED));
+                continue;
+            }
         };
         directory.push((packer.at, entries.len() as u64));
         for entry in entries {
@@ -369,10 +402,13 @@ fn pack<W: Write + Seek>(connection: &Connection, out: W, stamp: Stamp) -> Resul
     packer.out.write_all(&stamp.changes.to_le_bytes())?;
     packer.out.write_all(&stamp.length.to_le_bytes())?;
     packer.out.write_all(&directory_at.to_le_bytes())?;
+    packer.out.write_all(&stamp.sample.to_le_bytes())?;
     packer.out.flush()?;
-    let records = packer.tables[Table::Records as usize].as_ref();
     Ok(Packed {
-        records: records.map_or(0, |entries| entries.len() as u64),
+        records: match &packer.tables[Table::Records as usize] {
+            Source::Rows(entries) => entries.len() as u64,
+            Source::Absent | Source::Unsupported => 0,
+        },
         bytes: directory_at + (TABLES * DIRECTORY_ENTRY) as u64,
         absent: packer.absent,
     })
@@ -615,47 +651,72 @@ fn pack_scripts<W: Write>(connection: &Connection, packer: &mut Packer<W>) -> Re
                 }
             };
             Ok(match row.get::<_, String>(1) {
-                Ok(name) => Some((u64::from(id), name)),
-                Err(error) => {
-                    damage.push(format!(
+                Ok(name) => Some((u64::from(id), Ok(name))),
+                Err(error) => Some((
+                    u64::from(id),
+                    Err(format!(
                         "a script name of {id:08X} cannot be read; that script does not attach: {error}"
-                    ));
-                    None
-                }
+                    )),
+                )),
             })
         },
     );
-    let scripts = scripts.map(|scripts| grouped(scripts.into_iter().flatten().collect()));
+    let scripts = scripts.map(|scripts| {
+        let owners = grouped(scripts.into_iter().flatten().collect()).into_iter();
+        let split = |rows: Vec<Readable<String>>| {
+            let mut scripts = Scripts::default();
+            for row in rows {
+                match row {
+                    Ok(name) => scripts.names.push(name),
+                    Err(reason) => scripts.unreadable.push(reason),
+                }
+            }
+            scripts
+        };
+        owners.map(|(owner, rows)| (owner, split(rows))).collect()
+    });
     packer.values(Table::Scripts, scripts)?;
-    let properties = script_properties(connection);
+    let properties = script_properties(connection, &mut damage);
     packer.damage.append(&mut damage);
     packer.values(Table::ScriptProperties, properties)
 }
 
-fn script_properties(connection: &Connection) -> Result<Vec<(u64, Vec<Script>)>> {
+fn script_properties(
+    connection: &Connection,
+    damage: &mut Vec<String>,
+) -> Result<Vec<(u64, Vec<Script>)>> {
     type Key = (u32, String, i64);
-    let key =
-        |row: &Row<'_>| -> rusqlite::Result<Key> { Ok((row.get(0)?, row.get(1)?, row.get(2)?)) };
-    let mut values: BTreeMap<Key, Vec<PropertyValue>> = BTreeMap::new();
+    // A row whose owner cannot be read belongs to nothing.
+    let mut key = |row: &Row<'_>| -> Option<Key> {
+        let key = || -> rusqlite::Result<Key> { Ok((row.get(0)?, row.get(1)?, row.get(2)?)) };
+        key()
+            .map_err(|error| {
+                damage.push(format!("a script property has no readable owner: {error}"))
+            })
+            .ok() // silent-ok: the error is kept with the damage.
+    };
+    let mut values: BTreeMap<Key, Vec<Readable<PropertyValue>>> = BTreeMap::new();
     let found = rows(
         connection,
         "SELECT form_id, script_name, property_index, value_index, object_form_id, alias_id,
             string_value, integer_value, float_bits, boolean_value
          FROM script_property_values ORDER BY form_id, script_name, property_index, value_index",
         |row| {
-            let value = PropertyValue {
-                index: row.get(3)?,
-                object: row.get(4)?,
-                alias: row.get(5)?,
-                string: row.get(6)?,
-                integer: row.get(7)?,
-                float_bits: row.get(8)?,
-                boolean: row.get(9)?,
+            let value = || -> rusqlite::Result<PropertyValue> {
+                Ok(PropertyValue {
+                    index: row.get(3)?,
+                    object: row.get(4)?,
+                    alias: row.get(5)?,
+                    string: row.get(6)?,
+                    integer: row.get(7)?,
+                    float_bits: row.get(8)?,
+                    boolean: row.get(9)?,
+                })
             };
-            Ok((key(row)?, value))
+            Ok(key(row).map(|key| (key, value().map_err(|error| error.to_string()))))
         },
     )?;
-    for (key, value) in found {
+    for (key, value) in found.into_iter().flatten() {
         values.entry(key).or_default().push(value);
     }
     let properties = rows(
@@ -663,23 +724,25 @@ fn script_properties(connection: &Connection) -> Result<Vec<(u64, Vec<Script>)>>
         "SELECT form_id, script_name, property_index, name, property_type, status, value_count
          FROM script_properties ORDER BY form_id, script_name, property_index",
         |row| {
-            let property = (row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?);
-            Ok((key(row)?, property))
+            let header = || -> rusqlite::Result<(String, i64, i64, i64)> {
+                Ok((row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?))
+            };
+            Ok(key(row).map(|key| (key, header().map_err(|error| error.to_string()))))
         },
     )?;
     let mut owners: Vec<(u64, Vec<Script>)> = Vec::new();
-    for (key, (name, kind, status, value_count)) in properties {
+    for (key, header) in properties.into_iter().flatten() {
         // silent-ok: a property without rows has no values, and its reader compares the count.
         let values = values.remove(&key).unwrap_or_default();
         let (owner, script, index) = key;
-        let property = Property {
+        let property = header.map(|(name, kind, status, value_count)| Property {
             index,
             name,
             kind,
             status,
             value_count,
             values,
-        };
+        });
         let owner = u64::from(owner);
         if owners.last().is_none_or(|(last, _)| *last != owner) {
             owners.push((owner, Vec::new()));
@@ -709,6 +772,8 @@ enum Backing {
 pub struct Records {
     backing: Backing,
     tables: [(usize, Option<usize>); TABLES],
+    /// The tables that lack columns. They have no count.
+    unsupported: [bool; TABLES],
 }
 
 /// A question that could not be answered, in words for the log.
@@ -756,6 +821,7 @@ impl Records {
         let mut records = Self {
             backing,
             tables: [(0, None); TABLES],
+            unsupported: [false; TABLES],
         };
         let bytes = records.data();
         stamp(bytes)?;
@@ -766,10 +832,12 @@ impl Records {
         let directory = number(24)?;
         ensure!(directory <= bytes.len(), "the packed records are cut short");
         let mut tables = [(0, None); TABLES];
+        let mut unsupported = [false; TABLES];
         for (place, table) in tables.iter_mut().enumerate() {
             let at = directory + place * DIRECTORY_ENTRY;
             let (start, count) = (number(at)?, number(at + 8)?);
-            if count as u64 == ABSENT {
+            if count as u64 == ABSENT || count as u64 == UNSUPPORTED {
+                unsupported[place] = count as u64 == UNSUPPORTED;
                 continue;
             }
             let end = count
@@ -782,6 +850,7 @@ impl Records {
             *table = (start, Some(count));
         }
         records.tables = tables;
+        records.unsupported = unsupported;
         Ok(records)
     }
 
@@ -792,9 +861,10 @@ impl Records {
         }
     }
 
-    /// Whether the database had this table.
+    /// Whether the database had this table. One that lacks columns counts, and every question about
+    /// it is an error.
     pub fn has(&self, table: Table) -> bool {
-        self.tables[table as usize].1.is_some()
+        self.tables[table as usize].1.is_some() || self.unsupported[table as usize]
     }
 
     fn find(&self, table: Table, key: u64) -> Answer<Option<Entry>> {
@@ -985,8 +1055,7 @@ impl Records {
         Ok(regions.is_some_and(|regions| regions.contains(&region)))
     }
 
-    /// The names of the scripts of a record, sorted.
-    pub fn scripts(&self, id: u32) -> Answer<Vec<String>> {
+    pub fn scripts(&self, id: u32) -> Answer<Scripts> {
         // silent-ok: a record without scripts has no row.
         Ok(self
             .value(Table::Scripts, u64::from(id))?
@@ -994,7 +1063,12 @@ impl Records {
     }
 
     /// The properties that a record gives one of its scripts.
-    pub fn script_properties(&self, id: u32, script: &str) -> Answer<Vec<Property>> {
+    /// One that cannot be read gives the reason.
+    pub fn script_properties(
+        &self,
+        id: u32,
+        script: &str,
+    ) -> Answer<Vec<Result<Property, String>>> {
         let scripts: Option<Vec<Script>> = self.value(Table::ScriptProperties, u64::from(id))?;
         let mut scripts = scripts.into_iter().flatten();
         let script = scripts.find(|found| found.name == script);
@@ -1023,6 +1097,7 @@ fn stamp(bytes: &[u8]) -> Result<Stamp> {
     Ok(Stamp {
         changes: u32::from_le_bytes(array(bytes, 12)),
         length: u64::from_le_bytes(array(bytes, 16)),
+        sample: u64::from_le_bytes(array(bytes, 32)),
     })
 }
 
@@ -1097,9 +1172,13 @@ mod tests {
         assert_eq!(linked(None), Some(None));
         assert_eq!(linked(Some(5)), Some(Some(33)));
         assert_eq!(linked(Some(6)), None);
-        assert_eq!(records.scripts(30), Ok(vec!["A".into(), "b".into()]));
+        assert_eq!(records.scripts(30).unwrap().names, ["A", "b"]);
+        let damaged = records.scripts(31).unwrap();
+        assert!(damaged.names.is_empty());
+        assert!(damaged.unreadable[0].contains("a script name of 0000001F"));
         let damage = records.damage().unwrap();
-        assert!(damage[0].contains("0000000E") && damage[1].contains("a script name of 0000001F"));
+        assert_eq!(damage.len(), 1);
+        assert!(damage[0].contains("0000000E"));
     }
 
     #[test]
@@ -1109,6 +1188,58 @@ mod tests {
         assert!(records.lists(1).unwrap_err().contains("older converter"));
         assert!(records.placed(1).is_err());
         assert_eq!(records.damage(), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_table_without_a_needed_column_is_there_but_answers_nothing() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("CREATE TABLE condition_lists (owner_id INTEGER, owner_kind TEXT);")
+            .unwrap();
+        let records = Records::from_connection(&connection).unwrap();
+        assert!(records.has(Table::Lists));
+        assert!(records.lists(1).is_err());
+    }
+
+    #[test]
+    fn a_damaged_property_spoils_only_itself() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE script_properties (form_id INTEGER, script_name TEXT,
+                    property_index INTEGER, name TEXT, property_type INTEGER, status INTEGER,
+                    value_count INTEGER);
+                 CREATE TABLE script_property_values (form_id INTEGER, script_name TEXT,
+                    property_index INTEGER, value_index INTEGER, object_form_id INTEGER,
+                    alias_id INTEGER, string_value TEXT, integer_value INTEGER, float_bits INTEGER,
+                    boolean_value INTEGER);
+                 INSERT INTO script_properties VALUES (30, 'S', 0, 'Good', 3, 1, 1),
+                    (30, 'S', 1, 'Bad', 3, 1, 1), (30, 'S', 2, x'00ff', 3, 1, 1),
+                    ('nobody', 'S', 0, 'Lost', 3, 1, 1);
+                 INSERT INTO script_property_values VALUES
+                    (30, 'S', 0, 0, NULL, NULL, NULL, 7, NULL, NULL),
+                    (30, 'S', 1, 0, NULL, NULL, NULL, 'bad', NULL, NULL);",
+            )
+            .unwrap();
+        let records = Records::from_connection(&connection).unwrap();
+        let properties = records.script_properties(30, "S").unwrap();
+        let value = |place: usize| properties[place].as_ref().unwrap().values[0].clone();
+        assert_eq!(value(0).unwrap().integer, Some(7));
+        assert!(value(1).is_err());
+        assert!(properties[2].is_err());
+        assert_eq!(records.damage().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_database_of_the_same_size_and_age_with_other_contents_is_another_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = database(folder.path());
+        write(&path, &folder.path().join(FILE_NAME)).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let place = bytes.windows(4).position(|part| part == b"QUST").unwrap();
+        bytes[place..place + 4].copy_from_slice(b"GLOB");
+        std::fs::write(&path, bytes).unwrap();
+        assert!(Records::open(&path).is_err());
     }
 
     #[test]

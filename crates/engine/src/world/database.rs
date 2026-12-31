@@ -1325,6 +1325,26 @@ fn handle_lod_tree_chunks_request(
         .is_ok()
 }
 
+/// The database, for an answer that the packed file could not give. A place without a cell is an
+/// answer, not damage.
+fn after_damage(
+    error: color_eyre::Report,
+    setup: &mut Result<(Connection, ReferenceQuery), String>,
+    key: CellKey,
+) -> color_eyre::Result<(&Connection, &mut ReferenceQuery)> {
+    if error.downcast_ref::<NoExteriorCell>().is_some() {
+        return Err(error);
+    }
+    bevy::log::warn!(
+        ?key,
+        "the packed areas cannot answer ({error:#}); the database is asked instead"
+    );
+    match setup {
+        Ok((connection, query)) => Ok((connection, query)),
+        Err(_) => Err(error),
+    }
+}
+
 fn worker(
     path: std::path::PathBuf,
     features: WorldDatabaseFeatures,
@@ -1366,7 +1386,12 @@ fn worker(
                 let started = Instant::now();
                 let mut no_cell_record = false;
                 let loaded = match (&areas, &mut setup) {
-                    (Some(areas), _) => areas.cell(features, generation, key),
+                    (Some(areas), setup) => {
+                        areas.cell(features, generation, key).or_else(|error| {
+                            let (connection, query) = after_damage(error, setup, key)?;
+                            load_cell(connection, query, generation, key)
+                        })
+                    }
                     (None, Ok((connection, query))) => {
                         load_cell(connection, query, generation, key)
                     }
@@ -1406,7 +1431,13 @@ fn worker(
                     continue;
                 }
                 let result = match (&areas, &mut setup) {
-                    (Some(areas), _) => areas.large_references(features, key, omissions),
+                    (Some(areas), setup) => {
+                        let found = areas.large_references(features, key, omissions);
+                        found.or_else(|error| {
+                            let (connection, query) = after_damage(error, setup, key)?;
+                            load_large_references(connection, query, key, omissions)
+                        })
+                    }
                     (None, Ok((connection, query))) => {
                         load_large_references(connection, query, key, omissions)
                     }

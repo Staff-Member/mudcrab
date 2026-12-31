@@ -3270,6 +3270,12 @@ pub fn authored_properties(
             let properties = properties.into_iter();
             properties
                 .map(|property| {
+                    let property = match property {
+                        Ok(property) => property,
+                        Err(error) => {
+                            return ScriptProperty::unreadable("<unreadable property row>", error);
+                        }
+                    };
                     let Property {
                         name,
                         kind,
@@ -3278,8 +3284,7 @@ pub fn authored_properties(
                         values,
                         ..
                     } = property;
-                    let rows = values.into_iter().map(Ok).collect();
-                    decode_property(name, kind, status, value_count, rows)
+                    decode_property(name, kind, status, value_count, values)
                 })
                 .collect()
         }
@@ -3289,9 +3294,11 @@ pub fn authored_properties(
 
 impl FormSource for PackedForms {
     fn script_names(&self, form_id: u32) -> Vec<String> {
-        // silent-ok: `read` keeps the error for the log.
-        self.read(self.records.scripts(form_id).map(Some))
-            .unwrap_or_default()
+        let Some(scripts) = self.read(self.records.scripts(form_id).map(Some)) else {
+            return Vec::new();
+        };
+        self.faults.borrow_mut().extend(scripts.unreadable);
+        scripts.names
     }
 
     fn script_properties(&self, form_id: u32, script_name: &str) -> Vec<ScriptProperty> {

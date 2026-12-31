@@ -269,23 +269,7 @@ async fn main() -> Result<()> {
         return derive_material_values(&args[1..]);
     }
     if args.first().and_then(|argument| argument.to_str()) == Some("pack") {
-        let [_, folder] = args.as_slice() else {
-            bail!("usage: converter pack <converted folder>");
-        };
-        let started = std::time::Instant::now();
-        let Some(packed) = converter::pipeline::write_packed_world(Path::new(folder))? else {
-            bail!("{} has no skyrim_world.db", Path::new(folder).display());
-        };
-        println!(
-            "Packed {} areas with {} references ({} MB) and {} records ({} MB), {} ms",
-            packed.areas.cells,
-            packed.areas.references,
-            packed.areas.bytes / 1_000_000,
-            packed.records.records,
-            packed.records.bytes / 1_000_000,
-            started.elapsed().as_millis()
-        );
-        return Ok(());
+        return pack_world(&args[1..]);
     }
     if args.first().and_then(|argument| argument.to_str()) == Some("reconcile") {
         return reconcile(&args[1..]);
@@ -948,6 +932,42 @@ fn split_guard_options(args: &[OsString]) -> Result<(Vec<OsString>, Option<PathB
         }
     }
     Ok((rest, registry, allow))
+}
+
+/// Make the packed files of a converted folder again.
+fn pack_world(args: &[OsString]) -> Result<()> {
+    const USAGE: &str =
+        "usage: converter pack <converted folder> [--registry FILE] [--allow-registered-output]";
+    if matches!(args, [arg] if arg == "-h" || arg == "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let (args, registry, allow_registered_output) = split_guard_options(args)?;
+    let [folder] = args.as_slice() else {
+        bail!("{USAGE}");
+    };
+    let folder = Path::new(folder);
+    let (guard, warning) = cli_guard(registry.as_deref(), allow_registered_output);
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
+    }
+    guard.check_output(folder)?;
+    // A game that reads the folder, or a second run, must not meet half-written files.
+    let _lock = shared::asset_lock::AssetLock::acquire_exclusive(folder)?;
+    let started = std::time::Instant::now();
+    let Some(packed) = converter::pipeline::write_packed_world(folder)? else {
+        bail!("{} has no skyrim_world.db", folder.display());
+    };
+    println!(
+        "Packed {} areas with {} references ({} MB) and {} records ({} MB), {} ms",
+        packed.areas.cells,
+        packed.areas.references,
+        packed.areas.bytes / 1_000_000,
+        packed.records.records,
+        packed.records.bytes / 1_000_000,
+        started.elapsed().as_millis()
+    );
+    Ok(())
 }
 
 fn apply_room_placements(args: &[OsString]) -> Result<()> {
