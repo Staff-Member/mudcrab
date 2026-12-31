@@ -480,9 +480,9 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
     // Neither of these needs the world, and each takes long enough to notice at the start. Windows
     // sets its processor counters up for `SystemInfo`.
     let system_info = std::thread::spawn(SystemInfo::default);
-    let streaming_costs = (config.streaming_fixture || config.loads_world()).then(|| {
+    let streaming_costs = reads_asset_tree.then(|| {
         let config = config.clone();
-        std::thread::spawn(move || crate::streaming::runtime::StreamingCosts::load(&config))
+        std::thread::spawn(move || crate::streaming::StreamingCosts::load(&config))
     });
     // The terrain heights along a route are read here, before the window opens, so that following
     // the ground costs nothing while the run is measured.
@@ -4228,7 +4228,7 @@ mod tests {
         }
         let server = app.world().resource::<AssetServer>().clone();
         let mut contents = |path: &str| {
-            let scene = crate::streaming::requests::load_model_scene(&server, path.to_owned());
+            let scene = crate::streaming::load_model_scene(&server, path.to_owned());
             wait_for_world_asset(&mut app, &scene);
             let world = app.world_mut();
             let counts = (

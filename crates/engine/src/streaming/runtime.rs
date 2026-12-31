@@ -158,14 +158,14 @@ pub(crate) struct StreamingRuntime {
 /// The cost catalog of the converted data. It is a large file, so the app reads it on another thread
 /// while it opens the world, and the runtime takes it from here.
 #[derive(Resource)]
-pub(crate) struct StreamingCosts {
+pub struct StreamingCosts {
     fingerprint: String,
     path: std::path::PathBuf,
     loaded: Option<color_eyre::Result<StreamingCostCatalog>>,
 }
 
 impl StreamingCosts {
-    pub(crate) fn load(config: &EngineConfig) -> Self {
+    pub fn load(config: &EngineConfig) -> Self {
         let enabled = config.streaming_controls_enabled();
         let manifest = enabled
             .then(|| std::fs::read(config.assets_dir.join("conversion-manifest.json")).ok())

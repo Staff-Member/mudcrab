@@ -27,7 +27,7 @@ use std::{
 /// Requests the scene of a converted model. Only its scene is read from a distant land file, which
 /// holds hundreds of nodes, so the loader does not make an asset of each of them. Characters and
 /// grass read the nodes of the other models.
-pub(crate) fn load_model_scene(server: &AssetServer, path: String) -> Handle<WorldAsset> {
+pub fn load_model_scene(server: &AssetServer, path: String) -> Handle<WorldAsset> {
     let distant = path.starts_with("lod/");
     let scene = GltfAssetLabel::Scene(0).from_asset(path);
     if distant {
