@@ -334,6 +334,11 @@ impl Areas {
                 "the packed areas are cut short"
             );
         }
+        // A smaller count would hide areas, and the sum covers only what lies between the ends.
+        ensure!(
+            areas.0 + areas.1 * AREA_ENTRY == references.0,
+            "the lists of the packed areas are damaged"
+        );
         let lists = areas.0..references.0 + references.1 * REFERENCE_ENTRY;
         ensure!(
             map.get(lists).map(sum) == Some(u64::from_le_bytes(array(&map, 64))),
@@ -593,9 +598,13 @@ mod tests {
         let mut damaged = whole.clone();
         let areas_at = u64::from_le_bytes(array(&whole, 24)) as usize;
         damaged[areas_at + 4] ^= 1;
-        std::fs::write(&file, &damaged).unwrap();
-        let error = Areas::open(&path).unwrap_err().to_string();
-        assert!(error.contains("damaged"), "{error}");
+        let mut no_areas = whole.clone();
+        no_areas[32] = 0;
+        for damaged in [damaged, no_areas] {
+            std::fs::write(&file, &damaged).unwrap();
+            let error = Areas::open(&path).unwrap_err().to_string();
+            assert!(error.contains("damaged"), "{error}");
+        }
         std::fs::write(&file, &whole).unwrap();
         Connection::open(&path)
             .unwrap()
