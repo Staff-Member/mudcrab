@@ -3055,6 +3055,13 @@ fn setup_world(
         perspective.fov =
             crate::shots::vertical_fov_degrees(pose.shot.hfov, pose.aspect).to_radians();
     }
+    // In play the settings take over. A flight reads no settings and should look like play. A shot
+    // stays without, because its exact colors are compared.
+    let msaa = if config.takes_shots() {
+        Msaa::Off
+    } else {
+        crate::settings::MSAA_MODES[crate::settings::DEFAULT_MSAA]
+    };
     let mut camera = commands.spawn((
         Camera3d::default(),
         crate::color_pipeline::SceneColorPipeline::default(),
@@ -3067,7 +3074,7 @@ fn setup_world(
         FogCamera,
         // The sky draws a dome around this camera and clears it to the weather's fog colour.
         SkyCamera,
-        Msaa::Off,
+        msaa,
         DepthPrepass,
         OcclusionCulling,
         RenderLayers::from_layers(MAIN_VIEW_LAYERS),

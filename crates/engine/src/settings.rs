@@ -31,6 +31,9 @@ pub const TONE_MAPS: [Tonemapping; 9] = [
     Tonemapping::KhronosPbrNeutral,
 ];
 pub const MSAA_MODES: [Msaa; 4] = [Msaa::Off, Msaa::Sample2, Msaa::Sample4, Msaa::Sample8];
+/// 4x. Without it, distant beams about one pixel wide break into dashes that crawl as the camera
+/// moves. It costs the graphics card about 1.2 ms a frame at 2400x1350 (RTX 5070 Ti Laptop).
+pub const DEFAULT_MSAA: usize = 2;
 pub const SHADOW_SIZES: [usize; 4] = [512, 1024, 2048, 4096];
 
 /// The index of `size` in [`SHADOW_SIZES`], or of the Ultra size where it is not a menu choice.
@@ -200,7 +203,7 @@ impl Default for RenderingSettings {
             indirect_drawing: true,
             occlusion_culling: true,
             depth_prepass: true,
-            msaa: 0,
+            msaa: DEFAULT_MSAA,
             exposure_ev100: crate::color_pipeline::DEFAULT_SCENE_EV100,
             skyrim_gamma: None,
             skyrim_hdr_config: crate::retail_hdr::RetailHdrConfig::default(),

@@ -1412,6 +1412,11 @@ impl EngineConfig {
         &self.terrain_lod
     }
 
+    /// A run that draws the poses of a shots file.
+    pub(crate) fn takes_shots(&self) -> bool {
+        self.shots.is_some() || self.matched_route.is_some()
+    }
+
     pub(crate) fn visual_profile(&self) -> VisualProfile {
         self.visual_profile
     }
