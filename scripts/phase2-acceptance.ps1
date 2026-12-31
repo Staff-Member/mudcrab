@@ -306,6 +306,7 @@ else {
                 )
                 if ($dirty) { $commonArguments += "--profile-dirty-worktree" }
                 $baseArguments = $commonArguments + @(
+                    "--visual-profile", "mudcrab",
                     "--benchmark-duration", "$($scenario.seconds)",
                     "--accept-min-fps", "$MinimumFps", "--accept-p95-ms", "$MaximumP95Ms",
                     "--accept-max-memory-growth-gib", "$MaximumMemoryGrowthGiB"

@@ -97,3 +97,6 @@ class Phase1CaptureTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(f"LOD capture gate failed: {key}=", result.stderr)
                     self.assertFalse((output / "capture-manifest.txt").exists())
+
+    def test_capture_pins_the_mudcrab_profile(self):
+        self.assertIn("--visual-profile mudcrab", SCRIPT.read_text(encoding="utf-8"))
