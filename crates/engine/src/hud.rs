@@ -9,6 +9,7 @@ use crate::{
     config::EngineConfig,
     door_crossing::{DoorCrossing, DoorCrossingSet, DoorTarget},
     doors::LoadDoor,
+    game_textures::GameTextureNames,
     physics::CursorCapture,
     settings::RenderingSettings,
 };
@@ -78,11 +79,18 @@ struct PromptArt {
 }
 
 impl PromptArt {
-    fn load(config: Option<&EngineConfig>, assets: Option<&AssetServer>) -> Self {
+    fn load(
+        config: Option<&EngineConfig>,
+        assets: Option<&AssetServer>,
+        game: Option<&GameTextureNames>,
+    ) -> Self {
         let Some((config, assets)) = config.zip(assets) else {
             return Self::default();
         };
-        let has = |path: &str| config.assets_dir().join(path).is_file();
+        let has = |path: &str| {
+            config.assets_dir().join(path).is_file()
+                || game.is_some_and(|names| names.contains(path))
+        };
         let art = Self {
             font: has(HUD_FONT).then(|| assets.load(HUD_FONT)),
             key: has(KEY_SYMBOL).then(|| assets.load(KEY_SYMBOL)),
@@ -116,8 +124,9 @@ fn spawn_hud(
     mut commands: Commands,
     config: Option<Res<EngineConfig>>,
     assets: Option<Res<AssetServer>>,
+    game: Option<Res<GameTextureNames>>,
 ) {
-    let art = PromptArt::load(config.as_deref(), assets.as_deref());
+    let art = PromptArt::load(config.as_deref(), assets.as_deref(), game.as_deref());
     commands
         .spawn((
             HudRoot,
@@ -322,7 +331,7 @@ mod tests {
             ..default()
         };
 
-        let art = PromptArt::load(Some(&config), Some(&server));
+        let art = PromptArt::load(Some(&config), Some(&server), None);
         assert!(art.font.is_none() && art.key.is_none());
 
         for path in [HUD_FONT, KEY_SYMBOL] {
@@ -330,7 +339,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, b"").unwrap();
         }
-        let art = PromptArt::load(Some(&config), Some(&server));
+        let art = PromptArt::load(Some(&config), Some(&server), None);
         let font = art.font.expect("the font is there");
         assert_eq!(font.path().unwrap().to_string(), HUD_FONT);
         let key = art.key.expect("the key symbol is there");

@@ -678,6 +678,8 @@ pub struct AssetCatalog {
     /// The cells whose pack holds a per-cell flow map (RF-WATER-036), read from the pack's
     /// `textures/water/<plugin>/` folder when the catalog opens.
     water_flow_maps: std::collections::HashSet<(i32, i32)>,
+    /// The game's own flow maps count as well as those of the pack.
+    game_textures: Option<crate::game_textures::GameTextureNames>,
     startup_diagnostics: super::startup_diagnostics::StartupDiagnostics,
 }
 
@@ -940,15 +942,25 @@ impl AssetCatalog {
             water_colors_schema_present: has_color_columns,
             partial_waters,
             water_flow_maps: path.parent().map(read_flow_map_cells).unwrap_or_default(),
+            game_textures: None,
             startup_diagnostics,
         })
     }
 
-    /// The converted per-cell flow map of cell (`x`, `y`) (RF-WATER-036), when the pack has one.
+    /// Finds flow maps among the textures of the game too.
+    pub fn use_game_textures(&mut self, names: crate::game_textures::GameTextureNames) {
+        self.game_textures = Some(names);
+    }
+
+    /// The flow map of cell (`x`, `y`) (RF-WATER-036), when the game or the pack has one.
     pub fn water_flow_map(&self, x: i32, y: i32) -> Option<String> {
-        self.water_flow_maps
-            .contains(&(x, y))
-            .then(|| format!("textures/water/{WATER_FLOW_MAP_PLUGIN}/flow.{x}.{y}.ktx2"))
+        let path = format!("textures/water/{WATER_FLOW_MAP_PLUGIN}/flow.{x}.{y}.ktx2");
+        let known = self.water_flow_maps.contains(&(x, y))
+            || self
+                .game_textures
+                .as_ref()
+                .is_some_and(|names| names.contains(&path));
+        known.then_some(path)
     }
 
     /// The converted LTEX diffuse, or the pack's configured default for the zero base ID.
