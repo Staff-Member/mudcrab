@@ -7071,7 +7071,17 @@ return Script
                 .unwrap();
         }
         drop(connection);
-        let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
+        let path = dir.path().join("skyrim_world.db");
+        let open = || Some(SqliteForms::open(&path).unwrap());
+        let forms = RefCell::new(open());
+        // Nothing can write while the game holds the database.
+        let change = |sql: &str| {
+            forms.replace(None);
+            let changed = rusqlite::Connection::open(&path).unwrap().execute(sql, []);
+            forms.replace(open());
+            changed.unwrap()
+        };
+        let faults_of_forms = || forms.borrow().as_ref().unwrap().take_faults();
         let mut world = WorldState::default();
         let running = |stage| {
             let mut state = QuestState::default();
@@ -7079,21 +7089,24 @@ return Script
             state
         };
         let names = |world: &WorldState, stage| -> Vec<String> {
-            let functions = forms.stage_functions(world, QUEST, stage).into_iter();
+            let forms = forms.borrow();
+            let functions = forms.as_ref().unwrap().stage_functions(world, QUEST, stage);
+            let functions = functions.into_iter();
             functions.map(|function| function.function).collect()
         };
         world.quests.insert(QUEST, running(10));
         assert_eq!(names(&world, 10), ["Plain", "Done"]);
-        let faults = forms.take_faults();
+        let faults = faults_of_forms();
         assert_eq!(faults.len(), 1, "{faults:?}");
         assert!(faults[0].contains("Never does not run"));
         // The running game answers as well: the weather, and who talked with the player.
-        let database = rusqlite::Connection::open(dir.path().join("skyrim_world.db")).unwrap();
         let ask = |function: u16, more: &str| {
-            let sql = format!(
-                "UPDATE record_conditions SET function_index = {function}, {more} WHERE parent_index = 4"
+            assert_eq!(
+                change(&format!(
+                    "UPDATE record_conditions SET function_index = {function}, {more} WHERE parent_index = 4"
+                )),
+                1
             );
-            assert_eq!(database.execute(&sql, []), Ok(1));
         };
         ask(149, "param1_raw = 119, param1_form_id = 119");
         let all = ["Plain", "Done", "Never"];
@@ -7107,7 +7120,7 @@ return Script
         memory.end_conversation(1280);
         world.live.memory = std::sync::Arc::new(memory);
         assert_eq!(names(&world, 10), all);
-        forms.take_faults();
+        faults_of_forms();
         world.quests.insert(QUEST, running(5));
         assert_eq!(names(&world, 10), ["Plain", "Never"]);
         world.live = LiveFacts::default();
@@ -7115,30 +7128,28 @@ return Script
         assert_eq!(names(&world, 5), ["Early"]);
         // The stage is there, but not the log entry.
         assert_eq!(names(&world, 7), Vec::<String>::new());
-        let faults = forms.take_faults();
+        let faults = faults_of_forms();
         let missing = |fault: &String| fault.contains("has no log entry 0");
         assert!(faults.iter().any(missing), "{faults:?}");
         // A list with a lost condition holds back only its own entry.
-        rusqlite::Connection::open(dir.path().join("skyrim_world.db"))
-            .unwrap()
-            .execute(
-                "UPDATE condition_lists SET complete = 0 WHERE after_index = 2",
-                [],
-            )
-            .unwrap();
-        let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
+        assert_eq!(
+            change("UPDATE condition_lists SET complete = 0 WHERE after_index = 2"),
+            1
+        );
         world.quests.insert(QUEST, running(10));
-        let functions = forms.stage_functions(&world, QUEST, 10).into_iter();
-        let functions: Vec<_> = functions.map(|function| function.function).collect();
-        assert_eq!(functions, ["Plain"]);
-        assert!(forms.quest_start(QUEST).is_none() && forms.quest_stages(QUEST).is_some());
+        assert_eq!(names(&world, 10), ["Plain"]);
+        assert!(forms.borrow().as_ref().is_some_and(|forms| {
+            forms.quest_start(QUEST).is_none() && forms.quest_stages(QUEST).is_some()
+        }));
         // A lost alias field says nothing about the stages. Without a stage field the entries are
         // counted wrong, so none of their functions runs.
         for (index, tag, count) in [(7, "ALFR", 1), (8, "QSDT", 0)] {
-            let lost = format!(
-                "INSERT INTO condition_lists VALUES ({QUEST}, 'QUST', {index}, '{tag}', NULL, 0)"
+            assert_eq!(
+                change(&format!(
+                    "INSERT INTO condition_lists VALUES ({QUEST}, 'QUST', {index}, '{tag}', NULL, 0)"
+                )),
+                1
             );
-            assert_eq!(database.execute(&lost, []), Ok(1));
             let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
             assert_eq!(forms.quest_stages(QUEST).is_some(), count == 1);
             assert_eq!(forms.stages_unreadable(QUEST), count == 0);
@@ -7163,16 +7174,15 @@ return Script
             );
         }
         assert_eq!(
-            database.execute(
-                "DELETE FROM condition_lists WHERE after_index IS NULL AND after_tag IS NOT NULL",
-                []
+            change(
+                "DELETE FROM condition_lists WHERE after_index IS NULL AND after_tag IS NOT NULL"
             ),
-            Ok(2)
+            2
         );
         // A list that was lost with its place can belong to every entry without a list.
         let lost =
             format!("INSERT INTO condition_lists VALUES ({QUEST}, 'QUST', 9, NULL, NULL, 0)");
-        assert_eq!(database.execute(&lost, []), Ok(1));
+        assert_eq!(change(&lost), 1);
         let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
         for stage in [5, 10] {
             assert_eq!(forms.stage_functions(&world, QUEST, stage).len(), 0);
