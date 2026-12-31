@@ -3,7 +3,7 @@
 //! The packfile carries no member table, so every offset below is fixed by the format. Only
 //! the fields the decoder reads are modelled.
 
-use super::packfile::{Packfile, Reader};
+use animation_rules::packfile::{Packfile, Reader};
 use color_eyre::{
     Result,
     eyre::{ensure, eyre},
@@ -190,7 +190,7 @@ fn element_offset(base: u32, index: u32, stride: u32, what: &str) -> Result<u32>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::animation::packfile::Object;
+    use animation_rules::packfile::Object;
     use std::collections::HashMap;
 
     fn packfile(data: Vec<u8>, objects: Vec<(u32, &str)>, contents_offset: u32) -> Packfile {

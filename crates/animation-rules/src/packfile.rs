@@ -292,6 +292,28 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| eyre!("read of {len} bytes at {at:#x} past end of __data__"))
     }
 
+    /// A reader for the struct at `offset` inside this one.
+    pub fn at(&self, offset: u32) -> Result<Self> {
+        Ok(Self {
+            packfile: self.packfile,
+            base: self.absolute(offset)?,
+        })
+    }
+
+    pub fn i8(&self, offset: u32) -> Result<i8> {
+        Ok(self.bytes(offset, 1)?[0].cast_signed())
+    }
+
+    pub fn i16(&self, offset: u32) -> Result<i16> {
+        Ok(i16::from_le_bytes(
+            self.bytes(offset, 2)?.try_into().expect("two bytes"),
+        ))
+    }
+
+    pub fn u16(&self, offset: u32) -> Result<u16> {
+        Ok(self.i16(offset)?.cast_unsigned())
+    }
+
     pub fn i32(&self, offset: u32) -> Result<i32> {
         Ok(i32::from_le_bytes(
             self.bytes(offset, 4)?.try_into().expect("four bytes"),

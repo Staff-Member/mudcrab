@@ -1,6 +1,6 @@
 //! Authored Havok project/character/behavior metadata used for rig and clip discovery.
 
-use super::packfile::{Packfile, Reader};
+use animation_rules::packfile::{Packfile, Reader};
 use color_eyre::{
     Result,
     eyre::{ensure, eyre},
@@ -586,7 +586,8 @@ fn collect_idle_nodes(
 
 #[cfg(test)]
 mod tests {
-    use crate::{animation::packfile::Packfile, archive::ArchiveExtractor};
+    use crate::archive::ArchiveExtractor;
+    use animation_rules::packfile::Packfile;
     use serde_json::json;
     use std::{
         collections::BTreeSet,

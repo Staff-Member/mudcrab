@@ -7,17 +7,16 @@ pub mod authoring;
 mod classes;
 pub mod glb;
 pub mod idle_defaults;
-mod packfile;
 mod spline;
 
 pub use glb::{is_animation_output, write_clip_glb};
 
+use animation_rules::packfile::Packfile;
 use classes::{Binding, Skeleton, SplineAnimation};
 use color_eyre::{
     Result,
     eyre::{ensure, eyre},
 };
-use packfile::Packfile;
 use spline::Decoded;
 use std::collections::BTreeSet;
 
