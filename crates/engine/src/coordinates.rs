@@ -77,7 +77,7 @@ fn spawn_line(mut commands: Commands) {
     ));
 }
 
-/// A place in Skyrim's axes. The coordinates of an interior are its own; only the exterior is
+/// A place in the axes of the stored data. The coordinates of an interior are its own; only the exterior is
 /// shifted by the render origin.
 pub(crate) fn skyrim_place(at: Vec3, origin: IVec2, interior: Option<u32>) -> [f64; 3] {
     let origin = if interior.is_some() {
