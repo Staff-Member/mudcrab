@@ -19,6 +19,9 @@ use shared::armature::ArmatureFit;
 use shared::records::ArchivedRecordData;
 use std::collections::HashMap;
 
+/// Biped slot 30, which many creatures use for their whole skin.
+const BIPED_HEAD: u32 = 1;
+
 /// `(race, sex) -> (skeleton NIF, animation project)`, from `race_animation_sources`.
 pub(super) type RaceSources = HashMap<(u32, String), (String, String)>;
 
@@ -61,14 +64,21 @@ pub(super) fn resolve(
         };
         skin.retain(|(_, part)| exists(&part.scene));
         // The best fit comes first.
-        let best = skin.first().map(|(fit, _)| *fit);
         for slot in [ActorSlot::Body, ActorSlot::Hands, ActorSlot::Feet] {
             let part = skin.iter().find(|(_, part)| skin_slot(part) == Some(slot));
             model
                 .parts
                 .extend(part.and_then(|(_, part)| ActorPart::new(slot, part.scene.clone())));
         }
-        let mut fitting_best = skin.iter().filter(|(fit, _)| Some(*fit) == best);
+        // Models in the head slot come before all others, as in the converter.
+        let in_head_slot = |part: &OutfitPart| part.biped_mask & BIPED_HEAD != 0;
+        let has_head_slot = skin.iter().any(|(_, part)| in_head_slot(part));
+        let mut candidates = skin
+            .iter()
+            .filter(|(_, part)| in_head_slot(part) == has_head_slot)
+            .peekable();
+        let best = candidates.peek().map(|(fit, _)| *fit);
+        let mut fitting_best = candidates.filter(|(fit, _)| Some(*fit) == best);
         if let (Some((_, only)), None) = (fitting_best.next(), fitting_best.next())
             && creature
             && skin.iter().all(|(_, part)| skin_slot(part).is_none())
