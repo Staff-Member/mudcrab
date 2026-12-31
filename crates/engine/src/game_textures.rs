@@ -30,6 +30,35 @@ type OpenTextures = std::result::Result<GameTextures, String>;
 /// The archives' name tables, read on a thread of their own while the engine starts.
 type Index = Arc<LazyLock<OpenTextures, Box<dyn FnOnce() -> OpenTextures + Send + Sync>>>;
 
+/// Tells whether the game has a texture, for what must know that before it asks for one.
+#[derive(Resource, Clone)]
+pub struct GameTextureNames(Index);
+
+impl GameTextureNames {
+    /// Whether the texture of a converted path, such as `textures/sky/moon.ktx2`, comes from the
+    /// game. The first question waits for the archives' name tables.
+    pub fn contains(&self, path: &str) -> bool {
+        let Ok(textures) = LazyLock::force(&self.0) else {
+            // silent-ok: loading the textures reports why the archives cannot be read
+            return false;
+        };
+        source_key(Path::new(path)).is_some_and(|key| textures.contains(&key))
+    }
+}
+
+/// The same index, not the same names: comparing never waits for the archives.
+impl PartialEq for GameTextureNames {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for GameTextureNames {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("GameTextureNames")
+    }
+}
+
 /// The game's textures and the converted pack they stand in front of.
 pub struct Textures {
     index: Index,
@@ -93,7 +122,7 @@ pub fn open(config: &crate::config::EngineConfig) -> Result<Option<Textures>> {
 fn plugins(pack: &Path) -> Result<Vec<String>> {
     let path = pack.join("skyrim_world.db");
     let read = || -> rusqlite::Result<Vec<String>> {
-        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
+        shared::database::open_read_only(&path)?
             .prepare("SELECT name FROM plugins ORDER BY priority")?
             .query_map([], |row| row.get(0))?
             .collect()
@@ -102,6 +131,10 @@ fn plugins(pack: &Path) -> Result<Vec<String>> {
 }
 
 impl Textures {
+    pub fn names(&self) -> GameTextureNames {
+        GameTextureNames(self.index.clone())
+    }
+
     /// Puts the game's textures in front of the pack. Call this before `AssetPlugin` is added.
     pub fn register(self, app: &mut App) {
         let mut pack = AssetSource::get_default_reader(self.pack.to_string_lossy().into_owned());
@@ -235,7 +268,11 @@ mod tests {
             GameTextures::open(&sources).map_err(|error| format!("{error:#}"))
         })));
         let mut app = App::new();
-        Textures { index, pack }.register(&mut app);
+        let textures = Textures { index, pack };
+        let names = textures.names();
+        assert!(names.contains("textures/game.opensky-srgb.ktx2"));
+        assert!(!names.contains("textures/pack.ktx2") && !names.contains("meshes/game.ktx2"));
+        textures.register(&mut app);
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Image>()
             .register_asset_loader(ImageLoader::new(CompressedImageFormats::BC));

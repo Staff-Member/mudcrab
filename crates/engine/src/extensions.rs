@@ -126,11 +126,8 @@ pub fn read_data_extensions(assets_dir: &Path) -> Result<DataExtensions> {
     }
     let database = assets_dir.join("skyrim_world.db");
     let core_identity = if database.is_file() {
-        let connection = rusqlite::Connection::open_with_flags(
-            &database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .wrap_err_with(|| format!("opening {}", database.display()))?;
+        let connection = shared::database::open_read_only(&database)
+            .wrap_err_with(|| format!("opening {}", database.display()))?;
         core_build_identity(&connection)
             .wrap_err_with(|| format!("cannot read the extensions of {}", assets_dir.display()))?
     } else {

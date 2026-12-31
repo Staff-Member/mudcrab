@@ -145,6 +145,10 @@ pub struct WorldState {
     pub globals: HashMap<u32, f32>,
     /// The quests that scripts changed. The others are as a new game starts them.
     pub quests: HashMap<u32, QuestState>,
+    /// Shutdown fragments can still read aliases after IsRunning becomes false.
+    shutting_down: HashSet<u32>,
+    /// Those of them whose shutdown fragments wait, for example in `Utility.Wait`.
+    waiting_stops: BTreeSet<u32>,
     /// The triggering payload lives through the shutdown fragments of this quest.
     pub(crate) story_events: HashMap<u32, HashMap<u16, StoryMember>>,
     pending_story: Vec<StoryEvent>,
@@ -216,6 +220,12 @@ impl WorldState {
         let change = self.actor_values.entry((actor, value)).or_default();
         change.base = base.or(change.base);
         change.modifier += added;
+    }
+
+    /// A completed stop invalidates implicit alias fills as well as explicit ones.
+    pub(crate) fn aliases_expired(&self, quest: u32) -> bool {
+        self.quests.get(&quest).is_some_and(|state| !state.running)
+            && !self.shutting_down.contains(&quest)
     }
 
     /// The location that a script or the start of a quest put into an alias. The inner `None` when a
@@ -863,6 +873,7 @@ impl PapyrusHost {
         let Some(start) = self.forms.quest_start(quest) else {
             return false;
         };
+        self.end_waiting_stop(quest);
         {
             let mut world = self.world();
             world.aliases.retain(|(owner, _), _| *owner != quest);
@@ -890,6 +901,7 @@ impl PapyrusHost {
         if quest_now(&self.world(), &*self.forms, quest).running {
             return;
         }
+        self.end_waiting_stop(quest);
         start_quest(&mut self.world(), &*self.forms, quest);
         if let Some(start) = self.forms.quest_stages(quest) {
             for stage in start.start_up_stages() {
@@ -901,6 +913,9 @@ impl PapyrusHost {
     /// Stop a quest: its shut-down stages run.
     fn stop_quest(&self, quest: u32) {
         let mut state = quest_now(&self.world(), &*self.forms, quest);
+        if !state.running && self.world().shutting_down.contains(&quest) {
+            return;
+        }
         let stages = match self.forms.quest_stages(quest) {
             Some(start) if state.running => start.shut_down_stages().clone(),
             _ => BTreeSet::new(),
@@ -909,26 +924,77 @@ impl PapyrusHost {
         state.stages_done.extend(&stages);
         self.world().quests.insert(quest, state);
         self.forget_updates(quest);
+        let outer_stop = self.world().shutting_down.insert(quest);
+        // The functions of these stages can wait. Until they are through, they read the aliases.
+        let owner = self.runtime.get::<Value>("owner").unwrap_or(Value::Nil); // silent-ok: a table field
+        self.set_owner(Value::Number(quest.into()));
         for stage in stages {
             self.run_stage(quest, stage);
         }
+        self.set_owner(owner);
+        if !outer_stop {
+            return;
+        }
+        if self.runs_for(quest) && !quest_now(&self.world(), &*self.forms, quest).running {
+            self.forget_updates(quest);
+            self.world().waiting_stops.insert(quest);
+            return;
+        }
+        self.finish_stop(quest);
+    }
+
+    fn set_owner(&self, owner: Value) {
+        if let Err(error) = self.runtime.set("owner", owner) {
+            self.note(
+                "error",
+                format!("cannot mark the scripts of a quest: {error}"),
+            );
+        }
+    }
+
+    /// Whether a function of a shut-down stage of `quest` still waits.
+    fn runs_for(&self, quest: u32) -> bool {
+        self.runtime
+            .get::<Function>("runs_for")
+            .and_then(|runs| runs.call((self.runtime.clone(), f64::from(quest))))
+            .unwrap_or_else(|error| {
+                self.note(
+                    "error",
+                    format!("cannot tell what a quest waits for: {error}"),
+                );
+                false
+            })
+    }
+
+    /// End the stops whose last functions are through by now.
+    fn finish_waiting_stops(&self) {
+        let waiting = self.world().waiting_stops.clone();
+        for quest in waiting {
+            if !self.runs_for(quest) {
+                self.end_waiting_stop(quest);
+            }
+        }
+    }
+
+    /// A quest that starts again does not wait for the functions of its last stop.
+    fn end_waiting_stop(&self, quest: u32) {
+        let waited = self.world().waiting_stops.remove(&quest);
+        if waited {
+            self.finish_stop(quest);
+        }
+    }
+
+    fn finish_stop(&self, quest: u32) {
+        self.world().shutting_down.remove(&quest);
         // The functions of the last stages can set timers too, or start the quest again.
         if !quest_now(&self.world(), &*self.forms, quest).running {
             self.forget_updates(quest);
             let mut world = self.world();
-            if world.story_events.remove(&quest).is_some() {
-                // Keep explicit empty slots so initial fills cannot reappear after stop.
-                for ((owner, _), slot) in &mut world.aliases {
-                    if *owner == quest {
-                        *slot = None;
-                    }
-                }
-                for ((owner, _), slot) in &mut world.locations {
-                    if *owner == quest {
-                        *slot = None;
-                    }
-                }
-            }
+            world.story_events.remove(&quest);
+            // Drop the old fills entirely. An explicit empty entry would block
+            // the next ordinary start from inserting its fresh fill.
+            world.aliases.retain(|(owner, _), _| *owner != quest);
+            world.locations.retain(|(owner, _), _| *owner != quest);
         }
     }
 
@@ -1616,6 +1682,7 @@ impl PapyrusHost {
         {
             self.note("error", format!("scheduler failed: {error}"));
         }
+        self.finish_waiting_stops();
     }
 
     /// Tell the scripts the time of the game, and send the updates that are due.
@@ -1627,6 +1694,7 @@ impl PapyrusHost {
         {
             self.note("error", format!("the timers in game time failed: {error}"));
         }
+        self.finish_waiting_stops();
     }
 
     /// The words for an objective of a quest. `None` when it has none.
@@ -2890,6 +2958,9 @@ fn alias_reference(
     if let Some(reference) = world.aliases.get(&(quest, alias)) {
         return *reference;
     }
+    if world.aliases_expired(quest) {
+        return None;
+    }
     let start = forms.quest_start(quest)?;
     match start.new_game()?.running.then(|| start.alias(alias))?? {
         Fill::Reference(reference) => Some(reference),
@@ -2907,6 +2978,9 @@ fn alias_location(
 ) -> Option<u32> {
     if let Some(location) = world.location_in_alias(quest, alias) {
         return location;
+    }
+    if world.aliases_expired(quest) {
+        return None;
     }
     let start = forms.quest_start(quest)?;
     match start.new_game()?.running.then(|| start.alias(alias))?? {
@@ -3151,11 +3225,8 @@ impl SqliteForms {
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
-        let connection = rusqlite::Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
+        let connection = shared::database::open_read_only(path)
+            .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
         let mut faults = Vec::new();
         let scripted = {
             let mut statement = connection
@@ -6257,6 +6328,110 @@ return Script
     }
 
     #[test]
+    fn stopping_an_initial_quest_invalidates_its_implicit_alias() {
+        let dir = fixture_dir();
+        let mut forms = base_forms();
+        forms.quest_starts.insert(QUEST, quest_start(1));
+        let host = host_with(dir.path(), forms, true);
+        let filled = || alias_reference(&host.world(), &*host.forms, QUEST, 3);
+        assert_eq!(filled(), Some(MARKER));
+        assert!(!host.world().aliases.contains_key(&(QUEST, 3)));
+        host.stop_quest(QUEST);
+        assert!(!host.world().quests[&QUEST].running);
+        assert_eq!(filled(), None);
+    }
+
+    #[test]
+    fn shutdown_fragments_can_still_read_implicit_fills() {
+        let mut forms = base_forms();
+        forms.quest_starts.insert(QUEST, quest_start(1));
+        let mut world = WorldState::default();
+        world.quests.insert(QUEST, QuestState::default());
+        world.shutting_down.insert(QUEST);
+        assert_eq!(alias_reference(&world, &forms, QUEST, 3), Some(MARKER));
+        world.shutting_down.remove(&QUEST);
+        assert_eq!(alias_reference(&world, &forms, QUEST, 3), None);
+    }
+
+    #[test]
+    fn a_shutdown_fragment_that_waits_keeps_the_aliases_until_it_is_through() {
+        let dir = fixture_dir();
+        let waits = "Script[\"End\"] = function(self) self.__runtime:wait(5) end\n";
+        let forms = staged_quest(dir.path(), &[(200, "End", 9)], waits);
+        let host = host_with(dir.path(), forms, true);
+        let filled = || alias_reference(&host.world(), &*host.forms, CONTROL_QUEST, 3);
+        host.start_quest(CONTROL_QUEST);
+        assert_eq!(filled(), Some(MARKER));
+        host.world()
+            .aliases
+            .insert((CONTROL_QUEST, 4), Some(REFERENCE));
+        host.stop_quest(CONTROL_QUEST);
+        assert!(!host.world().quests[&CONTROL_QUEST].running);
+        host.advance(3.0);
+        assert_eq!(filled(), Some(MARKER), "the fragment still waits");
+        assert!(host.world().aliases.contains_key(&(CONTROL_QUEST, 4)));
+        host.advance(3.0);
+        assert_eq!(filled(), None);
+        assert!(!host.world().aliases.contains_key(&(CONTROL_QUEST, 4)));
+
+        // A start during the wait has fresh fills, and the end of the old wait leaves them alone.
+        host.start_quest(CONTROL_QUEST);
+        host.stop_quest(CONTROL_QUEST);
+        host.world()
+            .aliases
+            .insert((CONTROL_QUEST, 4), Some(REFERENCE));
+        host.start_quest(CONTROL_QUEST);
+        assert!(!host.world().aliases.contains_key(&(CONTROL_QUEST, 4)));
+        host.advance(6.0);
+        assert!(host.world().quests[&CONTROL_QUEST].running);
+        assert_eq!(filled(), Some(MARKER));
+        assert_eq!(errors(&host), Vec::<String>::new());
+    }
+
+    #[test]
+    fn ordinary_start_stop_start_refills_only_the_stopped_quest() {
+        let dir = fixture_dir();
+        let mut forms = base_forms();
+        for id in [QUEST, CONTROL_QUEST] {
+            forms.quest_starts.insert(id, quest_start(0));
+        }
+        let host = host_with(dir.path(), forms, true);
+        let filled = |id| alias_reference(&host.world(), &*host.forms, id, 3);
+        host.start_quest(QUEST);
+        host.start_quest(CONTROL_QUEST);
+        assert_eq!(filled(QUEST), Some(MARKER));
+        assert!(!host.world().story_events.contains_key(&QUEST));
+        host.stop_quest(QUEST);
+        assert_eq!(filled(QUEST), None);
+        assert_eq!(filled(CONTROL_QUEST), Some(MARKER));
+        host.start_quest(QUEST);
+        assert_eq!(filled(QUEST), Some(MARKER));
+    }
+
+    #[test]
+    fn ordinary_stop_clears_a_location_even_without_a_story_snapshot() {
+        let dir = fixture_dir();
+        let mut forms = base_forms();
+        let fields = [
+            (*b"DNAM", vec![0; 12]),
+            (*b"ALLS", 4u32.to_le_bytes().to_vec()),
+            (*b"ALFL", 86u32.to_le_bytes().to_vec()),
+            (*b"ALED", vec![]),
+        ]
+        .map(|(tag, data)| shared::records::ArchivedSubRecord { tag, data });
+        let start = QuestStart::read(&fields, |_, _| None).unwrap();
+        forms.quest_starts.insert(QUEST, Rc::new(start));
+        let host = host_with(dir.path(), forms, true);
+        let filled = || alias_location(&host.world(), &*host.forms, QUEST, 4);
+        host.start_quest(QUEST);
+        assert_eq!(filled(), Some(86));
+        host.stop_quest(QUEST);
+        assert_eq!(filled(), None);
+        host.start_quest(QUEST);
+        assert_eq!(filled(), Some(86));
+    }
+
+    #[test]
     fn scripts_see_the_quests_of_a_new_game() {
         let dir = fixture_dir();
         let mut forms = base_forms();
@@ -6833,8 +7008,8 @@ return Script
             .aliases
             .insert((CONTROL_QUEST, 1), Some(MARKER));
         host.stop_quest(QUEST);
-        assert_eq!(host.world().aliases[&(QUEST, 1)], None);
-        assert_eq!(host.world().locations[&(QUEST, 2)], None);
+        assert_eq!(alias_reference(&host.world(), &*forms, QUEST, 1), None);
+        assert_eq!(alias_location(&host.world(), &*forms, QUEST, 2), None);
         assert_eq!(host.world().aliases[&(CONTROL_QUEST, 1)], Some(MARKER));
         request.members.insert(13, StoryMember::Number(4.0));
         assert!(host.dispatch_story(&request));
@@ -6896,7 +7071,17 @@ return Script
                 .unwrap();
         }
         drop(connection);
-        let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
+        let path = dir.path().join("skyrim_world.db");
+        let open = || Some(SqliteForms::open(&path).unwrap());
+        let forms = RefCell::new(open());
+        // Nothing can write while the game holds the database.
+        let change = |sql: &str| {
+            forms.replace(None);
+            let changed = rusqlite::Connection::open(&path).unwrap().execute(sql, []);
+            forms.replace(open());
+            changed.unwrap()
+        };
+        let faults_of_forms = || forms.borrow().as_ref().unwrap().take_faults();
         let mut world = WorldState::default();
         let running = |stage| {
             let mut state = QuestState::default();
@@ -6904,21 +7089,24 @@ return Script
             state
         };
         let names = |world: &WorldState, stage| -> Vec<String> {
-            let functions = forms.stage_functions(world, QUEST, stage).into_iter();
+            let forms = forms.borrow();
+            let functions = forms.as_ref().unwrap().stage_functions(world, QUEST, stage);
+            let functions = functions.into_iter();
             functions.map(|function| function.function).collect()
         };
         world.quests.insert(QUEST, running(10));
         assert_eq!(names(&world, 10), ["Plain", "Done"]);
-        let faults = forms.take_faults();
+        let faults = faults_of_forms();
         assert_eq!(faults.len(), 1, "{faults:?}");
         assert!(faults[0].contains("Never does not run"));
         // The running game answers as well: the weather, and who talked with the player.
-        let database = rusqlite::Connection::open(dir.path().join("skyrim_world.db")).unwrap();
         let ask = |function: u16, more: &str| {
-            let sql = format!(
-                "UPDATE record_conditions SET function_index = {function}, {more} WHERE parent_index = 4"
+            assert_eq!(
+                change(&format!(
+                    "UPDATE record_conditions SET function_index = {function}, {more} WHERE parent_index = 4"
+                )),
+                1
             );
-            assert_eq!(database.execute(&sql, []), Ok(1));
         };
         ask(149, "param1_raw = 119, param1_form_id = 119");
         let all = ["Plain", "Done", "Never"];
@@ -6932,7 +7120,7 @@ return Script
         memory.end_conversation(1280);
         world.live.memory = std::sync::Arc::new(memory);
         assert_eq!(names(&world, 10), all);
-        forms.take_faults();
+        faults_of_forms();
         world.quests.insert(QUEST, running(5));
         assert_eq!(names(&world, 10), ["Plain", "Never"]);
         world.live = LiveFacts::default();
@@ -6940,30 +7128,28 @@ return Script
         assert_eq!(names(&world, 5), ["Early"]);
         // The stage is there, but not the log entry.
         assert_eq!(names(&world, 7), Vec::<String>::new());
-        let faults = forms.take_faults();
+        let faults = faults_of_forms();
         let missing = |fault: &String| fault.contains("has no log entry 0");
         assert!(faults.iter().any(missing), "{faults:?}");
         // A list with a lost condition holds back only its own entry.
-        rusqlite::Connection::open(dir.path().join("skyrim_world.db"))
-            .unwrap()
-            .execute(
-                "UPDATE condition_lists SET complete = 0 WHERE after_index = 2",
-                [],
-            )
-            .unwrap();
-        let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
+        assert_eq!(
+            change("UPDATE condition_lists SET complete = 0 WHERE after_index = 2"),
+            1
+        );
         world.quests.insert(QUEST, running(10));
-        let functions = forms.stage_functions(&world, QUEST, 10).into_iter();
-        let functions: Vec<_> = functions.map(|function| function.function).collect();
-        assert_eq!(functions, ["Plain"]);
-        assert!(forms.quest_start(QUEST).is_none() && forms.quest_stages(QUEST).is_some());
+        assert_eq!(names(&world, 10), ["Plain"]);
+        assert!(forms.borrow().as_ref().is_some_and(|forms| {
+            forms.quest_start(QUEST).is_none() && forms.quest_stages(QUEST).is_some()
+        }));
         // A lost alias field says nothing about the stages. Without a stage field the entries are
         // counted wrong, so none of their functions runs.
         for (index, tag, count) in [(7, "ALFR", 1), (8, "QSDT", 0)] {
-            let lost = format!(
-                "INSERT INTO condition_lists VALUES ({QUEST}, 'QUST', {index}, '{tag}', NULL, 0)"
+            assert_eq!(
+                change(&format!(
+                    "INSERT INTO condition_lists VALUES ({QUEST}, 'QUST', {index}, '{tag}', NULL, 0)"
+                )),
+                1
             );
-            assert_eq!(database.execute(&lost, []), Ok(1));
             let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
             assert_eq!(forms.quest_stages(QUEST).is_some(), count == 1);
             assert_eq!(forms.stages_unreadable(QUEST), count == 0);
@@ -6988,16 +7174,15 @@ return Script
             );
         }
         assert_eq!(
-            database.execute(
-                "DELETE FROM condition_lists WHERE after_index IS NULL AND after_tag IS NOT NULL",
-                []
+            change(
+                "DELETE FROM condition_lists WHERE after_index IS NULL AND after_tag IS NOT NULL"
             ),
-            Ok(2)
+            2
         );
         // A list that was lost with its place can belong to every entry without a list.
         let lost =
             format!("INSERT INTO condition_lists VALUES ({QUEST}, 'QUST', 9, NULL, NULL, 0)");
-        assert_eq!(database.execute(&lost, []), Ok(1));
+        assert_eq!(change(&lost), 1);
         let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
         for stage in [5, 10] {
             assert_eq!(forms.stage_functions(&world, QUEST, stage).len(), 0);

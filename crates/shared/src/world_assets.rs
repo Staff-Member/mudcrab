@@ -1,6 +1,6 @@
 //! Database and LOD package startup contracts shared by the runtime and launcher.
 use color_eyre::{Result, eyre::WrapErr};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde::Deserialize;
 use std::path::Path;
 
@@ -100,7 +100,7 @@ fn is_safe_relative_asset_path(path: &str) -> bool {
 }
 
 pub fn validate_world_database(path: &Path) -> Result<u32> {
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let connection = crate::database::open_read_only(path)
         .wrap_err_with(|| format!("failed to open {}", path.display()))?;
     let version: u32 = connection
         .query_row("SELECT version FROM schema_info LIMIT 1", [], |row| {
@@ -119,7 +119,7 @@ pub fn validate_world_database(path: &Path) -> Result<u32> {
 pub fn validate_lod_build_contract(assets_dir: &Path, converter_schema: u32) -> Result<u32> {
     let database_path = assets_dir.join("skyrim_world.db");
     let version = validate_world_database(&database_path)?;
-    let connection = Connection::open_with_flags(&database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let connection = crate::database::open_read_only(&database_path)
         .wrap_err_with(|| format!("failed to open {}", database_path.display()))?;
     let manifest_path = assets_dir.join("lod-manifest.json");
     if !has_lod_table(&connection)? {

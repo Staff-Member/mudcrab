@@ -37,7 +37,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use creatures::CREATURES;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use shared::records::ArchivedRecordData;
 use std::{collections::HashMap, path::Path, thread::JoinHandle};
 
@@ -359,10 +359,7 @@ struct RestPoses {
 
 impl RestPoses {
     fn open(path: &Path) -> rusqlite::Result<Self> {
-        Self::read(&Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?)
+        Self::read(&shared::database::open_read_only(path)?)
     }
 
     fn read(connection: &Connection) -> rusqlite::Result<Self> {

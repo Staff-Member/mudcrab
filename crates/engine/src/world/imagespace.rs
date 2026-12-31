@@ -8,7 +8,7 @@ use color_eyre::{
     Result,
     eyre::{WrapErr, bail, ensure, eyre},
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use shared::records::ArchivedRecordData;
 use std::path::Path;
@@ -130,7 +130,7 @@ pub fn load_image_space(
     selection: ImageSpaceSelection,
 ) -> Result<LoadedImageSpace> {
     shared::world_assets::validate_world_database(db_path)?;
-    let connection = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let connection = shared::database::open_read_only(db_path)
         .wrap_err_with(|| format!("failed to open image-space database {}", db_path.display()))?;
     // Keep weather links, the selected record, and winner metadata in one read
     // snapshot if another process publishes changes while this lookup runs.

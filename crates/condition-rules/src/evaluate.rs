@@ -239,7 +239,7 @@ fn check(
 
 /// Whether the run-on looked for the subject and there is none. A caller without a subject may just
 /// not know it, so that does not count.
-fn found_nothing(item: &ConditionItem, scope: Scope) -> bool {
+pub(crate) fn found_nothing(item: &ConditionItem, scope: Scope) -> bool {
     scope.subject.is_none()
         && matches!(
             item.run_on,

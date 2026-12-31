@@ -184,11 +184,7 @@ struct LodAtlases {
 }
 
 pub(super) fn world_editor_id(pack: &std::path::Path, world: u32) -> String {
-    let editor_id = rusqlite::Connection::open_with_flags(
-        pack.join("skyrim_world.db"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .and_then(|db| {
+    let editor_id = shared::database::open_read_only(pack.join("skyrim_world.db")).and_then(|db| {
         db.query_row(
             "SELECT editor_id FROM worldspaces WHERE id=?1",
             [world],

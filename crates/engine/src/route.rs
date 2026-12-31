@@ -41,7 +41,7 @@ use color_eyre::{
     Result,
     eyre::{WrapErr, bail, ensure},
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -341,9 +341,8 @@ impl RouteGround {
         database_path: &Path,
         cache: &CellCache,
     ) -> Result<Self> {
-        let connection =
-            Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .wrap_err_with(|| format!("failed to open {}", database_path.display()))?;
+        let connection = shared::database::open_read_only(database_path)
+            .wrap_err_with(|| format!("failed to open {}", database_path.display()))?;
         let mut cells = HashMap::new();
         for grid in route_cells(plan) {
             let cell_id = connection

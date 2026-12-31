@@ -420,6 +420,10 @@ pub struct SettleCounts {
     /// Current grass pool rejections and renderer/model failures. These are not compared with
     /// the shot's historical failure baseline: an already-failed grass view cannot settle.
     pub grass_failures: u64,
+    /// The cloud model, its layers or their textures are still loading.
+    pub cloud_pending: bool,
+    /// The clouds of the weather did not load.
+    pub cloud_failed: bool,
     /// The renderer's final path is running and the warm-up has passed.
     pub renderer_ready: bool,
     /// Frames the counts have been quiet for, before this frame.
@@ -559,6 +563,15 @@ impl SettleCounts {
         }
     }
 
+    /// Wait for the clouds the weather shows. A run without the cloud plugin has none to wait for.
+    pub fn with_clouds(self, clouds: Option<&crate::clouds::CloudReadiness>) -> Self {
+        Self {
+            cloud_pending: clouds.is_some_and(crate::clouds::CloudReadiness::is_pending),
+            cloud_failed: clouds.is_some_and(crate::clouds::CloudReadiness::has_failed),
+            ..self
+        }
+    }
+
     /// Wait for enabled DistantTree LOD chunks/atlas/fades and hold back if tree LOD failed closed.
     pub fn with_tree_lod(
         self,
@@ -596,6 +609,8 @@ impl SettleCounts {
             && self.validation_failures == 0
             && !self.grass_pending
             && self.grass_failures == 0
+            && !self.cloud_pending
+            && !self.cloud_failed
             && self.pending_room_graphs == 0
             && self.failed_room_graphs == 0
             && self.pending_tree_lod == 0
@@ -624,7 +639,7 @@ impl SettleCounts {
             self.grass_failures,
             self.renderer_ready
         ) + &format!(
-            " lod_queries={} lod_chunks={} lod_failures={} terrain_transfers={} batch_cpu={} initial_uploads={} selection_uploads={} specializations={:?} render_transfers={:?} room_graphs={} room_graph_failures={} tree_lod={} tree_lod_failures={} land_fades={} object_lod_hides={}",
+            " lod_queries={} lod_chunks={} lod_failures={} terrain_transfers={} batch_cpu={} initial_uploads={} selection_uploads={} specializations={:?} render_transfers={:?} room_graphs={} room_graph_failures={} tree_lod={} tree_lod_failures={} land_fades={} object_lod_hides={} clouds_pending={} clouds_failed={}",
             self.pending_lod_queries,
             self.pending_lod_chunks,
             self.failed_lod_work,
@@ -639,7 +654,9 @@ impl SettleCounts {
             self.pending_tree_lod,
             self.failed_tree_lod,
             self.pending_land_fades,
-            self.pending_object_lod_hides
+            self.pending_object_lod_hides,
+            self.cloud_pending,
+            self.cloud_failed
         )
     }
 }
@@ -1079,6 +1096,7 @@ type GrassShotReadiness<'w, 's> = (
     Query<'w, 's, &'static crate::grass::GrassBatch>,
     Option<Res<'w, crate::grass_render::GrassCaptureControls>>,
     Option<Res<'w, crate::streaming::lod_trees::LodTrees>>,
+    Option<Res<'w, crate::clouds::CloudReadiness>>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -1101,7 +1119,8 @@ fn run_shots(
     transfers: Res<crate::capture_frame::TransferReadiness>,
     room_culling: Option<Res<crate::room_culling::RoomCullingState>>,
 ) {
-    let (config, grass, grass_renderer, grass_batches, controls, tree_lod) = grass_readiness;
+    let (config, grass, grass_renderer, grass_batches, controls, tree_lod, clouds) =
+        grass_readiness;
     // Borrowed once: the shot is taken from the file without cloning it, and the arms below still
     // write the run's other fields, which the borrow checker allows field by field.
     let run = &mut *run;
@@ -1223,7 +1242,8 @@ fn run_shots(
             counts.read_grass(config.grass, grass.as_deref(), grass_renderer.as_deref());
             let counts = counts
                 .with_room_graphs(room_culling.as_deref(), config.shots_no_room_culling)
-                .with_tree_lod(tree_lod.as_deref(), config.no_tree_lod);
+                .with_tree_lod(tree_lod.as_deref(), config.no_tree_lod)
+                .with_clouds(clouds.as_deref());
             // The window is counted in before it is read, so a view that has been quiet for
             // `SETTLE_QUIET_FRAMES` frames running is photographed on that very frame: the log's
             // `frames=` is then the constant, not one more (the count read here is the previous
@@ -2440,6 +2460,11 @@ mod tests {
             ..ready
         };
         assert!(!shots_settled(&short));
+        for (pending, failed) in [(true, false), (false, true)] {
+            let clouds = crate::clouds::CloudReadiness { pending, failed };
+            assert!(!shots_settled(&quiet.with_clouds(Some(&clouds))));
+        }
+        assert!(shots_settled(&quiet.with_clouds(None)));
 
         // Each kind of pending work on its own holds the shot back and starts the window again.
         let pending = [

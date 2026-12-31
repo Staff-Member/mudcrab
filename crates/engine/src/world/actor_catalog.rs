@@ -25,7 +25,7 @@ use crate::movement_speeds::{
 };
 use bevy::prelude::*;
 use retail_rules::scale::NpcHeights;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use shared::leveled::{
     LeveledList, NpcTemplate, TemplatePick, USE_INVENTORY, USE_STATS, USE_TRAITS, pick_template,
 };
@@ -229,7 +229,7 @@ impl ActorCatalog {
     /// Reads both tables. A missing or differently shaped table is not an error: the catalog is
     /// optional, so the engine behaves exactly as it did before it existed.
     pub fn open(path: &Path) -> Self {
-        let connection = match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        let connection = match shared::database::open_read_only(path) {
             Ok(connection) => connection,
             Err(error) => {
                 let mut catalog = Self::default();

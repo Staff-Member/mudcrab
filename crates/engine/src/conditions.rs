@@ -38,7 +38,7 @@ use condition_rules::{
     GameState, ItemCount, LifeState, Operator, Parameter, RunOn, RuntimeQuery, Scope, Sex,
     UnknownReason, Verdict, WeatherKind, evaluate, evaluate_until_failed,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use shared::coordinates::runtime_to_creation_vector;
 use shared::initial_enable::{EnableDecisionInput, EnableStateResolver, InitialEnableInputs};
 
@@ -369,7 +369,7 @@ struct Relationship {
 /// Parts of a row of `reference_details`.
 #[derive(Default)]
 struct Details {
-    locked: bool,
+    lock_level: Option<i64>,
     open: bool,
     is_marker: bool,
     marker: Option<u32>,
@@ -1160,6 +1160,40 @@ impl<'a> EngineFacts<'a> {
             ))
     }
 
+    /// Defined ranks with script changes taking precedence over authored pairs.
+    fn relationship_ranks(&self, reference: FormId) -> Option<HashMap<u32, i8>> {
+        let actor = self.base_record(reference)?.0;
+        if self.record_type(actor)? != "NPC_" {
+            return None;
+        }
+        let mut cache = self.cache.relationships.borrow_mut();
+        let records = cache.get_or_insert_with(|| self.read_relationships());
+        if records.is_open_for(actor) {
+            return None;
+        }
+        let mut ranks = HashMap::new();
+        for (&pair, relationship) in &records.pairs {
+            if let Some(other) = counterpart(pair, actor) {
+                ranks.insert(other, relationship.value()?);
+            }
+        }
+        if let Some(state) = self.scripts {
+            let mut changed = HashSet::new();
+            for (&pair, &rank) in &state.relationships {
+                let Some(other) = counterpart(pair, reference.0) else {
+                    continue;
+                };
+                let base = self.base_record(FormId(other))?.0;
+                // Changes name references, while the authored pairs name base records.
+                if !changed.insert(base) || self.record_type(base)? != "NPC_" {
+                    return None;
+                }
+                ranks.insert(base, rank);
+            }
+        }
+        Some(ranks)
+    }
+
     fn read_relationships(&self) -> Relationships {
         let records = self
             .connection
@@ -1285,6 +1319,14 @@ impl<'a> EngineFacts<'a> {
                     let scripts = self.scripts?;
                     scripts.aliases.get(&(giver.quest, giver.alias)).copied()
                 });
+            if filled.is_none()
+                && self
+                    .scripts
+                    .is_some_and(|scripts| scripts.aliases_expired(giver.quest))
+                && !matches!(gift, Gift::Item(_))
+            {
+                return false;
+            }
             match filled {
                 Some(Some(holder)) if holder == reference.0 => return true,
                 // Whoever was in the alias before can still have its items.
@@ -1787,14 +1829,14 @@ impl<'a> EngineFacts<'a> {
         let row = self
             .connection
             .prepare_cached(
-                "SELECT lock_level IS NOT NULL, open_by_default, map_marker, map_marker_flags
+                "SELECT lock_level, open_by_default, map_marker, map_marker_flags
                  FROM reference_details WHERE reference_id = ?1",
             )
             .and_then(|mut statement| {
                 statement
                     .query_row([reference.0], |row| {
                         Ok(Details {
-                            locked: row.get(0)?,
+                            lock_level: row.get(0)?,
                             open: row.get(1)?,
                             is_marker: row.get(2)?,
                             marker: row.get(3)?,
@@ -1876,6 +1918,14 @@ impl<'a> EngineFacts<'a> {
             // A start or stop since initialization invalidates the initial binding.
             // Explicit observations and script fills have already been checked.
             return None;
+        }
+        // A script stop also invalidates implicit fills of a start-game quest.
+        // The alias declaration was checked above. Unknown indices stay unknown.
+        if self
+            .scripts
+            .is_some_and(|scripts| scripts.aliases_expired(quest.0))
+        {
+            return Some(Fill::Empty);
         }
         if initial {
             return Some(fill);
@@ -2463,8 +2513,15 @@ impl GameState for EngineFacts<'_> {
             return Some(base);
         }
         let base = self.authored_base(reference)?;
-        // The function asks for the actor that the leveled list picked, and none was picked yet.
+        // This asks for the actor that the leveled list picked, and none was picked yet.
         (!self.is_leveled(base)?).then_some(FormId(base))
+    }
+
+    fn placed_record(&self, reference: FormId) -> Option<FormId> {
+        // Only a reference that the plugins do not place needs an observed record.
+        self.authored_base(reference)
+            .map(FormId)
+            .or_else(|| self.binding(|c| c.resolved_bases.get(&reference).copied()))
     }
 
     fn voice_type(&self, reference: FormId) -> Option<Option<FormId>> {
@@ -2819,13 +2876,27 @@ impl GameState for EngineFacts<'_> {
         (!open).then_some(false)
     }
 
+    fn lock_level(&self, reference: FormId) -> Option<u8> {
+        if let Some(level) = self.details(reference)?.lock_level {
+            // silent-ok: a level outside a byte is no level the game can hold, so it stays unknown
+            return u8::try_from(level).ok();
+        }
+        // GetLockLevel (11012) gives doors and containers a default level of zero.
+        let kind = self.record_type(self.authored_base(reference)?)?;
+        matches!(kind.as_str(), "DOOR" | "CONT").then_some(0)
+    }
+
+    fn default_open(&self, reference: FormId) -> Option<bool> {
+        Some(self.details(reference)?.open)
+    }
+
     fn is_locked(&self, reference: FormId) -> Option<bool> {
         let changed = self
             .scripts
             .and_then(|scripts| scripts.locked.get(&reference.0));
         match changed {
             Some(locked) => Some(*locked),
-            None => Some(self.details(reference)?.locked),
+            None => Some(self.details(reference)?.lock_level.is_some()),
         }
     }
 
@@ -2956,6 +3027,62 @@ impl GameState for EngineFacts<'_> {
 
     fn script_variable(&self, reference: FormId, name: &str) -> Option<f32> {
         self.authored_variable(&[self.authored_base(reference)?, reference.0], name)
+    }
+
+    fn faction_candidates(&self, reference: FormId) -> (Vec<FormId>, bool) {
+        let mut candidates = HashSet::new();
+        let actor = self
+            .authored_base(reference)
+            .and_then(|base| self.actor_part(base, USE_FACTIONS));
+        let mut complete = actor.is_some();
+        if let Some(actor) = actor {
+            for entry in actor.all(b"SNAM") {
+                if let Some([a, b, c, d, _, _, _, _]) =
+                    entry.first_chunk::<8>().filter(|_| entry.len() == 8)
+                {
+                    candidates.insert(FormId(u32::from_le_bytes([*a, *b, *c, *d])));
+                } else {
+                    complete = false;
+                }
+            }
+        }
+        if let Some(givers) = self.givers() {
+            for gift in givers.keys() {
+                if let Gift::Faction(id) = gift {
+                    candidates.insert(FormId(*id));
+                }
+            }
+        } else {
+            complete = false;
+        }
+        if let Some(scripts) = self.scripts {
+            for &(actor, faction) in scripts.factions.keys() {
+                if actor == reference.0 {
+                    candidates.insert(FormId(faction));
+                }
+            }
+        }
+        if let Some(scenario) = &self.scenario {
+            for &(actor, faction) in scenario.memberships.keys() {
+                if actor == reference {
+                    candidates.insert(faction);
+                }
+            }
+        }
+        for context in [
+            self.scenario.as_ref().and_then(|s| s.inputs.activity()),
+            self.providers.and_then(|p| p.inputs.activity()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for &(actor, faction) in context.faction_ranks.keys() {
+                if actor == reference {
+                    candidates.insert(faction);
+                }
+            }
+        }
+        (candidates.into_iter().collect(), complete)
     }
 
     fn observed_membership(&self, reference: FormId, faction: FormId) -> Option<bool> {
@@ -3241,6 +3368,7 @@ impl GameState for EngineFacts<'_> {
         let flags = weather.find(b"DATA")?.get(WEATHER_FLAGS)?;
         let flag = match kind {
             WeatherKind::Pleasant => 0x1,
+            WeatherKind::Cloudy => 0x2,
             WeatherKind::Rainy => 0x4,
             WeatherKind::Snowy => 0x8,
         };
@@ -3263,6 +3391,17 @@ impl GameState for EngineFacts<'_> {
         if let Some(rotation) = self.binding(|c| c.references.get(&reference)?.rotation) {
             return rotation.iter().all(|x| x.is_finite()).then_some(rotation);
         }
+        self.starting_angles(reference)
+    }
+
+    fn starting_position(&self, reference: FormId) -> Option<[f32; 3]> {
+        if reference.0 == PLAYER_REFERENCE {
+            return None;
+        }
+        self.position(reference).map(|(_, point)| point)
+    }
+
+    fn starting_angles(&self, reference: FormId) -> Option<[f32; 3]> {
         if reference.0 == PLAYER_REFERENCE {
             return None;
         }
@@ -3469,6 +3608,11 @@ impl GameState for EngineFacts<'_> {
             }
         }
         Some(count)
+    }
+
+    fn actor_class(&self, reference: FormId) -> Option<FormId> {
+        let stats = self.actor_part(self.actor_identity(reference)?, USE_STATS)?;
+        stats.link(b"CNAM").map(FormId)
     }
 
     fn race(&self, reference: FormId) -> Option<Option<FormId>> {
@@ -3720,37 +3864,23 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn lowest_relationship_rank(&self, reference: FormId) -> Option<i8> {
-        let actor = self.base_record(reference)?.0;
-        if self.record_type(actor)? != "NPC_" {
-            return None;
-        }
-        let mut cache = self.cache.relationships.borrow_mut();
-        let records = cache.get_or_insert_with(|| self.read_relationships());
-        if records.is_open_for(actor) {
-            return None;
-        }
-        let mut ranks = HashMap::new();
-        for (&pair, relationship) in &records.pairs {
-            if let Some(other) = counterpart(pair, actor) {
-                ranks.insert(other, relationship.value()?);
-            }
-        }
-        if let Some(state) = self.scripts {
-            let mut changed = HashSet::new();
-            for (&pair, &rank) in &state.relationships {
-                let Some(other) = counterpart(pair, reference.0) else {
-                    continue;
-                };
-                let base = self.base_record(FormId(other))?.0;
-                // Changes name references, while the authored pairs name base records.
-                if !changed.insert(base) || self.record_type(base)? != "NPC_" {
-                    return None;
-                }
-                ranks.insert(base, rank);
-            }
-        }
         // GetLowestRelationshipRank (11023) uses zero only for an empty set.
-        Some(ranks.into_values().min().unwrap_or(0)) // silent-ok: no defined relationships.
+        Some(
+            self.relationship_ranks(reference)?
+                .into_values()
+                .min()
+                .unwrap_or(0),
+        ) // silent-ok: no defined relationships.
+    }
+
+    fn highest_relationship_rank(&self, reference: FormId) -> Option<i8> {
+        // GetHighestRelationshipRank (10821) can be negative.
+        Some(
+            self.relationship_ranks(reference)?
+                .into_values()
+                .max()
+                .unwrap_or(0),
+        ) // silent-ok: no defined relationships.
     }
 
     fn has_spell(&self, reference: FormId, spell: FormId) -> Option<bool> {
@@ -4163,7 +4293,7 @@ pub fn player_place(world: &mut World) -> Option<PlayerPlace> {
 
 fn open_database(pack: &Path) -> Result<Connection, String> {
     let path = pack.join("skyrim_world.db");
-    Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    shared::database::open_read_only(&path)
         .map_err(|error| format!("cannot open {}: {error}", path.display()))
 }
 
@@ -4582,6 +4712,26 @@ mod tests {
     }
 
     #[test]
+    fn script_stop_invalidates_initial_reference_and_location_in_conditions() {
+        let connection = pack_with_quests();
+        let mut scripts = WorldState::default();
+        scripts.quests.insert(
+            RUNNING,
+            QuestState {
+                running: false,
+                ..QuestState::default()
+            },
+        );
+        let facts = EngineFacts::new(&connection, Some(&scripts), None);
+        let q = FormId(RUNNING);
+        assert_eq!(facts.is_quest_running(q), Some(false));
+        assert_eq!(facts.alias_reference(q, 0), Some(None));
+        assert_eq!(facts.alias_location(q, 4), Some(None));
+        assert_eq!(facts.is_in_alias(q, 0, FormId(INSIDE)), Some(false));
+        assert_eq!(facts.alias_reference(q, 9), None);
+    }
+
+    #[test]
     fn a_quest_that_scripts_changed_keeps_their_state() {
         let connection = pack_with_quests();
         let mut scripts = WorldState::default();
@@ -4835,6 +4985,7 @@ mod tests {
         data[ACBS_LEVEL] = 12;
         let child = vec![
             (*b"ACBS", data.clone()),
+            (*b"CNAM", link(0x199)),
             (*b"RNAM", link(0x190)),
             (*b"SPLO", link(0x191)),
         ];
@@ -4871,8 +5022,10 @@ mod tests {
         assert_eq!(facts.parent_role(child, woman), Some(false));
         assert_eq!(facts.parent_role(woman, follower), Some(false));
         assert_eq!(facts.parent_role(woman, FormId(0x999)), None);
+        assert_eq!(facts.actor_class(child), Some(FormId(0x199)));
         assert_eq!(facts.lowest_relationship_rank(child), Some(3));
         assert_eq!(facts.lowest_relationship_rank(woman), Some(3));
+        assert_eq!(facts.highest_relationship_rank(follower), Some(0));
         assert_eq!(facts.lowest_relationship_rank(follower), Some(0));
         assert_eq!(facts.relationship_rank(child, woman), Some(3));
         assert_eq!(facts.relationship_rank(woman, child), Some(3));
@@ -4881,6 +5034,7 @@ mod tests {
         scripts.relationships.insert((769, 770), 4);
         scripts.globals.insert(0x197, 6.0);
         let changed = EngineFacts::new(&connection, Some(&scripts), None);
+        assert_eq!(changed.highest_relationship_rank(woman), Some(4));
         assert_eq!(changed.lowest_relationship_rank(woman), Some(3));
         assert_eq!(changed.lowest_relationship_rank(follower), Some(4));
         assert_eq!(changed.relationship_rank(woman, follower), Some(4));
@@ -5328,6 +5482,11 @@ mod tests {
         insert(&connection, DOOR + 1, "STAT", vec![]);
         let facts = EngineFacts::new(&connection, None, None);
         let [locked, open, seen, hidden, plain] = [400, 401, 402, 403, OUTSIDE].map(FormId);
+        assert_eq!(facts.lock_level(locked), Some(25));
+        assert_eq!(facts.lock_level(open), Some(0));
+        assert_eq!(facts.default_open(open), Some(true));
+        assert_eq!(facts.default_open(locked), Some(false));
+        assert_eq!(facts.lock_level(FormId(0x999)), None);
         assert_eq!(facts.is_locked(locked), Some(true));
         assert_eq!(facts.is_locked(open), Some(false));
         assert_eq!(facts.is_locked(plain), Some(false));
@@ -5344,6 +5503,7 @@ mod tests {
         scripts.locked.insert(400, false);
         scripts.map_markers.insert(403);
         let facts = EngineFacts::new(&connection, Some(&scripts), None);
+        assert_eq!(facts.lock_level(locked), Some(25));
         assert_eq!(facts.is_locked(locked), Some(false));
         assert_eq!(facts.map_marker(hidden), None);
         assert_eq!(facts.take_faults(), Vec::<String>::new());
@@ -5427,6 +5587,16 @@ mod tests {
         let facts = EngineFacts::new(&connection, None, None);
         assert_eq!(facts.object_type(FormId(INSIDE)), Some(43));
         assert_eq!(facts.object_type(FormId(0x999)), None);
+        let scenario = scenario::console_scenario(&["rotation.200=0,0,30"])
+            .unwrap()
+            .unwrap();
+        let rotated = EngineFacts::new(&connection, None, None).with_scenario(scenario);
+        assert_eq!(rotated.angles(FormId(INSIDE)), Some([0.0, 0.0, 30.0]));
+        assert_eq!(
+            rotated.starting_angles(FormId(INSIDE)),
+            Some([0.0, 0.0, 90.0])
+        );
+        assert_eq!(rotated.starting_position(FormId(PLAYER_REFERENCE)), None);
         assert_eq!(facts.angles(FormId(INSIDE)), Some([0.0, 0.0, 90.0]));
         assert_eq!(facts.angles(FormId(OUTSIDE)), None);
         assert_eq!(facts.angles(FormId(PLAYER_REFERENCE)), None);
@@ -5467,6 +5637,7 @@ mod tests {
         let facts = facts.with_weather(Some(0x1A0)).with_random_numbers(7);
         assert_eq!(facts.weather(), Some(FormId(0x1A0)));
         assert_eq!(facts.weather_share(WeatherKind::Rainy), Some(1.0));
+        assert_eq!(facts.weather_share(WeatherKind::Cloudy), Some(0.0));
         assert_eq!(facts.weather_share(WeatherKind::Snowy), Some(0.0));
         assert_eq!(facts.weather_share(WeatherKind::Pleasant), Some(0.0));
         let rolls: Vec<_> = (0..2000).map(|_| facts.random_percent().unwrap()).collect();
@@ -6210,8 +6381,7 @@ mod tests {
     fn measure_a_real_pack() {
         let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
         let subject = std::env::var("MUDCRAB_CONDITION_SUBJECT").unwrap();
-        let connection =
-            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let connection = shared::database::open_read_only(path).unwrap();
         let owners: Vec<u32> = connection
             .prepare("SELECT DISTINCT owner_id FROM condition_lists")
             .unwrap()

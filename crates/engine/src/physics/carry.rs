@@ -80,7 +80,6 @@ use crate::{
 use bevy::{ecs::schedule::common_conditions::not, prelude::*};
 use bevy_rapier3d::prelude::*;
 use color_eyre::{Result, eyre::WrapErr};
-use rusqlite::{Connection, OpenFlags};
 use shared::records::ArchivedRecordData;
 use std::{collections::HashMap, path::Path};
 
@@ -217,7 +216,7 @@ impl CarryTuning {
     /// the two that `Skyrim.esm` overrides. A pack without GMST records, or with undecodable ones,
     /// keeps the defaults. Read-only.
     pub fn from_world_database(path: &Path) -> Result<Self> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        let connection = shared::database::open_read_only(path)
             .wrap_err_with(|| format!("opening carry settings in {}", path.display()))?;
         let mut statement = connection
             .prepare("SELECT data FROM records WHERE record_type='GMST'")
@@ -1143,7 +1142,8 @@ mod tests {
 
     fn pack_with(rows: &[(u32, &str, Vec<u8>)]) -> tempfile::TempDir {
         let directory = tempfile::tempdir().unwrap();
-        let connection = Connection::open(directory.path().join("skyrim_world.db")).unwrap();
+        let connection =
+            rusqlite::Connection::open(directory.path().join("skyrim_world.db")).unwrap();
         connection
             .execute_batch(
                 "CREATE TABLE records (form_id INTEGER PRIMARY KEY, record_type TEXT NOT NULL, \

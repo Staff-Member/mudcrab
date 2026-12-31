@@ -56,7 +56,7 @@ use bevy::{
 };
 use color_eyre::Result;
 use color_eyre::eyre::WrapErr;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use std::{
     collections::HashSet,
@@ -503,7 +503,10 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
         let opened =
             open_world_catalogs_parallel(&config, &database_path, database_features, false, false)?;
         let database = opened.database?;
-        let asset_catalog = opened.asset_catalog?;
+        let mut asset_catalog = opened.asset_catalog?;
+        if let Some(textures) = &game_textures {
+            asset_catalog.use_game_textures(textures.names());
+        }
         let cell_cache = opened.cell_cache?;
         let environment = opened.environment.unwrap_or_else(|error| {
             // LogPlugin is installed later, so report this startup failure directly.
@@ -577,7 +580,10 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             )?);
         }
         let database = opened.database?;
-        let asset_catalog = opened.asset_catalog?;
+        let mut asset_catalog = opened.asset_catalog?;
+        if let Some(textures) = &game_textures {
+            asset_catalog.use_game_textures(textures.names());
+        }
         // Authored lighting, weather, climate and image space, when the database has them (#269).
         // Read only. The sun consumes climate timing and GMST settings from this catalog, and
         // InteriorEnvironmentPlugin applies the authored interior lighting from it (RF-LIGHT-CPU-010).
@@ -627,6 +633,19 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                             "warning: weather {}: the record has no {}; the exterior draws no fog",
                             weather.label(),
                             weather.fog_omissions.join(", ")
+                        );
+                    }
+                    if weather.clouds.is_empty() {
+                        eprintln!(
+                            "warning: weather {}: no cloud layers in the pack; either the weather has none, or the pack predates them and needs converting again",
+                            weather.label()
+                        );
+                    }
+                    if !weather.refused_clouds.is_empty() {
+                        eprintln!(
+                            "warning: weather {}: cloud layers {:?} name an unsafe texture path and are not drawn",
+                            weather.label(),
+                            weather.refused_clouds
                         );
                     }
                     let skyrim =
@@ -793,6 +812,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
     app.insert_resource(crate::sun::GameClock::from_config(&config));
     let visual_profile = config.visual_profile;
     if let Some(textures) = game_textures {
+        app.insert_resource(textures.names());
         textures.register(&mut app);
     }
     app.insert_resource(config.visual_profile)
@@ -842,7 +862,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             crate::terrain_upload::TerrainUploadPlugin,
             crate::mesh_preparation_retry::MeshPreparationRetryPlugin,
             crate::mesh_residency_audit::MeshResidencyAuditPlugin,
-            SkyPlugin,
+            (SkyPlugin, crate::clouds::CloudsPlugin),
             SkyrimCinematicPostPlugin,
             ConsolePlugin,
             crate::console_selection::ConsoleSelectionPlugin,
@@ -3157,7 +3177,7 @@ fn initial_walk_ground_height(
     {
         return Ok(None);
     }
-    let connection = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let connection = shared::database::open_read_only(database_path)
         .wrap_err_with(|| format!("failed to open {}", database_path.display()))?;
     let cell_id = connection
         .query_row(
@@ -3421,7 +3441,10 @@ fn capture_acceptance_screenshot(
     world_database: Option<Res<WorldDatabase>>,
     renderer: Res<RendererMetrics>,
     grass: Option<Res<crate::grass::GrassMetrics>>,
-    grass_renderer: Option<Res<crate::grass_render::GrassRenderMetrics>>,
+    (grass_renderer, clouds): (
+        Option<Res<crate::grass_render::GrassRenderMetrics>>,
+        Option<Res<crate::clouds::CloudReadiness>>,
+    ),
     mut exit: MessageWriter<AppExit>,
     exit_reason: Option<Res<ExitReason>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
@@ -3467,7 +3490,8 @@ fn capture_acceptance_screenshot(
         grass.as_deref(),
         grass_renderer.as_deref(),
     );
-    if !assets_ready || !renderer_ready || !grass_ready {
+    let clouds_ready = clouds.is_none_or(|clouds| !clouds.is_pending());
+    if !assets_ready || !renderer_ready || !grass_ready || !clouds_ready {
         return;
     }
     if let Some(parent) = path.parent()
@@ -4007,8 +4031,7 @@ mod tests {
                 assert_eq!(bytes, expected);
             }
         });
-        let database =
-            Connection::open_with_flags(&database_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let database = shared::database::open_read_only(&database_path).unwrap();
         let value: String = database
             .query_row("SELECT value FROM fixture", [], |row| row.get(0))
             .unwrap();

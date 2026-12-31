@@ -575,9 +575,7 @@ fn portal_incidence_order_matches_retail_renders() {
             let path = std::path::PathBuf::from(root)
                 .join(&case.name)
                 .with_extension("db");
-            let converted =
-                Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                    .unwrap();
+            let converted = shared::database::open_read_only(path).unwrap();
             check_portal_order_meshes(
                 &case,
                 &load_room_graph(&converted, case.cell).unwrap(),

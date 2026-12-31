@@ -16,6 +16,78 @@ fn valid_shout_variation(code: i32) -> bool {
 /// Axis arrays follow X, Y, Z. No component is implied by the presence of another.
 #[derive(Clone, Debug, Default)]
 pub struct ReferenceActivity {
+    /// Effective reference scale including any actor height adjustment (Creation Kit wiki 11457).
+    pub scale: Option<f32>,
+    /// Turn direction, zero for still, one for left and two for right (Creation Kit wiki 12599).
+    pub turn_direction: Option<u8>,
+    /// Attack history maintained by the actor (Creation Kit wiki 24478).
+    pub attacked: Option<bool>,
+    /// Knocked-down creature facing upward (Creation Kit wiki 12302).
+    pub facing_up: Option<bool>,
+    /// Knockdown flag, independent of the animation state code (Creation Kit wiki 10974).
+    pub knocked_down: Option<bool>,
+    /// Player intimidation flag (Creation Kit wiki 23470).
+    pub intimidated_by_player: Option<bool>,
+    /// Actor walk speed, independent of current velocity (Creation Kit wiki 11664).
+    pub walk_speed: Option<f32>,
+    /// Package switch deferred because the player is nearby (Creation Kit wiki 12266).
+    pub continuing_package: Option<bool>,
+    /// Actor unconsciousness flag (Creation Kit wiki 11589).
+    pub unconscious: Option<bool>,
+    /// Fallen quadruped with its left side facing upward (Creation Kit wiki 12425).
+    pub left_up: Option<bool>,
+    /// Running gait, independent of sprinting (Creation Kit wiki 12539).
+    pub actor_running: Option<bool>,
+    /// Actor has the no-rumors flag (Creation Kit wiki 23461).
+    pub no_rumors: Option<bool>,
+    /// Actor ignores friendly hits (Creation Kit wiki 23579).
+    pub ignore_friendly_hits: Option<bool>,
+    /// Elapsed game hours dead, zero for a starts-dead reference (Creation Kit wiki 11563).
+    pub hours_dead: Option<f32>,
+    /// Last hit on the actor was critical (Creation Kit wiki 10977).
+    pub last_hit_critical: Option<bool>,
+    /// Local light level in the range 0 through 150 (Creation Kit wiki 10992).
+    pub light_level: Option<f32>,
+    /// Actor under the control of a scene package (12547).
+    pub scene_package: Option<bool>,
+    /// Item condition multiplier after tempering (23462).
+    pub item_health: Option<f32>,
+    /// Whether the actor's current race is playable (10919).
+    pub playable_race: Option<bool>,
+    /// Package type code, separate from the package form and procedure (10586).
+    pub package_type: Option<i16>,
+    /// Current cell's encounter zone, or a confirmed unzoned cell (10876).
+    pub encounter_zone: Option<Option<FormId>>,
+    /// Individual limb loss observations (12430).
+    pub lost_limbs: HashMap<u8, bool>,
+    /// Current critical stage code (12357).
+    pub critical_stage: Option<u8>,
+    /// Skill governing the reference's weapon (12627).
+    pub weapon_skill: Option<u32>,
+    /// Wait state of this actor (12613), distinct from the player's wait menu.
+    pub waiting: Option<bool>,
+    /// Whether the actor owns the current cell directly or through a faction (12391).
+    pub owns_current_cell: Option<bool>,
+    /// Number of targets engaged by the actor's combat group (23575).
+    pub group_targets: Option<u16>,
+    /// Potion poison flag or poison spell type on this reference's base (24791).
+    pub poison: Option<bool>,
+    /// Complete union of keywords on the current entry point spell's effects (24575).
+    pub effect_keywords: Option<HashSet<FormId>>,
+    /// Complete set of magic skills on those effects (9460).
+    pub effect_skills: Option<HashSet<u32>>,
+    /// Casting perk on the spell represented by a temporary reference (24690).
+    pub casting_perk: Option<Option<FormId>>,
+    /// Whether recovery from bleedout is disabled (Actor, 25215).
+    pub no_bleedout_recovery: Option<bool>,
+    /// Last hit body part and killing blow limb are distinct (10832, 10970).
+    /// The inner None records an observed absence of hit data.
+    pub hit_location: Option<Option<u8>>,
+    pub killing_limb: Option<Option<u8>>,
+    /// Death record code (23458). Its numeric values have no inferred names.
+    pub death_cause: Option<Option<i16>>,
+    /// Keywords on the current attack, when a complete set is available (12210).
+    pub attack_keywords: Option<HashSet<FormId>>,
     /// Current XYZ rotation in degrees.
     pub rotation: Option<[f32; 3]>,
     /// Measured combat group count (709).
@@ -154,6 +226,48 @@ pub enum StoryMember {
 /// Facts supplied by a single observation or captured from a runtime resource.
 #[derive(Clone, Debug, Default)]
 pub struct ActivityContext {
+    /// Normalized wind speed of the active weather (Creation Kit wiki 11692).
+    pub wind_speed: Option<f32>,
+    /// Fraction of the weather transition completed (Creation Kit wiki 10619).
+    pub weather_percent: Option<f32>,
+    /// Whether the player has ever murdered an NPC (Creation Kit wiki 12482).
+    pub player_murdered: Option<bool>,
+    /// Effective game setting for disabling gore (Creation Kit wiki 12326).
+    pub gore_disabled: Option<bool>,
+    /// Number of actors in high process (Creation Kit wiki 10414).
+    pub high_process_count: Option<u16>,
+    /// Real hours played on this character (Creation Kit wiki 24691).
+    pub real_hours: Option<f32>,
+    /// Player skipping time by waiting or sleeping (23282, 24794).
+    pub skipping_time: Option<bool>,
+    /// The reference held by the player, including telekinesis (12499).
+    pub grabbed: Option<Option<FormId>>,
+    /// Expulsion from each observed faction (11310).
+    pub expelled: HashMap<FormId, bool>,
+    /// Value of the player's stolen-goods sales counter (23572).
+    pub sold_stolen: Option<u32>,
+    /// Last executed action and separately observed actions in progress (23451, 12495).
+    pub last_action: Option<u8>,
+    pub active_actions: HashMap<u8, bool>,
+    /// Player knowledge by form (14409), independent of currently equipped spells.
+    pub known_forms: HashMap<FormId, bool>,
+    /// Whether the player has ever collected a note of the requested type (10811).
+    pub collected_notes: HashMap<u32, bool>,
+    /// Named General Stats counters (11323).
+    pub misc_stats: HashMap<String, u32>,
+    /// The actor speaking through each talking activator (12590).
+    pub speakers: HashMap<FormId, Option<FormId>>,
+    /// Crime awareness by victim, perpetrator and crime type (10570).
+    pub crime_awareness: HashMap<(FormId, FormId, u32), bool>,
+    /// Cumulative infamy per faction (25170â€“25172), separate from current bounties.
+    pub infamy: HashMap<(FormId, super::Crimes), u32>,
+    /// Unwitnessed theft value per faction (25316).
+    pub unwitnessed_theft: HashMap<FormId, u32>,
+    /// Complete owners of a cell and its applicable encounter zone (23603).
+    /// Only direct NPC and faction records belong here.
+    pub cell_owners: HashMap<FormId, HashSet<FormId>>,
+    /// Spell identity is independent of casting method and effect keywords (12271).
+    pub equipped_spells: HashMap<(FormId, super::SpellSlot), Option<FormId>>,
     /// Directed combat target observations (513).
     pub combat_matches: HashMap<(FormId, FormId), bool>,
     /// Combat target keyword observations (707), keyed by actor and keyword.
@@ -397,9 +511,17 @@ impl ActivityContext {
         self.faction_ranks.retain(|(actor, _), _| *actor != id);
         self.sight.retain(|(a, b), _| *a != id && *b != id);
         self.within.retain(|(a, p, _), _| *a != id && *p != id);
+        self.speakers
+            .retain(|source, actor| *source != id && *actor != Some(id));
+        self.crime_awareness
+            .retain(|(victim, actor, _), _| *victim != id && *actor != id);
+        self.equipped_spells.retain(|(actor, _), _| *actor != id);
         self.visible.remove(&id);
         if self.camera_target == Some(id) {
             self.camera_target = None;
+        }
+        if self.grabbed == Some(Some(id)) {
+            self.grabbed = None;
         }
         if self.last_mount == Some(Some(id)) {
             self.last_mount = None;
@@ -423,7 +545,212 @@ impl EngineFacts<'_> {
             }
             raw()
         };
+        let form_argument = || {
+            if query.uses_aliases || query.uses_package_data {
+                return Err(UnknownReason::Unsettled("the observed form argument"));
+            }
+            p.form.ok_or(missing)
+        };
         let answer = match query.function {
+            109 => {
+                let skill = direct()?;
+                self.reading(subject()?, |r| r.weapon_skill)
+                    .map(|v| flag(v == skill))
+            }
+            111 => self.reading(subject()?, |r| r.waiting).map(flag),
+            122 => {
+                let victim = subject()?;
+                let actor = self.observed_reference(query)?;
+                let crime = query.parameters[1]
+                    .raw
+                    .ok_or(UnknownReason::ParameterMissing(1))?;
+                self.binding(|c| c.crime_awareness.get(&(victim, actor, crime)).copied())
+                    .map(flag)
+            }
+            146 => self.reading(subject()?, |r| r.owns_current_cell).map(flag),
+            312 => {
+                let name = p.text.as_deref().filter(|s| !s.is_empty()).ok_or(missing)?;
+                self.binding(|c| c.misc_stats.get(name).copied())
+                    .map(|n| super::single(f64::from(n)))
+            }
+            367 => self
+                .binding(|c| c.last_action)
+                .filter(|n| (1..=14).contains(n))
+                .map(f32::from),
+            368 => {
+                let action = u8::try_from(direct()?)
+                    // silent-ok: a code that does not fit is reported as unsettled below
+                    .ok()
+                    .filter(|n| (1..=14).contains(n))
+                    .ok_or(UnknownReason::Unsettled("the player action code"))?;
+                self.binding(|c| c.active_actions.get(&action).copied())
+                    .map(flag)
+            }
+            370 => {
+                let source = subject()?;
+                let actor = self.observed_reference(query)?;
+                self.binding(|c| c.speakers.get(&source).copied())
+                    .map(|speaker| flag(speaker == Some(actor)))
+            }
+            381 => {
+                let kind = direct()?;
+                if subject()?.0 == super::PLAYER_REFERENCE {
+                    self.binding(|c| c.collected_notes.get(&kind).copied())
+                        .map(flag)
+                } else {
+                    Some(0.0)
+                }
+            }
+            416 => self.reading(subject()?, |r| r.group_targets).map(f32::from),
+            493 => {
+                let known = form_argument()?;
+                self.binding(|c| c.known_forms.get(&known).copied())
+                    .map(flag)
+            }
+            693 => {
+                let keyword = form_argument()?;
+                self.reading(subject()?, |r| {
+                    Some(flag(r.effect_keywords.as_ref()?.contains(&keyword)))
+                })
+            }
+            696 => {
+                let skill = direct()?;
+                self.reading(subject()?, |r| {
+                    Some(flag(r.effect_skills.as_ref()?.contains(&skill)))
+                })
+            }
+            713 => {
+                let perk = form_argument()?;
+                self.reading(subject()?, |r| r.casting_perk)
+                    .map(|v| flag(v == Some(perk)))
+            }
+            721 => self.reading(subject()?, |r| r.poison).map(flag),
+            // The parameter variant asks about the named actor's dialogue history (11552).
+            172 => self.activity(
+                self.observed_reference(query)?,
+                super::Activity::TalkedToPlayer,
+            ),
+            280 => {
+                let cell = form_argument()?;
+                let owner = &query.parameters[1];
+                let expected = match (owner.form, owner.raw) {
+                    (Some(form), _) => form,
+                    (None, Some(0)) => self
+                        .base_record(FormId(super::PLAYER_REFERENCE))
+                        .ok_or(UnknownReason::Fact("the player base record"))?,
+                    _ => return Err(UnknownReason::ParameterMissing(1)),
+                };
+                self.binding(|c| Some(flag(c.cell_owners.get(&cell)?.contains(&expected))))
+            }
+            366 => {
+                let faction = form_argument()?;
+                self.binding(|c| c.unwitnessed_theft.get(&faction).copied())
+                    .map(|v| super::single(f64::from(v)))
+            }
+            533..=535 => {
+                let faction = form_argument()?;
+                let category = match query.function {
+                    534 => super::Crimes::Violent,
+                    535 => super::Crimes::Nonviolent,
+                    _ => super::Crimes::All,
+                };
+                self.binding(|c| {
+                    let get = |kind| c.infamy.get(&(faction, kind)).copied();
+                    get(category).or_else(|| {
+                        if category != super::Crimes::All {
+                            return None;
+                        }
+                        get(super::Crimes::Violent)?.checked_add(get(super::Crimes::Nonviolent)?)
+                    })
+                })
+                .map(|v| super::single(f64::from(v)))
+            }
+            595 => {
+                let actor = subject()?;
+                let expected = form_argument()?;
+                let source = query.parameters[1]
+                    .raw
+                    .ok_or(UnknownReason::ParameterMissing(1))?
+                    .cast_signed();
+                let slot = super::SpellSlot::decode(source)
+                    .ok_or(UnknownReason::Unsettled("the casting source"))?;
+                // New slot metadata supersedes all older facts about that slot.
+                for inputs in [
+                    self.scenario.as_ref().map(|s| &s.inputs),
+                    self.providers.map(|p| &p.inputs),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if let Some(spell) = inputs
+                        .activity()
+                        .and_then(|c| c.equipped_spells.get(&(actor, slot)))
+                    {
+                        return Ok(flag(*spell == Some(expected)));
+                    }
+                    if inputs.spell(actor, source).is_some()
+                        || inputs
+                            .activity()
+                            .and_then(|c| c.references.get(&actor)?.hand_type(source))
+                            .is_some()
+                    {
+                        break;
+                    }
+                }
+                None
+            }
+            694 => self
+                .reading(subject()?, |r| r.no_bleedout_recovery)
+                .map(flag),
+            390 | 495 => {
+                let actor = subject()?;
+                self.reading(actor, |r| {
+                    if query.function == 390 {
+                        r.hit_location
+                    } else {
+                        r.killing_limb
+                    }
+                })
+                .filter(|slot| slot.is_none_or(|v| v <= 5))
+                .map(|slot| slot.map_or(-1.0, f32::from))
+            }
+            396 => {
+                let actor = subject()?;
+                self.reading(actor, |r| r.death_cause)
+                    .map(|code| code.map_or(-1.0, f32::from))
+                    .or_else(|| (GameState::is_actor(self, actor) == Some(false)).then_some(-1.0))
+            }
+            697 => {
+                let keyword = form_argument()?;
+                self.reading(subject()?, |r| {
+                    Some(flag(r.attack_keywords.as_ref()?.contains(&keyword)))
+                })
+            }
+            // The wiki specifies a numeric result for these legacy functions.
+            // An obsolete label alone does not establish a return value.
+            // GetIsCreature (23364), IsIdlePlaying (12350), IsHorseStolen (12338),
+            // IsActorUsingATorch (12196) and GetConcussed (10553).
+            64 | 112 | 282 | 306 | 488 => {
+                subject()?;
+                Some(0.0)
+            }
+            // GetIsCreatureType (23445) and GetIsAlignment (10890).
+            437 | 473 => {
+                subject()?;
+                direct()?;
+                Some(0.0)
+            }
+            // GetStaminaPercentage (11529) reports one even with depleted stamina.
+            128 => {
+                subject()?;
+                Some(1.0)
+            }
+            // GetXPForNextLevel (11704).
+            530 => Some(0.0),
+            // The desktop client is neither Xbox 360 nor PS3 (12634, 12491).
+            // IsWin32 (12629) includes 64-bit Windows builds.
+            309 | 520 => Some(0.0),
+            521 => Some(flag(cfg!(target_os = "windows"))),
             27 | 624 | 522 | 523 => {
                 let camera = matches!(query.function, 522 | 523);
                 // The target of the condition goes before the one of the camera.
@@ -501,11 +828,13 @@ impl EngineFacts<'_> {
                         .map(flag),
                 }
             }
-            250 | 625 => {
+            // GetLocationAliasCleared (11005) and IsLocAliasLoaded (23573)
+            // take an alias number even when USE_ALIASES is absent.
+            250 | 598 | 625 | 626 => {
                 if query.uses_package_data {
                     return Err(UnknownReason::Unsettled("a package location argument"));
                 }
-                let location = if query.uses_aliases {
+                let location = if query.uses_aliases || matches!(query.function, 598 | 626) {
                     self.alias_location(
                         query.scope.quest.ok_or(UnknownReason::NoQuest)?,
                         raw()?.cast_signed(),
@@ -516,7 +845,7 @@ impl EngineFacts<'_> {
                     p.form.ok_or(missing)?
                 };
                 self.binding(|c| {
-                    let table = if query.function == 250 {
+                    let table = if matches!(query.function, 250 | 598) {
                         &c.cleared
                     } else {
                         &c.loaded
@@ -569,6 +898,95 @@ impl EngineFacts<'_> {
                     .or_else(|| self.protected_actor(id))
                     .map(flag)
             }
+            24 => self.reading(subject()?, |r| r.scale).filter(|&v| v > 0.0),
+            26 => self
+                .reading(subject()?, |r| r.turn_direction)
+                .filter(|&v| v <= 2)
+                .map(f32::from),
+            63 => self.reading(subject()?, |r| r.attacked).map(flag),
+            106 => self.reading(subject()?, |r| r.facing_up).map(flag),
+            107 => self.reading(subject()?, |r| r.knocked_down).map(flag),
+            116 => self
+                .reading(subject()?, |r| r.intimidated_by_player)
+                .map(flag),
+            142 => self
+                .reading(subject()?, |r| r.walk_speed)
+                .filter(|&v| v >= 0.0),
+            150 => self.reading(subject()?, |r| r.continuing_package).map(flag),
+            242 => self.reading(subject()?, |r| r.unconscious).map(flag),
+            285 => self.reading(subject()?, |r| r.left_up).map(flag),
+            287 => self.reading(subject()?, |r| r.actor_running).map(flag),
+            320 => self.reading(subject()?, |r| r.no_rumors).map(flag),
+            338 => self
+                .reading(subject()?, |r| r.ignore_friendly_hits)
+                .map(flag),
+            361 => self
+                .reading(subject()?, |r| r.hours_dead)
+                .filter(|&v| v >= 0.0),
+            508 => self.reading(subject()?, |r| r.last_hit_critical).map(flag),
+            710 => self.reading(subject()?, |r| r.ignores_combat).map(flag),
+            711 => self
+                .reading(subject()?, |r| r.light_level)
+                .filter(|&v| (0.0..=150.0).contains(&v)),
+            147 => self
+                .binding(|c| c.wind_speed)
+                .filter(|&v| (0.0..=1.0).contains(&v)),
+            148 => self
+                .binding(|c| c.weather_percent)
+                .filter(|&v| (0.0..=1.0).contains(&v)),
+            176 => self.binding(|c| c.player_murdered).map(flag),
+            547 => self.binding(|c| c.gore_disabled).map(flag),
+            554 => self.binding(|c| c.high_process_count).map(f32::from),
+            716 => self.binding(|c| c.real_hours).filter(|&v| v >= 0.0),
+            110 => self
+                .reading(subject()?, |r| r.package_type)
+                .filter(|v| *v >= -1)
+                .map(f32::from),
+            190 => self
+                .binding(|c| c.sold_stolen)
+                .map(|n| super::single(f64::from(n))),
+            193 | 445 => {
+                if query.uses_aliases || query.uses_package_data {
+                    return Err(UnknownReason::Unsettled("the faction or zone binding"));
+                }
+                let expected = p.form.ok_or(missing)?;
+                if query.function == 193 {
+                    self.binding(|c| c.expelled.get(&expected).copied())
+                        .map(flag)
+                } else {
+                    self.reading(subject()?, |r| r.encounter_zone)
+                        .map(|zone| flag(zone == Some(expected)))
+                }
+            }
+            397 => {
+                let limb = u8::try_from(direct()?)
+                    // silent-ok: a code that does not fit is reported as unsettled below
+                    .ok()
+                    .filter(|v| *v <= 5)
+                    .ok_or(UnknownReason::Unsettled("the limb code"))?;
+                self.reading(subject()?, |r| r.lost_limbs.get(&limb).copied())
+                    .map(flag)
+            }
+            528 => {
+                let expected = direct()?;
+                if expected > 4 {
+                    return Err(UnknownReason::Unsettled("the critical stage"));
+                }
+                self.reading(subject()?, |r| r.critical_stage)
+                    .filter(|v| *v <= 4)
+                    .map(|v| flag(u32::from(v) == expected))
+            }
+            175 | 265 => self.binding(|c| c.skipping_time).map(flag),
+            429 => self.reading(subject()?, |r| r.scene_package).map(flag),
+            463 => {
+                let other = self.observed_reference(query)?;
+                self.binding(|c| c.grabbed)
+                    .map(|held| flag(held == Some(other)))
+            }
+            723 => self
+                .reading(subject()?, |r| r.item_health)
+                .filter(|v| *v >= 0.0),
+            254 => self.reading(subject()?, |r| r.playable_race).map(flag),
             332 => self.reading(subject()?, |r| r.dangerous_water).map(flag),
             434 => self.reading(subject()?, |r| r.emotion).map(f32::from),
             435 => self.reading(subject()?, |r| r.emotion_value),
@@ -626,11 +1044,95 @@ impl ActivityContext {
                 .map_err(|_| ())
                 .and_then(|v| v.is_finite().then_some(v).ok_or(()))
         };
-        let speed = || {
+        let nonnegative = || {
             let n = number()?;
             (n >= 0.0).then_some(n).ok_or(())
         };
+        let action = |code: &str| {
+            code.parse::<u8>()
+                // silent-ok: a value that is no action code is the error below
+                .ok()
+                .filter(|n| (1..=14).contains(n))
+                .ok_or(())
+        };
         let repeated = match parts {
+            ["cell-owners", cell] => {
+                let owners = if value == "none" {
+                    HashSet::new()
+                } else {
+                    value
+                        .split(',')
+                        .map(id)
+                        .collect::<Result<HashSet<_>, _>>()?
+                };
+                self.cell_owners.insert(id(cell)?, owners).is_some()
+            }
+            ["equipped-spell", actor, source] => {
+                let slot = match *source {
+                    "left" => super::SpellSlot::Left,
+                    "right" => super::SpellSlot::Right,
+                    "voice" => super::SpellSlot::Voice,
+                    _ => return Err(()),
+                };
+                self.equipped_spells
+                    .insert((id(actor)?, slot), optional()?)
+                    .is_some()
+            }
+            ["infamy", category, faction] => {
+                let kind = match *category {
+                    "all" => super::Crimes::All,
+                    "violent" => super::Crimes::Violent,
+                    "nonviolent" => super::Crimes::Nonviolent,
+                    _ => return Err(()),
+                };
+                self.infamy
+                    .insert((id(faction)?, kind), value.parse().map_err(|_| ())?)
+                    .is_some()
+            }
+            ["unwitnessed-theft", faction] => self
+                .unwitnessed_theft
+                .insert(id(faction)?, value.parse().map_err(|_| ())?)
+                .is_some(),
+            ["last-action"] => self.last_action.replace(action(value)?).is_some(),
+            ["active-action", code] => self.active_actions.insert(action(code)?, flag()?).is_some(),
+            ["player-knows", form] => self.known_forms.insert(id(form)?, flag()?).is_some(),
+            ["collected-note", kind] => self
+                .collected_notes
+                .insert(kind.parse().map_err(|_| ())?, flag()?)
+                .is_some(),
+            ["misc-stat", name] if !name.is_empty() => self
+                .misc_stats
+                .insert(name.replace('_', " "), value.parse().map_err(|_| ())?)
+                .is_some(),
+            ["speaker", source] => self.speakers.insert(id(source)?, optional()?).is_some(),
+            ["crime-aware", victim, actor, crime] => self
+                .crime_awareness
+                .insert(
+                    (id(victim)?, id(actor)?, crime.parse().map_err(|_| ())?),
+                    flag()?,
+                )
+                .is_some(),
+            ["wind-speed"] => self
+                .wind_speed
+                .replace({
+                    let v = number()?;
+                    ((0.0..=1.0).contains(&v)).then_some(v).ok_or(())?
+                })
+                .is_some(),
+            ["weather-percent"] => self
+                .weather_percent
+                .replace({
+                    let v = number()?;
+                    ((0.0..=1.0).contains(&v)).then_some(v).ok_or(())?
+                })
+                .is_some(),
+            ["player-murdered"] => self.player_murdered.replace(flag()?).is_some(),
+            ["gore-disabled"] => self.gore_disabled.replace(flag()?).is_some(),
+            ["high-process-count"] => self
+                .high_process_count
+                .replace(value.parse::<u16>().map_err(|_| ())?)
+                .is_some(),
+            ["real-hours"] => self.real_hours.replace(nonnegative()?).is_some(),
             ["story", owner, index, kind] => {
                 let owner = if *owner == "current" {
                     None
@@ -705,6 +1207,25 @@ impl ActivityContext {
                 .package_refs
                 .insert((id(package)?, index.parse().map_err(|_| ())?), optional()?)
                 .is_some(),
+            ["expelled", faction] => self.expelled.insert(id(faction)?, flag()?).is_some(),
+            ["sold-stolen"] => self
+                .sold_stolen
+                .replace(value.parse().map_err(|_| ())?)
+                .is_some(),
+            ["limb-gone", who, limb] => {
+                let code: u8 = limb.parse().map_err(|_| ())?;
+                if code > 5 {
+                    return Err(());
+                }
+                self.references
+                    .entry(id(who)?)
+                    .or_default()
+                    .lost_limbs
+                    .insert(code, flag()?)
+                    .is_some()
+            }
+            ["skipping-time"] => self.skipping_time.replace(flag()?).is_some(),
+            ["grabbed"] => self.grabbed.replace(optional()?).is_some(),
             ["last-mount"] => self.last_mount.replace(optional()?).is_some(),
             ["worn-keyword", who, keyword] => self
                 .worn_keywords
@@ -848,6 +1369,120 @@ impl ActivityContext {
             [key, who] => {
                 let r = self.references.entry(id(who)?).or_default();
                 match *key {
+                    "scale" => r
+                        .scale
+                        .replace({
+                            let v = number()?;
+                            (v > 0.0).then_some(v).ok_or(())?
+                        })
+                        .is_some(),
+                    "turn-direction" => r
+                        .turn_direction
+                        .replace({
+                            let v = value.parse::<u8>().map_err(|_| ())?;
+                            (v <= 2).then_some(v).ok_or(())?
+                        })
+                        .is_some(),
+                    "attacked" => r.attacked.replace(flag()?).is_some(),
+                    "facing-up" => r.facing_up.replace(flag()?).is_some(),
+                    "knocked-down" => r.knocked_down.replace(flag()?).is_some(),
+                    "intimidated-by-player" => r.intimidated_by_player.replace(flag()?).is_some(),
+                    "walk-speed" => r.walk_speed.replace(nonnegative()?).is_some(),
+                    "continuing-package" => r.continuing_package.replace(flag()?).is_some(),
+                    "unconscious" => r.unconscious.replace(flag()?).is_some(),
+                    "left-up" => r.left_up.replace(flag()?).is_some(),
+                    "actor-running" => r.actor_running.replace(flag()?).is_some(),
+                    "no-rumors" => r.no_rumors.replace(flag()?).is_some(),
+                    "ignore-friendly-hits" => r.ignore_friendly_hits.replace(flag()?).is_some(),
+                    "hours-dead" => r.hours_dead.replace(nonnegative()?).is_some(),
+                    "last-hit-critical" => r.last_hit_critical.replace(flag()?).is_some(),
+                    "light-level" => r
+                        .light_level
+                        .replace({
+                            let v = number()?;
+                            ((0.0..=150.0).contains(&v)).then_some(v).ok_or(())?
+                        })
+                        .is_some(),
+                    "package-type" => {
+                        let code: i16 = value.parse().map_err(|_| ())?;
+                        if code < -1 {
+                            return Err(());
+                        }
+                        r.package_type.replace(code).is_some()
+                    }
+                    "zone" => r.encounter_zone.replace(optional()?).is_some(),
+                    "critical-stage" => {
+                        let code: u8 = value.parse().map_err(|_| ())?;
+                        if code > 4 {
+                            return Err(());
+                        }
+                        r.critical_stage.replace(code).is_some()
+                    }
+                    "hit-location" | "killing-limb" => {
+                        let code = match value {
+                            "none" | "-1" => None,
+                            // silent-ok: a value that is no limb code is the error on this line
+                            _ => Some(value.parse::<u8>().ok().filter(|n| *n <= 5).ok_or(())?),
+                        };
+                        let slot = if *key == "hit-location" {
+                            &mut r.hit_location
+                        } else {
+                            &mut r.killing_limb
+                        };
+                        slot.replace(code).is_some()
+                    }
+                    "death-cause" => {
+                        let code = match value {
+                            "none" | "-1" => None,
+                            // silent-ok: a value that is no death cause is the error on this line
+                            _ => Some(value.parse::<i16>().ok().filter(|n| *n >= 0).ok_or(())?),
+                        };
+                        r.death_cause.replace(code).is_some()
+                    }
+                    "weapon-skill" => r
+                        .weapon_skill
+                        .replace(value.parse().map_err(|_| ())?)
+                        .is_some(),
+                    "no-bleedout-recovery" => r.no_bleedout_recovery.replace(flag()?).is_some(),
+                    "waiting" => r.waiting.replace(flag()?).is_some(),
+                    "owns-cell" => r.owns_current_cell.replace(flag()?).is_some(),
+                    "group-targets" => r
+                        .group_targets
+                        .replace(value.parse().map_err(|_| ())?)
+                        .is_some(),
+                    "poison" => r.poison.replace(flag()?).is_some(),
+                    "casting-perk" => r.casting_perk.replace(optional()?).is_some(),
+                    "effect-keywords" | "attack-keywords" => {
+                        let values = if value == "none" {
+                            HashSet::new()
+                        } else {
+                            value
+                                .split(',')
+                                .map(id)
+                                .collect::<Result<HashSet<_>, _>>()?
+                        };
+                        let slot = if *key == "attack-keywords" {
+                            &mut r.attack_keywords
+                        } else {
+                            &mut r.effect_keywords
+                        };
+                        slot.replace(values).is_some()
+                    }
+                    "effect-skills" => {
+                        let values = if value == "none" {
+                            HashSet::new()
+                        } else {
+                            value
+                                .split(',')
+                                .map(str::parse::<u32>)
+                                .collect::<Result<HashSet<_>, _>>()
+                                .map_err(|_| ())?
+                        };
+                        r.effect_skills.replace(values).is_some()
+                    }
+                    "scene-package" => r.scene_package.replace(flag()?).is_some(),
+                    "item-health" => r.item_health.replace(nonnegative()?).is_some(),
+                    "playable-race" => r.playable_race.replace(flag()?).is_some(),
                     "level" => r.level.replace(value.parse().map_err(|_| ())?).is_some(),
                     "essential" => r.essential.replace(flag()?).is_some(),
                     "moving" => r.moving.replace(flag()?).is_some(),
@@ -946,8 +1581,8 @@ impl ActivityContext {
                         .is_some(),
                     "patrol-queued" => r.patrol_queued.replace(flag()?).is_some(),
                     "fast-travel" => r.fast_travel.replace(flag()?).is_some(),
-                    "target-speed" => r.target_speed.replace(speed()?).is_some(),
-                    "current-speed" => r.current_speed.replace(speed()?).is_some(),
+                    "target-speed" => r.target_speed.replace(nonnegative()?).is_some(),
+                    "current-speed" => r.current_speed.replace(nonnegative()?).is_some(),
                     _ => return Err(()),
                 }
             }

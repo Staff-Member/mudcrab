@@ -399,8 +399,8 @@ tests the `uGridsToLoad` overlap flag instead, and RF-LOD-006 is wrong for terra
 RF-S9-A6-1 and RF-S9-A6-2, unreviewed transfer).
 
 Not yet honoured: `fTreeLoadDistance` (Phase 3), the `[LOD]` fade-out multipliers, the mesh LOD
-fade distances, and the Skyrim quality presets themselves. The engine does not search for the user's
-`My Games` INI files; a launcher or script passes them explicitly.
+fade distances, and the Skyrim quality presets themselves. Interactive play reads the user's
+`My Games` INI files unless `--ini` names others. Automated runs read only the files they name.
 
 Handoff: each GLB chunk has a stable source-cell node with separately
 hideable terrain and object groups, and compatible material batches beneath

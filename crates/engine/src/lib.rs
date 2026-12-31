@@ -16,6 +16,7 @@ pub mod billboard;
 pub mod bug_report;
 mod capture_frame;
 pub mod cell_commands;
+pub mod clouds;
 pub mod color_pipeline;
 pub mod conditions;
 pub mod config;

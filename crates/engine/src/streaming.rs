@@ -15631,11 +15631,8 @@ mod rebase_collision_tests {
             panic!("set MUDCRAB_FALL_BUG_ASSETS to a converted pack directory");
         };
         let pack = std::path::PathBuf::from(pack_dir);
-        let db = rusqlite::Connection::open_with_flags(
-            pack.join("skyrim_world.db"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .expect("open skyrim_world.db read-only");
+        let db = shared::database::open_read_only(pack.join("skyrim_world.db"))
+            .expect("open skyrim_world.db read-only");
         let cache = CellCache::open(&pack.join("cell_cache.rkyv")).expect("open cell_cache.rkyv");
 
         let decode_vhgt = |blob: &[u8]| -> Vec<f32> {

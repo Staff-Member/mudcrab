@@ -7,6 +7,9 @@
 //! command-line options override every file. Keys without an engine consumer
 //! are ignored, as Skyrim ignores keys it does not know.
 //!
+//! Interactive play without `--ini` reads the installed game's own files, see
+//! [`player_files`]. Their values are defaults: the settings menu overrides them.
+//!
 //! Honoured keys:
 //!
 //! | Section | Key | Engine setting |
@@ -58,7 +61,66 @@
 use crate::config::{EngineConfig, MAX_STREAM_RADIUS};
 use serde_json::{Value, json};
 use shared::grass_settings::{GrassSettings, Source};
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+/// The settings files of the player's Skyrim, in the order they apply. Empty when the game has not
+/// written any.
+pub(crate) fn player_files() -> Vec<PathBuf> {
+    documents_folder().map_or_else(Vec::new, |documents| player_files_in(&documents))
+}
+
+fn player_files_in(documents: &Path) -> Vec<PathBuf> {
+    // Each shop's version of the game has a folder of its own.
+    ["Skyrim Special Edition", "Skyrim Special Edition GOG"]
+        .into_iter()
+        .map(|game| {
+            let folder = documents.join("My Games").join(game);
+            ["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"]
+                .into_iter()
+                .map(|name| folder.join(name))
+                .filter(|path| path.is_file())
+                .collect::<Vec<_>>()
+        })
+        .find(|files| !files.is_empty())
+        // silent-ok: a player without settings files keeps the defaults
+        .unwrap_or_default()
+}
+
+/// The Documents folder, which the player may have moved, for example into OneDrive.
+#[cfg(windows)]
+fn documents_folder() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath},
+    };
+    let mut path = std::ptr::null_mut();
+    // SAFETY: the folder ID is a constant of Windows, a null token means the current user, and
+    // `path` receives a string that this function frees below, which Windows asks for on failure
+    // too.
+    let result =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_Documents, 0, std::ptr::null_mut(), &mut path) };
+    let documents = (result >= 0 && !path.is_null()).then(|| {
+        // SAFETY: on success `path` is a NUL-terminated string.
+        let wide = unsafe {
+            let length = (0..).take_while(|&index| *path.add(index) != 0).count();
+            std::slice::from_raw_parts(path, length)
+        };
+        PathBuf::from(std::ffi::OsString::from_wide(wide))
+    });
+    // SAFETY: Windows allocated `path` or left it null, and nothing uses it after this.
+    unsafe { CoTaskMemFree(path.cast()) };
+    documents
+}
+
+/// Skyrim is a Windows game. Elsewhere its files are inside a compatibility layer's own folders.
+#[cfg(not(windows))]
+fn documents_folder() -> Option<PathBuf> {
+    None
+}
 
 /// The shortest sun shadow range the engine accepts (700 Creation units, 10 metres). It is a
 /// Mudcrab-only floor, to keep every cascade bound above the cascade near distance.
@@ -797,6 +859,22 @@ fn parse_grass_value(key: &str, default: &Value, raw: &str) -> Result<Value, &'s
 mod tests {
     use super::*;
     use shared::lod::LodTier;
+
+    #[test]
+    fn the_players_files_are_found_in_the_order_they_apply() {
+        let documents = tempfile::tempdir().unwrap();
+        assert!(player_files_in(documents.path()).is_empty());
+        let folder = documents.path().join("My Games/Skyrim Special Edition GOG");
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["SkyrimPrefs.ini", "Skyrim.ini", "Other.ini"] {
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        let names: Vec<_> = player_files_in(documents.path())
+            .iter()
+            .map(|path| path.file_name().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, ["Skyrim.ini", "SkyrimPrefs.ini"]);
+    }
 
     fn apply(text: &str) -> EngineConfig {
         let mut ini = SkyrimIni::default();

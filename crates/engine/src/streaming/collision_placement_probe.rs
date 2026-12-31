@@ -39,11 +39,7 @@ fn ray_triangle(origin: Vec3, direction: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Opt
 #[ignore = "requires MUDCRAB_COLLISION_PACK and its registered game data"]
 fn real_container_placement_geometry_and_player() {
     let pack = std::path::PathBuf::from(std::env::var("MUDCRAB_COLLISION_PACK").unwrap());
-    let db = rusqlite::Connection::open_with_flags(
-        pack.join("skyrim_world.db"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
+    let db = shared::database::open_read_only(pack.join("skyrim_world.db")).unwrap();
     for (id, path) in [
         (0x12df8u32, "meshes/clutter/barrel01.glb"),
         (0x86176u32, "meshes/clutter/sburialurn01.glb"),

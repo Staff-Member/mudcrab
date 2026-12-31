@@ -3,7 +3,7 @@ use super::enable_state::{EnableStateError, EnableStateResolver, InitialEnableIn
 use bevy::prelude::Resource;
 use color_eyre::{Result, eyre::WrapErr};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use shared::lod::{
     ChunkAnchor, ChunkKey, LodOrigin, LodTier, chunk_payload_path, object_chunk_payload_path,
 };
@@ -678,6 +678,8 @@ pub struct AssetCatalog {
     /// The cells whose pack holds a per-cell flow map (RF-WATER-036), read from the pack's
     /// `textures/water/<plugin>/` folder when the catalog opens.
     water_flow_maps: std::collections::HashSet<(i32, i32)>,
+    /// The game's own flow maps count as well as those of the pack.
+    game_textures: Option<crate::game_textures::GameTextureNames>,
     startup_diagnostics: super::startup_diagnostics::StartupDiagnostics,
 }
 
@@ -712,7 +714,7 @@ fn flow_map_cell(file_name: &str) -> Option<(i32, i32)> {
 
 impl AssetCatalog {
     pub fn open(path: &Path) -> Result<Self> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let connection = shared::database::open_read_only(path)?;
         let mut statement = connection.prepare(
             "SELECT l.id,t.diffuse_path FROM landscape_textures l JOIN texture_sets t ON t.id=l.texture_set_id WHERE t.diffuse_path IS NOT NULL",
         )?;
@@ -940,15 +942,25 @@ impl AssetCatalog {
             water_colors_schema_present: has_color_columns,
             partial_waters,
             water_flow_maps: path.parent().map(read_flow_map_cells).unwrap_or_default(),
+            game_textures: None,
             startup_diagnostics,
         })
     }
 
-    /// The converted per-cell flow map of cell (`x`, `y`) (RF-WATER-036), when the pack has one.
+    /// Finds flow maps among the textures of the game too.
+    pub fn use_game_textures(&mut self, names: crate::game_textures::GameTextureNames) {
+        self.game_textures = Some(names);
+    }
+
+    /// The flow map of cell (`x`, `y`) (RF-WATER-036), when the game or the pack has one.
     pub fn water_flow_map(&self, x: i32, y: i32) -> Option<String> {
-        self.water_flow_maps
-            .contains(&(x, y))
-            .then(|| format!("textures/water/{WATER_FLOW_MAP_PLUGIN}/flow.{x}.{y}.ktx2"))
+        let path = format!("textures/water/{WATER_FLOW_MAP_PLUGIN}/flow.{x}.{y}.ktx2");
+        let known = self.water_flow_maps.contains(&(x, y))
+            || self
+                .game_textures
+                .as_ref()
+                .is_some_and(|names| names.contains(&path));
+        known.then_some(path)
     }
 
     /// The converted LTEX diffuse, or the pack's configured default for the zero base ID.
@@ -1134,7 +1146,7 @@ impl WorldDatabase {
         validate(path)?;
         if features.door_links == DoorLinksAccess::LegacyExtension {
             require_table(path, "door_links", crate::extensions::Feature::DoorLinks)?;
-            let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let connection = shared::database::open_read_only(path)?;
             color_eyre::eyre::ensure!(
                 has_door_links(&connection)?,
                 "extension {} is listed but its door_links table lacks columns",
@@ -1326,7 +1338,7 @@ impl Drop for WorldDatabase {
 }
 
 fn require_table(path: &Path, table: &str, feature: crate::extensions::Feature) -> Result<()> {
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let connection = shared::database::open_read_only(path)
         .wrap_err_with(|| format!("failed to open {}", path.display()))?;
     let found: i64 = connection.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1 COLLATE NOCASE",
@@ -1355,11 +1367,8 @@ fn lod_worker(
     lod_object_responses: Sender<LodObjectResponse>,
     lod_tree_responses: Sender<LodTreeResponse>,
 ) {
-    let setup = Connection::open_with_flags(
-        &path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|error| format!("world database {} is unusable: {error:#}", path.display()));
+    let setup = shared::database::open_read_only(&path)
+        .map_err(|error| format!("world database {} is unusable: {error:#}", path.display()));
     while let Ok(request) = requests.recv() {
         match request {
             DatabaseRequest::Shutdown => break,
@@ -1537,16 +1546,13 @@ fn worker(
     // the reference query is built once for the connection. If the database cannot be opened or
     // probed, every request is still answered, with that error, so the cells fail visibly instead
     // of waiting forever.
-    let mut setup = Connection::open_with_flags(
-        &path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(color_eyre::eyre::Report::from)
-    .and_then(|connection| {
-        let query = ReferenceQuery::for_connection(&connection, features)?;
-        Ok((connection, query))
-    })
-    .map_err(|error| format!("world database {} is unusable: {error:#}", path.display()));
+    let mut setup = shared::database::open_read_only(&path)
+        .map_err(color_eyre::eyre::Report::from)
+        .and_then(|connection| {
+            let query = ReferenceQuery::for_connection(&connection, features)?;
+            Ok((connection, query))
+        })
+        .map_err(|error| format!("world database {} is unusable: {error:#}", path.display()));
     while let Ok(request) = requests.recv() {
         match request {
             DatabaseRequest::Shutdown => break,

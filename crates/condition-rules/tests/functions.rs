@@ -145,6 +145,31 @@ fn ask_both(
 fn every_function() -> Vec<ConditionItem> {
     let none = Parameter::default;
     vec![
+        condition(414, form(OTHER), none()),
+        condition(636, none(), none()),
+        condition(230, form(RECORD), form(ACTOR)),
+        condition(577, form(OTHER), form(ACTOR)),
+        condition(617, form(RECORD), none()),
+        condition(618, none(), none()),
+        condition(718, none(), none()),
+        condition(726, none(), none()),
+        condition(8, number(90), none()),
+        condition(10, number(88), none()),
+        condition(11, number(89), none()),
+        condition(42, form(OTHER), none()),
+        condition(133, none(), none()),
+        condition(43, form(OTHER), none()),
+        condition(44, form(OTHER), none()),
+        condition(65, none(), none()),
+        condition(68, form(RECORD), none()),
+        condition(129, form(RECORD), none()),
+        condition(134, none(), none()),
+        condition(135, none(), none()),
+        condition(215, none(), none()),
+        condition(267, none(), none()),
+        condition(603, form(OTHER), number(0)),
+        condition(608, number(0), form(RECORD)),
+        condition(615, none(), none()),
         condition(682, form(RECORD), none()),
         condition(722, form(RECORD), none()),
         condition(117, form(RECORD), none()),
@@ -452,9 +477,14 @@ fn get_vm_quest_variable_passes_the_authored_name() {
 fn a_missing_fact_is_never_answered_as_zero() {
     let items = every_function();
     let result = evaluate(&items, SCOPE, &Functions(&Empty));
-    // GetIsReference compares two known references, so it needs no fact.
-    assert_eq!(result.unknowns.len(), items.len() - 1);
-    assert!(result.unknowns.iter().all(|gap| gap.function != 136));
+    // GetIsReference, Exists and DoesNotExist can use the supplied references directly.
+    assert_eq!(result.unknowns.len(), items.len() - 3);
+    assert!(
+        result
+            .unknowns
+            .iter()
+            .all(|gap| !matches!(gap.function, 136 | 414 | 726))
+    );
     for unknown in result.unknowns {
         assert!(
             matches!(
@@ -497,8 +527,8 @@ fn a_missing_subject_or_quest_is_reported() {
     };
     for item in &every_function() {
         let about_subject = ![
-            18, 56, 58, 59, 62, 74, 75, 77, 84, 130, 131, 149, 248, 266, 543, 550, 576, 605, 606,
-            610, 629, 659, 591, 592, 600, 601, 630, 358, 612, 117, 132, 391,
+            18, 56, 58, 59, 62, 74, 75, 77, 84, 129, 130, 131, 149, 230, 248, 266, 267, 608, 543,
+            550, 576, 605, 606, 610, 629, 659, 591, 592, 600, 601, 630, 358, 612, 117, 132, 391,
         ]
         .contains(&item.function);
         let answer = Functions(&Empty).function(Call {
@@ -516,7 +546,7 @@ fn a_missing_subject_or_quest_is_reported() {
         });
         assert_eq!(
             answer == Err(UnknownReason::NoQuest),
-            [181, 360, 566, 567, 600, 601, 604, 605, 610].contains(&item.function),
+            [181, 360, 566, 567, 600, 601, 604, 605, 608, 610].contains(&item.function),
             "{item:?}"
         );
     }
@@ -534,9 +564,17 @@ fn the_alias_and_package_data_flags_are_reported() {
             // The flags change a reference parameter. They cannot matter without a parameter, or
             // for one that is the number of an alias anyway. For the others their effect is open.
             let named = [
-                1, 32, 99, 180, 513, 584, 136, 258, 259, 403, 630, 639, 650, 720,
+                1, 32, 42, 43, 44, 99, 180, 414, 513, 577, 584, 603, 136, 258, 259, 403, 630, 639,
+                650, 720,
             ];
-            let without = [46, 391, 555, 616, 487, 255, 566, 604, 605];
+            let without = [
+                46, 65, 133, 134, 135, 215, 267, 391, 555, 615, 616, 618, 636, 718, 487, 255, 566,
+                604, 605,
+            ];
+            if item.function == 726 {
+                assert_eq!(answer, Ok(0.0));
+                continue;
+            }
             if named.contains(&item.function) || without.contains(&item.function) {
                 assert!(matches!(answer, Err(UnknownReason::Fact(_))), "{item:?}");
             } else {
@@ -622,7 +660,18 @@ impl GameState for World {
         Some(reference == ACTOR)
     }
     fn race(&self, reference: FormId) -> Option<Option<FormId>> {
-        (reference == ACTOR).then_some(Some(RECORD))
+        match reference {
+            ACTOR | FormId(0x14) => Some(Some(RECORD)),
+            OTHER => Some(Some(OTHER)),
+            _ => None,
+        }
+    }
+    fn actor_class(&self, reference: FormId) -> Option<FormId> {
+        match reference {
+            ACTOR => Some(RECORD),
+            FormId(0x14) => Some(OTHER),
+            _ => None,
+        }
     }
     fn sex(&self, reference: FormId) -> Option<Sex> {
         match reference {
@@ -708,8 +757,23 @@ fn every_later_function_passes_its_own_fact_through() {
         (46, none(), none(), 1.0),
         (56, form(QUEST), none(), 1.0),
         (56, form(OTHER), none(), 0.0),
+        (414, form(ACTOR), none(), 0.0),
+        (414, form(OTHER), none(), 1.0),
+        (636, none(), none(), 1.0),
+        (230, form(RECORD), form(ACTOR), 1.0),
+        (230, form(OTHER), form(ACTOR), 0.0),
         (67, form(RECORD), none(), 1.0),
         (67, form(OTHER), none(), 0.0),
+        (43, form(OTHER), none(), 0.0),
+        (43, form(ACTOR), none(), 1.0),
+        (44, form(FormId(0x14)), none(), 0.0),
+        (44, form(ACTOR), none(), 1.0),
+        (68, form(RECORD), none(), 1.0),
+        (68, form(OTHER), none(), 0.0),
+        (129, form(RECORD), none(), 0.0),
+        (129, form(OTHER), none(), 1.0),
+        (134, none(), none(), 1.0),
+        (135, none(), none(), 0.0),
         (69, form(RECORD), none(), 1.0),
         (69, form(OTHER), none(), 0.0),
         (70, number(0), none(), 1.0),
@@ -916,6 +980,9 @@ fn ask_places(subject: FormId, item: &ConditionItem) -> Result<f32, UnknownReaso
 fn functions_about_places_links_and_relationships() {
     let none = Parameter::default;
     let vectors = [
+        (603, form(OTHER), number(0), 0.0),
+        (603, form(OTHER), form(OF_HOLDS), 1.0),
+        (608, number(0), form(OF_HOLDS), 0.0),
         (180, form(OTHER), number(0), 0.0),
         (180, form(OTHER), form(OF_HOLDS), 1.0),
         (181, number(0), number(0), 0.0),
@@ -943,6 +1010,9 @@ fn functions_about_places_links_and_relationships() {
         (372, form(LIST), none(), 1.0),
         (372, form(OTHER), none(), 0.0),
         (48, none(), none(), 25.0),
+        (617, form(RECORD), none(), 0.0),
+        (617, form(OTHER), none(), 1.0),
+        (618, none(), none(), 1.0),
         (259, form(OTHER), none(), 1.0),
         (258, form(OTHER), form(RECORD), 1.0),
         (258, form(OTHER), form(OTHER), 0.0),
@@ -1200,6 +1270,21 @@ impl GameState for Yard {
     fn first_person(&self) -> Option<bool> {
         Some(false)
     }
+    fn highest_relationship_rank(&self, _reference: FormId) -> Option<i8> {
+        Some(-1)
+    }
+    fn starting_angles(&self, _reference: FormId) -> Option<[f32; 3]> {
+        Some([-10.0, 15.0, 90.0])
+    }
+    fn starting_position(&self, _reference: FormId) -> Option<[f32; 3]> {
+        Some([4.0, 5.0, 6.0])
+    }
+    fn lock_level(&self, _reference: FormId) -> Option<u8> {
+        Some(255)
+    }
+    fn default_open(&self, _reference: FormId) -> Option<bool> {
+        Some(true)
+    }
     fn lowest_relationship_rank(&self, _reference: FormId) -> Option<i8> {
         Some(-2)
     }
@@ -1248,7 +1333,11 @@ impl GameState for Yard {
         Some(Some(if alias == 1 { ACTOR } else { OTHER }))
     }
     fn distance(&self, _from: FormId, to: FormId) -> Option<f32> {
-        (to == OTHER).then_some(100.0)
+        match to {
+            OTHER => Some(100.0),
+            ACTOR => Some(0.0),
+            _ => None,
+        }
     }
     fn package_number(&self, _package: FormId, input: i32) -> Option<f32> {
         (input == 10).then_some(150.0)
@@ -1325,6 +1414,17 @@ fn functions_about_clothes_places_and_doors() {
         (432, number(43), none(), 0.0),
         (555, none(), none(), 1.0),
         (391, none(), none(), 0.0),
+        (577, form(ACTOR), form(OTHER), 1.0),
+        (577, form(OTHER), form(ACTOR), 0.0),
+        (577, form(OTHER), form(OTHER), 0.0),
+        (718, none(), none(), 0.0),
+        (726, none(), none(), 0.0),
+        (615, none(), none(), -1.0),
+        (65, none(), none(), 255.0),
+        (215, none(), none(), 1.0),
+        (8, number(88), none(), 85.0),
+        (10, number(88), none(), 4.0),
+        (11, number(88), none(), -10.0),
         (616, none(), none(), -2.0),
         (487, none(), none(), 1.0),
         (99, form(OTHER), none(), -90.0),
@@ -1564,6 +1664,7 @@ fn functions_about_the_moment() {
         (149, form(OTHER), 0.0),
         (62, none(), 0.25),
         (75, none(), 0.0),
+        (267, none(), 0.0),
         (266, none(), 0.0),
         (248, form(RECORD), 1.0),
         (248, form(OTHER), 0.0),
