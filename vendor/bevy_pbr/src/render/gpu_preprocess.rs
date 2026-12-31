@@ -28,7 +28,7 @@ use bevy_ecs::{
     query::{Has, Or, With, Without},
     resource::Resource,
     schedule::{common_conditions::any_match_filter, IntoScheduleConfigs as _},
-    system::{Commands, Query, Res, ResMut},
+    system::{Commands, Local, Query, Res, ResMut},
     world::{FromWorld, World},
 };
 use bevy_log::warn_once;
@@ -51,7 +51,7 @@ use bevy_render::{
     render_resource::{
         binding_types::{storage_buffer, storage_buffer_read_only, texture_2d, uniform_buffer},
         BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-        BindingResource, Buffer, BufferBinding, BufferVec, CachedComputePipelineId,
+        BindingResource, Buffer, BufferBinding, BufferId, BufferVec, CachedComputePipelineId,
         ComputePassDescriptor, ComputePipelineDescriptor, DynamicBindGroupLayoutEntries,
         PartialBufferVec, PipelineCache, RawBufferVec, ShaderStages, ShaderType,
         SparseBufferUpdateBindGroups, SparseBufferUpdateJobs, SparseBufferUpdatePipelines,
@@ -377,6 +377,46 @@ pub struct ViewPhaseBinUnpackingBindGroup {
     /// The number of mesh instances of the appropriate type (indexed or
     /// non-indexed) for this batch set.
     pub mesh_instance_count: u32,
+}
+
+// mudcrab: added. Every batch set of every view needs a bind group, and Bevy made all of them anew each
+// frame. The buffers behind most of them stay the same for many frames.
+/// The bind groups for the `unpack_bins` shader of this frame and the last one, by what they bind.
+///
+/// A bind group keeps its buffers alive, so one that a frame does not use is dropped.
+#[derive(Default)]
+pub struct BinUnpackingBindGroupCache {
+    last: HashMap<BinUnpackingBindGroupKey, BindGroup>,
+    current: HashMap<BinUnpackingBindGroupKey, BindGroup>,
+}
+
+/// The buffers of a bin unpacking bind group, and the offset into the first one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct BinUnpackingBindGroupKey {
+    metadata: BufferId,
+    metadata_offset: u32,
+    mesh_instances: BufferId,
+    work_items: BufferId,
+    indirect_parameters_offsets: BufferId,
+}
+
+impl BinUnpackingBindGroupCache {
+    /// Starts a frame. What the frame before did not use goes away.
+    fn begin_frame(&mut self) {
+        self.last = core::mem::take(&mut self.current);
+    }
+
+    fn get_or_create(
+        &mut self,
+        key: BinUnpackingBindGroupKey,
+        create: impl FnOnce() -> BindGroup,
+    ) -> BindGroup {
+        let last = &mut self.last;
+        self.current
+            .entry(key)
+            .or_insert_with(|| last.remove(&key).unwrap_or_else(create))
+            .clone()
+    }
 }
 
 /// Stops the `GpuPreprocessNode` attempting to generate the buffer for this view
@@ -1810,10 +1850,12 @@ pub fn prepare_preprocess_bind_groups(
     previous_view_uniforms: Res<PreviousViewUniforms>,
     pipelines: Res<PreprocessPipelines>,
     mut bin_unpacking_bind_groups: ResMut<BinUnpackingBindGroups>,
+    mut bin_unpacking_bind_group_cache: Local<BinUnpackingBindGroupCache>,
 ) {
     // mudcrab: bevyengine/bevy#26095, see vendor/BEVY_PATCHES.md.
     // Clear out old bind groups, since they may refer to stale metadata.
     bin_unpacking_bind_groups.clear();
+    bin_unpacking_bind_group_cache.begin_frame();
 
     // Grab the `BatchedInstanceBuffers`.
     let BatchedInstanceBuffers {
@@ -1948,6 +1990,7 @@ pub fn prepare_preprocess_bind_groups(
     for (_, view) in &views {
         create_bin_unpacking_bind_groups(
             &mut bin_unpacking_bind_groups,
+            &mut bin_unpacking_bind_group_cache,
             &render_device,
             &pipeline_cache,
             &pipelines,
@@ -2805,6 +2848,7 @@ fn create_build_indirect_parameters_bind_groups(
 /// phases for a single view.
 fn create_bin_unpacking_bind_groups(
     bin_unpacking_bind_groups: &mut BinUnpackingBindGroups,
+    cache: &mut BinUnpackingBindGroupCache,
     render_device: &RenderDevice,
     pipeline_cache: &PipelineCache,
     preprocess_pipelines: &PreprocessPipelines,
@@ -2864,6 +2908,7 @@ fn create_bin_unpacking_bind_groups(
                         .iter()
                         .map(|job| {
                             create_bin_unpacking_bind_group(
+                                cache,
                                 render_device,
                                 preprocess_pipelines,
                                 pipeline_cache,
@@ -2882,6 +2927,7 @@ fn create_bin_unpacking_bind_groups(
                         .iter()
                         .map(|job| {
                             create_bin_unpacking_bind_group(
+                                cache,
                                 render_device,
                                 preprocess_pipelines,
                                 pipeline_cache,
@@ -2902,6 +2948,7 @@ fn create_bin_unpacking_bind_groups(
 /// Creates a bind group for the bin unpacking shader for a single (view, phase,
 /// mesh indexed-ness) combination.
 fn create_bin_unpacking_bind_group(
+    cache: &mut BinUnpackingBindGroupCache,
     render_device: &RenderDevice,
     preprocess_pipelines: &PreprocessPipelines,
     pipeline_cache: &PipelineCache,
@@ -2910,38 +2957,47 @@ fn create_bin_unpacking_bind_group(
     work_item_buffer: &Buffer,
     indexed: bool,
 ) -> ViewPhaseBinUnpackingBindGroup {
-    let bind_group = render_device.create_bind_group(
-        if indexed {
-            "bin unpacking indexed bind group"
-        } else {
-            "bin unpacking non-indexed bind group"
-        },
-        &pipeline_cache
-            .get_bind_group_layout(&preprocess_pipelines.bin_unpacking.bind_group_layout),
-        &BindGroupEntries::sequential((
-            // @group(0) @binding(0) var<uniform>
-            // bin_unpacking_metadata:
-            // BinUnpackingMetadata;
-            BindingResource::Buffer(BufferBinding {
-                buffer: bin_unpacking_metadata_buffer,
-                offset: job.bin_unpacking_metadata_index.uniform_offset() as u64,
-                size: NonZeroU64::new(size_of::<GpuBinUnpackingMetadata>() as u64),
-            }),
-            // @group(0) @binding(1) var<storage>
-            // binned_mesh_instances:
-            // array<BinnedMeshInstance>;
-            job.render_binned_mesh_instance_buffer.as_entire_binding(),
-            // @group(0) @binding(2) var<storage,
-            // read_write> preprocess_work_items:
-            // array<PreprocessWorkItem>;
-            work_item_buffer.as_entire_binding(),
-            // @group(0) @binding(3) var<storage>
-            // bin_index_to_indirect_parameters_offset:
-            // array<u32>;
-            job.bin_index_to_indirect_parameters_offset_buffer
-                .as_entire_binding(),
-        )),
-    );
+    let key = BinUnpackingBindGroupKey {
+        metadata: bin_unpacking_metadata_buffer.id(),
+        metadata_offset: job.bin_unpacking_metadata_index.uniform_offset(),
+        mesh_instances: job.render_binned_mesh_instance_buffer.id(),
+        work_items: work_item_buffer.id(),
+        indirect_parameters_offsets: job.bin_index_to_indirect_parameters_offset_buffer.id(),
+    };
+    let bind_group = cache.get_or_create(key, || {
+        render_device.create_bind_group(
+            if indexed {
+                "bin unpacking indexed bind group"
+            } else {
+                "bin unpacking non-indexed bind group"
+            },
+            &pipeline_cache
+                .get_bind_group_layout(&preprocess_pipelines.bin_unpacking.bind_group_layout),
+            &BindGroupEntries::sequential((
+                // @group(0) @binding(0) var<uniform>
+                // bin_unpacking_metadata:
+                // BinUnpackingMetadata;
+                BindingResource::Buffer(BufferBinding {
+                    buffer: bin_unpacking_metadata_buffer,
+                    offset: job.bin_unpacking_metadata_index.uniform_offset() as u64,
+                    size: NonZeroU64::new(size_of::<GpuBinUnpackingMetadata>() as u64),
+                }),
+                // @group(0) @binding(1) var<storage>
+                // binned_mesh_instances:
+                // array<BinnedMeshInstance>;
+                job.render_binned_mesh_instance_buffer.as_entire_binding(),
+                // @group(0) @binding(2) var<storage,
+                // read_write> preprocess_work_items:
+                // array<PreprocessWorkItem>;
+                work_item_buffer.as_entire_binding(),
+                // @group(0) @binding(3) var<storage>
+                // bin_index_to_indirect_parameters_offset:
+                // array<u32>;
+                job.bin_index_to_indirect_parameters_offset_buffer
+                    .as_entire_binding(),
+            )),
+        )
+    });
     ViewPhaseBinUnpackingBindGroup {
         metadata_index: job.bin_unpacking_metadata_index,
         bind_group,
