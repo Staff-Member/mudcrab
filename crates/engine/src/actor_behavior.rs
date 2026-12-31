@@ -282,6 +282,11 @@ impl Kinds {
 #[derive(Component)]
 pub(crate) struct Lives;
 
+/// Lets the game's rules move an actor.
+pub fn let_live(actor: &mut EntityCommands) {
+    actor.insert(Lives);
+}
+
 /// An actor whose bones follow the rules.
 #[derive(Component)]
 pub(crate) struct Behaving {

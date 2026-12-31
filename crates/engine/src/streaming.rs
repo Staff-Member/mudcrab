@@ -2505,7 +2505,7 @@ fn spawn_cell(
                 }
                 entity.insert(plan.actor);
                 if !reference.starts_dead {
-                    entity.insert(crate::actor_behavior::Lives);
+                    crate::actor_behavior::let_live(&mut entity);
                 }
                 if !plan.parts.is_empty() {
                     entity.insert(plan.parts.clone());
