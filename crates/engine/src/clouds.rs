@@ -12,11 +12,12 @@
 //! `weather_cloud_layers` table, so they get a warning and no clouds.
 //!
 //! Each layer is its own alpha-blended draw, parented to the camera's [`SkyDome`] so it moves and
-//! hides with it. Still to do: weather transitions, lightning flashes and clouds in reflections.
+//! hides with it. The water reflection shows them as well. Still to do: weather transitions and
+//! lightning flashes.
 
 use crate::{
     color_pipeline::SceneGradeSource,
-    sky::{DOME_SORT_BIAS, FogLook, RetailSkyInputs, SkyDome, SkyPalette},
+    sky::{DOME_RADIUS, DOME_SORT_BIAS, FogLook, RetailSkyInputs, SkyDome, SkyPalette},
     sun::GameClock,
     weather_sky::{SlotWeights, WeatherSky},
     world::environment::{CloudLayer, Weather},
@@ -71,6 +72,12 @@ const DEFAULT_LAYER_COUNT: i32 = 3;
 /// Sort gap between two layers. This looks huge, but `f32` only has steps of 64 units out at
 /// [`DOME_SORT_BIAS`], and the gap also has to swamp each layer's distance from the camera.
 const LAYER_SORT_STEP: f32 = 1.0e6;
+
+/// How much larger the layers are drawn than their mesh, which reaches about 500 units from the
+/// camera. The camera they are centred on sees no difference. The mirrored camera of a water
+/// reflection stands twice the eye height below it: at 500 units it would see the horizon's clouds
+/// high in the sky, so the layers get the size of the dome (see [`DOME_RADIUS`]).
+const CLOUD_SCALE: f32 = DOME_RADIUS / 512.0;
 
 /// One shown cloud layer of a weather, ready to blend at any game hour.
 #[derive(Debug, Clone, PartialEq)]
@@ -582,7 +589,7 @@ fn build_cloud_layers(
                     ChildOf(dome),
                     Mesh3d(shape.mesh.clone()),
                     MeshMaterial3d(material),
-                    shape.transform,
+                    Transform::from_scale(Vec3::splat(CLOUD_SCALE)) * shape.transform,
                     NotShadowCaster,
                     NoFrustumCulling,
                 ));
@@ -1127,6 +1134,26 @@ mod tests {
             .collect();
         drawn.sort();
         drawn
+    }
+
+    /// A camera mirrored in the water 500 units below the eye still sees a cloud near where the
+    /// main camera does.
+    #[test]
+    fn a_mirrored_camera_sees_the_clouds_in_their_place() {
+        let mut app = cloud_app(vec![shape(0)], vec![layer(0, Some("a.dds"))]);
+        let camera = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn(SkyDome { camera });
+        app.update();
+        let transform = *app
+            .world_mut()
+            .query_filtered::<&Transform, With<CloudShape>>()
+            .single(app.world())
+            .unwrap();
+        let cloud = Vec3::new(500.0, 100.0, 0.0);
+        let drawn = transform.transform_point(cloud);
+        assert!(drawn.angle_between(cloud) < 1.0e-3);
+        let mirrored = drawn + Vec3::Y * 1000.0;
+        assert!(mirrored.angle_between(cloud).to_degrees() < 2.0);
     }
 
     #[test]

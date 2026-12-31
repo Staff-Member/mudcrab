@@ -61,7 +61,8 @@ comparison; the output correction does not validate those assumptions.
   the dome. The shape's `skyChildIndex` names its layer. Colour and alpha mix by the same
   time-of-day weights as the sky colours, and the alpha is not limited to 1. The formulas are
   [SPEC-4](https://github.com/Mudcrab-Team/skyrim_decomp/blob/main/findings/spec-sky-weather-retail-facts.md)
-  sections 6.3, 8.2 and 9.1. Captures and benchmarks keep the clouds still. The default `cool-gray`
+  sections 6.3, 8.2 and 9.1. The mesh is drawn at the size of the dome, so that the water
+  reflection's camera sees the clouds in the right place. Captures and benchmarks keep the clouds still. The default `cool-gray`
   preset of the `mudcrab` profile replaces the weather's sky colours with a fixed grey, so the
   clouds are hard to see there; `--visual-preset vivid` keeps the weather's sky.
 - **Geometry and depth.** A procedural hemisphere follows the camera's position (never its
@@ -151,6 +152,6 @@ that finding: verified, inferred or unverified.
   multiplier do not follow the weather's time-of-day slots yet. External emittance (#242) already stores
   its sources' colours at sunrise, day, sunset and night, and the engine applies the day colour.
 - Stars, sun and glare, moons and aurora. For the clouds: the blend between two weathers, the
-  lightning flash and their reflection in water.
+  lightning flash.
 - A calibrated sky brightness against lit surfaces; the scale is 1.0 until it is measured on
   reference screenshots.
