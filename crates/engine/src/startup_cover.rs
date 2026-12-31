@@ -13,7 +13,7 @@ use crate::{
     },
     world::{components::StreamingCamera, database::CellKey},
 };
-use bevy::prelude::*;
+use bevy::{prelude::*, render::render_asset::RenderAssetBytesPerFrame};
 
 /// How many cells to each side of the player's own must be drawn before the picture appears.
 const COVER_RADIUS: i32 = 1;
@@ -225,6 +225,7 @@ fn drive_startup_cover(
     camera: Query<&Transform, With<StreamingCamera>>,
     assets: LandingAssets,
     pending: PendingUnder,
+    mut upload_budget: Option<ResMut<RenderAssetBytesPerFrame>>,
     mut cover: ResMut<StartupCover>,
     mut overlay: Query<(Entity, &mut BackgroundColor), With<StartupOverlay>>,
     mut commands: Commands,
@@ -253,6 +254,16 @@ fn drive_startup_cover(
         None
     };
     let next = cover.advance(time.delta_secs(), blocker.as_ref());
+    // Nobody sees a slow frame behind the black picture, so everything uploads at once until then.
+    if cover.is_black()
+        && let Some(budget) = &mut upload_budget
+    {
+        budget.max_bytes = if next.is_black() {
+            None
+        } else {
+            config.max_upload_bytes_per_frame()
+        };
+    }
     if cover.is_black() && !next.is_black() {
         let seconds = time.elapsed_secs();
         match blocker {

@@ -69,6 +69,23 @@ pub(crate) struct LodTerrainBatchTask {
     pub(super) task: Option<Task<Result<Vec<PreparedBatch>, String>>>,
 }
 
+/// A chunk root, whether it is ready, and whether it still waits to replace its sources.
+pub(super) type BatchMembership = (Entity, bool, bool);
+
+/// The batch tiles that hold a cell with a new selection.
+#[derive(Default)]
+pub(super) struct ChangedTiles(QuadrantMap<()>);
+
+impl ChangedTiles {
+    pub(super) fn insert(&mut self, cell: IVec2) {
+        self.0.insert((batch_tile(cell), 0), ());
+    }
+
+    fn contains(&self, tile: IVec2) -> bool {
+        self.0.get(&(tile, 0)).is_some()
+    }
+}
+
 #[derive(Component)]
 #[component(on_remove = remove_generated_meshes)]
 pub(crate) struct LodTerrainBatches {
@@ -112,6 +129,8 @@ fn remove_generated_meshes(mut world: DeferredWorld, context: HookContext) {
 
 struct TerrainBatch {
     entity: Entity,
+    /// The tile that holds every member.
+    tile: IVec2,
     mesh: Handle<Mesh>,
     /// The coverage of each member, in the same order. Every selection reads all of them, and the
     /// members themselves are ten times as large.
@@ -671,6 +690,7 @@ pub(super) fn install(
             TerrainBatch {
                 entity,
                 mesh,
+                tile: prepared.tile,
                 coverage: prepared
                     .members
                     .iter()
@@ -917,6 +937,13 @@ impl LodBatchVisibility<'_, '_> {
         self.removed.read().count() != 0
     }
 
+    /// What decides which quadrants the batches answer for. The members of a chunk never change.
+    pub(super) fn membership(&self) -> impl Iterator<Item = BatchMembership> + '_ {
+        self.chunks
+            .iter()
+            .map(|(root, chunk, ready)| (root, ready.is_some(), chunk.source_children.is_some()))
+    }
+
     pub(super) fn upload_completed(&self) -> bool {
         let Some(readiness) = self.readiness.as_deref() else {
             return false;
@@ -984,9 +1011,12 @@ impl LodBatchVisibility<'_, '_> {
         }
     }
 
+    /// Draws the members whose tier is selected. With `changed`, only the batches of those tiles
+    /// can have a new selection, and the others are not compared.
     pub(super) fn update(
         &mut self,
         selected_tiers: &QuadrantMap<Option<LodTier>>,
+        changed: Option<&ChangedTiles>,
     ) -> (usize, usize, usize) {
         let Some(meshes) = self.meshes.as_deref_mut() else {
             return (0, 0, 0);
@@ -1000,7 +1030,7 @@ impl LodBatchVisibility<'_, '_> {
         for (root, mut chunk, ready) in &mut self.chunks {
             let initial_upload = chunk.source_children.is_some();
             for batch in &mut chunk.batches {
-                let selected =
+                let select = || {
                     batch
                         .coverage
                         .iter()
@@ -1014,7 +1044,15 @@ impl LodBatchVisibility<'_, '_> {
                             } else {
                                 mask
                             }
-                        });
+                        })
+                };
+                let selected = if changed.is_none_or(|tiles| tiles.contains(batch.tile)) {
+                    select()
+                } else {
+                    #[cfg(test)]
+                    assert_eq!(select(), batch.selected, "an unchanged tile was reselected");
+                    batch.selected
+                };
                 if !initial_upload {
                     visible_quadrants += selected.count_ones() as usize;
                 }
@@ -1913,6 +1951,73 @@ mod tests {
         );
     }
 
+    /// A camera move selects only the cells whose answer changed. After every step each merged
+    /// member must still be drawn exactly where the plain rule gives its tier.
+    #[test]
+    fn moves_select_what_the_rule_gives_for_every_merged_quadrant() {
+        let mut app = selection_app();
+        let cells: Vec<IVec2> = [0, 6, 10, 14, 20, 28, 40, 60, 92, 94]
+            .map(|x| IVec2::new(x, 0))
+            .to_vec();
+        let fixtures = [LodTier::Tier4, LodTier::Tier8, LodTier::Tier16]
+            .map(|tier| fixture(&mut app, &cells, tier));
+        for fixture in &fixtures {
+            ready_source(&mut app, fixture);
+            queue_source(&mut app, fixture);
+        }
+        let roots = fixtures.each_ref().map(|fixture| fixture.root);
+        drain_batching(&mut app, &roots);
+        for _ in 0..4 {
+            for root in roots {
+                acknowledge_uploads(&app, root);
+            }
+            app.update();
+        }
+        let distances = app
+            .world()
+            .resource::<EngineConfig>()
+            .lod_distances()
+            .without_level32();
+        let mut masks_seen = std::collections::HashSet::new();
+        for step in 0..120_i16 {
+            // Forth, and back over the same boundaries.
+            let step = f32::from(if step < 60 { step } else { 120 - step });
+            let x = (0.5 + step * 0.7) * CELL_SIZE;
+            {
+                let world = app.world_mut();
+                let mut cameras = world.query_filtered::<&mut Transform, With<StreamingCamera>>();
+                cameras.single_mut(world).unwrap().translation.x = x;
+            }
+            app.update();
+            let camera = bevy::math::DVec2::new(f64::from(x), f64::from(CELL_SIZE) * 0.5);
+            for root in roots {
+                let chunk = app.world().get::<LodTerrainBatches>(root).unwrap();
+                assert!(chunk.source_children.is_none());
+                for batch in &chunk.batches {
+                    for (index, member) in batch.coverage.iter().enumerate() {
+                        let wanted = distances.terrain_tier(camera, member.grid, IVec2::ZERO);
+                        assert_eq!(
+                            batch.selected & (1 << index) != 0,
+                            wanted == member.tier,
+                            "camera {x}, cell {}, tier {:?}",
+                            member.grid,
+                            member.tier
+                        );
+                    }
+                    masks_seen.insert((root, batch.tile, batch.selected));
+                }
+            }
+        }
+        assert!(masks_seen.len() > 30, "the walk crosses tier boundaries");
+        assert!(
+            app.world()
+                .resource::<ProfilingState>()
+                .counter("lod/selection_moves")
+                > 20,
+            "moves take the short route"
+        );
+    }
+
     #[test]
     fn stationary_batch_retirement_reselects_held_quadrants_without_a_camera_move() {
         let mut app = selection_app();
@@ -2606,10 +2711,10 @@ mod tests {
         install_fixture(&mut app, &fixture, prepared);
         app.world_mut()
             .run_system_once(|mut batches: LodBatchVisibility| {
-                batches.update(&QuadrantMap::from([(
-                    (IVec2::ZERO, 0),
-                    Some(LodTier::Tier4),
-                )]));
+                batches.update(
+                    &QuadrantMap::from([((IVec2::ZERO, 0), Some(LodTier::Tier4))]),
+                    None,
+                );
             })
             .unwrap();
         let (entity, handle) = {

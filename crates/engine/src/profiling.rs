@@ -375,6 +375,11 @@ impl ProfilingState {
         *counter = counter.saturating_add(amount);
     }
 
+    #[cfg(test)]
+    pub(crate) fn counter(&self, name: &str) -> u64 {
+        self.counters.get(name).copied().unwrap_or(0)
+    }
+
     pub(crate) fn terrain_gauges(&self) -> BTreeMap<String, f64> {
         self.gauges
             .iter()

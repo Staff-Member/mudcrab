@@ -2293,7 +2293,11 @@ the same draw and its references match.
 Scope: the default outfit only. Inventory armor (`CNTO`) and the sleeping outfit (`SOFT`) are not
 resolved. An actor with a Use Inventory template and no own `DOFT` takes the
 template's outfit. The own `DOFT` wins when both exist (9 retail bases differ; not checked against
-the game).
+the game). A leveled actor is different: when its list gives it an `NPC_` and it takes the inventory
+from there, it wears that actor's outfit even if it has a `DOFT` of its own.
+
+`leveled_actors` is true in files that dress leveled actors. An actor without a row then wears
+nothing. In an older file the engine gives such an actor the outfit of the `NPC_` it was resolved to.
 
 Producer: every conversion writes the file from its finished database and models; a failure is a
 warning in the report. Game data without outfit records gives an empty catalog. For a pack converted

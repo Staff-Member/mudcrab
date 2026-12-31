@@ -262,7 +262,8 @@ object path (`streaming/lod_objects.rs`) works as follows.
   The engine keeps marked LOD when projected membership or model readiness is incomplete.
   Cells of the ordinary near grid are the exception: once such a cell is resident and none of its
   models is still loading, its full models are drawn even if one is missing from the pack, because
-  the coarse stand-in of the whole cell looks worse there than one absent model.
+  the stand-in of the whole cell looks worse there than one absent model. At least one of its models
+  must be drawable, and the stand-in stays while it is a coarse one, which covers more than this cell.
   STAND-IN(#913): Mudcrab sweeps the outer ring around the camera's cell and uses the configured
   width (11 by default) across profiles. It uses Bevy virtual time and switches ownership when a replacement can draw.
   Same-worldspace moves share the demotion cap, with cells retired in sorted order and

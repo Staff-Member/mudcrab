@@ -295,7 +295,7 @@ impl ExtractComponent for GrassPrimitive {
     }
 }
 
-#[derive(Clone, ShaderType)]
+#[derive(Clone, PartialEq, ShaderType)]
 struct GrassUniform {
     world_from_cell: Mat4,
     model: Mat4,
@@ -1365,8 +1365,11 @@ fn prepare_grass(
         {
             let uniform =
                 updated_grass_uniform(&data.uniform, gpu.uniform.get(), sun_direction, sun_color);
-            gpu.uniform.set(uniform);
-            gpu.uniform.write_buffer(&device, &queue);
+            // Most patches stand still under the same sun, and each write is an upload of its own.
+            if uniform != *gpu.uniform.get() {
+                gpu.uniform.set(uniform);
+                gpu.uniform.write_buffer(&device, &queue);
+            }
             continue;
         }
         let Some((texture, normal, normal_rejected)) = resolve_grass_gpu_textures(

@@ -15,6 +15,7 @@ use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState},
     gltf::{GltfAssetLabel, GltfLoaderSettings},
     math::DVec3,
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     world_serialization::WorldAsset,
 };
@@ -109,11 +110,11 @@ impl StalledLoads {
 #[derive(Resource)]
 pub(super) struct SceneSchedulingState {
     pack_identity: std::sync::Arc<str>,
-    reconciled_subscribers: std::collections::HashSet<Entity>,
+    reconciled_subscribers: HashSet<Entity>,
     stalled: StalledLoads,
     pub dispatch_choices: u64,
     pub activation_choices: u64,
-    reservation_retries: BTreeMap<SceneKey, u64>,
+    reservation_retries: HashMap<SceneKey, u64>,
     reservation_attempts: u64,
 }
 
@@ -262,7 +263,7 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
         .collect();
     let mut live_requests = world.query::<(Entity, &SceneRequest)>();
     let mut all_assigned = true;
-    let live: std::collections::HashSet<_> = live_requests
+    let live: HashSet<_> = live_requests
         .iter(world)
         .map(|(entity, request)| {
             all_assigned &= request.handle.is_some();
@@ -336,8 +337,8 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
             priority: request.sequence,
         })
         .collect();
-    let mut priorities: BTreeMap<SceneKey, Vec<DemandPriority>> = BTreeMap::new();
-    let mut placement_costs: BTreeMap<SceneKey, Vec<(Entity, bool)>> = BTreeMap::new();
+    let mut priorities: HashMap<SceneKey, Vec<DemandPriority>> = HashMap::default();
+    let mut placement_costs: HashMap<SceneKey, Vec<(Entity, bool)>> = HashMap::default();
     for demand in &demands {
         if !select_new_jobs {
             break;
@@ -365,7 +366,7 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
     }
     world
         .resource_mut::<SceneAdmission>()
-        .reconcile_demands(demands.iter().cloned());
+        .reconcile_demands(&demands);
     // These handles are already owned by the loader. Adoption accounts for them
     // even when a newly enabled reservation cannot fit the ordinary allowance.
     let tracked = world.resource::<SceneAdmission>().tracked_jobs();
@@ -397,7 +398,7 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
             "scene load has no terminal loader state; its admission slot stays held until it completes or is cancelled"
         );
     }
-    let cleanup_waiting: std::collections::HashSet<_> = requests
+    let cleanup_waiting: HashSet<_> = requests
         .iter(world)
         .filter(|(_, _, request)| {
             request.retry_cleanup.is_some_and(|id| {
@@ -454,7 +455,7 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
             .resource_mut::<SceneSchedulingState>()
             .reservation_retries,
     );
-    let queued_keys: std::collections::HashSet<_> = queued.iter().map(|(key, _)| key).collect();
+    let queued_keys: HashSet<_> = queued.iter().map(|(key, _)| key).collect();
     if select_new_jobs {
         retries.retain(|key, _| queued_keys.contains(key));
     }

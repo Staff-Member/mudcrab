@@ -135,10 +135,17 @@ fn build_live_capture_receipt(
 fn dispatch_stdin(world: &mut World) {
     let (lines, closed) = {
         let receiver = world.resource::<IncomingCommands>().0.lock().unwrap();
-        let lines = receiver.try_iter().take(16).collect::<Vec<_>>();
-        // A full batch may leave more lines, so only a short one can be the last.
-        let closed = lines.len() < 16
-            && matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        let mut lines = Vec::new();
+        let mut closed = false;
+        while lines.len() < 16 {
+            match receiver.try_recv() {
+                Ok(line) => lines.push(line),
+                Err(error) => {
+                    closed = error == mpsc::TryRecvError::Disconnected;
+                    break;
+                }
+            }
+        }
         (lines, closed)
     };
     for line in lines {

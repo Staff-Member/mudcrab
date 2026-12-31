@@ -12,6 +12,7 @@ use bevy_ecs::{
 };
 use bevy_log::{debug, error};
 use bevy_platform::collections::{HashMap, HashSet};
+use bevy_tasks::ComputeTaskPool;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use thiserror::Error;
@@ -229,6 +230,12 @@ impl<A: RenderAsset> RenderAssets<A> {
         self.0.remove(&id.into())
     }
 
+    // mudcrab: added.
+    /// The number of prepared assets.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (AssetId<A::SourceAsset>, &A)> {
         self.0.iter().map(|(k, v)| (*k, v))
     }
@@ -330,6 +337,8 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
                 }
             }
 
+            // mudcrab: added. The assets that stay in the main world, which are copied below.
+            let mut to_copy = Vec::new();
             for id in needs_extracting.drain() {
                 if let Some(asset) = assets.get(id) {
                     let asset_usage = A::asset_usage(asset);
@@ -348,16 +357,51 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
                                 };
                             }
                         } else {
-                            extracted_assets.extracted.push((id, asset.clone()));
-                            extracted_assets.added.insert(id);
+                            to_copy.push(id);
                         }
                     }
                 }
             }
+            // mudcrab: changed. Bevy copies one asset after the other. A new row of cells brings up to
+            // fifty textures in one frame, whose copies took 40 ms.
+            let assets = &*assets;
+            let copies = copy_assets(&to_copy, |id| {
+                assets.get(id).expect("the asset was there above").clone()
+            });
+            extracted_assets.added.extend(to_copy);
+            extracted_assets.extracted.extend(copies);
 
             cached_state.state.apply(world);
         },
     );
+}
+
+// mudcrab: added.
+/// Copies assets on all threads of the compute pool. The result is in the order of `ids`.
+fn copy_assets<Id: Copy + Send + Sync + 'static, T: Send + 'static>(
+    ids: &[Id],
+    copy: impl Fn(Id) -> T + Send + Sync,
+) -> Vec<(Id, T)> {
+    // A few small ones are done before a task has started.
+    if ids.len() < 4 {
+        return ids.iter().map(|&id| (id, copy(id))).collect();
+    }
+    let pool = ComputeTaskPool::get();
+    let copy = &copy;
+    // Sizes differ a lot, so the shares are small.
+    let share = ids.len().div_ceil(pool.thread_num().max(1) * 4);
+    pool.scope(|scope| {
+        for ids in ids.chunks(share) {
+            scope.spawn(async move {
+                ids.iter()
+                    .map(|&id| (id, copy(id)))
+                    .collect::<Vec<_>>()
+            });
+        }
+    })
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 // TODO: consider storing inside system?

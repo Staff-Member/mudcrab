@@ -19,6 +19,9 @@ use shared::armature::ArmatureFit;
 use shared::records::ArchivedRecordData;
 use std::collections::HashMap;
 
+/// Biped slot 30, which many creatures use for their whole skin.
+const BIPED_HEAD: u32 = 1;
+
 /// `(race, sex) -> (skeleton NIF, animation project)`, from `race_animation_sources`.
 pub(super) type RaceSources = HashMap<(u32, String), (String, String)>;
 
@@ -47,9 +50,10 @@ pub(super) fn resolve(
         let source = race_sources.get(&(model.race_id, model.sex.as_str().to_owned()));
         let creature =
             source.is_some_and(|(_, project)| !project.starts_with("meshes/actors/character/"));
-        let armor_race = records
-            .get(model.race_id, "RACE")?
-            .and_then(|race| form_id(&race, b"RNAM"));
+        let race = records.get(model.race_id, "RACE")?;
+        // A race with made faces is no creature, whatever its skeleton, as in the converter.
+        let creature = creature && !race.as_ref().is_some_and(uses_facegen);
+        let armor_race = race.and_then(|race| form_id(&race, b"RNAM"));
         let fitting = |records: &mut Records, armor| {
             records.fitting_armatures(armor, model.race_id, armor_race, model.sex)
         };
@@ -58,16 +62,26 @@ pub(super) fn resolve(
             Some(armor) => fitting(&mut records, armor)?,
             None => Vec::new(),
         };
-        skin.retain(|part| exists(&part.scene));
+        skin.retain(|(_, part)| exists(&part.scene));
+        // The best fit comes first.
         for slot in [ActorSlot::Body, ActorSlot::Hands, ActorSlot::Feet] {
-            let part = skin.iter().find(|part| skin_slot(part) == Some(slot));
+            let part = skin.iter().find(|(_, part)| skin_slot(part) == Some(slot));
             model
                 .parts
-                .extend(part.and_then(|part| ActorPart::new(slot, part.scene.clone())));
+                .extend(part.and_then(|(_, part)| ActorPart::new(slot, part.scene.clone())));
         }
-        if let [only] = skin.as_slice()
+        // Models in the head slot come before all others, as in the converter.
+        let in_head_slot = |part: &OutfitPart| part.biped_mask & BIPED_HEAD != 0;
+        let has_head_slot = skin.iter().any(|(_, part)| in_head_slot(part));
+        let mut candidates = skin
+            .iter()
+            .filter(|(_, part)| in_head_slot(part) == has_head_slot)
+            .peekable();
+        let best = candidates.peek().map(|(fit, _)| *fit);
+        let mut fitting_best = candidates.filter(|(fit, _)| Some(*fit) == best);
+        if let (Some((_, only)), None) = (fitting_best.next(), fitting_best.next())
             && creature
-            && skin_slot(only).is_none()
+            && skin.iter().all(|(_, part)| skin_slot(part).is_none())
         {
             model
                 .parts
@@ -82,7 +96,7 @@ pub(super) fn resolve(
                     .and_then(|npc| form_id(&npc, b"DOFT"));
                 for armor in records.outfit_items(outfit)? {
                     let mut covered = 0;
-                    for part in fitting(&mut records, armor)? {
+                    for (_, part) in fitting(&mut records, armor)? {
                         // The better fit wins its slots, as in the converter's outfits.
                         if covered & part.biped_mask == 0 && exists(&part.scene) {
                             covered |= part.biped_mask;
@@ -200,7 +214,7 @@ impl<'a> Records<'a> {
         race: u32,
         armor_race: Option<u32>,
         sex: ActorSex,
-    ) -> rusqlite::Result<Vec<OutfitPart>> {
+    ) -> rusqlite::Result<Vec<(ArmatureFit, OutfitPart)>> {
         let Some(record) = self.get(armor, "ARMO")? else {
             return Ok(Vec::new());
         };
@@ -238,8 +252,15 @@ impl<'a> Records<'a> {
             fitting.push((fit, part));
         }
         fitting.sort_by_key(|(fit, _)| *fit);
-        Ok(fitting.into_iter().map(|(_, part)| part).collect())
+        Ok(fitting)
     }
+}
+
+/// Bit 1 of the flags in `RACE/DATA`: the heads of this race are made in the editor.
+fn uses_facegen(race: &ArchivedRecordData) -> bool {
+    field(race, b"DATA")
+        .and_then(|data| data.get(32..)?.first_chunk().copied())
+        .is_some_and(|flags| u32::from_le_bytes(flags) & 2 != 0)
 }
 
 fn fields<'a>(

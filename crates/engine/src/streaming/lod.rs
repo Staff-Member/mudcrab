@@ -58,6 +58,7 @@ const LOD_CHUNK_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
 const LOD_CHUNK_RETRY_MAX_DELAY: Duration = Duration::from_secs(4);
 const MAX_IN_FLIGHT_TERRAIN_BATCH_TASKS: usize = 32;
 const TERRAIN_BATCH_FRAME_BUDGET_MICROS: u64 = 4_000;
+const TERRAIN_BATCH_REFUSALS_PER_FRAME: usize = 4;
 const TERRAIN_BATCH_FINALIZE_MAX_PATCHES_PER_FRAME: usize = 4_096;
 
 /// Test override for [`TERRAIN_BATCH_FRAME_BUDGET_MICROS`] when running [`update_terrain_lod_visibility`].
@@ -247,6 +248,8 @@ pub(crate) struct LodStreaming {
     terrain_batch_prepared_chunks: u64,
     terrain_batch_activated_chunks: u64,
     terrain_batch_fallback_chunks: u64,
+    /// The queued chunks whose merge found no memory lately.
+    terrain_batch_refused: HashSet<Entity>,
     terrain_batch_pending_cpu_chunks: usize,
     terrain_batch_completion_report: Option<(u64, u64, u64)>,
     lod_water_material: Option<(bool, bool, Handle<WaterMaterial>)>,
@@ -285,6 +288,7 @@ impl Default for LodStreaming {
             terrain_batch_prepared_chunks: 0,
             terrain_batch_activated_chunks: 0,
             terrain_batch_fallback_chunks: 0,
+            terrain_batch_refused: HashSet::new(),
             terrain_batch_pending_cpu_chunks: 0,
             terrain_batch_completion_report: None,
             lod_water_material: None,
@@ -1627,18 +1631,26 @@ pub(super) fn batch_ready_lod_chunks(
         installed_or_failed += 1;
     }
 
+    // Chunks that found no memory go behind the others, so that a large one cannot hold up a small
+    // one that fits. Once all of them were refused, they start over.
+    let refused = &mut streaming.terrain_batch_refused;
+    refused.retain(|entity| pending.contains(*entity));
+    if refused.len() == pending.iter().len() {
+        refused.clear();
+    }
     let mut queued: Vec<_> = pending
         .iter()
-        .map(|(entity, root, _)| (root.generation, root.key, entity))
+        .map(|(entity, root, _)| (refused.contains(&entity), root.generation, root.key, entity))
         .collect();
     queued.sort_unstable();
 
     let mut dispatched_or_failed = 0usize;
-    for (_, key, entity) in queued {
+    let mut refusals = 0usize;
+    for (_, _, key, entity) in queued {
         if in_flight_count >= MAX_IN_FLIGHT_TERRAIN_BATCH_TASKS {
             break;
         }
-        if (installed_or_failed > 0 || dispatched_or_failed > 0)
+        if (installed_or_failed > 0 || dispatched_or_failed > 0 || refusals > 0)
             && (started.elapsed().as_micros() >= u128::from(batch_budget_micros)
                 || !terrain_batch_time_available(&budget, config.max_commit_micros_per_frame))
         {
@@ -1653,7 +1665,13 @@ pub(super) fn batch_ready_lod_chunks(
             let cost = preparation.merged_cost(&item.patches, &children, &mesh_handles, &meshes);
             if !runtime.merged_ground_fits(cost) || !runtime.reserve_merged_ground(entity, cost) {
                 profiler.increment("lod/terrain_batch_memory_waits", 1);
-                break;
+                streaming.terrain_batch_refused.insert(entity);
+                refusals += 1;
+                // Working out the cost takes time as well, so a frame asks for a few only.
+                if refusals == TERRAIN_BATCH_REFUSALS_PER_FRAME {
+                    break;
+                }
+                continue;
             }
         }
         match preparation.start_task(
@@ -1792,6 +1810,12 @@ pub(super) struct TerrainLodIndex {
     /// The tiers of the retained batches by quadrant, filled again by each refresh. It is kept for
     /// its memory.
     batch_available: QuadrantMap<u8>,
+    /// How many patches the retained batches stand for in `batch_available`.
+    batch_ready_patches: usize,
+    /// The batches that `batch_available` was filled from.
+    batch_membership: Vec<terrain_batching::BatchMembership>,
+    /// What each cell of the last selection was selected by, while nothing but the camera moved.
+    cells: Option<SelectedCells>,
     ready_lod_patches: usize,
     visible_lod_patches: usize,
     /// Level-32 chunks drawn whole, by their block node.
@@ -1799,6 +1823,19 @@ pub(super) struct TerrainLodIndex {
     /// A block came or went since the last refresh: the quadrants it stands for must be selected
     /// again.
     blocks_changed: bool,
+}
+
+/// The cells of the last selection with everything about them that a camera move can change. The
+/// other inputs (ready patches, batches, blocks and hidden quadrants) make a refresh start afresh.
+///
+/// The distant ground of Tamriel has about 180,000 quadrants. Entering another cell changes the
+/// selection of a few blocks at the tier boundaries, so a move only compares the cells and then
+/// selects the quadrants of those that differ.
+struct SelectedCells {
+    /// The length of the selection record. A record that was cleared elsewhere is shorter.
+    quadrants: usize,
+    /// Each cell with its wanted tier and its availability bit from a whole block.
+    cells: Vec<(IVec2, Option<LodTier>, u8)>,
 }
 
 /// The ready level-32 blocks, as the quadrant selection sees them: a ready block counts as an
@@ -2241,16 +2278,38 @@ pub(super) fn update_terrain_lod_visibility(
         // Retained batches keep drawing their members' tiers until finalize; for quadrants the
         // index no longer holds, their member masks are the only availability left.
         let mut batch_available = std::mem::take(&mut index.batch_available);
-        batch_available.clear();
-        let mut batch_ready_patches = 0usize;
-        for coverage in batches.coverage() {
-            if let Some(tier) = coverage.tier {
-                let key = (coverage.grid, coverage.quadrant);
-                let others = batch_available.get(&key).copied().unwrap_or(0);
-                batch_available.insert(key, others | tier as u8);
-                batch_ready_patches += 1;
+        let batches_changed = !batches
+            .membership()
+            .eq(index.batch_membership.iter().copied());
+        if batches_changed {
+            index.batch_membership.clear();
+            index.batch_membership.extend(batches.membership());
+            batch_available.clear();
+            index.batch_ready_patches = 0;
+            for coverage in batches.coverage() {
+                if let Some(tier) = coverage.tier {
+                    let key = (coverage.grid, coverage.quadrant);
+                    let mut tiers = tier as u8;
+                    if let Some(others) = batch_available.get(&key) {
+                        tiers |= others;
+                    }
+                    batch_available.insert(key, tiers);
+                    index.batch_ready_patches += 1;
+                }
             }
         }
+        let batch_ready_patches = index.batch_ready_patches;
+        // Only the camera moved: nothing that a quadrant can draw came, went or was hidden.
+        let only_moved = full_refresh
+            && !(force_apply
+                || radius_changed
+                || batches_removed
+                || batches_changed
+                || hidden_changed
+                || real_removals
+                || index.blocks_changed)
+            && index.changed.is_empty()
+            && streaming.p0().split_tests.origin == grid_origin;
 
         // Quadrants hidden by `XCLC` land-hide flags without a `TerrainPatch` or
         // `MergedTerrainCoverage` stay suppressed so intentional ground holes remain open.
@@ -2325,7 +2384,49 @@ pub(super) fn update_terrain_lod_visibility(
         // or went are written, because rebuilding it for every quadrant is a large share of the
         // refresh.
         let mut selected = std::mem::take(&mut streaming.p1().applied_selection);
-        if full_refresh {
+        let kept_cells = index
+            .cells
+            .take()
+            .filter(|kept| only_moved && kept.quadrants == selected.len());
+        let mut changed_tiles = None;
+        if let Some(mut kept) = kept_cells {
+            let mut tiles = terrain_batching::ChangedTiles::default();
+            for (cell, last_wanted, last_bits) in &mut kept.cells {
+                let wanted = wanted_for_cell(*cell);
+                let bits = blocks.bits(*cell);
+                if (wanted, bits) == (*last_wanted, *last_bits) {
+                    continue;
+                }
+                (*last_wanted, *last_bits) = (wanted, bits);
+                tiles.insert(*cell);
+                for key in (0..4u8).map(|quadrant| (*cell, quadrant)) {
+                    if let Some(quadrant) = index.quadrants.get_mut(&key) {
+                        apply_quadrant_selection(
+                            key,
+                            quadrant,
+                            wanted,
+                            false,
+                            &batch_available,
+                            &blocks,
+                            &hidden_quadrants,
+                            &mut patch_visibility,
+                            &mut visible_patches,
+                        );
+                        selected.insert(key, quadrant.selected);
+                    } else if let Some(available) = batch_available.get(&key) {
+                        let tier = if hidden_quadrants.get(&key).is_some() {
+                            None
+                        } else {
+                            select_tier_for_wanted(wanted, available | bits)
+                        };
+                        selected.insert(key, tier);
+                    }
+                }
+            }
+            profiler.increment("lod/selection_moves", 1);
+            index.cells = Some(kept);
+            changed_tiles = Some(tiles);
+        } else if full_refresh {
             index.quadrants.retain(|key, quadrant| {
                 let wanted = wanted_for_cell(key.0);
                 let before = quadrant.selected;
@@ -2398,7 +2499,7 @@ pub(super) fn update_terrain_lod_visibility(
         //
         // A different length means that the record also held batch-only quadrants, or was cleared
         // with its worldspace: then it is built again.
-        if selected.len() != index.quadrants.len() {
+        if changed_tiles.is_none() && selected.len() != index.quadrants.len() {
             selected.clear();
             index.quadrants.for_each(|key, quadrant| {
                 selected.insert(key, quadrant.selected);
@@ -2413,8 +2514,10 @@ pub(super) fn update_terrain_lod_visibility(
             );
         });
         let mut block_bits = (None, 0);
-        batch_available.for_each(|key, &available| {
-            if selected.get(&key).is_some() {
+        // A move has already selected these. The tests select them again to compare.
+        let select_batched = changed_tiles.is_none() || cfg!(test);
+        let mut select_batch_only = |key: (IVec2, u8), &available: &u8| {
+            if index.quadrants.get(&key).is_some() {
                 return;
             }
             let tier = if hidden_quadrants.get(&key).is_some() {
@@ -2425,11 +2528,32 @@ pub(super) fn update_terrain_lod_visibility(
                 }
                 select_tier_for_wanted(wanted_for_cell(key.0), available | block_bits.1)
             };
-            selected.insert(key, tier);
-        });
+            let before = selected.insert(key, tier);
+            debug_assert!(
+                changed_tiles.is_none() || before == Some(tier),
+                "a move must select what a refresh selects"
+            );
+        };
+        if select_batched {
+            batch_available.for_each(&mut select_batch_only);
+        }
         index.batch_available = batch_available;
+        // The first move after another refresh records the cells for the moves that follow.
+        if only_moved && index.cells.is_none() {
+            let mut cells: Vec<(IVec2, Option<LodTier>, u8)> = Vec::new();
+            selected.for_each(|(cell, _), _| {
+                if cells.last().is_none_or(|(last, ..)| *last != cell) {
+                    cells.push((cell, wanted_for_cell(cell), blocks.bits(cell)));
+                }
+            });
+            index.cells = Some(SelectedCells {
+                quadrants: selected.len(),
+                cells,
+            });
+        }
 
-        let (batched_quadrants, _, changed_batches) = batches.update(&selected);
+        let (batched_quadrants, _, changed_batches) =
+            batches.update(&selected, changed_tiles.as_ref());
         {
             let mut state = streaming.p1();
             state.applied_selection = selected;

@@ -13939,6 +13939,7 @@ mod tests {
         std::fs::write(&composed, b"glTF").unwrap();
         let outfit = shared::actor_outfits::ActorOutfitCatalog {
             version: shared::actor_outfits::VERSION,
+            leveled_actors: true,
             outfits: vec![shared::actor_outfits::ActorOutfit {
                 npc_id: 0x13475,
                 outfit_id: 0x57c4c,

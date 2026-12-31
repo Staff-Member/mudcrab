@@ -25,7 +25,7 @@ as a person:
 | `Press <key>[+<key>...] [seconds]` | Holds keys, for 0.1 seconds unless a time up to 60 is given. The log says when they are released |
 | `Look <right> <up>` | Turns the view by degrees |
 | `PlayerState` | One line of JSON: place, view, movement, pause, the door in front and the conversation |
-| `Snap <png-path>` | Saves the next frame at once. `SceneShot` waits for a settled scene instead |
+| `Snap <png-path>` | Saves the next frame at once. `SceneShot` needs a settled scene and reports an error while the scene still loads. A second `Snap` before the first picture is taken is refused |
 
 `Press` counts real seconds, so a key is also released while the game is paused. `Control off` and
 the end of standard input release every key. Keys are named by their place on a US keyboard: `W`,

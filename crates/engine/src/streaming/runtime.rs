@@ -30,6 +30,7 @@ use bevy::{
     asset::{AssetId, LoadState},
     diagnostic::{DiagnosticsStore, SystemInfo, SystemInformationDiagnosticsPlugin},
     math::DVec3,
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     render::render_asset::RenderAssetBytesPerFrame,
     world_serialization::WorldAsset,
@@ -40,10 +41,7 @@ use shared::streaming_costs::{
     ByteEstimate, ResolvedSceneCost, ResourceKind, STREAMING_COST_FILE_NAME, StreamingCostCatalog,
     canonical_resource_key,
 };
-use std::{
-    any::TypeId,
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
-};
+use std::{any::TypeId, collections::VecDeque};
 
 const MIB: u64 = 1024 * 1024;
 const UNKNOWN_BYTES: u64 = 64 * MIB;
@@ -79,6 +77,8 @@ struct SceneReservation {
     id: Option<AssetId<WorldAsset>>,
     dependencies_cached: bool,
     prepared: bool,
+    /// The place in `resources` of one that was not ready at the last look.
+    waits_for: usize,
 }
 
 struct CellReservation {
@@ -127,12 +127,14 @@ pub(crate) struct StreamingRuntime {
     catalog_loaded: bool,
     pack_identity: String,
     ledger: MemoryLedger,
-    scenes: BTreeMap<SceneKey, SceneReservation>,
+    // Bevy's maps, because their hasher is several times as fast as the standard one, and most of
+    // these are asked for every live placement in every pass.
+    scenes: HashMap<SceneKey, SceneReservation>,
     cells: HashMap<CellKey, CellReservation>,
     placements: HashMap<Entity, String>,
     /// Merged distant ground by chunk root. See [`Self::reserve_merged_ground`].
     merged_ground: HashMap<Entity, MergedGroundReservation>,
-    watches: BTreeMap<String, ResourceWatch>,
+    watches: HashMap<String, ResourceWatch>,
     prepared_resources: HashSet<String>,
     next_resource: u64,
     frame: u64,
@@ -334,7 +336,7 @@ impl StreamingRuntime {
                 root_entity,
                 texture_path,
                 orphaned_frame: None,
-                unobserved_scenes: HashSet::new(),
+                unobserved_scenes: HashSet::default(),
                 claimable: false,
             },
         );
@@ -477,6 +479,7 @@ impl StreamingRuntime {
                 id: None,
                 dependencies_cached: false,
                 prepared: false,
+                waits_for: 0,
             },
         );
         true
@@ -497,6 +500,10 @@ impl StreamingRuntime {
                     }
                     self.prepared_resources.remove(resource);
                 }
+            }
+            // Every pass binds every loaded scene again. Its watches know the scene already.
+            if scene.id == Some(id) {
+                return;
             }
             scene.id = Some(id);
             for resource in &scene.resources {
@@ -1241,11 +1248,6 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
         world.insert_resource(runtime);
         return;
     }
-    let jobs: BTreeMap<_, _> = world
-        .resource::<SceneAdmission>()
-        .tracked_jobs()
-        .into_iter()
-        .collect();
     let mut profiles = world.query::<(Entity, &SceneRequestKey, &SceneRequest)>();
     let pending_keys: HashSet<_> = profiles
         .iter(world)
@@ -1262,7 +1264,7 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
         .filter(|snapshot| runtime.frame.saturating_sub(snapshot.source_main_frame) <= 8);
     let mut orphan_owners = vec![];
     for (key, scene) in &mut runtime.scenes {
-        if !jobs.contains_key(key) {
+        if !world.resource::<SceneAdmission>().is_tracked(key) {
             orphan_owners.push(scene.owner.clone());
             continue;
         }
@@ -1314,7 +1316,7 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
             // before catalog entries can be proved unused. Embedded images
             // stay with scene geometry; unknown identities retain all claims.
             let dependency_paths = (|| {
-                let mut paths = HashMap::<String, Vec<AssetId<Image>>>::new();
+                let mut paths = HashMap::<String, Vec<AssetId<Image>>>::default();
                 for image in &demand.images {
                     let path = world.resource::<AssetServer>().get_path(*image)?;
                     if path.label().is_some() {
@@ -1379,11 +1381,24 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
             scene.dependencies_cached = true;
         }
         if !scene.prepared && scene.dependencies_cached && !pending_keys.contains(key) {
-            let prepared = scene.resources.iter().all(|resource| {
+            let ready = |resource: &String| {
                 runtime.prepared_resources.contains(resource)
                     || watch_prepared(world, &bridge, gpu.as_ref(), &runtime.watches[resource])
-            });
-            if prepared {
+            };
+            // A scene waits for many frames, mostly for the same resource. Only once that one is
+            // ready are the others worth a look.
+            let waiting = scene
+                .resources
+                .get(scene.waits_for)
+                .is_some_and(|resource| !ready(resource));
+            let missing = if waiting {
+                Some(scene.waits_for)
+            } else {
+                scene.resources.iter().position(|resource| !ready(resource))
+            };
+            if let Some(missing) = missing {
+                scene.waits_for = missing;
+            } else {
                 runtime.ledger.mark_prepared(&scene.owner);
                 runtime
                     .prepared_resources
@@ -1400,7 +1415,8 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
             .0
             .retain(|(_, path), _| live_paths.contains(path));
     }
-    runtime.scenes.retain(|key, _| jobs.contains_key(key));
+    let admission = world.resource::<SceneAdmission>();
+    runtime.scenes.retain(|key, _| admission.is_tracked(key));
     for owner in orphan_owners {
         runtime.abandon(&owner);
     }
@@ -1416,7 +1432,7 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
         .filter(|key| {
             let streaming = world.resource::<StreamingWorld>();
             !streaming.outstanding_cells.contains_key(key)
-                && (!cells.contains(key)
+                && (!cells.contains(*key)
                     || matches!(streaming.cells.get(key), Some(CellStatus::Failed { .. })))
         })
         .copied()

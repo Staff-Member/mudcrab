@@ -218,6 +218,7 @@ pub fn texture_key(name: &str) -> Option<String> {
     // The converter reads names this way too: escapes decoded, and only ASCII letters lowered.
     let decoded = name
         .contains('%')
+        // silent-ok: a name whose escape is broken stands for itself.
         .then(|| crate::source_names::percent_decode(name).ok())
         .flatten();
     let name = decoded

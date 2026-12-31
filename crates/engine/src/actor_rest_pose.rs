@@ -367,20 +367,30 @@ impl RestPoses {
 
     fn read(connection: &Connection) -> rusqlite::Result<Self> {
         // The skeletons of the two sexes lie in directories that sort the same way here. A few races
-        // have none.
-        let skeletons = connection
-            .prepare(
-                "SELECT race_id, skeleton_nif FROM race_animation_sources \
-                 WHERE skeleton_nif IS NOT NULL ORDER BY sex",
-            )?
-            .query_map([], |row| {
-                let path: String = row.get(1)?;
-                Ok((
-                    row.get(0)?,
-                    path.strip_prefix("meshes/").unwrap_or(&path).to_owned(),
-                ))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        // have none, and an older database lacks the whole table.
+        let known: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type='table' AND name='race_animation_sources')",
+            [],
+            |row| row.get(0),
+        )?;
+        let skeletons = if known {
+            connection
+                .prepare(
+                    "SELECT race_id, skeleton_nif FROM race_animation_sources \
+                     WHERE skeleton_nif IS NOT NULL ORDER BY sex",
+                )?
+                .query_map([], |row| {
+                    let path: String = row.get(1)?;
+                    Ok((
+                        row.get(0)?,
+                        path.strip_prefix("meshes/").unwrap_or(&path).to_owned(),
+                    ))
+                })?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            HashMap::new()
+        };
         let mut statement = connection.prepare(
             "SELECT r.id, r.data FROM \"references\" r \
              JOIN actor_models a ON a.id=r.base_form_id WHERE r.header_flags & ?1",

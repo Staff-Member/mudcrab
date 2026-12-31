@@ -285,6 +285,9 @@ impl DoorCrossing {
     }
 }
 
+/// Why nothing else may move the player while a crossing runs.
+pub const ALREADY_CROSSING: &str = "the player is already on the way through a door";
+
 /// Go where `door` leads without standing at it, for the console's `coc` and `coe`. The fade, the
 /// loading and the way back after a failure are those of a door the player opens.
 pub fn travel_through(world: &mut World, door: LoadDoor) -> Result<(), String> {
@@ -320,7 +323,7 @@ pub fn travel_through(world: &mut World, door: LoadDoor) -> Result<(), String> {
     };
     let mut crossing = world.get_resource_mut::<DoorCrossing>().ok_or(NO_WORLD)?;
     if crossing.is_active() {
-        return Err("the player is already on the way through a door".to_owned());
+        return Err(ALREADY_CROSSING.to_owned());
     }
     crossing.start(door, restore);
     Ok(())

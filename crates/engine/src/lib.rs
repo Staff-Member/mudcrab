@@ -113,6 +113,8 @@ pub mod terrain_upload;
 mod test_support;
 pub mod texture_binding;
 pub mod texture_fallback;
+#[cfg(test)]
+mod texture_init_gpu_tests;
 pub mod tone_mapping;
 mod underwater;
 mod underwater_pass;

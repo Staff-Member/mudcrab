@@ -136,6 +136,13 @@ fn only_actors_that_start_dead_have_a_pose() {
     let poses = RestPoses::read(&connection).unwrap();
     assert_eq!(poses.corpses.into_keys().collect::<Vec<_>>(), [CORPSE]);
     assert_eq!(poses.skeletons[&7], "actors/bear/x.nif");
+
+    // An older database has no skeletons, and its corpses still lie down.
+    connection
+        .execute_batch("DROP TABLE race_animation_sources")
+        .unwrap();
+    let poses = RestPoses::read(&connection).unwrap();
+    assert!(poses.corpses.contains_key(&CORPSE) && poses.skeletons.is_empty());
 }
 
 fn app() -> App {

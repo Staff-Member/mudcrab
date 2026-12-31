@@ -386,19 +386,30 @@ impl Font {
         Ok(table)
     }
 
-    /// One segment for each character: glyph numbers follow the character order.
+    /// One segment for each run of consecutive characters: glyph numbers follow the character order.
     fn character_map(&self) -> Result<Vec<u8>> {
-        let segments = u16::try_from(self.glyphs.len() + 1)?;
+        // The first and last character of each run, and what turns a character into its glyph.
+        let mut runs: Vec<(u16, u16, u16)> = Vec::new();
+        for (glyph, &code) in (1_u16..).zip(self.glyphs.keys()) {
+            let delta = glyph.wrapping_sub(code);
+            match runs.last_mut() {
+                // Glyph numbers have no gaps, so an equal delta means the next character.
+                Some((_, last, of_run)) if *of_run == delta => *last = code,
+                _ => runs.push((code, code, delta)),
+            }
+        }
+        runs.push((u16::MAX, u16::MAX, 1));
+        let segments = u16::try_from(runs.len())?;
         let power = segments.ilog2();
         let search = 2 << power;
         let mut starts = Vec::new();
+        let mut ends = Vec::new();
         let mut deltas = Vec::new();
-        for (glyph, code) in (1_u16..).zip(self.glyphs.keys()) {
-            push(&mut starts, code.to_be_bytes());
-            push(&mut deltas, glyph.wrapping_sub(*code).to_be_bytes());
+        for (first, last, delta) in runs {
+            push(&mut starts, first.to_be_bytes());
+            push(&mut ends, last.to_be_bytes());
+            push(&mut deltas, delta.to_be_bytes());
         }
-        push(&mut starts, u16::MAX.to_be_bytes());
-        push(&mut deltas, 1_u16.to_be_bytes());
 
         let mut table = Vec::new();
         push(&mut table, [0, 0, 0, 1]); // version, one encoding
@@ -415,7 +426,7 @@ impl Font {
             &mut table,
             (2 * segments - u16::try_from(search)?).to_be_bytes(),
         );
-        table.extend_from_slice(&starts); // each segment ends where it starts
+        table.extend_from_slice(&ends);
         push(&mut table, [0; 2]);
         table.extend_from_slice(&starts);
         table.extend_from_slice(&deltas);

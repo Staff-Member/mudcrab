@@ -4204,6 +4204,10 @@ mod tests {
             world_serialization::WorldAsset,
         };
 
+        /// Node and mesh assets that arrived since the last look.
+        #[derive(Resource, Default)]
+        struct Made(usize, usize);
+
         let (directory, mut app) = world_normal_loader_fixture(10497, 10497);
         app.init_asset::<WorldAsset>();
         let model = serde_json::to_vec(&serde_json::json!({
@@ -4226,15 +4230,30 @@ mod tests {
         for name in ["lod/road.gltf", "road.gltf"] {
             fs::write(directory.path().join(name), &model).unwrap();
         }
+        // Nothing keeps the node assets of a loaded scene, so count them when they arrive.
+        app.init_resource::<Made>().add_systems(
+            Last,
+            |mut nodes: MessageReader<AssetEvent<GltfNode>>,
+             mut meshes: MessageReader<AssetEvent<GltfMesh>>,
+             mut made: ResMut<Made>| {
+                let added = |count: &mut usize, is_added| *count += usize::from(is_added);
+                for event in nodes.read() {
+                    added(&mut made.0, matches!(event, AssetEvent::Added { .. }));
+                }
+                for event in meshes.read() {
+                    added(&mut made.1, matches!(event, AssetEvent::Added { .. }));
+                }
+            },
+        );
         let server = app.world().resource::<AssetServer>().clone();
         let mut contents = |path: &str| {
             let scene = crate::streaming::load_model_scene(&server, path.to_owned());
             wait_for_world_asset(&mut app, &scene);
+            // The events of the last assets are written one update later.
+            app.update();
             let world = app.world_mut();
-            let counts = (
-                world.resource::<Assets<GltfNode>>().len(),
-                world.resource::<Assets<GltfMesh>>().len(),
-            );
+            let Made(nodes, gltf_meshes) = std::mem::take(&mut *world.resource_mut::<Made>());
+            let counts = (nodes, gltf_meshes);
             let mut scenes = world.resource_mut::<Assets<WorldAsset>>();
             let scene = &mut scenes.get_mut(&scene).unwrap().world;
             let meshes = scene.query::<&Mesh3d>().iter(scene).count();

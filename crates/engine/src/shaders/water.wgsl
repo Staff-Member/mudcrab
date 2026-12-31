@@ -492,8 +492,9 @@ fn reflection_ray(direction: vec3<f32>, ray: u32) -> vec3<f32> {
     let up = SSR_SPREAD * ((2.0 * f32(ray) + 1.0) / f32(SSR_RAYS) - 1.0);
     let across = 0.5 * SSR_SPREAD * select(-1.0, 1.0, (ray & 1u) == 1u);
     var spread = direction + lift * up + side * across;
-    // A ray that leaves the water never turns back into it. Seen from below it points down.
-    spread.y = select(spread.y, max(spread.y, 1.0e-3), direction.y > 0.0);
+    // A ray that leaves the water, or runs along it, never turns into it. Seen from below it points
+    // down.
+    spread.y = select(spread.y, max(spread.y, 1.0e-3), direction.y >= 0.0);
     return normalize(spread);
 }
 

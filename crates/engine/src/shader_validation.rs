@@ -27,7 +27,10 @@ type Sources = HashMap<String, (PathBuf, String)>;
 /// Shaders that cannot be composed outside the full Bevy app. Each entry is the workspace-relative
 /// path and the reason it is not composed here. A skipped shader must be visible, so an entry is
 /// checked against the files on disk and the reason must not be empty.
-const KNOWN_EXCEPTIONS: &[(&str, &str)] = &[];
+const KNOWN_EXCEPTIONS: &[(&str, &str)] = &[(
+    "vendor/wgpu-core/src/timestamp_normalization/timestamp_normalization.wgsl",
+    "wgpu joins it with `common.wgsl`, which defines `Uint64`, before it compiles it",
+)];
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")

@@ -34,6 +34,7 @@ pub fn resolve_actor_outfits(
 ) -> ActorOutfitCatalog {
     let mut catalog = ActorOutfitCatalog {
         version: VERSION,
+        leveled_actors: true,
         ..Default::default()
     };
     let with_race: HashMap<u32, &ActorModelRow> = models
@@ -169,7 +170,7 @@ fn resolve_item(
     }
     let mut covered = 0u32;
     let mut found = false;
-    for (armature_id, armature_race_id) in fitting_armatures(records, &armatures, race_id) {
+    for (_, armature_id, armature_race_id) in fitting_armatures(records, &armatures, race_id) {
         found = true;
         let view = SubrecordView::new(&records[&armature_id].subrecords);
         let Some(mask) = view

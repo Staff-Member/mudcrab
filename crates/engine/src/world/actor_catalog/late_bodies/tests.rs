@@ -154,6 +154,58 @@ fn a_creatures_only_model_is_its_body_whatever_slots_it_fills() {
 }
 
 #[test]
+fn a_race_with_made_faces_is_no_creature_and_the_best_fit_wins() {
+    const FACES: u32 = 0x203;
+    let pack = Pack::new();
+    let mut data = vec![0; 36];
+    data[32] = 2;
+    pack.record(FACES, "RACE", vec![(b"DATA", data)]);
+    pack.connection
+        .execute_batch(
+            "INSERT INTO race_animation_sources VALUES
+                (515, 'male', 'meshes/c/skeleton.nif', 'meshes/c/project.hkx');",
+        )
+        .unwrap();
+    pack.armor(0x300, FACES, TAIL, "c/head");
+    pack.actor(0x100, FACES, Some(0x300), None);
+    // One model for the race and one for its armor race.
+    pack.armor(0x310, CREATURE, TAIL, "c/own");
+    pack.armor(0x320, PARENT, TAIL, "c/parent");
+    pack.connection
+        .execute("DELETE FROM records WHERE form_id = ?1", [0x310])
+        .unwrap();
+    pack.record(
+        0x310,
+        "ARMO",
+        vec![(b"MODL", id(0x321)), (b"MODL", id(0x311))],
+    );
+    pack.actor(0x101, CREATURE, Some(0x310), None);
+    let catalog = pack.read();
+    assert_eq!(scene(&catalog, 0x100), None);
+    assert_eq!(scene(&catalog, 0x101).as_deref(), Some("meshes/c/own.glb"));
+}
+
+#[test]
+fn a_model_in_the_head_slot_comes_before_a_better_fitting_tail() {
+    let pack = Pack::new();
+    pack.armor(0x310, CREATURE, TAIL, "c/tail");
+    pack.armor(0x320, PARENT, 1, "c/whole");
+    pack.connection
+        .execute("DELETE FROM records WHERE form_id = ?1", [0x310])
+        .unwrap();
+    pack.record(
+        0x310,
+        "ARMO",
+        vec![(b"MODL", id(0x311)), (b"MODL", id(0x321))],
+    );
+    pack.actor(0x100, CREATURE, Some(0x310), None);
+    assert_eq!(
+        scene(&pack.read(), 0x100).as_deref(),
+        Some("meshes/c/whole.glb")
+    );
+}
+
+#[test]
 fn an_actor_without_a_fitting_skin_is_drawn_as_its_armor() {
     let pack = Pack::new();
     pack.armor(0x300, 0x999, BIPED_BODY, "c/other");

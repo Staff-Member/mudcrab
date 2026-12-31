@@ -12,7 +12,11 @@ use crate::{
     world::components::{CELL_SIZE, StreamingCamera},
 };
 use bevy::{prelude::*, text::FontSize, time::Real};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// How often a changed place goes to the log and the file.
 const REPORT_EVERY: Duration = Duration::from_secs(2);
@@ -87,7 +91,7 @@ pub(crate) fn skyrim_place(at: Vec3, origin: IVec2, interior: Option<u32>) -> [f
     };
     let east = f64::from(at.x) + f64::from(origin.x) * f64::from(CELL_SIZE);
     let north = f64::from(-at.z) + f64::from(origin.y) * f64::from(CELL_SIZE);
-    [east.round(), north.round(), f64::from(at.y).round()]
+    [east, north, f64::from(at.y)]
 }
 
 /// The line for a place: the space, the exterior cell, the position and the view.
@@ -106,7 +110,8 @@ fn describe(
             format!("world {world:08X}  cell {}, {}", cell(x), cell(y))
         }
     };
-    line += &format!("  x {x} y {y} z {z}");
+    // Whole units are enough to read. The cell above comes from the exact place.
+    line += &format!("  x {} y {} z {}", x.round(), y.round(), z.round());
     if let Some((yaw, pitch)) = look {
         line += &format!("  yaw {yaw:.0} pitch {pitch:.0}");
     }
@@ -147,6 +152,20 @@ fn update_line(
     }
 }
 
+/// Replaces the report. Other users share the temporary directory on Unix, so a link that someone
+/// put at the file's place is removed there and never written through.
+fn write_report(file: &Path, text: &str) -> std::io::Result<()> {
+    if !cfg!(unix) {
+        return std::fs::write(file, text);
+    }
+    if let Err(error) = std::fs::remove_file(file)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(error);
+    }
+    std::fs::File::create_new(file)?.write_all(text.as_bytes())
+}
+
 /// Writes a new place down, at most once per [`REPORT_EVERY`].
 fn report(
     mut coordinates: ResMut<Coordinates>,
@@ -167,10 +186,13 @@ fn report(
     *last = Some(now);
     info!(target: "position", "{}", text.0);
     if let Some(file) = &coordinates.file
-        && let Err(error) = std::fs::write(file, format!("{}\n", text.0))
+        && let Err(error) = write_report(file, &format!("{}\n", text.0))
     {
-        warn!("cannot write the position to {}: {error}", file.display());
-        coordinates.file = None;
+        // Another game that writes the same report put its file there first. The next report tries again.
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            warn!("cannot write the position to {}: {error}", file.display());
+            coordinates.file = None;
+        }
     }
     coordinates.reported.clone_from(&text.0);
 }
@@ -198,6 +220,17 @@ mod tests {
         assert_eq!(
             describe(inside, space, 0x3C, None),
             "interior 000133C9  x 10 y 20 z 300"
+        );
+        // A quarter unit before the border rounds to it, and the player is not over it yet.
+        let border = Vec3::new(CELL_SIZE - 0.25, 0.0, -20.0);
+        assert_eq!(
+            describe(
+                skyrim_place(border, IVec2::ZERO, None),
+                ActiveSpace::default(),
+                0x3C,
+                None
+            ),
+            "world 0000003C  cell 0, 0  x 4096 y 20 z 0"
         );
     }
 

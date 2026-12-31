@@ -80,14 +80,24 @@ fn turn_billboards(
         let Ok(parent) = parents.get(parent.parent()) else {
             continue;
         };
+        // A mirrored parent shows its rotation behind a flip of the x axis. Flipping the card's own
+        // rotation the same way keeps its face and its up axis where they belong.
+        let mirrored = parent.affine().matrix3.determinant() < 0.0;
+        let flip = |turn: Quat| {
+            if mirrored {
+                Quat::from_xyzw(turn.x, -turn.y, -turn.z, turn.w)
+            } else {
+                turn
+            }
+        };
         let parent = parent.rotation();
         let world = facing(
             billboard.turn,
-            parent * billboard.authored,
+            parent * flip(billboard.authored),
             global.translation(),
             camera,
         );
-        let local = (parent.inverse() * world).normalize();
+        let local = flip((parent.inverse() * world).normalize());
         if local.is_finite() && transform.rotation.angle_between(local) > MIN_TURN {
             transform.rotation = local;
         }
@@ -138,6 +148,10 @@ mod tests {
     }
 
     fn app(mode: u16, camera: Transform) -> (App, Entity) {
+        app_below(mode, camera, Vec3::ONE)
+    }
+
+    fn app_below(mode: u16, camera: Transform, scale: Vec3) -> (App, Entity) {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, TransformPlugin, BillboardPlugin));
         let world = app.world_mut();
@@ -145,7 +159,7 @@ mod tests {
         let (basis, authored) = hearth();
         let parent = world
             .spawn((
-                Transform::from_rotation(basis),
+                Transform::from_rotation(basis).with_scale(scale),
                 InheritedVisibility::VISIBLE,
             ))
             .id();
@@ -201,6 +215,20 @@ mod tests {
             let (normal, up) = axes(&level, card);
             assert!(close(normal, eye.normalize()));
             assert!(up.y > 0.0, "{up}");
+        }
+    }
+
+    #[test]
+    fn a_card_below_a_mirrored_parent_still_faces_the_camera() {
+        for scale in [Vec3::NEG_ONE, Vec3::new(1.0, -1.0, 1.0)] {
+            for eye in [Vec3::new(300.0, 80.0, 20.0), Vec3::new(-50.0, 40.0, -300.0)] {
+                let camera = Transform::from_translation(eye).looking_at(Vec3::ZERO, Vec3::Y);
+                let (app, card) = app_below(3, camera, scale);
+                // The matrix that is drawn, because a rotation cannot hold the mirror.
+                let drawn = app.world().get::<GlobalTransform>(card).unwrap().affine();
+                let normal = drawn.transform_vector3(Vec3::Z);
+                assert!(close(normal, eye.normalize()), "{scale}: {normal}");
+            }
         }
     }
 

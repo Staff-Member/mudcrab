@@ -499,12 +499,12 @@ fn npc_weight(view: &SubrecordView<'_>) -> Option<f32> {
 }
 
 /// The armatures of an `ARMO` that fit a race, best fit first, in authored order within each fit.
-/// Each is `(armature, armature race)`. Skin armor and worn outfit armor share this rule.
+/// Each is `(fit, armature, armature race)`. Skin armor and worn outfit armor share this rule.
 pub(crate) fn fitting_armatures(
     records: &HashMap<u32, RawRecord>,
     armatures: &[u32],
     race_id: u32,
-) -> Vec<(u32, Option<u32>)> {
+) -> Vec<(ArmatureFit, u32, Option<u32>)> {
     let live_race = |id: &u32| {
         records
             .get(id)
@@ -527,11 +527,11 @@ pub(crate) fn fitting_armatures(
             let mut additional = view.get_form_ids(b"MODL");
             additional.retain(live_race);
             let fit = ArmatureFit::find(race_id, armor_race, own, &additional)?;
-            Some((fit, (armature_id, own)))
+            Some((fit, armature_id, own))
         })
         .collect();
-    fitting.sort_by_key(|(fit, _)| *fit);
-    fitting.into_iter().map(|(_, armature)| armature).collect()
+    fitting.sort_by_key(|(fit, ..)| *fit);
+    fitting
 }
 
 /// Follows effective skin armor -> `ARMO/MODL` -> compatible `ARMA` tiers, and fills biped slots.
@@ -574,7 +574,7 @@ fn resolve_body(
     let mut head_candidates = Vec::new();
     let mut other_candidates = Vec::new();
     let mut seen_paths: BTreeSet<String> = BTreeSet::new();
-    for (armature_id, armature_race_id) in fitting_armatures(records, &armatures, race_id) {
+    for (fit, armature_id, armature_race_id) in fitting_armatures(records, &armatures, race_id) {
         let armature = &records[&armature_id];
         let view = SubrecordView::new(&armature.subrecords);
         let bod = view.find(b"BOD2").or_else(|| view.find(b"BODT"));
@@ -619,10 +619,13 @@ fn resolve_body(
             } else {
                 &mut other_candidates
             };
-            if !candidates.iter().any(|row: &ActorModelPartRow| {
-                row.model_path.eq_ignore_ascii_case(&candidate.model_path)
-            }) {
-                candidates.push(candidate);
+            if !candidates
+                .iter()
+                .any(|(_, row): &(ArmatureFit, ActorModelPartRow)| {
+                    row.model_path.eq_ignore_ascii_case(&candidate.model_path)
+                })
+            {
+                candidates.push((fit, candidate));
             }
             continue;
         }
@@ -643,7 +646,7 @@ fn resolve_body(
 
     // Many authored creatures (horse, bear, atronachs, mammoth) put their whole
     // skin in slot 30; the skeletal dragon puts it in slots 40 and 41. It is a body only when a non-FaceGen creature project has
-    // no ordinary body and exactly one compatible model; head-slot models come first. Never
+    // no ordinary body and exactly one model of the best fit; head-slot models come first. Never
     // let a candidate displace an existing biped body or choose between two models.
     if !parts.iter().any(|part| part.slot == ActorModelSlot::Body) {
         let mut creature_candidates = if head_candidates.is_empty() {
@@ -651,8 +654,13 @@ fn resolve_body(
         } else {
             head_candidates
         };
+        // They are sorted, best fit first: a model made for the race beats one for its armor race.
+        if let Some((best, _)) = creature_candidates.first() {
+            let best = *best;
+            creature_candidates.retain(|(fit, _)| *fit == best);
+        }
         if creature_candidates.len() == 1 {
-            parts.push(creature_candidates.pop().unwrap());
+            parts.extend(creature_candidates.pop().map(|(_, row)| row));
         } else if creature_candidates.len() > 1 {
             catalog.diagnostics.push(ActorModelDiagnostic {
                 npc_id,
