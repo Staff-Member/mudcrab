@@ -8200,6 +8200,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "world-tables"
+version = "0.1.0"
+dependencies = [
+ "memmap2",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "writeable"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

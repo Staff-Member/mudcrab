@@ -1,0 +1,28 @@
+[package]
+name = "world-tables"
+description = "Read-only tables of the converted world, mapped straight from one file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The converter builds its tables in SQLite and writes the file from them. The game does not need it.
+sqlite = ["dep:rusqlite"]
+
+[dependencies]
+memmap2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite = { workspace = true, optional = true }
+
+[dev-dependencies]
+rusqlite.workspace = true
+tempfile = "3"
+
+[[test]]
+name = "round_trip"
+required-features = ["sqlite"]
+
+[lints]
+workspace = true
