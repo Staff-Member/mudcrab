@@ -5,6 +5,7 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 use color_eyre::{
@@ -172,7 +173,23 @@ enum Place {
 
 struct Archive {
     path: PathBuf,
-    file: File,
+    /// Open handles that no thread is reading through. Windows makes threads that share one
+    /// handle wait for each other, so each read takes its own.
+    idle: Mutex<Vec<File>>,
+}
+
+impl Archive {
+    fn read(&self, entry: &BsaEntry) -> Result<Vec<u8>> {
+        let idle = || self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        let spare = idle().pop();
+        let file = match spare {
+            Some(file) => file,
+            None => File::open(&self.path)?,
+        };
+        let bytes = entry.read_from(&file);
+        idle().push(file);
+        bytes
+    }
 }
 
 /// Every texture the sources hold, ready to be read from any thread.
@@ -197,7 +214,7 @@ impl GameTextures {
                 Ok((
                     Archive {
                         path: path.clone(),
-                        file,
+                        idle: Mutex::new(vec![file]),
                     },
                     entries,
                 ))
@@ -280,10 +297,10 @@ impl GameTextures {
                 fs::read(path).wrap_err_with(|| format!("cannot read {}", path.display()))
             }
             Place::Archived { archive, entry } => {
-                let Archive { path, file } = &self.archives[*archive];
-                entry
-                    .read_from(file)
-                    .wrap_err_with(|| format!("cannot read {key} in {}", path.display()))
+                let archive = &self.archives[*archive];
+                archive
+                    .read(entry)
+                    .wrap_err_with(|| format!("cannot read {key} in {}", archive.path.display()))
             }
         })
     }
