@@ -808,8 +808,7 @@ mod tests {
         let Some(path) = std::env::var_os("MUDCRAB_MOVEMENT_DB") else {
             panic!("set MUDCRAB_MOVEMENT_DB to a skyrim_world.db path");
         };
-        let conn =
-            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let conn = shared::database::open_read_only(&path).unwrap();
         let mut statement = conn.prepare("SELECT id, race_id FROM npcs").unwrap();
         let actors: Vec<(u32, u32)> = statement
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))

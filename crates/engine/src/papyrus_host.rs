@@ -3225,11 +3225,8 @@ impl SqliteForms {
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
-        let connection = rusqlite::Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
+        let connection = shared::database::open_read_only(path)
+            .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
         let mut faults = Vec::new();
         let scripted = {
             let mut statement = connection

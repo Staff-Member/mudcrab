@@ -38,7 +38,7 @@ use condition_rules::{
     GameState, ItemCount, LifeState, Operator, Parameter, RunOn, RuntimeQuery, Scope, Sex,
     UnknownReason, Verdict, WeatherKind, evaluate, evaluate_until_failed,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use shared::coordinates::runtime_to_creation_vector;
 use shared::initial_enable::{EnableDecisionInput, EnableStateResolver, InitialEnableInputs};
 
@@ -4293,7 +4293,7 @@ pub fn player_place(world: &mut World) -> Option<PlayerPlace> {
 
 fn open_database(pack: &Path) -> Result<Connection, String> {
     let path = pack.join("skyrim_world.db");
-    Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    shared::database::open_read_only(&path)
         .map_err(|error| format!("cannot open {}: {error}", path.display()))
 }
 
@@ -6381,8 +6381,7 @@ mod tests {
     fn measure_a_real_pack() {
         let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
         let subject = std::env::var("MUDCRAB_CONDITION_SUBJECT").unwrap();
-        let connection =
-            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let connection = shared::database::open_read_only(path).unwrap();
         let owners: Vec<u32> = connection
             .prepare("SELECT DISTINCT owner_id FROM condition_lists")
             .unwrap()

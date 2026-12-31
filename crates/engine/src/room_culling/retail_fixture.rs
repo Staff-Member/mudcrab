@@ -48,8 +48,7 @@ fn retail_portal_fixture_comparison() {
     let source_database = binding.source_database;
     assert!(source_database.is_absolute() && Path::is_file(&source_database));
     let connection =
-        Connection::open_with_flags(&source_database, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .expect("open converted source database");
+        shared::database::open_read_only(&source_database).expect("open converted source database");
     let graph = load_room_graph(&connection, cell).expect("load full cell room graph");
     assert!(!graph.incomplete);
     assert!(
@@ -227,7 +226,7 @@ fn gallows_rock_seam_replay() {
     let database = std::env::var_os("MUDCRAB_SEAM_DATABASE").unwrap();
     let poses: Vec<SeamPose> =
         serde_json::from_str(include_str!("../../tests/fixtures/gallows-rock-seam.json")).unwrap();
-    let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let db = shared::database::open_read_only(database).unwrap();
     let graph = load_room_graph(&db, 86643).unwrap();
     assert!(graph.supports_unbounded && graph.authored.as_ref().unwrap().complete);
     assert!(!poses.is_empty());

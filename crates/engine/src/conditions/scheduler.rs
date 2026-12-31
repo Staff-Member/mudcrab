@@ -405,7 +405,7 @@ mod tests {
     #[ignore = "needs a converted pack and two reference ids"]
     fn measure_dialogue_event_context() {
         let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let db = shared::database::open_read_only(path).unwrap();
         let pair = std::env::var("MUDCRAB_STORY_PAIR").unwrap();
         let (a, b) = pair.split_once(',').unwrap();
         let a = u32::from_str_radix(a, 16).unwrap();
@@ -467,7 +467,7 @@ mod tests {
     #[ignore = "needs a converted pack"]
     fn measure_story_routes() {
         let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let db = shared::database::open_read_only(path).unwrap();
         let facts = EngineFacts::new(&db, None, None).with_random_numbers(7);
         let tree = facts.read_story_tree().unwrap();
         assert!(!tree.roots.is_empty());

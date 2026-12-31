@@ -10,7 +10,7 @@
 pub mod interior;
 
 use bevy::prelude::*;
-use rusqlite::{Connection, OpenFlags, Row};
+use rusqlite::{Connection, Row};
 use std::{collections::HashMap, path::Path};
 
 /// The four times of day Skyrim keys weather colours, image spaces and directional ambient by.
@@ -369,7 +369,7 @@ impl EnvironmentCatalog {
     /// Reads every environment table. A missing table, or one without every column read here,
     /// gives an empty map with one log line, never an error: the environment is optional.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let connection = shared::database::open_read_only(path)?;
         Ok(Self::from_connection(&connection))
     }
 

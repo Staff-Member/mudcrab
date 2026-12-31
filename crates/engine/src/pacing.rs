@@ -22,7 +22,7 @@ use crate::{
 };
 use bevy::{math::DVec3, prelude::*};
 use color_eyre::{Result, eyre::WrapErr};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use std::time::Instant;
 
@@ -543,7 +543,7 @@ pub(crate) fn cell_centre_ground_height(
     database_path: &std::path::Path,
     cache: &CellCache,
 ) -> Result<Option<f32>> {
-    let connection = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let connection = shared::database::open_read_only(database_path)
         .wrap_err_with(|| format!("failed to open {}", database_path.display()))?;
     let cell_id = connection
         .query_row(

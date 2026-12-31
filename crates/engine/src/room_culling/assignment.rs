@@ -365,8 +365,7 @@ mod tests {
     #[ignore = "requires a reconverted Gallows Rock database in MUDCRAB_SEAM_DATABASE"]
     fn gallows_rock_seam_model_owners() {
         let database = std::env::var_os("MUDCRAB_SEAM_DATABASE").unwrap();
-        let db = Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
+        let db = shared::database::open_read_only(database).unwrap();
         let graph = super::super::load_room_graph(&db, 86643).unwrap();
         let authored = graph.authored.as_ref().unwrap();
         let owner = graph

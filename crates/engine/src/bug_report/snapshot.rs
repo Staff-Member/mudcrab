@@ -882,11 +882,8 @@ fn open_readonly_world_db(assets: &Path) -> Result<rusqlite::Connection, &'stati
         }
         Err(_) => return Err("world database metadata unreadable"),
     }
-    let connection = rusqlite::Connection::open_with_flags(
-        &path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| "read-only database open failed")?;
+    let connection =
+        shared::database::open_read_only(&path).map_err(|_| "read-only database open failed")?;
     connection
         .busy_timeout(Duration::from_millis(250))
         .map_err(|_| "read-only database busy timeout failed")?;

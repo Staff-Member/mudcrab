@@ -170,7 +170,7 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, futures_lite::future},
 };
 use bevy_rapier3d::prelude::RigidBody;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use shared::room_assignment::{DRAWABLE_SPHERE_EXTRA, ModelSphere};
 use std::{
     any::TypeId,
@@ -1572,11 +1572,8 @@ fn request_room_graphs(
 }
 
 fn read_graph(path: &std::path::Path, cell_id: u32) -> LoadResult {
-    let connection = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
+    let connection = shared::database::open_read_only(path)
+        .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
     if !room_tables_present(&connection).map_err(|error| error.to_string())? {
         return Ok(None);
     }
