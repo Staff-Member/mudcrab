@@ -115,10 +115,10 @@ fn assert_mesh_textures_resolve(output: &Path) {
     let dependencies = MeshConverter::glb_texture_dependencies(&mesh).unwrap();
     assert!(!dependencies.is_empty());
     for dependency in dependencies {
+        let name = dependency.uri.trim_start_matches("../");
         assert!(
-            mesh.parent().unwrap().join(&dependency.uri).is_file(),
-            "missing {}",
-            dependency.uri
+            common::engine_texture(output, name).is_some(),
+            "missing {name}"
         );
     }
 }
@@ -182,16 +182,13 @@ async fn repaired_archive_respects_per_kind_reuse_and_later_failure_drops_old_as
     assert_eq!(unchanged.converted, 0);
     assert_eq!(unchanged.cache_hits, asset_count + 1);
 
-    // Change the reader's metadata identity and texture settings together. The
-    // repaired script and mesh remain reusable while every texture regenerates.
+    // Change the reader's metadata identity. The repaired script and mesh remain reusable.
     let mut changed = config.clone();
     changed.record_reader = converter::config::RecordReader::Inhouse;
-    changed.texture_fallback_quality -= 1;
     let rerun = run_fixture(&changed).await;
     assert!(rerun.complete, "{:?}", rerun.warnings);
-    let texture_count = repaired_manifest.inputs_by_kind["dds"];
-    assert_eq!(rerun.converted, texture_count);
-    assert_eq!(rerun.cache_hits, asset_count - texture_count + 1);
+    assert_eq!(rerun.converted, 0);
+    assert_eq!(rerun.cache_hits, asset_count + 1);
     let changed_manifest: ConversionManifest =
         serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
     assert_ne!(
@@ -204,10 +201,6 @@ async fn repaired_archive_respects_per_kind_reuse_and_later_failure_drops_old_as
             repaired_manifest.asset_configuration_hashes[kind]
         );
     }
-    assert_ne!(
-        changed_manifest.asset_configuration_hashes["dds"],
-        repaired_manifest.asset_configuration_hashes["dds"]
-    );
     assert_eq!(
         fs::read(output.join(script_output)).unwrap(),
         repaired_bytes
@@ -309,15 +302,15 @@ async fn repair_rejects_a_flattened_authoring_path_in_an_all_files_inventory() {
 async fn repair_fails_closed_on_stale_bsa_reader_entry() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("Data");
-    fs::create_dir_all(data.join("textures")).unwrap();
+    fs::create_dir_all(data.join("scripts")).unwrap();
     dummy_content::layout::generate(
         &data,
         dummy_content::layout::DEFAULT_SEED,
         dummy_content::layout::Formats::parse("esm").unwrap(),
     )
     .unwrap();
-    let dds = data.join("textures/repair.dds");
-    fs::write(&dds, b"invalid DDS before repair").unwrap();
+    let broken = data.join("scripts/repair.pex");
+    fs::write(&broken, b"invalid PEX before repair").unwrap();
     let script = dummy_content::pex::minimal("ArchiveScript").unwrap();
     fs::write(
         data.join("Repair.bsa"),
@@ -388,7 +381,7 @@ async fn repair_fails_closed_on_stale_bsa_reader_entry() {
 
     // Restore current reader proof; ordinary targeted repair can reuse both archives.
     fs::write(&manifest_path, current_bytes).unwrap();
-    fs::write(&dds, archive_dds).unwrap();
+    fs::write(&broken, dummy_content::pex::minimal("Repair").unwrap()).unwrap();
     let repaired = repair_failed(&config, true).unwrap();
     assert!(repaired.published);
     assert!(repaired.failures.is_empty());
@@ -399,79 +392,7 @@ async fn repair_fails_closed_on_stale_bsa_reader_entry() {
 }
 
 #[tokio::test]
-async fn dds_only_actual_failure_repairs_retained_mesh_aliases() {
-    let root = tempfile::tempdir().unwrap();
-    let data = root.path().join("Data");
-    dummy_content::layout::prepare_directory(&data, false).unwrap();
-    dummy_content::layout::generate(
-        &data,
-        dummy_content::layout::DEFAULT_SEED,
-        dummy_content::layout::Formats::all(),
-    )
-    .unwrap();
-    let dds = data.join(dummy_content::layout::GENERATED_DIFFUSE_PATH);
-    let good_dds = fs::read(&dds).unwrap();
-    fs::write(&dds, b"invalid DDS for repair regression").unwrap();
-    let output = root.path().join("modern");
-    let config = common::cpu_lod_config(&data, &output);
-    assert!(!run_fixture(&config).await.complete);
-    let manifest_path = output.join("conversion-manifest.json");
-    let manifest: ConversionManifest =
-        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    assert_eq!(manifest.failures.len(), 1);
-    assert!(
-        manifest
-            .failures
-            .contains_key(dummy_content::layout::GENERATED_DIFFUSE_PATH)
-    );
-    assert!(
-        manifest
-            .entries
-            .values()
-            .any(|entry| entry.output == "meshes/generated.glb")
-    );
-    let alias = "textures/generated_color.opensky-srgb.opensky-wrap0.ktx2";
-    assert!(!output.join(alias).exists());
-    let before = published_bytes(&output);
-    let failed_preview = repair_failed(&config, false).unwrap();
-    assert!(!failed_preview.published);
-    assert_eq!(failed_preview.failures.len(), 1);
-    assert_eq!(published_bytes(&output), before);
-    assert!(repair_failed(&config, true).is_err());
-    assert_eq!(published_bytes(&output), before);
-
-    fs::write(&dds, good_dds).unwrap();
-    let preview = repair_failed(&config, false).unwrap();
-    assert_eq!(preview.converted, 1);
-    assert!(preview.failures.is_empty());
-    assert_mesh_textures_resolve(&preview.directory.join("assets"));
-    assert_eq!(published_bytes(&output), before);
-    assert!(!output.join(alias).exists());
-    let applied = repair_failed(&config, true).unwrap();
-    assert!(applied.published);
-    assert_eq!(applied.converted, 1);
-    assert_mesh_textures_resolve(&output);
-    assert_eq!(
-        fs::read(output.join("meshes/generated.glb")).unwrap(),
-        before["meshes/generated.glb"]
-    );
-    let manifest: ConversionManifest =
-        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    assert!(manifest.complete);
-    assert!(manifest.failures.is_empty());
-    assert_eq!(manifest.entries[&format!("alias:{alias}")].output, alias);
-    assert_eq!(
-        fs::read(output.join(alias)).unwrap(),
-        fs::read(output.join("textures/generated_color.ktx2")).unwrap()
-    );
-    let check =
-        converter::check::check_output(&output, converter::check::CheckMode::Full, |_, _| {})
-            .unwrap();
-    assert!(check.problems.is_empty(), "{:?}", check.problems);
-}
-
-#[tokio::test]
-async fn dds_repair_refreshes_existing_aliases_and_isolates_retained_mesh_pruning() {
+async fn texture_retry_reads_current_files_and_isolates_retained_mesh_pruning() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("Data");
     dummy_content::layout::prepare_directory(&data, false).unwrap();
@@ -485,7 +406,7 @@ async fn dds_repair_refreshes_existing_aliases_and_isolates_retained_mesh_prunin
     let config = common::cpu_lod_config(&data, &output);
     assert!(run_fixture(&config).await.complete);
     let alias = "textures/generated_color.opensky-srgb.opensky-wrap0.ktx2";
-    let old_texture = fs::read(output.join(alias)).unwrap();
+    let old_texture = common::engine_texture(&output, alias).unwrap();
     let replacement = root.path().join("replacement");
     dummy_content::layout::prepare_directory(&replacement, false).unwrap();
     dummy_content::layout::generate(
@@ -530,13 +451,12 @@ async fn dds_repair_refreshes_existing_aliases_and_isolates_retained_mesh_prunin
     manifest.save(&manifest_path).unwrap();
     let before = published_bytes(&output);
     let preview = repair_failed(&config, false).unwrap();
-    assert_eq!(preview.converted, 1);
+    assert_eq!(preview.converted, 0);
     assert!(preview.failures.is_empty());
     let staged = preview.directory.join("assets");
     assert_mesh_textures_resolve(&staged);
-    let new_texture = fs::read(staged.join("textures/generated_color.ktx2")).unwrap();
+    let new_texture = common::engine_texture(&staged, alias).unwrap();
     assert_ne!(new_texture, old_texture);
-    assert_eq!(fs::read(staged.join(alias)).unwrap(), new_texture);
     assert_ne!(
         fs::read(staged.join("meshes/generated.glb")).unwrap(),
         before["meshes/generated.glb"]
@@ -553,22 +473,14 @@ async fn dds_repair_refreshes_existing_aliases_and_isolates_retained_mesh_prunin
 
     let applied = repair_failed(&config, true).unwrap();
     assert!(applied.published);
-    assert_eq!(applied.converted, 1);
+    assert_eq!(applied.converted, 0);
     assert_mesh_textures_resolve(&output);
-    assert_eq!(fs::read(output.join(alias)).unwrap(), new_texture);
-    assert_eq!(
-        fs::read(output.join("textures/generated_color.ktx2")).unwrap(),
-        new_texture
-    );
+    assert_eq!(common::engine_texture(&output, alias).unwrap(), new_texture);
     assert_ne!(fs::read(&mesh).unwrap(), before["meshes/generated.glb"]);
     let manifest: ConversionManifest =
         serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
     assert!(manifest.complete);
     assert!(manifest.failures.is_empty());
-    assert_eq!(
-        manifest.entries[&format!("alias:{alias}")].output_hash,
-        converter::cache::hash_file(&output.join(alias)).unwrap()
-    );
     let check =
         converter::check::check_output(&output, converter::check::CheckMode::Full, |_, _| {})
             .unwrap();
@@ -611,17 +523,6 @@ async fn preview_preserves_pack_and_apply_finalizes_repaired_mesh_bounds() {
         .find(|(_, entry)| entry.output == "meshes/generated.glb")
         .map(|(key, _)| key.clone())
         .unwrap();
-    let texture_key = manifest
-        .entries
-        .iter()
-        .find(|(key, entry)| key.ends_with(".dds") && entry.output.ends_with(".ktx2"))
-        .map(|(key, _)| key.clone())
-        .unwrap();
-    let texture = manifest.entries.remove(&texture_key).unwrap();
-    fs::remove_file(output.join(&texture.output)).unwrap();
-    manifest
-        .failures
-        .insert(texture_key.clone(), "fixture texture failure".into());
     manifest.entries.remove(&mesh_key);
     manifest
         .failures
@@ -689,15 +590,6 @@ async fn preview_preserves_pack_and_apply_finalizes_repaired_mesh_bounds() {
     let manifest: ConversionManifest =
         serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
     assert!(manifest.complete);
-    assert_eq!(
-        manifest.entries[&texture_key].source_hash,
-        texture.source_hash
-    );
-    assert!(
-        !manifest.entries[&texture_key]
-            .source_hash
-            .contains(":gpu-uastc-")
-    );
     assert!(output.join("meshes/generated.glb").is_file());
     let integration: converter::integration::IntegrationReport =
         serde_json::from_slice(&fs::read(output.join("integration-report.json")).unwrap()).unwrap();

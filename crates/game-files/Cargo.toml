@@ -1,0 +1,28 @@
+[package]
+name = "game-files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+shared = { path = "../shared/" }
+color-eyre.workspace = true
+flate2 = "1.1.9"
+lz4_flex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Reads the block formats whose image sides are not a multiple of four.
+bcdec_rs = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+
+[dev-dependencies]
+dummy-content = { path = "../dummy-content" }
+ktx2.workspace = true
+memmap2.workspace = true
+proptest = { version = "1.11", default-features = false, features = ["std"] }
+tempfile = "3.20"
+
+[lints]
+workspace = true

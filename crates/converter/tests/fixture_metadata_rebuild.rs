@@ -448,7 +448,8 @@ async fn metadata_rebuild_default_damaged_compressed_archive_fails() {
     assert_default_failure(&result, "damaged compressed default");
 }
 
-/// Default recovery must not relax source identity checks for an LTEX-required diffuse.
+/// Default recovery must not relax source identity checks for an LTEX-required diffuse that an
+/// older pack holds as a converted copy.
 #[tokio::test]
 async fn metadata_rebuild_default_recovery_keeps_ordinary_sources_strict() {
     let directory = tempfile::tempdir().unwrap();
@@ -457,6 +458,22 @@ async fn metadata_rebuild_default_recovery_keeps_ordinary_sources_strict() {
     let output = directory.path().join("rebuilt");
     generate(&data);
     convert(&data, &source).await;
+    let copy = b"an older converter's copy";
+    let output_name = "textures/generated_color.ktx2";
+    fs::create_dir_all(source.join("textures")).unwrap();
+    fs::write(source.join(output_name), copy).unwrap();
+    let manifest_path = source.join("conversion-manifest.json");
+    let mut manifest = ConversionManifest::load(&manifest_path).unwrap();
+    manifest.entries.insert(
+        layout::GENERATED_DIFFUSE_PATH.into(),
+        converter::cache::CacheEntry {
+            source_hash: hash_file(&data.join(layout::GENERATED_DIFFUSE_PATH)).unwrap(),
+            output: output_name.into(),
+            output_size: copy.len() as u64,
+            output_hash: hash_bytes(copy),
+        },
+    );
+    manifest.save(&manifest_path).unwrap();
     fs::write(
         data.join(layout::GENERATED_DIFFUSE_PATH),
         b"changed ordinary terrain DDS",
@@ -498,13 +515,12 @@ async fn metadata_rebuild_matches_terrain_archive_precedence_used_by_conversion(
 
     let report = rebuild(&data, &source, &output).await.unwrap();
     assert!(report.complete, "{report:?}");
-    let entry = &ConversionManifest::load(&source.join("conversion-manifest.json"))
-        .unwrap()
-        .entries[diffuse];
-    assert_eq!(
-        hash_file(&output.join(&entry.output)).unwrap(),
-        entry.output_hash
-    );
+    for pack in [&source, &output] {
+        assert_eq!(
+            common::engine_texture(pack, "textures/generated_color.ktx2").unwrap(),
+            dds
+        );
+    }
 }
 
 /// A capability dropped during final refresh must affect both published completeness flags.
@@ -898,9 +914,14 @@ async fn assert_runtime_only_derived_reuse(recipe: &str) {
     fs::write(source.join(relative), &bytes).unwrap();
     // Moving the synthetic scene changes its relative texture base; finalize its
     // absent references before recording producer facts for the retained bytes.
-    let pruned = converter::mesh::MeshConverter::prune_dangling_texture_uris(&source).unwrap();
-    assert_eq!(pruned.len(), 1);
-    assert_eq!(pruned[0].glb, relative);
+    let pruned = converter::mesh::MeshConverter::prune_glb_texture_uris(
+        &source,
+        &source.join(relative),
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(pruned.glb, relative);
     let bytes = fs::read(source.join(relative)).unwrap();
     let mut proof = derived_body_proof(&bytes);
     proof.recipe = recipe.into();
@@ -2150,6 +2171,14 @@ async fn metadata_rebuild_preserves_repaired_volcanic_normal_uri() {
     fs::write(data.join(VOLCANIC_MODEL), b"changed current NIF override").unwrap();
     let report = rebuild(&data, &source, &output).await.unwrap();
     assert!(report.complete);
+    assert!(
+        report
+            .notices
+            .iter()
+            .any(|notice| notice.contains("1 texture(s) used by the retained models")),
+        "{:?}",
+        report.notices
+    );
     assert_eq!(report.converted, 0);
     assert_eq!(volcanic_normal_uri(&output.join(VOLCANIC_GLB)), Some(uri));
     assert_eq!(
@@ -2224,17 +2253,16 @@ async fn metadata_rebuild_replays_volcanic_prunes_with_legacy_and_scoped_source_
             .into_iter()
             .filter(|dependency| !dependency.uri.contains("volcanicashgrass02_n"))
         {
-            let published = converter::asset_path::resolve_asset_uri(
-                &source,
-                &source.join(VOLCANIC_GLB),
-                &dependency.uri,
-            )
-            .unwrap();
             let retained =
                 converter::asset_path::resolve_asset_uri(&preprune, &candidate, &dependency.uri)
                     .unwrap();
             fs::create_dir_all(retained.parent().unwrap()).unwrap();
-            fs::copy(published, retained).unwrap();
+            let name = retained
+                .strip_prefix(&preprune)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            fs::write(&retained, common::engine_texture(&source, &name).unwrap()).unwrap();
         }
         let pruned =
             converter::mesh::MeshConverter::prune_dangling_texture_uris(&preprune).unwrap();
@@ -2634,7 +2662,7 @@ async fn check_script_abi_upgrade(source_abi: u32) {
         .collect();
     assert!(
         kept.iter().any(|(path, _)| path.ends_with(".glb"))
-            && kept.iter().any(|(path, _)| path.ends_with(".ktx2"))
+            && !kept.iter().any(|(path, _)| path.starts_with("textures/"))
     );
 
     let report = rebuild(&data, &source, &output).await.unwrap();
@@ -3172,7 +3200,7 @@ fn assert_script_recovery_publication(
     for entry in source_manifest
         .entries
         .values()
-        .filter(|entry| entry.output.ends_with(".glb") || entry.output.ends_with(".ktx2"))
+        .filter(|entry| entry.output.ends_with(".glb"))
     {
         assert_eq!(
             hash_file(&output.join(&entry.output)).unwrap(),
@@ -3508,7 +3536,7 @@ async fn metadata_odd_archive_names_publication(corrupt_payload: bool, fail_fast
     for entry in original
         .entries
         .values()
-        .filter(|entry| entry.output.ends_with(".glb") || entry.output.ends_with(".ktx2"))
+        .filter(|entry| entry.output.ends_with(".glb"))
     {
         assert_eq!(
             hash_file(&output.join(&entry.output)).unwrap(),

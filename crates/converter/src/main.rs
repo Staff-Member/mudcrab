@@ -2025,6 +2025,8 @@ record-completeness proof keeps the pack incomplete and makes repair exit 1 even
 when corrected assets were published. Normal conversion rechecks record data.
 Use the original conversion's reader/schema identity and encoding settings. --texture-etc1s-quality is an alias for
 --texture-fallback-quality; it does not select ETC1S encoding.
+The engine reads textures from the game's own files. --texture-fallback-quality, --texture-uastc-level and
+--texture-zstd-level affect only the default land pictures. Use the same options to match a pack made with them.
 
 Converts a Skyrim Data directory into runtime assets.
 The in-house record reader is the default; --record-reader legacy selects the hand-written reader.

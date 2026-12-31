@@ -83,7 +83,7 @@ It checks if the target `modern_assets/` output directory already contains valid
 
 - `modern_assets/skyrim_world.db` (SQLite database)
 - `modern_assets/meshes/` (glTF 2.0 `.glb` models)
-- `modern_assets/textures/` (KTX2 compressed textures)
+- `modern_assets/texture-sources.json` (where the engine reads the game's own textures)
 - `modern_assets/scripts/` (Transpiled Luau scripts)
 
 ---

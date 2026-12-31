@@ -17,26 +17,24 @@ pub enum ProgressStage {
 }
 
 /// How a fresh conversion shares its time between stages, in the order the stages run. The shares
-/// are the measured costs of a real Skyrim SE conversion (242,969 assets in 5 h 7 m): textures were
-/// about 4 h 30 m of it, extraction wrote 24.2 GB and rebuilt the ingestion cache, meshes took
-/// about 3 minutes, validation re-read every artifact and hashed 18 GB, and the small stages are
-/// what was left of the run, apportioned by the counts it logged.
+/// come from the costs of a real Skyrim SE conversion with the time it spent converting textures
+/// taken out: textures are no longer converted, and their stage only checks references.
 ///
 /// The weights only turn a stage's own completion into a whole-run fraction. A reconversion that
 /// reuses most outputs moves through the early stages far faster than these shares assume, so the
 /// overall percentage runs ahead of the clock; that is right, because the run really is finishing
 /// sooner.
 const STAGE_WEIGHTS: [(ProgressStage, f32); 9] = [
-    (ProgressStage::Discovering, 0.005),
-    (ProgressStage::Extracting, 0.04),
-    (ProgressStage::Database, 0.025),
-    (ProgressStage::Meshes, 0.01),
-    (ProgressStage::Textures, 0.85),
-    (ProgressStage::Scripts, 0.005),
+    (ProgressStage::Discovering, 0.03),
+    (ProgressStage::Extracting, 0.265),
+    (ProgressStage::Database, 0.165),
+    (ProgressStage::Meshes, 0.07),
+    (ProgressStage::Textures, 0.005),
+    (ProgressStage::Scripts, 0.035),
     // No calibrated LOD share yet; retain the measured weights and stage order.
     (ProgressStage::LodChunks, 0.0),
-    (ProgressStage::Validating, 0.04),
-    (ProgressStage::Publishing, 0.025),
+    (ProgressStage::Validating, 0.265),
+    (ProgressStage::Publishing, 0.165),
 ];
 
 impl ProgressStage {

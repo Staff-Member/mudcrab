@@ -1,8 +1,5 @@
 mod ba2;
 mod batched;
-mod bsa;
-mod bsa_name;
-mod source;
 mod staging;
 
 #[cfg(test)]
@@ -21,9 +18,12 @@ use color_eyre::{
     Result,
     eyre::{ContextCompat, WrapErr, bail, ensure},
 };
+use game_files::{
+    bsa, growing_buffer_bytes,
+    source::{self, ArchiveSource},
+};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use source::ArchiveSource;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -897,11 +897,6 @@ const STAGING_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 // An oversize entry takes the entire permit. Work in other extractions uses the same pool.
 static STAGING_MEMORY: LazyLock<Arc<batched::ByteBudget>> =
     LazyLock::new(|| Arc::new(batched::ByteBudget::new(STAGING_MEMORY_LIMIT)));
-
-// A growing Vec can hold its old and doubled allocations during reallocation.
-fn growing_buffer_bytes(len: usize) -> usize {
-    len.saturating_add(1).saturating_mul(3).max(8)
-}
 
 enum ArchiveEntry {
     Bsa(bsa::BsaEntry),

@@ -635,9 +635,8 @@ impl MeshConverter {
     /// [`Self::prune_dangling_texture_uris`], with the canonical source texture keys under
     /// `root/vfs` supplied.
     ///
-    /// A missing converted artifact whose source key is in `source_textures` is not pruned: the
-    /// game data contains the texture and only its publication failed, so dropping the reference
-    /// would misrecord a conversion failure as absent source data. `source_textures` holds keys
+    /// A reference whose source key is in `source_textures` is not pruned: the game data holds the
+    /// texture, and the engine reads it from there. `source_textures` holds keys
     /// as [`crate::asset_path::canonical_asset_path`] produces them, for example
     /// `textures/rock01.dds`.
     pub fn prune_dangling_texture_uris_with_sources(
@@ -678,8 +677,8 @@ impl MeshConverter {
         prune_dangling_uris_in_glb(root, glb, sources, false)
     }
 
-    /// Repairs the two shipped volcanic grass normals after DDS conversion, before publishing
-    /// sampler aliases. A source at the original path always wins, even if its conversion failed.
+    /// Repairs the two shipped volcanic grass normals, retaining sampler suffixes. A source at the
+    /// original path always wins.
     pub(crate) fn repair_volcanic_grass_normals(
         root: &Path,
         source_textures: &BTreeSet<String>,
@@ -702,7 +701,6 @@ const VOLCANIC_GRASS_MODELS: [&str; 2] = [
     "meshes/landscape/grass/dlc02volcanicashgrass02",
 ];
 const VOLCANIC_NORMAL: &str = "textures/landscape/grass/volcanicashgrass02_n.ktx2";
-const VOLCANIC_NORMAL_TARGET: &str = "textures/dlc02/landscape/grass/volcanicashgrass02_n.ktx2";
 const VOLCANIC_NORMAL_SOURCE: &str = "textures/landscape/grass/volcanicashgrass02_n.dds";
 const VOLCANIC_NORMAL_TARGET_SOURCE: &str =
     "textures/dlc02/landscape/grass/volcanicashgrass02_n.dds";
@@ -795,7 +793,7 @@ fn prune_dangling_uris_in_glb(
     let pruned = if repair_only {
         None
     } else {
-        prune_glb_texture_bytes_with_sources(root, glb_path, &repaired, source_textures)?
+        prune_glb_texture_bytes(root, glb_path, &repaired, source_textures)?
     };
     let (rewritten, removed_uris) = match pruned {
         Some(pruned) => pruned,
@@ -810,15 +808,8 @@ fn prune_dangling_uris_in_glb(
     }))
 }
 
+/// Removes the images whose texture is neither in the pack nor in `source_textures`.
 pub(crate) fn prune_glb_texture_bytes(
-    root: &Path,
-    glb_path: &Path,
-    bytes: &[u8],
-) -> Result<Option<(Vec<u8>, Vec<String>)>> {
-    prune_glb_texture_bytes_with_sources(root, glb_path, bytes, &BTreeSet::new())
-}
-
-fn prune_glb_texture_bytes_with_sources(
     root: &Path,
     glb_path: &Path,
     bytes: &[u8],
@@ -856,7 +847,7 @@ fn prune_glb_texture_bytes_with_sources(
     )))
 }
 
-/// Repairs normal images only when the authored source is absent and the target published.
+/// Repairs normal images only when the authored source is absent and the target is not.
 fn repair_volcanic_grass_normal(
     root: &Path,
     glb: &Path,
@@ -870,8 +861,7 @@ fn repair_volcanic_grass_normal(
     let model = relative.to_string_lossy().replace('\\', "/");
     if !volcanic_grass_model(&model)
         || sources.contains(VOLCANIC_NORMAL_SOURCE)
-        || root.join(VOLCANIC_NORMAL).is_file()
-        || !root.join(VOLCANIC_NORMAL_TARGET).is_file()
+        || !sources.contains(VOLCANIC_NORMAL_TARGET_SOURCE)
     {
         return repairs;
     }
@@ -5122,9 +5112,6 @@ mod tests {
         let root = temp.path();
         let glb = root.join("meshes/landscape/grass/dlc02volcanicashgrass01.glb");
         fs::create_dir_all(glb.parent().unwrap()).unwrap();
-        let target = root.join(VOLCANIC_NORMAL_TARGET);
-        fs::create_dir_all(target.parent().unwrap()).unwrap();
-        fs::write(target, b"published target").unwrap();
         let original = "../../../textures/landscape/grass/volcanicashgrass02_n.ktx2";
         let missing = "../../../textures/unrelated-missing.ktx2";
         let document = serde_json::json!({
@@ -5139,7 +5126,7 @@ mod tests {
             }]
         });
         let bytes = glb_bytes(&document, b"geometry survives both paths");
-        let (legacy, removed) = prune_glb_texture_bytes(root, &glb, &bytes)
+        let (legacy, removed) = prune_glb_texture_bytes(root, &glb, &bytes, &BTreeSet::new())
             .unwrap()
             .unwrap();
         assert_eq!(removed, [original, missing]);
@@ -5148,7 +5135,11 @@ mod tests {
         assert!(legacy_document.get("extras").is_none());
 
         fs::write(&glb, &bytes).unwrap();
-        let reports = MeshConverter::repair_volcanic_grass_normals(root, &BTreeSet::new()).unwrap();
+        let reports = MeshConverter::repair_volcanic_grass_normals(
+            root,
+            &BTreeSet::from([VOLCANIC_NORMAL_TARGET_SOURCE.to_owned()]),
+        )
+        .unwrap();
         assert_eq!(reports.len(), 1);
         assert!(reports[0].removed_uris.is_empty());
         let replacement = "../../../textures/dlc02/landscape/grass/volcanicashgrass02_n.ktx2";
@@ -5211,13 +5202,14 @@ mod tests {
                     "materials":[{"normalTexture":{"index":1},"extensions":{"KHR_materials_specular":{"specularTexture":{"index":1}}}}]});
                     let before = glb_bytes(&document, b"distinct geometry bytes");
                     fs::write(&glb, &before).unwrap();
-                    let sources = if original_source {
-                        BTreeSet::from([
-                            "textures/landscape/grass/volcanicashgrass02_n.dds".to_owned()
-                        ])
-                    } else {
-                        BTreeSet::new()
-                    };
+                    let sources: BTreeSet<String> = [
+                        (original_source, VOLCANIC_NORMAL_SOURCE),
+                        (target, VOLCANIC_NORMAL_TARGET_SOURCE),
+                    ]
+                    .into_iter()
+                    .filter(|(present, _)| *present)
+                    .map(|(_, source)| source.to_owned())
+                    .collect();
                     MeshConverter::prune_dangling_texture_uris_with_sources(root, &sources)
                         .unwrap();
                     let after = fs::read(&glb).unwrap();

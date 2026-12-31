@@ -473,8 +473,8 @@ pub fn build_merged_terrain(
         match texture_paths(merged, record) {
             Ok((diffuse, normal)) => sources.push(LandTextureSource {
                 ltex_form_id: record.form_id,
-                diffuse: staging.join(diffuse),
-                normal: normal.map(|normal| staging.join(normal)),
+                diffuse: game_file(staging, &diffuse),
+                normal: normal.map(|normal| game_file(staging, &normal)),
             }),
             Err(reason) => pre_skipped.push(SkippedTerrainTexture {
                 ltex_form_id: record.form_id,
@@ -546,11 +546,11 @@ pub fn build_merged_terrain(
     // report does not name this machine's folders (and before `warnings`, which quotes them).
     for texture in &mut array_report.textures {
         if let Some(source) = &texture.source {
-            texture.source = Some(relative_path(staging, Path::new(source)));
+            texture.source = Some(converted_name(staging, Path::new(source)));
         }
     }
     for skipped in &mut array_report.skipped {
-        skipped.source = relative_path(staging, Path::new(&skipped.source));
+        skipped.source = converted_name(staging, Path::new(&skipped.source));
     }
     // The source was chosen before the arrays were built; say what survived building them.
     let default_texture_source = reconcile_default_source(default_texture_source, &array_report)?;
@@ -941,8 +941,8 @@ fn default_source(
         .map_or(DEFAULT_LAND_TEXTURE_FORM_ID, |record| record.form_id);
     let source = LandTextureSource {
         ltex_form_id,
-        diffuse: staging.join(&diffuse),
-        normal: normal.as_ref().map(|normal| staging.join(normal)),
+        diffuse: game_file(staging, &diffuse),
+        normal: normal.as_ref().map(|normal| game_file(staging, normal)),
     };
     Ok((
         Some(source),
@@ -1163,6 +1163,19 @@ fn chunk_paths(cells: &[PlacedCellMesh]) -> Vec<String> {
 }
 
 /// `path` relative to `root` when it sits inside it, else unchanged.
+/// The game's own file of a texture with this converted name, as the conversion staged it.
+fn game_file(staging: &Path, converted: &str) -> PathBuf {
+    staging.join("vfs").join(converted).with_extension("dds")
+}
+
+/// The converted name of a [`game_file`].
+fn converted_name(staging: &Path, file: &Path) -> String {
+    match file.strip_prefix(staging.join("vfs")) {
+        Ok(name) => relative_path(staging, &name.with_extension("ktx2")),
+        Err(_) => relative_path(staging, file),
+    }
+}
+
 fn relative_path(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -1288,8 +1301,7 @@ mod tests {
         );
         assert!(report.warnings.is_empty());
         assert!(crate::pipeline::conversion_is_complete(&report));
-        crate::pipeline::validate_artifacts(staging, &report.artifacts, &BTreeMap::new(), 1)
-            .unwrap();
+        crate::pipeline::validate_artifacts(staging, &report.artifacts, 1).unwrap();
         let first = fs::read(staging.join("terrain/default-diffuse.ktx2")).unwrap();
         crate::texture::inspect_ktx2(&first, crate::texture::TextureEncoding::ColorSrgb).unwrap();
         fs::write(
@@ -1909,7 +1921,7 @@ mod tests {
     #[test]
     fn a_skyrim_ini_default_reports_what_the_run_resolved() {
         let directory = tempfile::tempdir().unwrap();
-        // Both defaults convert: the report names the converted paths entry 0 holds.
+        // The report names the converted paths; entry 0 is read from the game's own files.
         let defaults = LandscapeDefaults {
             ini: Some(PathBuf::from("C:/Games/Skyrim/Skyrim.ini")),
             ini_sha256: None,
@@ -1936,16 +1948,17 @@ mod tests {
             ini.as_deref(),
             Some(Path::new("C:/Games/Skyrim/Skyrim.ini"))
         );
-        assert_eq!(source.diffuse, directory.path().join(&diffuse));
+        let game_file = |converted: &str| {
+            let source = converted.replace(".ktx2", ".dds");
+            directory.path().join("vfs").join(source)
+        };
+        assert_eq!(source.diffuse, game_file(&diffuse));
         assert!(
             diffuse.ends_with(".ktx2"),
             "{diffuse} is the converted diffuse"
         );
         assert_eq!(
-            normal
-                .as_deref()
-                .map(|normal| directory.path().join(normal))
-                .as_ref(),
+            normal.as_deref().map(game_file).as_ref(),
             source.normal.as_ref()
         );
 

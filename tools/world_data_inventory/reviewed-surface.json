@@ -70,6 +70,7 @@
     "crates/engine/src/conditions.rs::query_row::fb03699849e98d99::1": null,
     "crates/engine/src/conditions/scheduler.rs::prepare_cached::8d3211479ca7cae1::1": "2a5a8e5f6850f1d1",
     "crates/engine/src/dialogue.rs::prepare_cached::4ec7c53222c8a758::1": null,
+    "crates/engine/src/game_textures.rs::prepare::eadaf4eff4489403::1": "a92024161b900d70",
     "crates/engine/src/movement_speeds.rs::prepare::3b6c7f0f4bfa9251::1": "ebc6f633257f3f37",
     "crates/engine/src/movement_speeds.rs::query_row::0117638460bd2ff7::1": "7d47d5c6bf784799",
     "crates/engine/src/movement_speeds.rs::query_row::0c8387bdf614135e::1": "c1568a33237b3cfc",

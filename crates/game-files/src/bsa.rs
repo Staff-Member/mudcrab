@@ -46,7 +46,7 @@ impl<'a> BsaRawEntry<'a> {
     }
 }
 
-pub(crate) fn iter_raw_entries<'a>(bytes: &'a [u8]) -> Result<Vec<BsaRawEntry<'a>>> {
+pub fn iter_raw_entries<'a>(bytes: &'a [u8]) -> Result<Vec<BsaRawEntry<'a>>> {
     read_entries(&ArchiveSource::Slice(bytes))?
         .into_iter()
         .map(|entry| {
@@ -60,7 +60,7 @@ pub(crate) fn iter_raw_entries<'a>(bytes: &'a [u8]) -> Result<Vec<BsaRawEntry<'a
         .collect()
 }
 
-pub(super) struct BsaEntry {
+pub struct BsaEntry {
     pub name: String,
     offset: usize,
     stored_size: usize,
@@ -69,7 +69,7 @@ pub(super) struct BsaEntry {
 }
 
 impl BsaEntry {
-    pub(super) fn decoded_size(&self, source: &ArchiveSource<'_>) -> Result<usize> {
+    pub fn decoded_size(&self, source: &ArchiveSource<'_>) -> Result<usize> {
         if !self.is_compressed {
             return Ok(self.stored_size);
         }
@@ -88,7 +88,7 @@ impl BsaEntry {
         Ok(bytes)
     }
 
-    pub(super) fn staging_bytes(&self, source: &ArchiveSource<'_>) -> Result<usize> {
+    pub fn staging_bytes(&self, source: &ArchiveSource<'_>) -> Result<usize> {
         if !self.is_compressed || self.stored_size < 4 {
             return Ok(self.stored_size);
         }
@@ -107,16 +107,55 @@ impl BsaEntry {
         };
         Ok(self
             .stored_size
-            .saturating_add(super::growing_buffer_bytes(expected))
+            .saturating_add(crate::growing_buffer_bytes(expected))
             .saturating_add(frame_buffers))
     }
 
-    pub(super) fn decompress(&self, source: &ArchiveSource<'_>) -> Result<Vec<u8>> {
+    pub fn decompress(&self, source: &ArchiveSource<'_>) -> Result<Vec<u8>> {
         let payload = source
             .read_payload(self.offset, self.stored_size)
             .wrap_err_with(|| format!("invalid BSA file payload: {}", self.name))?;
         decode_payload(payload, self.version, self.is_compressed, &self.name)
     }
+
+    /// Reads and decodes this file at its own position, so threads can share one open archive
+    /// without waiting for each other.
+    pub fn read_from(&self, archive: &std::fs::File) -> Result<Vec<u8>> {
+        let mut payload = Vec::new();
+        payload.try_reserve_exact(self.stored_size)?;
+        payload.resize(self.stored_size, 0);
+        read_exact_at(archive, &mut payload, self.offset as u64)
+            .wrap_err_with(|| format!("invalid BSA file payload: {}", self.name))?;
+        decode_payload(
+            Cow::Owned(payload),
+            self.version,
+            self.is_compressed,
+            &self.name,
+        )
+    }
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &std::fs::File, bytes: &mut [u8], offset: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, bytes, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(
+    file: &std::fs::File,
+    mut bytes: &mut [u8],
+    mut offset: u64,
+) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !bytes.is_empty() {
+        let read = file.seek_read(bytes, offset)?;
+        if read == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        bytes = &mut bytes[read..];
+        offset += read as u64;
+    }
+    Ok(())
 }
 
 fn decode_payload(
@@ -133,7 +172,7 @@ fn decode_payload(
     }
 }
 
-pub(super) fn read_entries(source: &ArchiveSource<'_>) -> Result<Vec<BsaEntry>> {
+pub fn read_entries(source: &ArchiveSource<'_>) -> Result<Vec<BsaEntry>> {
     ensure!(source.len() >= HEADER_SIZE, "truncated BSA header");
     let header = source.read(0, HEADER_SIZE)?;
     let bytes = header.as_ref();
@@ -424,8 +463,7 @@ fn decompress(payload: &[u8], version: u32) -> Result<Vec<u8>> {
     );
     let decoded = if version >= 105 {
         if compressed.starts_with(&LZ4_FRAME_MAGIC) {
-            read_bounded(lz4_flex::frame::FrameDecoder::new(compressed), expected)
-                .wrap_err("LZ4 frame decoding failed")?
+            decompress_lz4_frame(compressed, expected).wrap_err("LZ4 frame decoding failed")?
         } else if expected <= max_lz4_block_output(compressed.len())
             && let Ok(output) = lz4_flex::block::decompress(compressed, expected)
         {
@@ -444,6 +482,75 @@ fn decompress(payload: &[u8], version: u32) -> Result<Vec<u8>> {
         );
     }
     Ok(decoded)
+}
+
+/// Decodes one LZ4 frame. Skyrim's archives store no checksum and no content size, and such a frame
+/// is unpacked straight into its final buffer, which is faster than the library's stream
+/// reader, which unpacks into a buffer of its own first. Any other frame goes through that reader.
+fn decompress_lz4_frame(frame: &[u8], expected: usize) -> Result<Vec<u8>> {
+    let (flags, descriptor) = match frame {
+        [_, _, _, _, flags, descriptor, checksum, ..]
+            if expected <= MAX_RESERVATION
+                && flags & 0xdf == 0x40
+                && descriptor & 0x8f == 0
+                && descriptor >> 4 >= 4
+                && header_checksum([*flags, *descriptor]) == *checksum =>
+        {
+            (*flags, *descriptor)
+        }
+        _ => {
+            return Ok(read_bounded(
+                lz4_flex::frame::FrameDecoder::new(frame),
+                expected,
+            )?);
+        }
+    };
+    let independent = flags & 0x20 != 0;
+    let block_max = 1usize << (2 * (descriptor >> 4) + 8);
+    let mut output = Vec::new();
+    output.try_reserve_exact(expected)?;
+    output.resize(expected, 0);
+    let (mut at, mut written) = (7, 0);
+    loop {
+        let word = u32_at(frame, at)?;
+        at += 4;
+        if word == 0 {
+            output.truncate(written);
+            return Ok(output);
+        }
+        let len = (word & 0x7fff_ffff) as usize;
+        ensure!(len <= block_max, "LZ4 block exceeds the frame's block size");
+        let block = slice_at(frame, at, len, "LZ4 block")?;
+        at += len;
+        let (before, rest) = output.split_at_mut(written);
+        let room = rest.len().min(block_max);
+        let rest = &mut rest[..room];
+        written += if word >> 31 != 0 {
+            rest.get_mut(..len)
+                .ok_or_else(|| eyre!("LZ4 frame is longer than declared"))?
+                .copy_from_slice(block);
+            len
+        } else if independent || before.is_empty() {
+            lz4_flex::block::decompress_into(block, rest)?
+        } else {
+            let history = &before[before.len().saturating_sub(64 * 1024)..];
+            lz4_flex::block::decompress_into_with_dict(block, rest, history)?
+        };
+    }
+}
+
+/// The second byte of XXH32 (seed 0) over an LZ4 frame's two descriptor bytes.
+fn header_checksum(bytes: [u8; 2]) -> u8 {
+    let mut hash = 0x1656_67b1_u32.wrapping_add(2);
+    for byte in bytes {
+        hash = hash
+            .wrapping_add(u32::from(byte).wrapping_mul(0x1656_67b1))
+            .rotate_left(11)
+            .wrapping_mul(0x9e37_79b1);
+    }
+    hash = (hash ^ (hash >> 15)).wrapping_mul(0x85eb_ca77);
+    hash = (hash ^ (hash >> 13)).wrapping_mul(0xc2b2_ae3d);
+    (hash ^ (hash >> 16)).to_le_bytes()[1]
 }
 
 /// Decompressed output is reserved up to this size; anything larger grows as
@@ -546,8 +653,8 @@ mod tests {
         let bytes = raw_archive(
             folder,
             file,
-            super::super::bsa_name::folder_hash(folder),
-            super::super::bsa_name::file_hash(file),
+            crate::bsa_name::folder_hash(folder),
+            crate::bsa_name::file_hash(file),
         );
         let entries = iter_raw_entries(&bytes).unwrap();
         assert_eq!(entries.len(), 1);
@@ -561,8 +668,8 @@ mod tests {
     #[test]
     fn rejects_a_wrong_file_hash_naming_the_entry() {
         let (folder, file) = (b"scripts".as_slice(), b"hello.pex".as_slice());
-        let good_folder = super::super::bsa_name::folder_hash(folder);
-        let good_file = super::super::bsa_name::file_hash(file);
+        let good_folder = crate::bsa_name::folder_hash(folder);
+        let good_file = crate::bsa_name::file_hash(file);
         assert!(iter_raw_entries(&raw_archive(folder, file, good_folder, good_file)).is_ok());
 
         let error = iter_raw_entries(&raw_archive(folder, file, good_folder, good_file ^ 1))
@@ -581,8 +688,8 @@ mod tests {
     #[test]
     fn rejects_a_wrong_folder_hash_naming_the_folder() {
         let (folder, file) = (b"scripts".as_slice(), b"hello.pex".as_slice());
-        let good_file = super::super::bsa_name::file_hash(file);
-        let bad_folder = super::super::bsa_name::folder_hash(folder) ^ (1 << 40);
+        let good_file = crate::bsa_name::file_hash(file);
+        let bad_folder = crate::bsa_name::folder_hash(folder) ^ (1 << 40);
         let error = iter_raw_entries(&raw_archive(folder, file, bad_folder, good_file))
             .unwrap_err()
             .to_string();
@@ -963,6 +1070,44 @@ mod tests {
         );
     }
 
+    /// Every frame layout unpacks to the same bytes as the library's own reader, and a frame that
+    /// is cut short or holds more than its declared size is refused.
+    #[test]
+    fn lz4_frames_unpack_like_the_library_and_refuse_wrong_sizes() {
+        use lz4_flex::frame::{BlockMode, BlockSize, FrameEncoder, FrameInfo};
+        use std::io::Write as _;
+        let mut noise = 1u32;
+        let source: Vec<u8> = (0..300_000u32)
+            .map(|index| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                // Long repeats, then bytes that do not compress and are stored as they are.
+                if index < 200_000 {
+                    (index % 251) as u8
+                } else {
+                    (noise >> 24) as u8
+                }
+            })
+            .collect();
+        for mode in [BlockMode::Independent, BlockMode::Linked] {
+            for size in [BlockSize::Max64KB, BlockSize::Max4MB] {
+                for checksum in [false, true] {
+                    let info = FrameInfo::new()
+                        .block_mode(mode)
+                        .block_size(size)
+                        .content_checksum(checksum);
+                    let mut encoder = FrameEncoder::with_frame_info(info, Vec::new());
+                    encoder.write_all(&source).unwrap();
+                    let frame = encoder.finish().unwrap();
+                    assert_eq!(decompress_lz4_frame(&frame, source.len()).unwrap(), source);
+                    assert!(decompress_lz4_frame(&frame[..frame.len() / 2], source.len()).is_err());
+                    let mut declared = 1000u32.to_le_bytes().to_vec();
+                    declared.extend(&frame);
+                    assert!(decompress(&declared, 105).is_err());
+                }
+            }
+        }
+    }
+
     #[test]
     fn decompresses_special_edition_lz4_frame() {
         use lz4_flex::frame::{BlockMode, BlockSize, FrameEncoder, FrameInfo};
@@ -994,7 +1139,7 @@ mod tests {
             entry
                 .staging_bytes(&ArchiveSource::Slice(&payload))
                 .unwrap(),
-            payload.len() + super::super::growing_buffer_bytes(source.len()) + 256 * 1024
+            payload.len() + crate::growing_buffer_bytes(source.len()) + 256 * 1024
         );
     }
 

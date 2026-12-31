@@ -29,8 +29,8 @@ use crate::{
         LodWorkerOwnership, archive_load_order_priority, compile_lod_chunks,
         conversion_is_complete, convert_staged_scripts, discover, installed_archive_owners,
         non_mo2_archive_is_active, overlay_loose_assets, publish_new_directory,
-        report_projection_omissions, sort_archives_by_load_order, staging_path, validate_artifacts,
-        write_streaming_cost_catalog,
+        report_projection_omissions, sort_archives_by_load_order, staging_path, texture_sources,
+        validate_artifacts, write_streaming_cost_catalog,
     },
     records::addons::RuntimeSchemas,
     reuse::{Kind, Plan},
@@ -39,6 +39,7 @@ use color_eyre::{
     Result,
     eyre::{WrapErr, bail, ensure},
 };
+use game_files::textures::{GameTextures, SOURCES_FILE, TextureSources};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use shared::asset_lock::AssetLock;
@@ -828,6 +829,17 @@ async fn rebuild_into(
     // Keep the checksum-matched source package's plugin order authoritative. Current installed
     // identities prevent a surviving prefix from reactivating a more specific omitted owner.
     let archive_owners = installed_archive_owners(&config.data_dir, &files, plugins);
+    // The engine reads every active archive, also one that belongs to no plugin.
+    let mut texture_archives: Vec<_> = files
+        .iter()
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("bsa"))
+                && non_mo2_archive_is_active(path, &archive_owners)
+        })
+        .cloned()
+        .collect();
+    sort_archives_by_load_order(&mut texture_archives, plugins);
     let mut archives: Vec<_> = files
         .iter()
         .filter(|path| {
@@ -858,6 +870,16 @@ async fn rebuild_into(
     sort_archives_by_load_order(&mut archives, plugins);
     let vfs = staging.join("vfs");
     fs::create_dir(&vfs)?;
+    texture_sources(
+        &texture_archives,
+        &BTreeMap::new(),
+        &vfs,
+        &files,
+        &config.data_dir,
+    )
+    .write_to_pack(staging)
+    .wrap_err("cannot record where the game's textures are")?;
+    report.artifacts.push(SOURCES_FILE.into());
     for archive in &archives {
         ArchiveExtractor::extract_lod_settings(archive, &vfs)?;
     }
@@ -1084,8 +1106,7 @@ async fn rebuild_into(
     report
         .artifacts
         .push(PathBuf::from("integration-report.json"));
-    // Validate new LOD, merged terrain and grass payloads. Retained textures
-    // match the source manifest; validate copied model dependencies separately.
+    // Validate new LOD, merged terrain and grass payloads.
     let rebuilt_artifacts = report
         .artifacts
         .iter()
@@ -1096,20 +1117,26 @@ async fn rebuild_into(
         })
         .cloned()
         .collect::<Vec<_>>();
-    validate_artifacts(
-        staging,
-        &rebuilt_artifacts,
-        &BTreeMap::new(),
-        config.cpu_jobs,
-    )?;
+    validate_artifacts(staging, &rebuilt_artifacts, config.cpu_jobs)?;
+    // The game files may have changed since the source package was made. The engine draws a
+    // stand-in for a texture that is gone, so it does not stop the rebuild.
+    let textures = crate::texture_audit::PackTextures::scan(staging)?;
+    let mut gone = BTreeSet::new();
     for path in retained.keys().filter(|path| path.ends_with(".glb")) {
         for dependency in MeshConverter::glb_texture_dependencies(&staging.join(path))? {
-            ensure!(
-                resolve_asset_uri(staging, &staging.join(path), &dependency.uri)?.is_file(),
-                "missing retained texture {} for {path}",
-                dependency.uri
-            );
+            let texture = resolve_asset_uri(staging, &staging.join(path), &dependency.uri)?;
+            let texture = texture.strip_prefix(staging)?.to_string_lossy();
+            let texture = texture.replace('\\', "/");
+            if !textures.has_file(&texture) {
+                gone.insert(texture);
+            }
         }
+    }
+    if let Some(first) = gone.first() {
+        report.notices.push(format!(
+            "{} texture(s) used by the retained models are no longer in the game data (first: {first}); run a normal conversion to update the models",
+            gone.len()
+        ));
     }
     ensure!(
         hash_file(&source.join("conversion-manifest.json"))? == provenance.source_manifest_hash,
@@ -1343,12 +1370,22 @@ fn copy_verified_assets_with(
     notices: &mut Vec<String>,
     retain_scripts: bool,
 ) -> Result<(BTreeMap<String, String>, BTreeSet<String>)> {
-    // Reuse requires a complete package with no failed assets. Its successful DDS entries
-    // therefore preserve the producer's texture-source presence even without a raw VFS.
+    // Reuse requires a complete package with no failed assets. An older package's successful DDS
+    // entries therefore preserve the producer's texture-source presence even without a raw VFS;
+    // a current one lists the game files its textures are read from.
+    // The list is taken as it was recorded: the proof is about the game at conversion time.
+    let game_textures: BTreeSet<String> = match TextureSources::read_from_pack(source)? {
+        Some(sources) => GameTextures::open(&sources)?
+            .keys()
+            .map(str::to_owned)
+            .collect(),
+        None => BTreeSet::new(),
+    };
     let source_textures = manifest
         .entries
         .keys()
         .filter(|key| key.starts_with("textures/") && key.ends_with(".dds"))
+        .chain(&game_textures)
         .cloned()
         .collect();
     let mut expected = BTreeMap::new();
@@ -1492,6 +1529,7 @@ fn copy_verified_assets_with(
                     &actual_hash,
                     actual_size,
                     &source_textures,
+                    &game_textures,
                 )?;
                 replay.insert(relative.clone());
             }
@@ -1787,6 +1825,7 @@ async fn rebuild_scripts_from_data(
 /// Verifies exact source and pre-prune checksums, then reproduces only historical pruning.
 /// Accepts the original unsuffixed hash or the shared scoped hash for SOURCE's texture snapshot;
 /// never applies repair or refreshes a retained material from current Data.
+#[allow(clippy::too_many_arguments)]
 fn verify_legacy_prune(
     source: &Path,
     staging: &Path,
@@ -1795,6 +1834,7 @@ fn verify_legacy_prune(
     retained_hash: &str,
     retained_size: u64,
     source_textures: &BTreeSet<String>,
+    game_textures: &BTreeSet<String>,
 ) -> Result<()> {
     let source_key = canonical_asset_path(glb, AssetKind::Mesh, "nif")?;
     let entry = manifest
@@ -1834,8 +1874,9 @@ fn verify_legacy_prune(
     );
     let original = fs::read(&target)?;
     let source_document = source.join(glb);
-    let (pruned, removed_uris) = prune_glb_texture_bytes(source, &source_document, &original)?
-        .ok_or_else(|| color_eyre::eyre::eyre!("recorded prune did not reproduce: {glb}"))?;
+    let (pruned, removed_uris) =
+        prune_glb_texture_bytes(source, &source_document, &original, game_textures)?
+            .ok_or_else(|| color_eyre::eyre::eyre!("recorded prune did not reproduce: {glb}"))?;
     let references: BTreeSet<_> = removed_uris
         .iter()
         .map(|uri| {

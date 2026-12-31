@@ -2,7 +2,7 @@
 use converter::{
     AssetPipeline, PipelineConfig, PipelineReport, config::RecordReader, repair::repair_failed,
 };
-use dummy_content::{dds, nif, rng::Rng};
+use dummy_content::{nif, pex};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -48,10 +48,10 @@ fn rule(id: u32, water_comparison: u32) -> Vec<u8> {
     )
 }
 
-/// Build two terrain neighbors, a usable rule, and an independently broken texture.
+/// Build two terrain neighbors, a usable rule, and an independently broken script.
 fn fixture(root: &Path, reader: RecordReader, grass_loss: bool) -> PipelineConfig {
     let data = root.join("Data");
-    fs::create_dir_all(data.join("textures")).unwrap();
+    fs::create_dir_all(data.join("scripts")).unwrap();
     let plugin = dummy_content::esm::plugin(&dummy_content::esm::Plugin {
         author: "Grass repair completeness",
         worldspace: "GrassRepairWorld",
@@ -102,7 +102,7 @@ fn fixture(root: &Path, reader: RecordReader, grass_loss: bool) -> PipelineConfi
         .concat(),
     ));
     fs::write(data.join("Grass.esp"), grass_plugin).unwrap();
-    fs::write(data.join("textures/repair.dds"), b"independent invalid DDS").unwrap();
+    fs::write(data.join("scripts/repair.pex"), b"independent invalid PEX").unwrap();
     let mut config = PipelineConfig::new(data, root.join("pack"));
     config.record_reader = reader;
     config.no_lod = true;
@@ -215,23 +215,19 @@ async fn check_repair(reader: RecordReader, grass_loss: bool) {
     );
     let manifest = json(&config.output_dir.join("conversion-manifest.json"));
     assert_eq!(manifest["failures"].as_object().unwrap().len(), 1);
-    assert!(manifest["failures"].get("textures/repair.dds").is_some());
+    assert!(manifest["failures"].get("scripts/repair.pex").is_some());
     assert_cache(&config.output_dir, grass_loss);
     let cache_before = fs::read(config.output_dir.join("grass_cache.rkyv")).unwrap();
     let plugin_before = fs::read(config.data_dir.join("Skyrim.esm")).unwrap();
     let grass_plugin_before = fs::read(config.data_dir.join("Grass.esp")).unwrap();
-    let replacement = dds::generate(
-        &dds::Spec::new(dds::Format::Bc1Unorm, 4, 4),
-        &mut Rng::new(0x1389_74A5),
-    )
-    .unwrap();
-    fs::write(config.data_dir.join("textures/repair.dds"), replacement).unwrap();
+    let replacement = pex::minimal("Repair").unwrap();
+    fs::write(config.data_dir.join("scripts/repair.pex"), replacement).unwrap();
     let repair = repair_failed(&config, true).unwrap();
     assert!(repair.published);
     assert_eq!(repair.converted, 1);
     assert!(repair.failures.is_empty());
     assert_repair_diagnostics(&repair, grass_loss, 2);
-    assert!(config.output_dir.join("textures/repair.ktx2").is_file());
+    assert!(config.output_dir.join("scripts/repair.luau").is_file());
     assert_eq!(
         fs::read(config.output_dir.join("grass_cache.rkyv")).unwrap(),
         cache_before
@@ -315,12 +311,8 @@ async fn asset_repair_recovers_legacy_database_gnam_order() {
             entry.output_size = fs::metadata(&database).unwrap().len();
         }
         manifest.save(&manifest_path).unwrap();
-        let replacement = dds::generate(
-            &dds::Spec::new(dds::Format::Bc1Unorm, 4, 4),
-            &mut Rng::new(0x1389_74A5),
-        )
-        .unwrap();
-        fs::write(config.data_dir.join("textures/repair.dds"), replacement).unwrap();
+        let replacement = pex::minimal("Repair").unwrap();
+        fs::write(config.data_dir.join("scripts/repair.pex"), replacement).unwrap();
         let result = repair_failed(&config, true);
         assert!(
             result.is_ok(),
@@ -407,7 +399,7 @@ fn obstruction_fixture(root: &Path, grass_loss: bool, reader_loss: bool) -> Pipe
             },
         ],
         model_path: "architecture/unavailable.nif",
-        diffuse: "textures/repair.dds",
+        diffuse: "textures/unavailable.dds",
         normal_texture: "textures/unavailable_n.dds",
     })
     .unwrap();
@@ -423,12 +415,8 @@ fn obstruction_fixture(root: &Path, grass_loss: bool, reader_loss: bool) -> Pipe
     let offset = far_references[0];
     plugin[offset + 8..offset + 12].copy_from_slice(&0x20u32.to_le_bytes());
     fs::write(config.data_dir.join("Skyrim.esm"), plugin).unwrap();
-    let texture = dds::generate(
-        &dds::Spec::new(dds::Format::Bc1Unorm, 4, 4),
-        &mut Rng::new(0x1389_74A5),
-    )
-    .unwrap();
-    fs::write(config.data_dir.join("textures/repair.dds"), texture).unwrap();
+    let script = pex::minimal("Repair").unwrap();
+    fs::write(config.data_dir.join("scripts/repair.pex"), script).unwrap();
     let model = config.data_dir.join("meshes/architecture/unavailable.nif");
     fs::create_dir_all(model.parent().unwrap()).unwrap();
     fs::write(model, b"broken obstruction NIF before repair").unwrap();
@@ -467,7 +455,7 @@ fn restore_obstruction(config: &PipelineConfig) {
             normals: &[[0.0, 0.0, 1.0]; 3],
             uvs: &[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
             indices: &[[0, 1, 2]],
-            diffuse: "textures/repair.dds",
+            diffuse: "textures/unavailable.dds",
             normal_texture: "",
         })
         .unwrap(),
@@ -677,7 +665,7 @@ async fn missing_preserved_terrain_aborts_repair_without_changing_published_pack
     )));
     let before = published_files(&config.output_dir);
     assert!(before.contains_key(Path::new("grass_cache.rkyv")));
-    assert!(before.contains_key(Path::new("textures/repair.ktx2")));
+    assert!(before.contains_key(Path::new("scripts/repair.luau")));
     let repair = repair_failed(&config, true);
     assert!(
         repair.is_err(),
@@ -693,7 +681,7 @@ async fn missing_preserved_terrain_aborts_repair_without_changing_published_pack
     assert_eq!(
         published_files(&config.output_dir),
         before,
-        "a grass-bake I/O failure must preserve every published file, including manifest, database, grass and textures"
+        "a grass-bake I/O failure must preserve every published file, including manifest, database, grass and scripts"
     );
     assert!(
         !config
@@ -730,12 +718,8 @@ async fn corrupt_preserved_terrain_reports_validation_failure_without_missing_hi
 async fn metadata_rebuild_without_prior_grass_retains_loss_completeness() {
     let directory = tempfile::tempdir().unwrap();
     let source_config = fixture(directory.path(), RecordReader::Legacy, true);
-    let texture = dds::generate(
-        &dds::Spec::new(dds::Format::Bc1Unorm, 4, 4),
-        &mut Rng::new(0x1389_74A5),
-    )
-    .unwrap();
-    fs::write(source_config.data_dir.join("textures/repair.dds"), texture).unwrap();
+    let script = pex::minimal("Repair").unwrap();
+    fs::write(source_config.data_dir.join("scripts/repair.pex"), script).unwrap();
     let initial = publish(&source_config).await;
     assert_eq!(initial.skipped, 0, "{initial:?}");
     assert!(!initial.complete);
@@ -744,8 +728,7 @@ async fn metadata_rebuild_without_prior_grass_retains_loss_completeness() {
     assert_cache(&source_config.output_dir, true);
 
     // Main's current producer can certify these assets without a grass artifact.
-    // Keep its texture layout and exact reader/asset identities: older texture
-    // producers now require normal conversion before metadata-only rebuilding.
+    // Keep its exact reader and asset identities.
     // Missing prior record proof still cannot certify the invalid grass rule.
     let manifest_path = source_config.output_dir.join("conversion-manifest.json");
     let mut historical = converter::cache::ConversionManifest::load(&manifest_path).unwrap();
@@ -758,7 +741,7 @@ async fn metadata_rebuild_without_prior_grass_retains_loss_completeness() {
     let source_manifest_before = fs::read(&manifest_path).unwrap();
     let source_database_before =
         converter::cache::hash_file(&source_config.output_dir.join("skyrim_world.db")).unwrap();
-    let texture_before = fs::read(source_config.output_dir.join("textures/repair.ktx2")).unwrap();
+    let script_before = fs::read(source_config.output_dir.join("scripts/repair.luau")).unwrap();
     let plugin_before = fs::read(source_config.data_dir.join("Skyrim.esm")).unwrap();
     let grass_plugin_before = fs::read(source_config.data_dir.join("Grass.esp")).unwrap();
     let mut config = PipelineConfig::new(
@@ -791,8 +774,8 @@ async fn metadata_rebuild_without_prior_grass_retains_loss_completeness() {
         "metadata grass losses must clear proof independently of healthy reader decoding"
     );
     assert_eq!(
-        fs::read(config.output_dir.join("textures/repair.ktx2")).unwrap(),
-        texture_before
+        fs::read(config.output_dir.join("scripts/repair.luau")).unwrap(),
+        script_before
     );
     assert_eq!(fs::read(&manifest_path).unwrap(), source_manifest_before);
     assert_eq!(
@@ -800,8 +783,8 @@ async fn metadata_rebuild_without_prior_grass_retains_loss_completeness() {
         source_database_before
     );
     assert_eq!(
-        fs::read(source_config.output_dir.join("textures/repair.ktx2")).unwrap(),
-        texture_before
+        fs::read(source_config.output_dir.join("scripts/repair.luau")).unwrap(),
+        script_before
     );
     assert_eq!(
         fs::read(config.data_dir.join("Skyrim.esm")).unwrap(),

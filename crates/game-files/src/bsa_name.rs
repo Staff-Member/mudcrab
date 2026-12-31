@@ -15,7 +15,7 @@ const CP1252_HIGH: [char; 32] = [
 ];
 
 /// Decodes a stored BSA name. Lossless: every byte maps to one character.
-pub(super) fn decode_name(bytes: &[u8]) -> String {
+pub fn decode_name(bytes: &[u8]) -> String {
     bytes
         .iter()
         .map(|&byte| match byte {
@@ -26,7 +26,7 @@ pub(super) fn decode_name(bytes: &[u8]) -> String {
 }
 
 /// Hash of a file name (`name.ext`, no folder part).
-pub(super) fn file_hash(name: &[u8]) -> u64 {
+pub fn file_hash(name: &[u8]) -> u64 {
     let lowered = lower(name, false);
     match lowered.iter().rposition(|&byte| byte == b'.') {
         Some(dot) => hash(&lowered[..dot], &lowered[dot..]),
@@ -36,7 +36,7 @@ pub(super) fn file_hash(name: &[u8]) -> u64 {
 
 /// Hash of a folder path. Slash direction is ignored; the hash always uses
 /// backslashes, as the game does.
-pub(super) fn folder_hash(path: &[u8]) -> u64 {
+pub fn folder_hash(path: &[u8]) -> u64 {
     hash(&lower(path, true), &[])
 }
 

@@ -166,6 +166,12 @@ pub fn launch_engine(
         .unwrap_or_else(|_| config.converted_assets_path.clone());
     let mut command = std::process::Command::new(&executable);
     command.arg("--assets").arg(&assets);
+    // The game may have moved since the pack was converted.
+    if let Some(data) = &config.skyrim_data_path
+        && game_files::detection::is_skyrim_data_dir(data)
+    {
+        command.arg("--data").arg(data);
+    }
     match EngineProcess::spawn(command, &stderr_log_path()) {
         Ok(engine) => {
             status.push_notice(&format!(

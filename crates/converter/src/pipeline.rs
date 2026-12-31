@@ -42,12 +42,19 @@ use crate::{
     mesh::MeshConverter,
     progress::{AssetOutcome, ProgressEvent, ProgressStage},
     script::ScriptConverter,
-    texture::{TextureConverter, TextureEncoding, TextureSemantic, publish_ktx2_file},
-    texture_gpu::{self, GpuJob, GpuUastc, PreparedTexture},
+    texture_gpu::{self, GpuUastc},
 };
 use color_eyre::{
     Result,
     eyre::{WrapErr, bail, ensure, eyre},
+};
+pub(crate) use game_files::load_order::{
+    archive_load_order_priority, installed_archive_owners, non_mo2_archive_is_active,
+    sort_archives_by_load_order,
+};
+use game_files::{
+    load_order::archive_stem_matches_plugin,
+    textures::{GameTextures, SOURCES_FILE, TextureSources, texture_key},
 };
 use log::{info, warn};
 use rusqlite::Connection;
@@ -774,7 +781,7 @@ impl AssetPipeline {
             source_converter_revision: None,
             source_converter_program_sha256: None,
             schema_addons: config.schemas()?.identities().to_vec(),
-            asset_configuration_hashes: ["nif", "dds", "pex"]
+            asset_configuration_hashes: ["nif", "pex"]
                 .into_iter()
                 .map(|kind| {
                     Ok((
@@ -1591,9 +1598,18 @@ impl AssetPipeline {
                 }
             }
         }
-        // Canonical source texture keys, used to tell a failed publication from absent game data
-        // and to detect a pruned texture whose source is back in the installed data.
-        let source_textures = texture_source_keys(staging, &vfs_files);
+        // The engine reads textures from these files; the pack holds none of its own.
+        texture_sources(
+            &enabled_archives,
+            &source_paths,
+            &vfs_root,
+            if config.mo2.is_some() { &[] } else { &files },
+            &config.data_dir,
+        )
+        .write_to_pack(staging)
+        .wrap_err("cannot record where the game's textures are")?;
+        report.artifacts.push(SOURCES_FILE.into());
+        let source_textures = readable_textures(staging)?;
         let restored_meshes = restored_mesh_outputs(previous, &source_textures);
         remove_orphan_staged_assets(staging, &vfs_files)?;
         report.phase_elapsed_ms.insert(
@@ -1619,7 +1635,6 @@ impl AssetPipeline {
                     &source_paths,
                     "nif",
                     ProgressStage::Meshes,
-                    None,
                     &restored_meshes,
                 )
                 .await?;
@@ -1681,11 +1696,9 @@ impl AssetPipeline {
                 }
             }
         }
-        let texture_semantics = collect_texture_semantics(staging, &source_textures)?;
-        report.phase_elapsed_ms.insert(
-            "meshes_and_texture_semantics".into(),
-            meshes_started.elapsed().as_millis(),
-        );
+        report
+            .phase_elapsed_ms
+            .insert("meshes".into(), meshes_started.elapsed().as_millis());
         let textures_started = Instant::now();
         {
             let mut batch = ConversionBatch {
@@ -1699,22 +1712,8 @@ impl AssetPipeline {
                 progress_tx,
                 cancellation,
             };
-            batch
-                .convert_kind(
-                    &vfs_files,
-                    &source_paths,
-                    "dds",
-                    ProgressStage::Textures,
-                    Some(&texture_semantics),
-                    &BTreeSet::new(),
-                )
-                .await?;
-            // Repair after the canonical DDS target publishes, retaining sampler aliases in
-            // the URI so the alias publisher below creates the correct per-image variant.
             let mut repaired =
                 MeshConverter::repair_volcanic_grass_normals(staging, &source_textures)?;
-            let aliases = publish_texture_aliases(staging)?;
-            batch.report.artifacts.extend(aliases);
             // A reused mesh that still holds its published bytes keeps the prune record of the
             // run that wrote it: a prune only removes references, so an older record stays true.
             // The published copy proves that, and so does the previous manifest when the staged
@@ -1750,8 +1749,8 @@ impl AssetPipeline {
                     carried_prunes.insert(glb.clone(), references.iter().cloned().collect());
                 }
             }
-            // A missing artifact whose DDS source exists under `staging/vfs` is a failed
-            // publication, not absent game data: the prune leaves those references alone.
+            // The engine reads textures from the game's own files, so a reference stays when the
+            // game data holds its DDS.
             let mut pruned =
                 MeshConverter::prune_dangling_texture_uris_with_sources(staging, &source_textures)?;
             pruned.append(&mut repaired);
@@ -1782,7 +1781,7 @@ impl AssetPipeline {
                         ProgressStage::Textures,
                         Some(PathBuf::from(&file.glb)),
                         &format!(
-                            "warning: pruned dangling texture {uri} referenced by {} (no converted artifact)",
+                            "warning: pruned dangling texture {uri} referenced by {} (not in the game data)",
                             file.glb
                         ),
                     )
@@ -1851,7 +1850,7 @@ impl AssetPipeline {
                 .sum();
             batch.report.pruned_texture_references = recorded;
             batch.report.phase_elapsed_ms.insert(
-                "textures_aliases_and_reference_repair".into(),
+                "texture_reference_repair".into(),
                 textures_started.elapsed().as_millis(),
             );
             let scripts_started = Instant::now();
@@ -1861,7 +1860,6 @@ impl AssetPipeline {
                     &source_paths,
                     "pex",
                     ProgressStage::Scripts,
-                    None,
                     &BTreeSet::new(),
                 )
                 .await?;
@@ -1872,7 +1870,8 @@ impl AssetPipeline {
         }
         let mut withdraw_default = false;
         if config.mo2.is_some() && !plugins.is_empty() {
-            if !config.no_lod {
+            // Merged terrain reads every land texture the load order names.
+            if !config.no_lod || config.merged_terrain {
                 stage_mo2_lod_inputs(
                     &staging.join("vfs"),
                     &resolved_files,
@@ -2023,12 +2022,7 @@ impl AssetPipeline {
             "Validating generated artifacts",
         )
         .await;
-        validate_artifacts(
-            staging,
-            &report.artifacts,
-            &texture_semantics,
-            config.cpu_jobs,
-        )?;
+        validate_artifacts(staging, &report.artifacts, config.cpu_jobs)?;
         report.phase_elapsed_ms.insert(
             "artifact_validation".into(),
             artifact_validation_started.elapsed().as_millis(),
@@ -2109,10 +2103,9 @@ fn reusable_manifest(
         && config.output_dir.join("metadata-rebuild.json").exists();
     let provenance_is_consistent = producer <= manifest.schema_version && !unproven_retention;
     let mut compatible = BTreeMap::new();
-    for kind in ["nif", "dds", "pex"] {
+    for kind in ["nif", "pex"] {
         let producer_is_compatible = match kind {
             "nif" => can_reuse_meshes(producer),
-            "dds" => producer == CONVERTER_SCHEMA_VERSION,
             "pex" => {
                 producer == CONVERTER_SCHEMA_VERSION || can_reuse_scripts_and_archives(producer)
             }
@@ -2212,7 +2205,6 @@ fn reusable_manifest(
             .and_then(|ext| ext.to_str())
         {
             Some(ext) if ext.eq_ignore_ascii_case("glb") => "nif",
-            Some(ext) if ext.eq_ignore_ascii_case("ktx2") => "dds",
             Some(ext) if ext.eq_ignore_ascii_case("luau") => "pex",
             _ => return false,
         };
@@ -2285,7 +2277,6 @@ pub(crate) async fn convert_staged_scripts(
         &source_paths,
         "pex",
         ProgressStage::Scripts,
-        None,
         &BTreeSet::new(),
     )
     .await;
@@ -2299,9 +2290,8 @@ pub(crate) async fn convert_staged_scripts(
 enum Produced {
     /// A cached output was reused.
     CacheHit,
-    /// Freshly converted; `digest` is the output's (size, SHA-256) when the
-    /// converter already computed it, so it need not be read back.
-    Converted { digest: Option<(u64, String)> },
+    /// Freshly converted.
+    Converted,
 }
 
 struct FailureIdentity {
@@ -2309,21 +2299,9 @@ struct FailureIdentity {
     loose_source: bool,
 }
 
-struct GpuTag {
-    index: usize,
-    key: String,
-    hash: String,
-    target_rel: PathBuf,
-    relative: PathBuf,
-    source: PathBuf,
-    target: PathBuf,
-    encoding: TextureEncoding,
-}
-
 impl ConversionBatch<'_> {
-    /// Converts every file of one kind (`dds`, `nif` or `pex`) on the worker pool, reusing cached
-    /// and staged outputs, and records each result in the manifest, the journal and the report.
-    /// Textures the GPU encoder takes are batched to it instead of being encoded on a worker.
+    /// Converts every file of one kind (`nif` or `pex`) on the worker pool, reusing cached and
+    /// staged outputs, and records each result in the manifest, the journal and the report.
     /// Scoped mesh repair hashes use source-texture presence from the full VFS snapshot.
     async fn convert_kind(
         &mut self,
@@ -2331,7 +2309,6 @@ impl ConversionBatch<'_> {
         source_paths: &BTreeMap<PathBuf, PathBuf>,
         source_ext: &str,
         stage: ProgressStage,
-        texture_semantics: Option<&BTreeMap<String, BTreeSet<TextureSemantic>>>,
         force_reconvert: &BTreeSet<String>,
     ) -> Result<()> {
         let selected_paths: Vec<_> = files
@@ -2341,7 +2318,6 @@ impl ConversionBatch<'_> {
             .collect();
 
         let (target_ext, asset_kind) = match source_ext {
-            "dds" => ("ktx2", AssetKind::Texture),
             "nif" => ("glb", AssetKind::Mesh),
             "pex" => ("luau", AssetKind::Script),
             _ => unreachable!(),
@@ -2350,7 +2326,7 @@ impl ConversionBatch<'_> {
         let mut target_sources = BTreeMap::<String, PathBuf>::new();
         let mut selected = Vec::with_capacity(selected_paths.len());
         // The source sizes are one `stat` each and give the status line something to weigh the
-        // stage by: a mesh and a texture are the same "item" but not the same work.
+        // stage by: two meshes are both one "item" but not the same work.
         let mut source_sizes = BTreeMap::<String, u64>::new();
         let mut bytes_total = 0u64;
         for source in selected_paths {
@@ -2366,26 +2342,11 @@ impl ConversionBatch<'_> {
             }
             let source_key =
                 canonical_asset_path(&relative.to_string_lossy(), asset_kind, source_ext)?;
-            let encoding = if source_ext == "dds" {
-                let known_semantics = texture_semantics
-                    .and_then(|semantics| semantics.get(&target_key))
-                    .cloned()
-                    .unwrap_or_default();
-                Some(TextureEncoding::from_semantics(&known_semantics)?)
-            } else {
-                None
-            };
             let source = source_paths.get(&source).unwrap_or(&source).clone();
             let source_bytes = fs::metadata(&source).map_or(0, |metadata| metadata.len());
             bytes_total += source_bytes;
             source_sizes.insert(source_key.clone(), source_bytes);
-            selected.push((
-                source,
-                relative,
-                PathBuf::from(target_key),
-                source_key,
-                encoding,
-            ));
+            selected.push((source, relative, PathBuf::from(target_key), source_key));
         }
 
         self.manifest
@@ -2416,11 +2377,7 @@ impl ConversionBatch<'_> {
         // One rig snapshot is shared by all NIF workers, including cache-hit checks.
         let skeleton_index =
             (source_kind == "nif").then(|| crate::mesh::SkeletonIndex::from_sources(&mesh_sources));
-        let source_textures = texture_source_keys(self.staging, files);
-        let etc1s_quality = self.config.texture_fallback_quality;
-        let uastc_level = self.config.texture_uastc_level;
-        let zstd_level = self.config.texture_zstd_level;
-        let texture_encoder = self.config.texture_encoder;
+        let source_textures = readable_textures(self.staging)?;
         let cpu_jobs = self.config.cpu_jobs;
         let previous_entries = self.previous.entries.clone();
         let staged_outputs = Arc::clone(&self.staged);
@@ -2435,138 +2392,13 @@ impl ConversionBatch<'_> {
         let rayon_handle = spawn_blocking(move || -> Result<()> {
             use rayon::prelude::*;
 
-            // Reserve the required CPU workers before optional GPU workers consume thread
-            // resources, so a GPU startup failure still has a working fallback pool.
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(cpu_jobs)
                 .build()
                 .wrap_err("failed to create asset conversion worker pool")?;
-            let gpu = if source_kind == "dds" {
-                if let TextureEncoder::Gpu { quality, batch_mb } = texture_encoder {
-                    match GpuUastc::new(quality, batch_mb) {
-                        Ok(mut gpu) => {
-                            gpu.zstd_level = zstd_level;
-                            // The batch size is capped to what the GPU's buffers allow.
-                            eprintln!(
-                                "GPU texture encoder: {} (quality {quality}, batch {} MiB)",
-                                gpu.adapter_name,
-                                gpu.batch_bytes >> 20
-                            );
-                            Some(gpu)
-                        }
-                        Err(error) => {
-                            eprintln!(
-                                "GPU texture encoder unavailable ({error:#}); using CPU encoder"
-                            );
-                            None
-                        }
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            // Cache label of GPU-encoded textures (see the hash below).
-            let gpu_label = gpu
-                .as_ref()
-                .map(|gpu| texture_gpu::cache_label(gpu.quality));
-            let (gpu_sender, gpu_thread) = if let Some(gpu) = gpu {
-                let (sender, receiver) = texture_gpu::job_channel::<GpuTag>(&gpu);
-                let gpu_outcomes = outcome_tx.clone();
-                let gpu_label = gpu_label.clone().unwrap_or_default();
-                let gpu_cancelled = Arc::clone(&worker_cancelled);
-                let gpu_run_cancelled = run_cancelled.clone();
-                // Like the workers, the GPU stops taking textures once the
-                // batch or the run is stopped.
-                let stopped = move || {
-                    gpu_cancelled.load(Ordering::Relaxed) || gpu_run_cancelled.is_cancelled()
-                };
-                let handle = std::thread::Builder::new()
-                    .name("texture-gpu-batcher".into())
-                    .spawn(move || {
-                    // Called on the batcher's writer threads, so the writes
-                    // run in parallel.
-                    let finish = |tag: GpuTag, result: Result<texture_gpu::EncodedTexture>| {
-                        let GpuTag {
-                            index,
-                            key,
-                            hash,
-                            target_rel,
-                            relative,
-                            source,
-                            target,
-                            encoding,
-                        } = tag;
-                        let written = result.and_then(|encoded| {
-                            publish_ktx2_file(&target, &encoded.bytes)?;
-                            Ok((encoded.bytes.len() as u64, encoded.sha256))
-                        });
-                        let (hash, result, fatal) = match written {
-                            Ok(digest) => (
-                                hash,
-                                Ok(Produced::Converted {
-                                    digest: Some(digest),
-                                }),
-                                false,
-                            ),
-                            Err(error) => {
-                                eprintln!(
-                                    "GPU texture conversion failed for {} ({error:#}); using CPU encoder",
-                                    relative.display()
-                                );
-                                // A CPU-encoded fallback does not carry the GPU
-                                // label, so the next GPU run retries the GPU.
-                                let (result, fatal) = match remove_invalid_staged_output(&target) {
-                                    Err(error) => (Err(error), true),
-                                    Ok(()) => remove_partial_output_after_failure(
-                                        &target,
-                                        TextureConverter::convert_dds_to_ktx2_with_options(
-                                            &source,
-                                            &target,
-                                            encoding,
-                                            etc1s_quality,
-                                            uastc_level,
-                                            zstd_level,
-                                        )
-                                        .map(|_| ()),
-                                    ),
-                                };
-                                (
-                                    hash.replace(&gpu_label, ""),
-                                    result.map(|_| Produced::Converted { digest: None }),
-                                    fatal,
-                                )
-                            }
-                        };
-                        let result = result
-                            .wrap_err_with(|| format!("failed to convert {}", relative.display()));
-                        let _ = gpu_outcomes.send((
-                            index, key, hash, target_rel, relative, result, target, fatal,
-                        ));
-                    };
-                    let stats = texture_gpu::run_batcher(&gpu, receiver, cpu_jobs, stopped, finish);
-                    eprintln!(
-                        "GPU texture encoder: {} textures in {} batches, {:.1} GB uploaded",
-                        stats.textures,
-                        stats.batches,
-                        stats.source_bytes as f64 / 1e9
-                    );
-                });
-                match handle {
-                    Ok(handle) => (Some(sender), Some(handle)),
-                    Err(error) => {
-                        eprintln!("GPU texture worker unavailable ({error}); using CPU encoder");
-                        (None, None)
-                    }
-                }
-            } else {
-                (None, None)
-            };
-
             pool.install(|| {
                 selected.into_par_iter().enumerate().for_each(
-                    |(index, (source, relative, target_rel, key, encoding))| {
+                    |(index, (source, relative, target_rel, key))| {
                         // An interrupted run stops before starting another asset; the one already
                         // in flight finishes, so no half-written output is left behind.
                         if worker_cancelled.load(Ordering::Relaxed) || run_cancelled.is_cancelled()
@@ -2611,20 +2443,6 @@ impl ConversionBatch<'_> {
                                 return;
                             }
                         };
-
-                        if let Some(encoding) = encoding {
-                            hash.push_str(&format!(":texture-encoding:{encoding:?}"));
-                            // Marks the textures the GPU encodes. Natively preserved
-                            // textures and those only the CPU encoder handles
-                            // (volumes, arrays) convert the same way in either
-                            // mode and keep one cache entry.
-                            if gpu_sender.is_some()
-                                && let Some(label) = &gpu_label
-                                && texture_gpu::takes(&source, encoding)
-                            {
-                                hash.push_str(label);
-                            }
-                        }
 
                         let mut unresolved_skin = None;
                         let skeleton = if let Some(nif) = &nif {
@@ -2735,69 +2553,7 @@ impl ConversionBatch<'_> {
                                     && staged_output_hash_matches(&target, &entry.output_hash)
                             }));
                         let existing_is_valid = staged_is_current
-                            && fs::metadata(&target).is_ok_and(|metadata| metadata.len() > 0)
-                            && match source_kind.as_str() {
-                                "dds" => fs::read(&target).is_ok_and(|bytes| {
-                                    crate::texture::inspect_ktx2(
-                                        &bytes,
-                                        encoding.expect("DDS conversion requires an encoding"),
-                                    )
-                                    .is_ok()
-                                }),
-                                "nif" | "pex" => true,
-                                _ => false,
-                            };
-
-                        if !existing_is_valid
-                            && source_kind == "dds"
-                            && let Some(sender) = &gpu_sender
-                            && let Ok(bytes) = fs::read(&source)
-                            && let Some(encoding) = encoding
-                            && let Ok(texture) = PreparedTexture::from_dds(bytes, encoding)
-                        {
-                            if let Err(error) = remove_invalid_staged_output(&target) {
-                                let _ = outcome_tx.send((
-                                    index,
-                                    key,
-                                    hash,
-                                    target_rel,
-                                    relative,
-                                    Err(error),
-                                    target,
-                                    true,
-                                ));
-                                return;
-                            }
-                            let tag = GpuTag {
-                                index,
-                                key: key.clone(),
-                                hash: hash.clone(),
-                                target_rel: target_rel.clone(),
-                                relative: relative.clone(),
-                                source: source.clone(),
-                                target: target.clone(),
-                                encoding,
-                            };
-                            if sender
-                                .send(GpuJob {
-                                    texture,
-                                    encoding: tag.encoding,
-                                    tag,
-                                })
-                                .is_ok()
-                            {
-                                return;
-                            }
-                        }
-                        // A labelled texture the GPU path declined after all
-                        // (undecodable pixels, a stopped GPU thread) is encoded
-                        // on the CPU below; its cache entry must say so.
-                        if !existing_is_valid
-                            && let Some(label) = &gpu_label
-                            && hash.ends_with(label.as_str())
-                        {
-                            hash.truncate(hash.len() - label.len());
-                        }
+                            && fs::metadata(&target).is_ok_and(|metadata| metadata.len() > 0);
 
                         let (result, fatal) = if existing_is_valid {
                             (Ok(()), false)
@@ -2806,18 +2562,6 @@ impl ConversionBatch<'_> {
                                 Err(error) => (Err(error), true),
                                 Ok(()) => {
                                     let conversion = match (source_kind.as_str(), nif.as_ref()) {
-                                        ("dds", None) => {
-                                            TextureConverter::convert_dds_to_ktx2_with_options(
-                                                &source,
-                                                &target,
-                                                encoding
-                                                    .expect("DDS conversion requires an encoding"),
-                                                etc1s_quality,
-                                                uastc_level,
-                                                zstd_level,
-                                            )
-                                            .map(|_| ())
-                                        }
                                         ("nif", Some(snapshot)) => {
                                             MeshConverter::convert_nif_snapshot(
                                                 snapshot,
@@ -2840,7 +2584,7 @@ impl ConversionBatch<'_> {
                         };
 
                         let result = result
-                            .map(|_| Produced::Converted { digest: None })
+                            .map(|_| Produced::Converted)
                             .wrap_err_with(|| format!("failed to convert {}", relative.display()));
                         let _ = outcome_tx.send((
                             index, key, hash, target_rel, relative, result, target, fatal,
@@ -2848,12 +2592,6 @@ impl ConversionBatch<'_> {
                     },
                 );
             });
-            drop(gpu_sender);
-            if let Some(handle) = gpu_thread {
-                handle
-                    .join()
-                    .map_err(|_| color_eyre::eyre::eyre!("GPU texture worker panicked"))?;
-            }
             Ok(())
         });
 
@@ -2877,16 +2615,9 @@ impl ConversionBatch<'_> {
                     if first_error.is_some() {
                         continue;
                     }
-                    let (is_cache_hit, known_digest) = match produced {
-                        Produced::CacheHit => (true, None),
-                        Produced::Converted { digest } => (false, digest),
-                    };
+                    let is_cache_hit = matches!(produced, Produced::CacheHit);
                     if !is_cache_hit {
-                        let known_size = known_digest.as_ref().map(|(size, _)| *size);
-                        let size = match known_size
-                            .map(Ok)
-                            .unwrap_or_else(|| fs::metadata(&target).map(|metadata| metadata.len()))
-                        {
+                        let size = match fs::metadata(&target).map(|metadata| metadata.len()) {
                             Ok(size) => size,
                             Err(error) => {
                                 if fail_fast {
@@ -2913,10 +2644,7 @@ impl ConversionBatch<'_> {
                                 continue;
                             }
                         };
-                        let output_hash = match known_digest
-                            .map(|(_, sha256)| Ok(sha256))
-                            .unwrap_or_else(|| hash_file(&target))
-                        {
+                        let output_hash = match hash_file(&target) {
                             Ok(output_hash) => output_hash,
                             Err(error) => {
                                 if fail_fast {
@@ -3195,8 +2923,8 @@ fn finalize_derived_outputs(
 
 /// Composes the default actor bodies from the character part NIFs.
 ///
-/// Runs after the mesh stage and before texture dependency collection so the
-/// composed GLBs' texture references take part in the texture stage. Every input is
+/// Runs after the mesh stage and before the texture reference checks, so the composed GLBs take
+/// part in them. Every input is
 /// resolved through the winning source map first, so an MO2 loose override is composed
 /// from the same file the mesh stage converted; the staged vfs copy is the fallback for
 /// physical Data and for sources without a loose winner. A load order missing any part
@@ -3687,132 +3415,51 @@ fn convert_default_animations(
 }
 
 /// Collects texture usage from staged GLBs and the world database, including scoped replacement normals.
-pub(crate) fn collect_texture_semantics(
-    staging: &Path,
-    source_textures: &BTreeSet<String>,
-) -> Result<BTreeMap<String, BTreeSet<TextureSemantic>>> {
-    use rayon::prelude::*;
-    let mut semantics = BTreeMap::<String, BTreeSet<TextureSemantic>>::new();
-    let checkpoint = staging.join(CHECKPOINT_DIR);
-    let glbs: Vec<_> = discover(staging)?
-        .into_iter()
-        .filter(|path| !path.starts_with(&checkpoint) && extension(path, &["glb"]))
-        .collect();
-    let dependencies = glbs
-        .par_iter()
-        .map(|glb| -> Result<Vec<_>> {
-            MeshConverter::glb_texture_dependencies(glb)?
-                .into_iter()
-                .map(|dependency| {
-                    let resolved = resolve_asset_uri(staging, glb, &dependency.uri)?;
-                    let relative = resolved.strip_prefix(staging)?;
-                    let key = canonical_asset_path(
-                        &relative.to_string_lossy(),
-                        AssetKind::Texture,
-                        "ktx2",
-                    )
-                    .and_then(|key| source_texture_key(&key))
-                    .wrap_err_with(|| {
-                        format!(
-                            "invalid texture dependency {:?} resolved from {}",
-                            dependency.uri,
-                            glb.display()
-                        )
-                    })?;
-                    let replacement = if dependency.semantic == TextureSemantic::Normal {
-                        let model = glb
-                            .strip_prefix(staging)
-                            .ok()
-                            .map(|path| path.to_string_lossy().replace('\\', "/"));
-                        model.and_then(|model| {
-                            crate::mesh::volcanic_normal_replacement(&model, &key, source_textures)
-                        })
-                    } else {
-                        None
-                    };
-                    Ok((key, dependency.semantic, replacement))
-                })
-                .collect()
-        })
-        .collect::<Result<Vec<_>>>()?;
-    for (key, semantic, replacement) in dependencies.into_iter().flatten() {
-        semantics.entry(key).or_default().insert(semantic);
-        if let Some(replacement) = replacement {
-            semantics.entry(replacement).or_default().insert(semantic);
-        }
-    }
-
-    let database = staging.join("skyrim_world.db");
-    if database.is_file() {
-        let connection =
-            Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let columns = [
-            ("diffuse_path", TextureSemantic::BaseColor),
-            ("normal_path", TextureSemantic::Normal),
-            ("glow_path", TextureSemantic::Emissive),
-            ("height_path", TextureSemantic::Height),
-            ("environment_path", TextureSemantic::EnvironmentCube),
-            ("mask_path", TextureSemantic::EnvironmentMask),
-            ("specular_path", TextureSemantic::SpecularGlossiness),
-            ("detail_path", TextureSemantic::Detail),
-        ];
-        for (column, semantic) in columns {
-            let query = format!(
-                "SELECT {column} FROM texture_sets WHERE {column} IS NOT NULL AND {column} <> ''"
-            );
-            let mut statement = connection.prepare(&query)?;
-            let paths = statement
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for path in paths {
-                insert_texture_semantic(&mut semantics, &path, semantic).wrap_err_with(|| {
-                    format!("invalid texture_sets.{column} reference {path:?}")
-                })?;
-            }
-        }
-        let mut statement = connection.prepare(
-            "SELECT flow_normal_path FROM waters \
-             WHERE flow_normal_path IS NOT NULL AND flow_normal_path <> ''",
-        )?;
-        let paths = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for path in paths {
-            insert_texture_semantic(&mut semantics, &path, TextureSemantic::Normal)
-                .wrap_err_with(|| format!("invalid waters.flow_normal_path reference {path:?}"))?;
-        }
-    }
-
-    for (path, texture_semantics) in &semantics {
-        TextureEncoding::from_semantics(texture_semantics)
-            .wrap_err_with(|| format!("incompatible texture uses for {path}"))?;
-    }
-    Ok(semantics)
+/// The keys (`textures/rock01.dds`) of the textures the engine will find through the list in
+/// `pack`. A model keeps its reference to one of these; any other reference leads nowhere.
+pub(crate) fn readable_textures(pack: &Path) -> Result<BTreeSet<String>> {
+    Ok(match TextureSources::of_pack(pack)? {
+        Some(sources) => GameTextures::open(&sources)?
+            .keys()
+            .map(str::to_owned)
+            .collect(),
+        None => BTreeSet::new(),
+    })
 }
 
-fn insert_texture_semantic(
-    semantics: &mut BTreeMap<String, BTreeSet<TextureSemantic>>,
-    path: &str,
-    semantic: TextureSemantic,
-) -> Result<()> {
-    let key = canonical_asset_path(path, AssetKind::Texture, "ktx2")?;
-    semantics.entry(key).or_default().insert(semantic);
-    Ok(())
-}
-
-/// Canonical source texture keys of every discovered texture under `staging/vfs`, as
-/// [`canonical_asset_path`] produces them (`textures/rock01.dds`). Used to tell "the game data
-/// never contained this texture" from "the game data contains it and its publication failed".
-fn texture_source_keys(staging: &Path, files: &[PathBuf]) -> BTreeSet<String> {
-    let vfs = staging.join("vfs");
-    files
+/// The archives, lowest priority first, and the loose files that hold the installed textures.
+/// `sources` maps every winning path under `vfs` to its file; a texture that is not a file of
+/// `vfs` itself came from an MO2 mod folder.
+pub(crate) fn texture_sources(
+    archives: &[PathBuf],
+    sources: &BTreeMap<PathBuf, PathBuf>,
+    vfs: &Path,
+    loose: &[PathBuf],
+    data: &Path,
+) -> TextureSources {
+    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let mut files: Vec<(String, PathBuf)> = sources
         .iter()
-        .filter(|path| extension(path, &["dds"]))
-        .filter_map(|path| {
-            let relative = path.strip_prefix(&vfs).ok()?;
-            canonical_asset_path(&relative.to_string_lossy(), AssetKind::Texture, "dds").ok()
+        .filter(|(_, source)| extension(source, &["dds"]) && !source.starts_with(vfs))
+        .filter_map(|(path, source)| {
+            let name = path.strip_prefix(vfs).ok()?.to_string_lossy();
+            Some((texture_key(&name)?, absolute(source)))
         })
-        .collect()
+        .collect();
+    files.extend(loose.iter().filter_map(|path| {
+        let name = path.strip_prefix(data).ok()?.to_string_lossy();
+        texture_key(&name).map(|key| (key, absolute(path)))
+    }));
+    files.sort();
+    TextureSources {
+        archives: archives
+            .iter()
+            .filter(|archive| extension(archive, &["bsa"]))
+            .map(|archive| absolute(archive))
+            .collect(),
+        loose: files,
+        data: Some(absolute(data)),
+    }
 }
 
 /// The canonical `.dds` source key a pruned mesh reference came from: `textures/foo.ktx2` and
@@ -3844,76 +3491,6 @@ fn restored_mesh_outputs(
         })
         .map(|(glb, _)| glb.clone())
         .collect()
-}
-
-/// Resolves a runtime texture or alias to its source KTX2 key, rejecting invalid paths.
-pub(crate) fn source_texture_key(runtime_key: &str) -> Result<String> {
-    crate::asset_path::runtime_texture_source(runtime_key)
-        .ok_or_else(|| color_eyre::eyre::eyre!("invalid runtime texture path: {runtime_key}"))
-}
-
-pub(crate) use publish_texture_aliases as publish_srgb_texture_aliases;
-
-/// Links or copies existing source textures to aliases referenced by staged GLBs.
-///
-/// Returns the published paths relative to staging; references without a source file are skipped.
-pub(crate) fn publish_texture_aliases(staging: &Path) -> Result<Vec<PathBuf>> {
-    let mut aliases = BTreeSet::new();
-    let checkpoint = staging.join(CHECKPOINT_DIR);
-    for entry in WalkDir::new(staging)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|entry| entry.path() != checkpoint)
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_file() && extension(entry.path(), &["glb"]))
-    {
-        let glb = entry.path();
-        for dependency in MeshConverter::glb_texture_dependencies(glb)? {
-            let destination = resolve_asset_uri(staging, glb, &dependency.uri)?;
-            let relative = destination.strip_prefix(staging)?.to_owned();
-            let runtime_key =
-                canonical_asset_path(&relative.to_string_lossy(), AssetKind::Texture, "ktx2")?;
-            let source_key = source_texture_key(&runtime_key)?;
-            if source_key != runtime_key {
-                aliases.insert(PathBuf::from(&runtime_key));
-                // Bevy's skin material loads the same bytes with linear decoding. Publish its
-                // companion path as well, retaining `.opensky-wrapN` so clamp/repeat images keep
-                // distinct AssetServer identities and sampler settings.
-                if let Some(linear) = runtime_key.strip_suffix(".ktx2") {
-                    let linear = linear.replace(shared::texture_aliases::SRGB_TEXTURE_SUFFIX, "");
-                    let linear = format!("{linear}.ktx2");
-                    // The canonical source is already the default linear path. Never republish
-                    // it over itself; only sampler-specific companion aliases need a file.
-                    if linear != source_key {
-                        aliases.insert(PathBuf::from(linear));
-                    }
-                }
-            }
-        }
-    }
-    let mut published = Vec::new();
-    for alias in aliases {
-        let source = staging.join(source_texture_key(&alias.to_string_lossy())?);
-        if !source.is_file() {
-            continue;
-        }
-        let destination = staging.join(&alias);
-        if destination.is_file() {
-            fs::remove_file(&destination)?;
-        }
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        link_or_copy(&source, &destination).wrap_err_with(|| {
-            format!(
-                "failed to publish texture alias {} to {}",
-                source.display(),
-                destination.display()
-            )
-        })?;
-        published.push(alias);
-    }
-    Ok(published)
 }
 
 pub(crate) fn discover(root: &Path) -> Result<Vec<PathBuf>> {
@@ -4187,12 +3764,7 @@ pub(crate) fn write_actor_outfits(staging: &Path, report: &mut PipelineReport) {
 ///
 /// The failure of the lowest artifact index is returned, so the reported error does not depend on
 /// which thread finished first.
-pub(crate) fn validate_artifacts(
-    staging: &Path,
-    artifacts: &[PathBuf],
-    texture_semantics: &BTreeMap<String, BTreeSet<TextureSemantic>>,
-    jobs: usize,
-) -> Result<()> {
+pub(crate) fn validate_artifacts(staging: &Path, artifacts: &[PathBuf], jobs: usize) -> Result<()> {
     use rayon::prelude::*;
 
     let pool = rayon::ThreadPoolBuilder::new()
@@ -4213,7 +3785,7 @@ pub(crate) fn validate_artifacts(
                 if index > lowest_failure.load(std::sync::atomic::Ordering::Relaxed) {
                     return;
                 }
-                if let Err(error) = validate_artifact(staging, relative, texture_semantics, lua) {
+                if let Err(error) = validate_artifact(staging, relative, lua) {
                     lowest_failure.fetch_min(index, std::sync::atomic::Ordering::Relaxed);
                     let mut first = first_failure.lock().unwrap();
                     if first.as_ref().is_none_or(|(kept, _)| index < *kept) {
@@ -4238,7 +3810,6 @@ pub(crate) fn validate_artifacts(
 pub(crate) fn validate_artifact(
     staging: &Path,
     relative: &Path,
-    texture_semantics: &BTreeMap<String, BTreeSet<TextureSemantic>>,
     lua: &mut Option<mlua::Lua>,
 ) -> Result<()> {
     let path = staging.join(relative);
@@ -4295,23 +3866,8 @@ pub(crate) fn validate_artifact(
                 .wrap_err_with(|| format!("invalid object LOD atlas {}", path.display()))?;
         }
         Some("ktx2") => {
-            let bytes = fs::read(&path)?;
-            let key = source_texture_key(&canonical_asset_path(
-                &relative.to_string_lossy(),
-                AssetKind::Texture,
-                "ktx2",
-            )?)?;
-            let known_semantics = texture_semantics.get(&key).cloned().unwrap_or_default();
-            let encoding = TextureEncoding::from_semantics(&known_semantics)?;
-            let metadata = crate::texture::inspect_ktx2(&bytes, encoding)
+            crate::texture::inspect_runtime_ktx2(&fs::read(&path)?)
                 .wrap_err_with(|| format!("invalid KTX2 {}", path.display()))?;
-            ensure!(
-                metadata.encoded_bytes == fs::metadata(&path)?.len()
-                    && !metadata.sha256.is_empty()
-                    && metadata.expanded_rgba_bytes > 0,
-                "KTX2 metadata validation failed for {}",
-                path.display()
-            );
         }
         // An object LOD chunk is checked in full: its file is small and a damaged one must not pass.
         Some("glb")
@@ -4630,8 +4186,6 @@ fn prune_removed_mo2_outputs(staging: &Path, sources: &[PathBuf]) -> Result<()> 
     for source in sources {
         let (kind, output) = if extension(source, &["nif"]) {
             (AssetKind::Mesh, "glb")
-        } else if extension(source, &["dds"]) {
-            (AssetKind::Texture, "ktx2")
         } else if extension(source, &["pex"]) {
             (AssetKind::Script, "luau")
         } else {
@@ -4659,45 +4213,12 @@ fn prune_removed_mo2_outputs(staging: &Path, sources: &[PathBuf]) -> Result<()> 
             if is_derived_output(&relative) {
                 continue;
             }
-            let key = if extension(&path, &["ktx2"]) {
-                source_texture_key(&relative)?
-            } else {
-                relative
-            };
-            if !current.contains(&key) {
+            if !current.contains(&relative) {
                 fs::remove_file(path)?;
             }
         }
     }
     Ok(())
-}
-
-/// Record installed direct-Data archive owners, including disabled and recovered-away plugins.
-/// Plugins sharing a stem can share companions; any surviving plugin with that stem activates them.
-pub(crate) fn installed_archive_owners(
-    data_dir: &Path,
-    files: &[PathBuf],
-    plugins: &[PathBuf],
-) -> BTreeMap<String, bool> {
-    let active_stems: BTreeSet<_> = plugins
-        .iter()
-        .filter_map(|path| path.file_stem())
-        .map(|stem| shared::plugin_selection::normalize_plugin_name(&stem.to_string_lossy()))
-        .collect();
-    files
-        .iter()
-        .filter(|path| extension(path, &["esm", "esp", "esl"]))
-        .filter(|path| {
-            path.strip_prefix(data_dir)
-                .is_ok_and(|relative| relative.components().count() == 1)
-        })
-        .filter_map(|path| path.file_stem())
-        .map(|stem| {
-            let stem = shared::plugin_selection::normalize_plugin_name(&stem.to_string_lossy());
-            let active = active_stems.contains(&stem);
-            (stem, active)
-        })
-        .collect()
 }
 
 /// Keep all root plugin identities in the winning MO2 VFS, including unchecked and rejected owners.
@@ -4728,20 +4249,6 @@ pub(crate) fn mo2_installed_archive_owners(
     owners
 }
 
-/// Apply selection to owned companions while retaining unowned standalone and base archives.
-/// The longest matching installed stem owns the archive, so an active prefix cannot activate
-/// a more specifically named disabled or recovered-away plugin's companion.
-pub(crate) fn non_mo2_archive_is_active(archive: &Path, owners: &BTreeMap<String, bool>) -> bool {
-    let stem = shared::plugin_selection::normalize_plugin_name(
-        &archive.file_stem().unwrap_or_default().to_string_lossy(),
-    );
-    owners
-        .iter()
-        .filter(|(owner, _)| archive_stem_matches_plugin(&stem, owner))
-        .max_by_key(|(owner, _)| owner.len())
-        .is_none_or(|(_, active)| *active)
-}
-
 /// Lists active BSAs from the same recursive Data discovery used by non-MO2 conversion.
 pub fn active_data_bsa_paths(data: &Path, plugins: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut files = discover(data)?;
@@ -4749,16 +4256,6 @@ pub fn active_data_bsa_paths(data: &Path, plugins: &[PathBuf]) -> Result<Vec<Pat
     files.retain(|path| extension(path, &["bsa"]) && non_mo2_archive_is_active(path, &owners));
     sort_archives_by_load_order(&mut files, plugins);
     Ok(files)
-}
-
-/// Match an exact normalized stem or an owner followed by a space, dash or underscore.
-/// Ownership, MO2 activity and priority share this companion-name boundary.
-fn archive_stem_matches_plugin(stem: &str, plugin: &str) -> bool {
-    stem == plugin
-        || stem
-            .strip_prefix(plugin)
-            .and_then(|suffix| suffix.chars().next())
-            .is_some_and(|separator| matches!(separator, ' ' | '-' | '_'))
 }
 
 /// Checks whether an archive stem matches an active plugin, including suffixed companion archives.
@@ -4773,41 +4270,6 @@ pub(crate) fn mo2_archive_is_active(archive: &Path, plugins: &[PathBuf]) -> bool
             let plugin = shared::plugin_selection::normalize_plugin_name(&plugin.to_string_lossy());
             archive_stem_matches_plugin(&stem, &plugin)
         })
-}
-
-/// Sort archives by their longest matching active stem's load order, then lowercase stem.
-/// Priority retains the legacy space/dash/underscore suffixes; unmatched archives sort last
-/// and same-stem plugins retain the first owner's priority.
-/// Ties follow normalized path order, with the raw path deciding normalized collisions.
-pub(crate) fn sort_archives_by_load_order(archives: &mut [PathBuf], plugins: &[PathBuf]) {
-    archives.sort_by_cached_key(|archive| {
-        (
-            archive_load_order_priority(archive, plugins).unwrap_or(usize::MAX),
-            crate::esm::load_order::normalize_plugin_name(
-                &archive.file_stem().unwrap_or_default().to_string_lossy(),
-            ),
-            normalize_separators(archive).to_ascii_lowercase(),
-            archive.clone(),
-        )
-    });
-}
-
-/// Resolve the most specific active owner, retaining the first slot when owner stems are equal.
-pub(crate) fn archive_load_order_priority(archive: &Path, plugins: &[PathBuf]) -> Option<usize> {
-    let plugin_stems = plugins
-        .iter()
-        .filter_map(|path| path.file_stem())
-        .map(|stem| shared::plugin_selection::normalize_plugin_name(&stem.to_string_lossy()))
-        .collect::<Vec<_>>();
-    let stem = shared::plugin_selection::normalize_plugin_name(
-        &archive.file_stem().unwrap_or_default().to_string_lossy(),
-    );
-    plugin_stems
-        .iter()
-        .enumerate()
-        .filter(|(_, plugin)| archive_stem_matches_plugin(&stem, plugin))
-        .max_by_key(|(index, plugin)| (plugin.len(), std::cmp::Reverse(*index)))
-        .map(|(index, _)| index)
 }
 
 fn extension(path: &Path, expected: &[&str]) -> bool {
@@ -4903,8 +4365,6 @@ fn remove_orphan_staged_assets(staging: &Path, sources: &[PathBuf]) -> Result<()
     for source in sources {
         let (kind, output_extension) = if extension(source, &["nif"]) {
             (AssetKind::Mesh, "glb")
-        } else if extension(source, &["dds"]) {
-            (AssetKind::Texture, "ktx2")
         } else if extension(source, &["pex"]) {
             (AssetKind::Script, "luau")
         } else {
@@ -7808,28 +7268,17 @@ mod tests {
         let reused = reusable_manifest(&config, manifest.clone()).unwrap();
         assert_eq!(
             reused.entries,
-            [
-                (
-                    "textures/prior.dds".into(),
-                    CacheEntry {
-                        source_hash: "native-texture-proof".into(),
-                        output: "textures/prior.ktx2".into(),
-                        output_hash: "texture-byte-proof".into(),
-                        output_size: 251,
-                    },
-                ),
-                (
-                    "scripts/prior.pex".into(),
-                    CacheEntry {
-                        source_hash: "native-script-proof".into(),
-                        output: "scripts/prior.luau".into(),
-                        output_hash: "script-byte-proof".into(),
-                        output_size: 389,
-                    },
-                ),
-            ]
+            [(
+                "scripts/prior.pex".into(),
+                CacheEntry {
+                    source_hash: "native-script-proof".into(),
+                    output: "scripts/prior.luau".into(),
+                    output_hash: "script-byte-proof".into(),
+                    output_size: 389,
+                },
+            ),]
             .into(),
-            "known combined settings retain DDS candidates for per-source checks and PEX, excluding unproven NIF"
+            "known combined settings retain PEX, excluding unproven NIF and textures"
         );
         assert_eq!(reused.schema_version, CONVERTER_SCHEMA_VERSION);
         assert_eq!(reused.configuration_hash, recorded);
@@ -7918,11 +7367,7 @@ mod tests {
                     ..Default::default()
                 };
                 let reused = reusable_manifest(&config, manifest.clone()).unwrap();
-                assert_eq!(reused.entries.len(), 2, "{reader:?}/{language}");
-                assert_eq!(
-                    reused.entries["textures/prior.dds"],
-                    manifest.entries["textures/prior.dds"]
-                );
+                assert_eq!(reused.entries.len(), 1, "{reader:?}/{language}");
                 assert_eq!(
                     reused.entries["scripts/prior.pex"],
                     manifest.entries["scripts/prior.pex"]
@@ -8012,7 +7457,7 @@ mod tests {
         let reused = reusable_manifest(&config, manifest).unwrap();
         assert_eq!(
             reused.entries.keys().collect::<Vec<_>>(),
-            ["scripts/prior.pex", "textures/prior.dds"]
+            ["scripts/prior.pex"]
         );
 
         let staged = directory.path().join("prior.glb");
@@ -8772,59 +8217,6 @@ mod tests {
             assert_eq!(published_manifest(&output).failures.len(), 1);
             assert!(!backup.exists());
             assert!(!publication_record_path(&output).unwrap().exists());
-        }
-    }
-
-    #[test]
-    fn v15_wrap_aliases_resolve_to_sources_for_publication_and_restoration() {
-        for mode in 0..=shared::texture_aliases::WRAP_TEXTURE_SUFFIX_NONE {
-            for transfer in ["", shared::texture_aliases::SRGB_TEXTURE_SUFFIX] {
-                let sampler = shared::texture_aliases::wrap_texture_suffix(mode).unwrap_or("");
-                let alias = format!("textures/shared{transfer}{sampler}.ktx2");
-                assert_eq!(source_texture_key(&alias).unwrap(), "textures/shared.ktx2");
-                assert_eq!(
-                    texture_reference_source_key(&alias).as_deref(),
-                    Some("textures/shared.dds")
-                );
-                let directory = tempfile::tempdir().unwrap();
-                let root = directory.path();
-                fs::create_dir_all(root.join("textures")).unwrap();
-                fs::create_dir_all(root.join("meshes")).unwrap();
-                fs::write(root.join("textures/shared.ktx2"), b"source").unwrap();
-                let document = serde_json::json!({"asset":{"version":"2.0"},"images":[{"uri":format!("../{alias}")}],"textures":[{"source":0}],"materials":[{"normalTexture":{"index":0}}]});
-                let mut json = serde_json::to_vec(&document).unwrap();
-                while !json.len().is_multiple_of(4) {
-                    json.push(b' ');
-                }
-                let mut glb = b"glTF".to_vec();
-                glb.extend_from_slice(&2u32.to_le_bytes());
-                glb.extend_from_slice(&(20u32 + json.len() as u32).to_le_bytes());
-                glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
-                glb.extend_from_slice(b"JSON");
-                glb.extend_from_slice(&json);
-                fs::write(root.join("meshes/alias.glb"), glb).unwrap();
-                let expected = if transfer.is_empty() && sampler.is_empty() {
-                    vec![]
-                } else if transfer.is_empty() || sampler.is_empty() {
-                    vec![PathBuf::from(&alias)]
-                } else {
-                    let linear = alias.replace(shared::texture_aliases::SRGB_TEXTURE_SUFFIX, "");
-                    vec![PathBuf::from(&alias), PathBuf::from(linear)]
-                };
-                let published = publish_texture_aliases(root).unwrap();
-                assert_eq!(published, expected);
-                assert_eq!(fs::read(root.join(alias)).unwrap(), b"source");
-                for linear in published
-                    .iter()
-                    .filter(|path| !path.to_string_lossy().contains("srgb"))
-                {
-                    assert_eq!(fs::read(root.join(linear)).unwrap(), b"source");
-                }
-                assert_eq!(
-                    fs::read(root.join("textures/shared.ktx2")).unwrap(),
-                    b"source"
-                );
-            }
         }
     }
 
@@ -10172,18 +9564,6 @@ mod tests {
         );
         assert_eq!(fs::read(output.join("sentinel")).unwrap(), b"last good");
         assert_eq!(fs::read(staging.join("sentinel")).unwrap(), b"new build");
-    }
-
-    #[test]
-    fn maps_srgb_runtime_aliases_back_to_their_converted_source() {
-        assert_eq!(
-            source_texture_key("textures/effects/fire.opensky-srgb.ktx2").unwrap(),
-            "textures/effects/fire.ktx2"
-        );
-        assert_eq!(
-            source_texture_key("textures/effects/fire.ktx2").unwrap(),
-            "textures/effects/fire.ktx2"
-        );
     }
 
     #[test]
@@ -12630,42 +12010,6 @@ mod tests {
     }
 
     #[test]
-    fn publishes_a_distinct_asset_path_for_srgb_aliases() {
-        let directory = tempfile::tempdir().unwrap();
-        let staging = directory.path();
-        fs::create_dir_all(staging.join("meshes")).unwrap();
-        fs::create_dir_all(staging.join("textures/effects")).unwrap();
-        fs::write(staging.join("textures/effects/fire.ktx2"), b"texture").unwrap();
-        let mut json = serde_json::to_vec(&serde_json::json!({
-            "asset": { "version": "2.0" },
-            "images": [{ "uri": "../textures/effects/fire.opensky-srgb.ktx2" }],
-            "textures": [{ "source": 0 }],
-            "materials": [{
-                "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } }
-            }]
-        }))
-        .unwrap();
-        while !json.len().is_multiple_of(4) {
-            json.push(b' ');
-        }
-        let mut glb = b"glTF".to_vec();
-        glb.extend_from_slice(&2u32.to_le_bytes());
-        glb.extend_from_slice(&u32::try_from(20 + json.len()).unwrap().to_le_bytes());
-        glb.extend_from_slice(&u32::try_from(json.len()).unwrap().to_le_bytes());
-        glb.extend_from_slice(b"JSON");
-        glb.extend_from_slice(&json);
-        fs::write(staging.join("meshes/fire.glb"), glb).unwrap();
-
-        let aliases = publish_texture_aliases(staging).unwrap();
-
-        assert_eq!(
-            aliases,
-            vec![PathBuf::from("textures/effects/fire.opensky-srgb.ktx2")]
-        );
-        assert_eq!(fs::read(staging.join(&aliases[0])).unwrap(), b"texture");
-    }
-
-    #[test]
     fn loose_character_animation_inputs_are_overlaid_and_other_hkx_are_ignored() {
         let directory = tempfile::tempdir().unwrap();
         let data = directory.path().join("Data");
@@ -13566,9 +12910,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("Data");
         let output = temp.path().join("modern");
-        fs::create_dir_all(data.join("textures")).unwrap();
-        fs::write(data.join("textures/bad.dds"), b"not a DDS").unwrap();
-        fs::write(data.join("textures/also-bad.dds"), b"also not a DDS").unwrap();
+        fs::create_dir_all(data.join("scripts")).unwrap();
+        fs::write(data.join("scripts/bad.pex"), b"not a PEX").unwrap();
+        fs::write(data.join("scripts/also-bad.pex"), b"also not a PEX").unwrap();
 
         let (tx, mut rx) = mpsc::channel(64);
         let collect = tokio::spawn(async move {
@@ -13591,11 +12935,11 @@ mod tests {
             .expect("a failed run keeps the work it has done");
         assert!(staging.is_dir());
         let last = events.last().unwrap();
-        assert_eq!(last.stage, ProgressStage::Textures);
+        assert_eq!(last.stage, ProgressStage::Scripts);
         assert_eq!(last.outcome, Some(AssetOutcome::Failed));
         assert_eq!(last.message, "Asset conversion failed");
         assert!(last.current_file.as_ref().is_some_and(|path| {
-            path == Path::new("textures/bad.dds") || path == Path::new("textures/also-bad.dds")
+            path == Path::new("scripts/bad.pex") || path == Path::new("scripts/also-bad.pex")
         }));
     }
 
@@ -13840,9 +13184,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("Data");
         let output = temp.path().join("modern");
-        fs::create_dir_all(data.join("textures")).unwrap();
-        fs::write(data.join("textures/bad.dds"), b"not a DDS").unwrap();
-        fs::write(data.join("textures/also-bad.dds"), b"also not a DDS").unwrap();
+        fs::create_dir_all(data.join("scripts")).unwrap();
+        fs::write(data.join("scripts/bad.pex"), b"not a PEX").unwrap();
+        fs::write(data.join("scripts/also-bad.pex"), b"also not a PEX").unwrap();
 
         let (tx, mut rx) = mpsc::channel(64);
         let collect = tokio::spawn(async move {
@@ -13863,8 +13207,8 @@ mod tests {
         let manifest = ConversionManifest::load(&output.join("conversion-manifest.json")).unwrap();
         assert!(!manifest.complete);
         assert_eq!(manifest.failures.len(), 2);
-        assert!(manifest.failures.contains_key("textures/bad.dds"));
-        assert!(manifest.failures.contains_key("textures/also-bad.dds"));
+        assert!(manifest.failures.contains_key("scripts/bad.pex"));
+        assert!(manifest.failures.contains_key("scripts/also-bad.pex"));
         assert_eq!(
             events
                 .iter()
@@ -13995,7 +13339,7 @@ mod tests {
         assert!(!conversion_is_complete(&report));
     }
 
-    /// Both volcanic models recover failed fallback publication and follow loose mod changes.
+    /// Both volcanic models use the fallback normal and follow loose mod changes.
     #[tokio::test]
     async fn volcanic_normal_pipeline_publishes_target_and_tracks_mod_override() {
         let temp = tempfile::tempdir().unwrap();
@@ -14057,17 +13401,6 @@ mod tests {
         .unwrap();
         assert_ne!(dds, override_dds);
         let target_source = data.join("textures/dlc02/landscape/grass/volcanicashgrass02_n.dds");
-        fs::write(&target_source, b"invalid DDS, still present in the VFS").unwrap();
-        let failed = run_without_progress(cpu_lod_config(&data, &output)).await;
-        assert!(
-            !failed.complete,
-            "invalid target texture cannot complete publication"
-        );
-        for model in ["dlc02volcanicashgrass01", "dlc02volcanicashgrass02"] {
-            let glb = output.join(format!("meshes/landscape/grass/{model}.glb"));
-            assert_eq!(MeshConverter::glb_texture_uris(&glb).unwrap().len(), 1);
-        }
-        // Repair the DDS bytes without changing either source-presence bit or any NIF bytes.
         fs::write(&target_source, &dds).unwrap();
         let mut control_bytes = None;
         for (run, original) in [false, true, false, false].into_iter().enumerate() {
@@ -14083,8 +13416,8 @@ mod tests {
             if let Some(previous) = &control_bytes {
                 assert_eq!(&control, previous);
                 assert!(
-                    report.cache_hits >= 2,
-                    "unchanged control and diffuse must be reused"
+                    report.cache_hits >= 1,
+                    "the unchanged control must be reused"
                 );
             } else {
                 control_bytes = Some(control);
@@ -14107,20 +13440,6 @@ mod tests {
                     uris.iter().any(|uri| uri == expected),
                     "expected {expected}, got {uris:?}"
                 );
-                assert!(
-                    resolve_asset_uri(&output, &glb, expected)
-                        .unwrap()
-                        .is_file()
-                );
-                if original {
-                    assert_ne!(
-                        fs::read(resolve_asset_uri(&output, &glb, expected).unwrap()).unwrap(),
-                        fs::read(
-                            output.join("textures/dlc02/landscape/grass/volcanicashgrass02_n.ktx2")
-                        )
-                        .unwrap()
-                    );
-                }
                 let bytes = fs::read(&glb).unwrap();
                 let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
                 let json: serde_json::Value =
@@ -15140,7 +14459,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema23_distant_containers_and_textures_require_regeneration() {
+    async fn schema23_distant_containers_require_regeneration() {
         let directory = tempfile::tempdir().unwrap();
         let data = directory.path().join("Data");
         let output = directory.path().join("assets");
@@ -15173,8 +14492,6 @@ mod tests {
         let config = cpu_lod_config(&data, &output);
         assert!(run_without_progress(config.clone()).await.complete);
         let expected = fs::read(output.join(PRUNED_MESH)).unwrap();
-        let texture = output.join("textures/present.ktx2");
-        let expected_texture = fs::read(&texture).unwrap();
         let mut manifest = published_manifest(&output);
         manifest.schema_version = 23;
         manifest.asset_configuration_hashes.clear();
@@ -15192,13 +14509,12 @@ mod tests {
             .save(&output.join("conversion-manifest.json"))
             .unwrap();
         let report = run_without_progress(config).await;
-        assert_eq!(report.converted, 2);
+        assert_eq!(report.converted, 1);
         assert_eq!(fs::read(output.join(PRUNED_MESH)).unwrap(), expected);
-        assert_eq!(fs::read(texture).unwrap(), expected_texture);
     }
 
     #[tokio::test]
-    async fn legacy_producers_rebuild_meshes_and_textures_and_reuse_scripts() {
+    async fn legacy_producers_rebuild_meshes_and_reuse_scripts() {
         for old_schema in [16, 17, 18, 19, 20, 21, 22, 23] {
             let temp = tempfile::tempdir().unwrap();
             let data = temp.path().join("Data");
@@ -15213,8 +14529,6 @@ mod tests {
             let config = cpu_lod_config(&data, &output);
             assert!(run_without_progress(config.clone()).await.complete);
             let expected_mesh = fs::read(output.join(PRUNED_MESH)).unwrap();
-            let texture_path = output.join("textures/present.ktx2");
-            let expected_texture = fs::read(&texture_path).unwrap();
             let manifest_path = output.join("conversion-manifest.json");
             let mut manifest = published_manifest(&output);
             manifest.schema_version = old_schema;
@@ -15231,24 +14545,13 @@ mod tests {
                 .unwrap();
             entry.output_size = old_bytes.len() as u64;
             entry.output_hash = crate::cache::hash_bytes(old_bytes);
-            // Valid old cache proof cannot establish the new texture contract.
-            let old_texture = b"old texture encoding contract";
-            fs::write(&texture_path, old_texture).unwrap();
-            let entry = manifest
-                .entries
-                .values_mut()
-                .find(|entry| entry.output == "textures/present.ktx2")
-                .unwrap();
-            entry.output_size = old_texture.len() as u64;
-            entry.output_hash = crate::cache::hash_bytes(old_texture);
             manifest.save(&manifest_path).unwrap();
 
             let report = run_without_progress(config.clone()).await;
             assert!(report.complete);
-            assert_eq!(report.converted, 2);
+            assert_eq!(report.converted, 1);
             assert_eq!(report.cache_hits, 1); // Only unchanged PEX.
             assert_eq!(fs::read(output.join(PRUNED_MESH)).unwrap(), expected_mesh);
-            assert_eq!(fs::read(&texture_path).unwrap(), expected_texture);
             assert_eq!(
                 published_manifest(&output).schema_version,
                 CONVERTER_SCHEMA_VERSION
@@ -15266,7 +14569,7 @@ mod tests {
             let report = run_without_progress(changed_config).await;
             assert!(report.complete);
             assert_eq!(report.cache_hits, 0);
-            assert_eq!(report.converted, 3);
+            assert_eq!(report.converted, 2);
         }
     }
 
@@ -15741,10 +15044,10 @@ mod tests {
         );
     }
 
-    /// A source texture that exists but failed to publish is not pruned: the reference stays as
-    /// the record of a failed publication, not of absent game data.
+    /// A texture the game data holds is not pruned, even when the file is damaged: the engine
+    /// reads it and reports what is wrong with it.
     #[tokio::test]
-    async fn a_missing_artifact_with_a_present_source_is_not_pruned() {
+    async fn a_damaged_source_texture_is_not_pruned() {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("Data");
         let output = temp.path().join("modern");
@@ -15773,7 +15076,7 @@ mod tests {
             dummy_content::nif::static_shape(&shape).unwrap(),
         )
         .unwrap();
-        // The base color exists under `vfs` but cannot be converted; the normal map publishes.
+        // The base color exists but is not a texture; the normal map is one.
         fs::write(data.join("textures/present.dds"), b"not a DDS").unwrap();
         fs::write(
             data.join("textures/present_n.dds"),
@@ -15787,8 +15090,7 @@ mod tests {
 
         let report = run_without_progress(cpu_lod_config(&data, &output)).await;
 
-        assert!(!report.complete, "the failed texture still skips");
-        assert_eq!(report.skipped, 1);
+        assert!(report.complete, "{:?}", report.warnings);
         assert_eq!(
             report.pruned_texture_references, 0,
             "a present source must not be recorded as absent game data"
@@ -15797,7 +15099,7 @@ mod tests {
             MeshConverter::glb_texture_uris(&output.join("meshes/failed_texture.glb")).unwrap();
         assert!(
             uris.iter().any(|uri| uri.contains("present.")),
-            "the failed texture's reference was pruned: {uris:?}"
+            "the damaged texture's reference was pruned: {uris:?}"
         );
     }
 
@@ -16100,11 +15402,15 @@ mod tests {
             crate::lod::objects::publish_object_normal_atlas(root.path(), 1, &dds).unwrap();
         assert_eq!(published, relative);
         let artifacts = [PathBuf::from(relative)];
-        validate_artifacts(root.path(), &artifacts, &BTreeMap::new(), 1).unwrap();
+        validate_artifacts(root.path(), &artifacts, 1).unwrap();
 
-        let srgb = TextureConverter::convert(&dds, TextureEncoding::ColorSrgb).unwrap();
+        let srgb = crate::texture::TextureConverter::convert(
+            &dds,
+            crate::texture::TextureEncoding::ColorSrgb,
+        )
+        .unwrap();
         fs::write(path, srgb).unwrap();
-        assert!(validate_artifacts(root.path(), &artifacts, &BTreeMap::new(), 1).is_err());
+        assert!(validate_artifacts(root.path(), &artifacts, 1).is_err());
     }
 
     /// The window between the last stage and the publish rename cannot be hit from outside in a
@@ -16677,7 +15983,8 @@ mod tests {
         let mut config = cpu_lod_config(&data, &output);
         let cache = config.ingestion_cache_dir().join(".ingestion-cache");
         config.resume_staging = Some(staging.clone());
-        assert!(run_without_progress(config.clone()).await.complete);
+        let resumed = run_without_progress(config.clone()).await;
+        assert!(resumed.complete, "{:?}", resumed.warnings);
         assert!(!staging.exists());
         for name in abandoned {
             assert!(!cache.join(&recipe).join(name).exists());
@@ -17052,47 +16359,41 @@ mod tests {
     }
 
     /// A staging folder with `count` valid artifacts of each kind validation checks, the
-    /// artifact list and the texture semantics the KTX2s were encoded for.
-    fn staging_with_valid_artifacts(
-        staging: &Path,
-        count: usize,
-    ) -> (Vec<PathBuf>, BTreeMap<String, BTreeSet<TextureSemantic>>) {
+    /// and the artifact list.
+    fn staging_with_valid_artifacts(staging: &Path, count: usize) -> Vec<PathBuf> {
         let dds = dummy_content::dds::generate(
             &dummy_content::dds::Spec::new(dummy_content::dds::Format::X8R8G8B8, 4, 4),
             &mut dummy_content::rng::Rng::new(0),
         )
         .unwrap();
-        let uses = BTreeSet::from([TextureSemantic::BaseColor]);
         let ktx2 = crate::texture::TextureConverter::convert(
             &dds,
-            TextureEncoding::from_semantics(&uses).unwrap(),
+            crate::texture::TextureEncoding::ColorSrgb,
         )
         .unwrap();
         for folder in ["textures", "meshes", "scripts"] {
             fs::create_dir_all(staging.join(folder)).unwrap();
         }
         let mut artifacts = Vec::new();
-        let mut semantics = BTreeMap::new();
         for index in 0..count {
             let texture = PathBuf::from(format!("textures/t{index}.ktx2"));
             fs::write(staging.join(&texture), &ktx2).unwrap();
-            semantics.insert(format!("textures/t{index}.ktx2"), uses.clone());
             let mesh = PathBuf::from(format!("meshes/m{index}.glb"));
             fs::write(staging.join(&mesh), b"glTF\x02\x00\x00\x00\x0c\x00\x00\x00").unwrap();
             let script = PathBuf::from(format!("scripts/s{index}.luau"));
             fs::write(staging.join(&script), format!("return {index}")).unwrap();
             artifacts.extend([texture, mesh, script]);
         }
-        (artifacts, semantics)
+        artifacts
     }
 
     #[test]
     fn validates_a_mix_of_good_artifacts_on_one_thread_and_many() {
         let directory = tempfile::tempdir().unwrap();
         let staging = directory.path();
-        let (artifacts, semantics) = staging_with_valid_artifacts(staging, 16);
+        let artifacts = staging_with_valid_artifacts(staging, 16);
         for jobs in [1, 4] {
-            validate_artifacts(staging, &artifacts, &semantics, jobs)
+            validate_artifacts(staging, &artifacts, jobs)
                 .unwrap_or_else(|error| panic!("jobs {jobs}: {error:#}"));
         }
     }
@@ -17111,17 +16412,12 @@ mod tests {
         for (relative, bytes, expected) in cases {
             let directory = tempfile::tempdir().unwrap();
             let staging = directory.path();
-            let (mut artifacts, mut semantics) = staging_with_valid_artifacts(staging, 16);
+            let mut artifacts = staging_with_valid_artifacts(staging, 16);
             fs::write(staging.join(relative), bytes).unwrap();
-            semantics.insert(
-                "textures/bad.ktx2".to_owned(),
-                BTreeSet::from([TextureSemantic::BaseColor]),
-            );
             // In the middle of the list, so a parallel run meets good files on both sides.
             artifacts.insert(artifacts.len() / 2, PathBuf::from(relative));
             for jobs in [1, 4] {
-                let error =
-                    validate_artifacts(staging, &artifacts, &semantics, jobs).expect_err(relative);
+                let error = validate_artifacts(staging, &artifacts, jobs).expect_err(relative);
                 let chain = format!("{error:#}");
                 assert!(
                     chain.contains(expected) && chain.contains("bad."),
@@ -17135,7 +16431,7 @@ mod tests {
     fn reports_the_first_bad_artifact_when_several_fail() {
         let directory = tempfile::tempdir().unwrap();
         let staging = directory.path();
-        let (artifacts, semantics) = staging_with_valid_artifacts(staging, 16);
+        let artifacts = staging_with_valid_artifacts(staging, 16);
         // `m1` comes before `m10` in the artifact list; both fail the GLB check the same way.
         for relative in ["meshes/m1.glb", "meshes/m10.glb"] {
             fs::write(
@@ -17146,8 +16442,8 @@ mod tests {
         }
         let expected = staging.join("meshes/m1.glb").display().to_string();
         for jobs in [1, 4, 16] {
-            let error = validate_artifacts(staging, &artifacts, &semantics, jobs)
-                .expect_err("both meshes are invalid");
+            let error =
+                validate_artifacts(staging, &artifacts, jobs).expect_err("both meshes are invalid");
             let chain = format!("{error:#}");
             assert!(
                 chain.contains(&expected) && !chain.contains("m10.glb"),
@@ -17160,9 +16456,9 @@ mod tests {
     fn a_glb_shorter_than_its_header_is_invalid() {
         let directory = tempfile::tempdir().unwrap();
         let staging = directory.path();
-        let (artifacts, semantics) = staging_with_valid_artifacts(staging, 2);
+        let artifacts = staging_with_valid_artifacts(staging, 2);
         fs::write(staging.join("meshes/m1.glb"), b"glTF\x02\x00").unwrap();
-        let error = validate_artifacts(staging, &artifacts, &semantics, 2)
+        let error = validate_artifacts(staging, &artifacts, 2)
             .expect_err("a 6-byte GLB has no full header");
         assert!(
             format!("{error:#}").contains("invalid GLB artifact"),
@@ -17184,8 +16480,6 @@ mod tests {
     #[test]
     #[ignore = "needs a converted output; set MUDCRAB_VALIDATE_OUTPUT"]
     fn validation_timing_on_a_real_output() -> Result<()> {
-        use std::time::Instant;
-
         let output = std::env::var_os("MUDCRAB_VALIDATE_OUTPUT")
             .or_else(|| std::env::var_os("OPENSKYRIM_VALIDATE_OUTPUT"))
             .map(PathBuf::from)
@@ -17230,46 +16524,30 @@ mod tests {
             *by_kind.entry(artifact_kind(relative)).or_default() += 1;
         }
 
-        // Collecting semantics reads every GLB and takes minutes on a full install.
-        let started = Instant::now();
-        let texture_semantics = collect_texture_semantics(&output, &BTreeSet::new())
-            .wrap_err("collect texture semantics")?;
-        eprintln!(
-            "texture semantics: {} textures in {:.2} s (not part of the timing)",
-            texture_semantics.len(),
-            started.elapsed().as_secs_f64()
-        );
-
         eprintln!(
             "validating {} artifacts from {} on {jobs} threads ({by_kind:?})",
             artifacts.len(),
             output.display()
         );
-        time_artifact_validation(&output, &artifacts, &texture_semantics, jobs)
+        time_artifact_validation(&output, &artifacts, jobs)
             .wrap_err("validate selected output artifacts")?;
         Ok(())
     }
 
     /// Times selected-artifact validation, reporting failures while preserving the original result.
-    fn time_artifact_validation(
-        output: &Path,
-        artifacts: &[PathBuf],
-        texture_semantics: &BTreeMap<String, BTreeSet<TextureSemantic>>,
-        jobs: usize,
-    ) -> Result<()> {
+    fn time_artifact_validation(output: &Path, artifacts: &[PathBuf], jobs: usize) -> Result<()> {
         ensure!(
             !artifacts.is_empty(),
             "no output artifacts selected for validation"
         );
         let started = std::time::Instant::now();
-        let result = validate_artifacts(output, artifacts, texture_semantics, jobs);
+        let result = validate_artifacts(output, artifacts, jobs);
         let elapsed = started.elapsed().as_secs_f64();
         let mut errors = BTreeMap::<String, (usize, String)>::new();
         if result.is_err() {
             let mut lua = None;
             for relative in artifacts {
-                if let Err(error) = validate_artifact(output, relative, texture_semantics, &mut lua)
-                {
+                if let Err(error) = validate_artifact(output, relative, &mut lua) {
                     let slot = errors
                         .entry(artifact_kind(relative))
                         .or_insert_with(|| (0, format!("{error:#}")));
@@ -17292,9 +16570,9 @@ mod tests {
         result
     }
 
-    /// Checks semantic collection and contextual artifact errors through the real-output harness.
+    /// Checks contextual artifact errors through the real-output harness.
     #[test]
-    fn timing_validation_collects_semantics_in_subprocess_even_if_skip_is_set() {
+    fn timing_validation_reports_artifact_errors_in_subprocess() {
         use std::process::Command;
 
         let directory = tempfile::tempdir().unwrap();
@@ -17307,7 +16585,11 @@ mod tests {
             &mut dummy_content::rng::Rng::new(1),
         )
         .unwrap();
-        let ktx2 = TextureConverter::convert(&dds, TextureEncoding::ColorSrgb).unwrap();
+        let ktx2 = crate::texture::TextureConverter::convert(
+            &dds,
+            crate::texture::TextureEncoding::ColorSrgb,
+        )
+        .unwrap();
         fs::write(output.join("textures/srgb.ktx2"), ktx2).unwrap();
 
         let mut json = serde_json::to_vec(&serde_json::json!({
@@ -17352,7 +16634,6 @@ mod tests {
                 .env("MUDCRAB_VALIDATE_OUTPUT", output)
                 .env("MUDCRAB_VALIDATE_LIMIT", "0")
                 .env("MUDCRAB_VALIDATE_JOBS", "2")
-                .env("MUDCRAB_VALIDATE_SEMANTICS", "skip")
                 .output()
                 .unwrap()
         };
@@ -17373,10 +16654,8 @@ mod tests {
             "real-output test did not validate the complete artifact set\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
 
-        for (artifact, context) in [
-            ("meshes/material.glb", "collect texture semantics"),
-            ("textures/srgb.ktx2", "validate selected output artifacts"),
-        ] {
+        let context = "validate selected output artifacts";
+        for artifact in ["meshes/material.glb", "textures/srgb.ktx2"] {
             fs::write(output.join("meshes/material.glb"), &glb).unwrap();
             fs::write(output.join(artifact), b"broken").unwrap();
             let result = run_timing();
@@ -17402,12 +16681,12 @@ mod tests {
     fn v200_timing_validation_rejects_any_bad_artifact_and_empty_selection() {
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path();
-        let (artifacts, semantics) = staging_with_valid_artifacts(output, 2);
-        time_artifact_validation(output, &artifacts, &semantics, 2).unwrap();
+        let artifacts = staging_with_valid_artifacts(output, 2);
+        time_artifact_validation(output, &artifacts, 2).unwrap();
         fs::write(output.join("meshes/m1.glb"), b"broken").unwrap();
-        let error = time_artifact_validation(output, &artifacts, &semantics, 2).unwrap_err();
+        let error = time_artifact_validation(output, &artifacts, 2).unwrap_err();
         assert!(format!("{error:#}").contains("invalid GLB artifact"));
-        assert!(time_artifact_validation(output, &[], &semantics, 2).is_err());
+        assert!(time_artifact_validation(output, &[], 2).is_err());
     }
 
     /// Reuse pre-existing v4 packs while publishing additive controls, provider winners and valid rows.

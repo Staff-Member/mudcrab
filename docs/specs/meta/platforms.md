@@ -28,10 +28,10 @@ This document outlines the multi-platform target strategy for Mudcrab, ensuring 
 - Bevy uses **`wgpu`** as its rendering engine backend.
 - `wgpu` automatically targets **Vulkan** (Windows/Linux/Android), **Metal** (macOS/iOS), and **DirectX 12** (Windows) without writing separate rendering code for each OS.
 
-### B. Asset Pipeline Uniformity (glTF 2.0 & KTX2)
+### B. Asset Pipeline Uniformity (glTF 2.0 & textures)
 
-- Current KTX2 output mixes native BC preservation, CPU BC7 encoding and UASTC fallback. Packs containing BC need compatible GPU support; converting to KTX2/glTF does not establish platform-independent loading.
-- Bevy can select ASTC, BC7 or ETC2 for UASTC based on device capabilities. Native BC payloads do not use that transcode path. Mobile/web pack loading remains unproven and requires a portable texture profile plus target validation. [ADR-0014](../../adr/0014-phase1-desktop-texture-contract.md) accepts deferring that work (Route B); implementation and validation are tracked in [#548](https://github.com/Mudcrab-Team/mudcrab/issues/548).
+- The engine reads Skyrim's own BC textures ([ADR-0016](../../adr/0016-read-the-games-own-textures.md)), and most pictures the converter makes are BC too. Both need compatible GPU support.
+- Mobile/web loading remains unproven and requires a portable texture profile plus target validation. [ADR-0014](../../adr/0014-phase1-desktop-texture-contract.md) accepts deferring that work (Route B); implementation and validation are tracked in [#548](https://github.com/Mudcrab-Team/mudcrab/issues/548).
 
 ### C. Touch & Gamepad Responsive Controls
 
@@ -47,7 +47,7 @@ This document outlines the multi-platform target strategy for Mudcrab, ensuring 
 
 - Planned to be built using `cargo-apk` / `ndk-build`.
 - Uses Android Storage Access Framework (SAF) for picking Skyrim installation files during launcher setup.
-- Memory management: KTX2 texture streaming prevents out-of-memory (OOM) crashes on mobile devices with 4GB - 6GB RAM.
+- Memory management: texture streaming is needed to prevent out-of-memory (OOM) crashes on mobile devices with 4GB - 6GB RAM.
 
 ### 🍏 macOS & iOS (`aarch64-apple-darwin` / `aarch64-apple-ios`)
 

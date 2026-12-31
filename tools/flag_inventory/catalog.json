@@ -24296,7 +24296,7 @@
     "bit": 0,
     "name": "IncludeDirectoryNames",
     "meaning": "Archive embeds folder name table",
-    "source": "Mudcrab crates/converter/src/archive/bsa.rs",
+    "source": "Mudcrab crates/game-files/src/bsa.rs",
     "group": "other"
   },
   {
@@ -24305,7 +24305,7 @@
     "bit": 1,
     "name": "IncludeFileNames",
     "meaning": "Archive embeds file name block",
-    "source": "Mudcrab crates/converter/src/archive/bsa.rs",
+    "source": "Mudcrab crates/game-files/src/bsa.rs",
     "group": "other"
   },
   {
@@ -24314,7 +24314,7 @@
     "bit": 2,
     "name": "Compressed",
     "meaning": "Default compression enabled for archive entries (zlib for v104, LZ4 for v105)",
-    "source": "Mudcrab crates/converter/src/archive/bsa.rs",
+    "source": "Mudcrab crates/game-files/src/bsa.rs",
     "group": "other"
   },
   {
@@ -24323,7 +24323,7 @@
     "bit": 3,
     "name": "RetainDirectoryNames",
     "meaning": "Retain directory names in runtime lookup",
-    "source": "Mudcrab crates/converter/src/archive/bsa.rs",
+    "source": "Mudcrab crates/game-files/src/bsa.rs",
     "group": "other"
   },
   {
@@ -24332,7 +24332,7 @@
     "bit": 4,
     "name": "RetainFileNames",
     "meaning": "Retain file names in runtime lookup",
-    "source": "Mudcrab crates/converter/src/archive/bsa.rs",
+    "source": "Mudcrab crates/game-files/src/bsa.rs",
     "group": "other"
   },
   {
@@ -24341,7 +24341,7 @@
     "bit": 5,
     "name": "RetainFileNameOffsets",
     "meaning": "Retain file name offsets in runtime lookup",
-    "source": "Mudcrab crates/converter/src/archive/bsa.rs",
+    "source": "Mudcrab crates/game-files/src/bsa.rs",
     "group": "other"
   },
   {
@@ -24350,7 +24350,7 @@
     "bit": 6,
     "name": "BigEndian",
     "meaning": "Big-endian archive layout (Xbox 360)",
-    "source": "Mudcrab crates/converter/src/archive/bsa.rs",
+    "source": "Mudcrab crates/game-files/src/bsa.rs",
     "group": "other"
   },
   {
@@ -24359,7 +24359,7 @@
     "bit": 7,
     "name": "RetainStringsDuringStartup",
     "meaning": "Retain archive string tables during startup",
-    "source": "Mudcrab crates/converter/src/archive/bsa.rs",
+    "source": "Mudcrab crates/game-files/src/bsa.rs",
     "group": "other"
   },
   {
@@ -24368,7 +24368,7 @@
     "bit": 8,
     "name": "EmbedFileNames",
     "meaning": "Each compressed/stored file record is prefixed with its length-prefixed filename",
-    "source": "Mudcrab crates/converter/src/archive/bsa.rs",
+    "source": "Mudcrab crates/game-files/src/bsa.rs",
     "group": "other"
   },
   {
@@ -24377,7 +24377,7 @@
     "bit": 9,
     "name": "XMemCodec",
     "meaning": "Xbox 360 XMem compression codec",
-    "source": "Mudcrab crates/converter/src/archive/bsa.rs",
+    "source": "Mudcrab crates/game-files/src/bsa.rs",
     "group": "other"
   },
   {
@@ -24386,7 +24386,7 @@
     "bit": 30,
     "name": "CompressionToggle",
     "meaning": "Bit 30 (0x40000000) toggles compression relative to archive Compressed flag",
-    "source": "Mudcrab crates/converter/src/archive/bsa.rs",
+    "source": "Mudcrab crates/game-files/src/bsa.rs",
     "group": "other"
   },
   {

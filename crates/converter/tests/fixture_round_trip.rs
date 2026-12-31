@@ -384,13 +384,6 @@ async fn generated_data_directory_converts_end_to_end() {
         "lod-manifest.json",
         "scripts/generated.luau",
         "scripts/second.luau",
-        "textures/generated_color.ktx2",
-        "textures/generated_normal.ktx2",
-        "textures/generated_color_x8.ktx2",
-        "textures/generated_cube.ktx2",
-        "textures/generated_volume.ktx2",
-        "textures/landscape/dirt02.ktx2",
-        "textures/landscape/dirt02_n.ktx2",
         "terrain/default-diffuse.ktx2",
         "terrain/default-normal.ktx2",
         "meshes/generated.glb",
@@ -398,6 +391,20 @@ async fn generated_data_directory_converts_end_to_end() {
         "cell_cache.rkyv",
     ] {
         assert!(output.join(relative).is_file(), "missing {relative}");
+    }
+    for name in [
+        "textures/generated_color.ktx2",
+        "textures/generated_normal.ktx2",
+        "textures/generated_color_x8.ktx2",
+        "textures/generated_cube.ktx2",
+        "textures/generated_volume.ktx2",
+        "textures/landscape/dirt02.ktx2",
+        "textures/landscape/dirt02_n.ktx2",
+    ] {
+        assert!(
+            common::engine_texture(&output, name).is_some(),
+            "missing {name}"
+        );
     }
 
     let config = common::cpu_lod_config(&data, &output);
@@ -470,10 +477,9 @@ async fn generated_data_directory_converts_end_to_end() {
             .unwrap();
         drain.await.unwrap();
         assert!(report.complete, "schema {schema}");
-        // The current combined producer rebuilds all seven textures and the model:
-        // old schema/hash identities cannot prove both output contracts.
+        // The current producer rebuilds the model: old schema/hash identities cannot prove it.
         // The two scripts retain their historical source/configuration proof.
-        assert_eq!(report.converted, 8, "schema {schema}");
+        assert_eq!(report.converted, 1, "schema {schema}");
         assert!(report.cache_hits >= 2, "schema {schema}: {report:?}");
         let mmap = converter::esm::cell_cache::validate_cell_cache(&cache_path).unwrap();
         let cache = rkyv::access::<shared::ArchivedCellCache, rkyv::rancor::Error>(&mmap).unwrap();

@@ -44,7 +44,7 @@ Mudcrab/
 ├── Cargo.toml                  # Workspace Root Manifest
 ├── crates/
 │   ├── launcher/    # UI App (Setup Wizard, Mod Manager, Launcher)
-│   ├── converter/   # Converter Pipeline (.nif ➔ .glb, .dds ➔ KTX2, .esm ➔ SQLite, .pex ➔ Luau)
+│   ├── converter/   # Converter Pipeline (.nif ➔ .glb, .esm ➔ SQLite, .pex ➔ Luau)
 │   ├── shared/      # Versioned database/cache contracts shared by converter and engine
 │   └── engine/      # Bevy Game Engine Runtime (Render Pipeline, Physics, Audio, ECS Systems)
 ```

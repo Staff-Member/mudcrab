@@ -2532,15 +2532,18 @@ mod tests {
     /// the preferences to the sun and the ambient light, so a test starts from a settled exterior.
     fn settings_app() -> (App, Entity) {
         let mut app = app(rule_catalog());
-        app.insert_resource(crate::config::EngineConfig::default())
-            .insert_resource(crate::settings::RenderingSettings::default())
-            .insert_resource(crate::settings::SettingsFile::session_only())
-            .insert_resource(crate::color_pipeline::SceneGradeMode::SnapshotSrgb)
-            .insert_resource(crate::color_pipeline::SceneVisualPreset::CoolGray)
-            .insert_resource(crate::color_pipeline::SceneGradeSource::default())
-            .insert_resource(crate::tone_mapping::SceneToneMapSource::default())
-            .insert_resource(crate::sky::SkyPalette::default())
-            .add_systems(Update, crate::settings::apply_render_settings);
+        app.insert_resource(crate::config::EngineConfig {
+            visual_profile: crate::visual_profile::VisualProfile::Mudcrab,
+            ..Default::default()
+        })
+        .insert_resource(crate::settings::RenderingSettings::default())
+        .insert_resource(crate::settings::SettingsFile::session_only())
+        .insert_resource(crate::color_pipeline::SceneGradeMode::SnapshotSrgb)
+        .insert_resource(crate::color_pipeline::SceneVisualPreset::CoolGray)
+        .insert_resource(crate::color_pipeline::SceneGradeSource::mudcrab())
+        .insert_resource(crate::tone_mapping::SceneToneMapSource::default())
+        .insert_resource(crate::sky::SkyPalette::default())
+        .add_systems(Update, crate::settings::apply_render_settings);
         let sun = spawn_world_sun(&mut app);
         app.world_mut()
             .entity_mut(sun)

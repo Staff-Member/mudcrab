@@ -3,6 +3,7 @@
 use converter::{AssetPipeline, PipelineConfig, PipelineReport, cache::hash_file};
 use dummy_content::{Entry, bsa, layout, pex};
 use rusqlite::Connection;
+mod common;
 use std::{fs, path::Path};
 
 /// Encode a complete native header independently of archive ownership selection.
@@ -120,7 +121,7 @@ async fn metadata_rebuild_does_not_read_recovered_away_specific_owner_archive() 
         .collect();
     assert_eq!(archives, ["skyrim.bsa"]);
     assert!(source.join("meshes/generated.glb").is_file());
-    assert!(source.join("textures/generated_color.ktx2").is_file());
+    assert!(common::engine_texture(&source, "textures/generated_color.ktx2").is_some());
     let source_database_hash = hash_file(&source.join("skyrim_world.db")).unwrap();
     let retained_hash = hash_file(&source.join("scripts/survivor.luau")).unwrap();
     let ignored_hash = hash_file(&ignored_archive).unwrap();

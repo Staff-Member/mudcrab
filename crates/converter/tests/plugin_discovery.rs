@@ -126,7 +126,7 @@ async fn fallback_orders_dependencies_and_ignores_nested_plugins_but_keeps_asset
         222.0
     );
     assert!(output.join("meshes/generated.glb").is_file());
-    assert!(output.join("textures/generated_color.ktx2").is_file());
+    assert!(common::engine_texture(&output, "textures/generated_color.ktx2").is_some());
     drop(conn);
     // Identical fallback ordering on resume keeps asset reuse intact.
     let second = run(config).await.unwrap();
@@ -612,7 +612,7 @@ async fn explicit_plugin_list_loads_master_files_before_regular_plugins() {
     assert!(first.complete, "{first:?}");
     assert!(first.converted > 0);
     let mesh = fs::read(output.join("meshes/generated.glb")).unwrap();
-    let texture = fs::read(output.join("textures/generated_color.ktx2")).unwrap();
+    let texture = common::engine_texture(&output, "textures/generated_color.ktx2").unwrap();
 
     for (regular_names, winner, height) in [
         (["A.esp", "Small.esp"], "Small.esp", 333.0f32),
@@ -632,7 +632,7 @@ async fn explicit_plugin_list_loads_master_files_before_regular_plugins() {
             assert_eq!(resumed.cache_hits, first.converted);
             assert_eq!(fs::read(output.join("meshes/generated.glb")).unwrap(), mesh);
             assert_eq!(
-                fs::read(output.join("textures/generated_color.ktx2")).unwrap(),
+                common::engine_texture(&output, "textures/generated_color.ktx2").unwrap(),
                 texture
             );
         }
