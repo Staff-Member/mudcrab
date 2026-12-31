@@ -568,12 +568,17 @@ end
 
 function Runtime:spawn(label, fn)
     local thread = coroutine.create(fn)
-    self:resume(thread, label)
+    self:resume(thread, label, self.owner)
 end
 
-function Runtime:resume(thread, label)
+-- `owner` is the quest whose shut-down stage started the thread, see `runs_for`. The threads
+-- that this one starts have none: only the functions of the stage itself hold the quest.
+function Runtime:resume(thread, label, owner)
     if self.reset_budget ~= nil then self.reset_budget() end
+    local outer = self.owner
+    self.owner = nil
     local ok, request = coroutine.resume(thread)
+    self.owner = outer
     if not ok then
         self:log_once("error", label .. ": " .. tostring(request))
         return
@@ -584,6 +589,7 @@ function Runtime:resume(thread, label)
             self.game_sleepers[#self.game_sleepers + 1] = {
                 thread = thread,
                 label = label,
+                owner = owner,
                 wake = request.until_hours,
                 sequence = self.sequence,
             }
@@ -593,6 +599,7 @@ function Runtime:resume(thread, label)
         self.sleepers[#self.sleepers + 1] = {
             thread = thread,
             label = label,
+            owner = owner,
             wake = self.clock + math.max(0, seconds),
             sequence = self.sequence,
         }
@@ -625,8 +632,18 @@ function Runtime:wake_sleepers(list, now)
     self[list] = waiting
     table.sort(due, by_time_then_order)
     for _, entry in ipairs(due) do
-        self:resume(entry.thread, entry.label)
+        self:resume(entry.thread, entry.label, entry.owner)
     end
+end
+
+-- Whether a function of a shut-down stage of this quest still waits.
+function Runtime:runs_for(owner)
+    for _, list in ipairs({ self.sleepers, self.game_sleepers }) do
+        for _, entry in ipairs(list) do
+            if entry.owner == owner then return true end
+        end
+    end
+    return false
 end
 
 -- Tell the scripts the time of the game in hours. However much time passed, an update comes

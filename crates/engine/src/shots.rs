@@ -422,6 +422,8 @@ pub struct SettleCounts {
     pub grass_failures: u64,
     /// The cloud model, its layers or their textures are still loading.
     pub cloud_pending: bool,
+    /// The clouds of the weather did not load.
+    pub cloud_failed: bool,
     /// The renderer's final path is running and the warm-up has passed.
     pub renderer_ready: bool,
     /// Frames the counts have been quiet for, before this frame.
@@ -565,6 +567,7 @@ impl SettleCounts {
     pub fn with_clouds(self, clouds: Option<&crate::clouds::CloudReadiness>) -> Self {
         Self {
             cloud_pending: clouds.is_some_and(crate::clouds::CloudReadiness::is_pending),
+            cloud_failed: clouds.is_some_and(|clouds| clouds.failed),
             ..self
         }
     }
@@ -607,6 +610,7 @@ impl SettleCounts {
             && !self.grass_pending
             && self.grass_failures == 0
             && !self.cloud_pending
+            && !self.cloud_failed
             && self.pending_room_graphs == 0
             && self.failed_room_graphs == 0
             && self.pending_tree_lod == 0
@@ -635,7 +639,7 @@ impl SettleCounts {
             self.grass_failures,
             self.renderer_ready
         ) + &format!(
-            " lod_queries={} lod_chunks={} lod_failures={} terrain_transfers={} batch_cpu={} initial_uploads={} selection_uploads={} specializations={:?} render_transfers={:?} room_graphs={} room_graph_failures={} tree_lod={} tree_lod_failures={} land_fades={} object_lod_hides={} clouds_pending={}",
+            " lod_queries={} lod_chunks={} lod_failures={} terrain_transfers={} batch_cpu={} initial_uploads={} selection_uploads={} specializations={:?} render_transfers={:?} room_graphs={} room_graph_failures={} tree_lod={} tree_lod_failures={} land_fades={} object_lod_hides={} clouds_pending={} clouds_failed={}",
             self.pending_lod_queries,
             self.pending_lod_chunks,
             self.failed_lod_work,
@@ -651,7 +655,8 @@ impl SettleCounts {
             self.failed_tree_lod,
             self.pending_land_fades,
             self.pending_object_lod_hides,
-            self.cloud_pending
+            self.cloud_pending,
+            self.cloud_failed
         )
     }
 }
@@ -2455,8 +2460,10 @@ mod tests {
             ..ready
         };
         assert!(!shots_settled(&short));
-        let clouds = crate::clouds::CloudReadiness { pending: true };
-        assert!(!shots_settled(&quiet.with_clouds(Some(&clouds))));
+        for (pending, failed) in [(true, false), (false, true)] {
+            let clouds = crate::clouds::CloudReadiness { pending, failed };
+            assert!(!shots_settled(&quiet.with_clouds(Some(&clouds))));
+        }
         assert!(shots_settled(&quiet.with_clouds(None)));
 
         // Each kind of pending work on its own holds the shot back and starts the window again.

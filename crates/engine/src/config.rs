@@ -1099,7 +1099,9 @@ Assets and start position:
 
 Streaming:
   --ini <file>                        layer Skyrim INI settings; CLI options override files.
-                                        Without it, interactive play reads the installed game's own
+                                        Without it, interactive play reads the player's Skyrim.ini,
+                                        SkyrimPrefs.ini and SkyrimCustom.ini, from
+                                        Documents\\My Games\\Skyrim Special Edition
   --stream-radius <cells>               cells streamed around the camera (default: 2)
   --max-commit-ms <ms>                  cell commit time allowed per frame (default: 16.67)
   --max-unloads-per-frame <count>       cells despawned per frame; 0 despawns all at once (default: 0)
@@ -2494,12 +2496,16 @@ impl EngineConfig {
             config.color_grade = config.visual_profile.default_color_grade();
         }
         config.check_visual_profile()?;
+        grass_options.menu_decides = !player_ini.is_empty();
         grass_options.apply(&mut config);
         if !player_ini.is_empty() {
             // The player's files are defaults: the values saved in the settings menu win over them.
-            config
-                .settings_overrides
-                .retain(|owner| !owner.starts_with("ini:"));
+            // A grass radius that the menu cannot hold stays with its file, so that the menu does
+            // not try to save it.
+            let radius_fits = grass_ini::MENU_RADII.contains(&config.grass_radius);
+            config.settings_overrides.retain(|owner| {
+                !owner.starts_with("ini:") || (owner == "ini:grass-radius" && !radius_fits)
+            });
         }
         config.drop_jump_the_run_would_overwrite();
         Ok(ConfigAction::Run(Box::new(config)))
@@ -4771,6 +4777,24 @@ mod tests {
             config.settings_overrides,
             run_config(&[]).settings_overrides
         );
+        let settings = |text: &str| {
+            std::fs::write(&prefs, text).unwrap();
+            let mut config = parse(&[]);
+            let (settings, _) = crate::settings::prepare_settings_at(&mut config, None);
+            (config, settings)
+        };
+        // Skyrim takes a grass radius that the menu does not offer. It holds, and is not saved.
+        let (config, _) = settings("[Grass]\niGrassCellRadius=3\n");
+        assert_eq!(config.grass_radius, 3);
+        assert!(
+            config
+                .settings_overrides
+                .contains(&"ini:grass-radius".to_owned())
+        );
+        // Grass that the file turns off keeps the other grass settings, for a menu that turns it on.
+        std::fs::write(&prefs, "[Grass]\nbDrawShaderGrass=0\nbEnableGrassFade=0\n").unwrap();
+        let config = parse(&[]);
+        assert!(!config.grass && !config.grass_enable_fade);
         let explicit = parse(&["--stream-radius", "1"]);
         assert_eq!(explicit.stream_radius, 1);
         assert_eq!(explicit.settings_overrides, ["--stream-radius"]);

@@ -12,8 +12,13 @@ fn was_imported(report: &Report, key: &str) -> bool {
         .is_some_and(|setting| setting.effective.line.is_some())
 }
 
+/// The grass radii that the settings menu offers and saves.
+pub(crate) const MENU_RADII: std::ops::RangeInclusive<i32> = 1..=2;
+
 #[derive(Default)]
 pub(super) struct Options {
+    /// The files are defaults, so the settings menu can turn grass on that they turn off.
+    pub menu_decides: bool,
     pub requested: Option<bool>,
     pub explicit_stream_radius: bool,
     numeric: Vec<(String, String)>,
@@ -54,7 +59,7 @@ impl Options {
             let report = Arc::clone(report);
             config.map_grass_radius(&report);
         }
-        if config.grass
+        if (config.grass || self.menu_decides)
             && let Some(report) = config.grass_settings_report.clone()
         {
             config.map_grass_settings(&report);

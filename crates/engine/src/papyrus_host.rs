@@ -147,6 +147,8 @@ pub struct WorldState {
     pub quests: HashMap<u32, QuestState>,
     /// Shutdown fragments can still read aliases after IsRunning becomes false.
     shutting_down: HashSet<u32>,
+    /// Those of them whose shutdown fragments wait, for example in `Utility.Wait`.
+    waiting_stops: BTreeSet<u32>,
     /// The triggering payload lives through the shutdown fragments of this quest.
     pub(crate) story_events: HashMap<u32, HashMap<u16, StoryMember>>,
     pending_story: Vec<StoryEvent>,
@@ -871,6 +873,7 @@ impl PapyrusHost {
         let Some(start) = self.forms.quest_start(quest) else {
             return false;
         };
+        self.end_waiting_stop(quest);
         {
             let mut world = self.world();
             world.aliases.retain(|(owner, _), _| *owner != quest);
@@ -898,6 +901,7 @@ impl PapyrusHost {
         if quest_now(&self.world(), &*self.forms, quest).running {
             return;
         }
+        self.end_waiting_stop(quest);
         start_quest(&mut self.world(), &*self.forms, quest);
         if let Some(start) = self.forms.quest_stages(quest) {
             for stage in start.start_up_stages() {
@@ -921,12 +925,66 @@ impl PapyrusHost {
         self.world().quests.insert(quest, state);
         self.forget_updates(quest);
         let outer_stop = self.world().shutting_down.insert(quest);
+        // The functions of these stages can wait. Until they are through, they read the aliases.
+        let owner = self.runtime.get::<Value>("owner").unwrap_or(Value::Nil); // silent-ok: a table field
+        self.set_owner(Value::Number(quest.into()));
         for stage in stages {
             self.run_stage(quest, stage);
         }
+        self.set_owner(owner);
         if !outer_stop {
             return;
         }
+        if self.runs_for(quest) && !quest_now(&self.world(), &*self.forms, quest).running {
+            self.forget_updates(quest);
+            self.world().waiting_stops.insert(quest);
+            return;
+        }
+        self.finish_stop(quest);
+    }
+
+    fn set_owner(&self, owner: Value) {
+        if let Err(error) = self.runtime.set("owner", owner) {
+            self.note(
+                "error",
+                format!("cannot mark the scripts of a quest: {error}"),
+            );
+        }
+    }
+
+    /// Whether a function of a shut-down stage of `quest` still waits.
+    fn runs_for(&self, quest: u32) -> bool {
+        self.runtime
+            .get::<Function>("runs_for")
+            .and_then(|runs| runs.call((self.runtime.clone(), f64::from(quest))))
+            .unwrap_or_else(|error| {
+                self.note(
+                    "error",
+                    format!("cannot tell what a quest waits for: {error}"),
+                );
+                false
+            })
+    }
+
+    /// End the stops whose last functions are through by now.
+    fn finish_waiting_stops(&self) {
+        let waiting = self.world().waiting_stops.clone();
+        for quest in waiting {
+            if !self.runs_for(quest) {
+                self.end_waiting_stop(quest);
+            }
+        }
+    }
+
+    /// A quest that starts again does not wait for the functions of its last stop.
+    fn end_waiting_stop(&self, quest: u32) {
+        let waited = self.world().waiting_stops.remove(&quest);
+        if waited {
+            self.finish_stop(quest);
+        }
+    }
+
+    fn finish_stop(&self, quest: u32) {
         self.world().shutting_down.remove(&quest);
         // The functions of the last stages can set timers too, or start the quest again.
         if !quest_now(&self.world(), &*self.forms, quest).running {
@@ -1624,6 +1682,7 @@ impl PapyrusHost {
         {
             self.note("error", format!("scheduler failed: {error}"));
         }
+        self.finish_waiting_stops();
     }
 
     /// Tell the scripts the time of the game, and send the updates that are due.
@@ -1635,6 +1694,7 @@ impl PapyrusHost {
         {
             self.note("error", format!("the timers in game time failed: {error}"));
         }
+        self.finish_waiting_stops();
     }
 
     /// The words for an objective of a quest. `None` when it has none.
@@ -6294,6 +6354,41 @@ return Script
         assert_eq!(alias_reference(&world, &forms, QUEST, 3), Some(MARKER));
         world.shutting_down.remove(&QUEST);
         assert_eq!(alias_reference(&world, &forms, QUEST, 3), None);
+    }
+
+    #[test]
+    fn a_shutdown_fragment_that_waits_keeps_the_aliases_until_it_is_through() {
+        let dir = fixture_dir();
+        let waits = "Script[\"End\"] = function(self) self.__runtime:wait(5) end\n";
+        let forms = staged_quest(dir.path(), &[(200, "End", 9)], waits);
+        let host = host_with(dir.path(), forms, true);
+        let filled = || alias_reference(&host.world(), &*host.forms, CONTROL_QUEST, 3);
+        host.start_quest(CONTROL_QUEST);
+        assert_eq!(filled(), Some(MARKER));
+        host.world()
+            .aliases
+            .insert((CONTROL_QUEST, 4), Some(REFERENCE));
+        host.stop_quest(CONTROL_QUEST);
+        assert!(!host.world().quests[&CONTROL_QUEST].running);
+        host.advance(3.0);
+        assert_eq!(filled(), Some(MARKER), "the fragment still waits");
+        assert!(host.world().aliases.contains_key(&(CONTROL_QUEST, 4)));
+        host.advance(3.0);
+        assert_eq!(filled(), None);
+        assert!(!host.world().aliases.contains_key(&(CONTROL_QUEST, 4)));
+
+        // A start during the wait has fresh fills, and the end of the old wait leaves them alone.
+        host.start_quest(CONTROL_QUEST);
+        host.stop_quest(CONTROL_QUEST);
+        host.world()
+            .aliases
+            .insert((CONTROL_QUEST, 4), Some(REFERENCE));
+        host.start_quest(CONTROL_QUEST);
+        assert!(!host.world().aliases.contains_key(&(CONTROL_QUEST, 4)));
+        host.advance(6.0);
+        assert!(host.world().quests[&CONTROL_QUEST].running);
+        assert_eq!(filled(), Some(MARKER));
+        assert_eq!(errors(&host), Vec::<String>::new());
     }
 
     #[test]

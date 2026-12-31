@@ -618,6 +618,8 @@ fn advance_clouds(
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CloudReadiness {
     pub pending: bool,
+    /// The model or a texture did not load, so the view lacks clouds that it should have.
+    pub failed: bool,
 }
 
 impl CloudReadiness {
@@ -627,11 +629,11 @@ impl CloudReadiness {
     }
 }
 
-/// Waits for the model and textures to load or fail. A failure is final, so it mustn't hold a shot
-/// open forever. Loaded doesn't mean drawn yet, but the shot's quiet window covers those last few
-/// frames.
+/// Waits for the model and textures to load or fail. A failure is final and reported apart. Loaded
+/// doesn't mean drawn yet, but the shot's quiet window covers those last few frames. A hidden sky,
+/// as inside a house, has nothing to wait for.
 fn read_cloud_readiness(
-    domes: Query<Option<&BuiltClouds>, With<SkyDome>>,
+    domes: Query<(Option<&BuiltClouds>, Option<&Visibility>), With<SkyDome>>,
     drawn: Query<&MeshMaterial3d<CloudMaterial>, With<CloudShape>>,
     materials: Res<Assets<CloudMaterial>>,
     model: Res<CloudModel>,
@@ -641,14 +643,29 @@ fn read_cloud_readiness(
 ) {
     let weather = source.as_ref().and_then(|source| source.weather.as_ref());
     let looks: &[CloudLook] = weather.map_or(&[], |weather| &weather.clouds);
-    let pending = !looks.is_empty()
+    let hidden = !domes.is_empty()
+        && domes
+            .iter()
+            .all(|(_, visibility)| visibility == Some(&Visibility::Hidden));
+    let shown = !looks.is_empty() && !hidden;
+    let failed = shown
+        && match &*model {
+            CloudModel::Unloaded | CloudModel::Loading(_) => false,
+            CloudModel::Unavailable => true,
+            // A texture that failed was taken out of its material.
+            CloudModel::Ready(_) => drawn
+                .iter()
+                .filter_map(|material| materials.get(&material.0))
+                .any(|material| material.texture.is_none()),
+        };
+    let pending = shown
         && match &*model {
             CloudModel::Unloaded | CloudModel::Loading(_) => true,
             CloudModel::Unavailable => false,
             CloudModel::Ready(_) => {
                 domes
                     .iter()
-                    .any(|built| built.is_none_or(|built| built.0 != looks))
+                    .any(|(built, _)| built.is_none_or(|built| built.0 != looks))
                     || drawn
                         .iter()
                         .filter_map(|material| materials.get(&material.0)?.texture.as_ref())
@@ -662,7 +679,7 @@ fn read_cloud_readiness(
                         })
             }
         };
-    readiness.set_if_neq(CloudReadiness { pending });
+    readiness.set_if_neq(CloudReadiness { pending, failed });
 }
 
 /// The uniform of one layer at `weights`, with its texture moved by `offset`.
@@ -1003,6 +1020,16 @@ mod tests {
         assert!(readiness(&mut app), "the model is loading");
         app.insert_resource(CloudModel::Unavailable);
         assert!(!readiness(&mut app), "a failed model is final");
+        assert!(app.world().resource::<CloudReadiness>().failed);
+        let dome = app
+            .world_mut()
+            .query_filtered::<Entity, With<SkyDome>>()
+            .single(app.world())
+            .unwrap();
+        app.world_mut().entity_mut(dome).insert(Visibility::Hidden);
+        app.insert_resource(CloudModel::Loading(Handle::default()));
+        assert!(!readiness(&mut app), "a hidden sky waits for nothing");
+        app.world_mut().entity_mut(dome).remove::<Visibility>();
         app.insert_resource(CloudModel::Ready(vec![shape(0)]));
         assert!(readiness(&mut app), "the dome has no layers yet");
 

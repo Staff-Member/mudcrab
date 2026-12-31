@@ -3441,7 +3441,10 @@ fn capture_acceptance_screenshot(
     world_database: Option<Res<WorldDatabase>>,
     renderer: Res<RendererMetrics>,
     grass: Option<Res<crate::grass::GrassMetrics>>,
-    grass_renderer: Option<Res<crate::grass_render::GrassRenderMetrics>>,
+    (grass_renderer, clouds): (
+        Option<Res<crate::grass_render::GrassRenderMetrics>>,
+        Option<Res<crate::clouds::CloudReadiness>>,
+    ),
     mut exit: MessageWriter<AppExit>,
     exit_reason: Option<Res<ExitReason>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
@@ -3487,7 +3490,8 @@ fn capture_acceptance_screenshot(
         grass.as_deref(),
         grass_renderer.as_deref(),
     );
-    if !assets_ready || !renderer_ready || !grass_ready {
+    let clouds_ready = clouds.is_none_or(|clouds| !clouds.is_pending());
+    if !assets_ready || !renderer_ready || !grass_ready || !clouds_ready {
         return;
     }
     if let Some(parent) = path.parent()
