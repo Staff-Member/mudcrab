@@ -38,9 +38,9 @@ use condition_rules::{
     GameState, ItemCount, LifeState, Operator, Parameter, RunOn, RuntimeQuery, Scope, Sex,
     UnknownReason, Verdict, WeatherKind, evaluate, evaluate_until_failed,
 };
-use rusqlite::{Connection, OptionalExtension, Row, params};
 use shared::coordinates::runtime_to_creation_vector;
 use shared::initial_enable::{EnableDecisionInput, EnableStateResolver, InitialEnableInputs};
+use world_data::records::{Condition, ConditionParameter, Details, List, Placed, Records, Table};
 
 use crate::color_pipeline::SceneGradeSource;
 use crate::config::EngineConfig;
@@ -150,46 +150,63 @@ impl ConditionList {
     }
 }
 
-/// Read the condition lists of a record. The conditions of perk effects are not included, because
-/// a perk effect needs the actors of its entry point.
-pub fn load_lists(connection: &Connection, owner: u32) -> Result<Vec<ConditionList>, String> {
-    read_lists(connection, owner).map_err(|error| {
-        format!(
-            "cannot read the conditions of {owner:08X} (a pack from an older converter has no \
-             condition lists): {error}"
-        )
-    })
+/// What gives the records of the pack.
+pub trait RecordSource {
+    fn records(self) -> Rc<Records>;
 }
 
-fn read_lists(connection: &Connection, owner: u32) -> rusqlite::Result<Vec<ConditionList>> {
+impl RecordSource for &Rc<Records> {
+    fn records(self) -> Rc<Records> {
+        Rc::clone(self)
+    }
+}
+
+/// A test keeps its records in a small database, and packs it the way the converter does.
+#[cfg(test)]
+impl RecordSource for &rusqlite::Connection {
+    fn records(self) -> Rc<Records> {
+        Rc::new(Records::from_connection(self).unwrap())
+    }
+}
+
+/// Read the condition lists of a record. The conditions of perk effects are not included, because
+/// a perk effect needs the actors of its entry point.
+pub fn load_lists(source: impl RecordSource, owner: u32) -> Result<Vec<ConditionList>, String> {
+    read_lists(&source.records(), owner)
+        .map_err(|error| format!("cannot read the conditions of {owner:08X}: {error}"))
+}
+
+fn read_lists(records: &Records, owner: u32) -> Result<Vec<ConditionList>, String> {
+    let mut rows = records.lists(owner)?;
+    // A tag without a number is a lost field that is no condition.
+    rows.retain(|row| row.after_tag.is_none() || row.after_index.is_some());
+    if let Some(complete) = records.perk(owner)? {
+        rows.push(List {
+            owner_kind: "PERK".to_owned(),
+            index: 0,
+            after_tag: None,
+            after_index: None,
+            complete,
+        });
+        rows.sort_by(|a, b| (&a.owner_kind, a.index).cmp(&(&b.owner_kind, b.index)));
+    }
+    let conditions = match rows.iter().any(|row| row.complete) {
+        true => records.conditions(owner)?,
+        false => Vec::new(),
+    };
     let mut lists = Vec::new();
-    let mut statement = connection.prepare_cached(
-        "SELECT owner_kind, parent_index, after_tag, after_index, complete FROM condition_lists
-         -- A tag without a number is a lost field that is no condition.
-         WHERE owner_id = ?1 AND (after_tag IS NULL OR after_index IS NOT NULL)
-         UNION ALL
-         SELECT 'PERK', 0, NULL, NULL, conditions_complete FROM perks WHERE id = ?1
-         ORDER BY 1, 2",
-    )?;
-    let mut rows = statement.query([owner])?;
-    while let Some(row) = rows.next()? {
-        let tag: Option<String> = row.get(2)?;
-        let position: Option<u32> = row.get(3)?;
-        let mut list = ConditionList {
-            owner_kind: row.get(0)?,
-            index: row.get(1)?,
-            after: tag.zip(position),
-            items: None,
-        };
-        if row.get(4)? {
-            let items = read_items(connection, owner, &list.owner_kind, list.index)?;
-            // A perk has a row also when it has no conditions.
-            if items.is_empty() && list.owner_kind == "PERK" {
-                continue;
-            }
-            list.items = Some(items);
+    for row in rows {
+        let items = row.complete.then(|| items_of(&conditions, &row));
+        // A perk has a row also when it has no conditions.
+        if row.owner_kind == "PERK" && items.as_ref().is_some_and(Vec::is_empty) {
+            continue;
         }
-        lists.push(list);
+        lists.push(ConditionList {
+            owner_kind: row.owner_kind,
+            index: row.index,
+            after: row.after_tag.zip(row.after_index),
+            items,
+        });
     }
     Ok(lists)
 }
@@ -201,99 +218,59 @@ pub struct TopicLine {
     pub conditions: Option<Vec<ConditionItem>>,
 }
 
-/// Read the lines of a topic in their order. A topic can have hundreds, so this is one query.
-fn load_topic(connection: &Connection, topic: u32) -> Result<Vec<TopicLine>, String> {
-    read_topic(connection, topic).map_err(|error| {
-        format!(
-            "cannot read the lines of {topic:08X} (a pack from an older converter has none): {error}"
-        )
-    })
-}
-
-fn read_topic(connection: &Connection, topic: u32) -> rusqlite::Result<Vec<TopicLine>> {
-    let mut statement = connection.prepare_cached(
-        "SELECT operator, flags, comparison_value, comparison_global_id, function_index,
-                param1_raw, param1_form_id, param1_string,
-                param2_raw, param2_form_id, param2_string,
-                run_on, reference_id, param3, line.info_id, list.complete
-         FROM info_topics AS line
-         LEFT JOIN condition_lists AS list
-            ON list.owner_id = line.info_id AND list.owner_kind = 'INFO'
-         LEFT JOIN record_conditions AS condition
-            ON condition.owner_id = line.info_id AND condition.owner_kind = 'INFO'
-            AND condition.parent_index = list.parent_index
-         WHERE line.topic_id = ?1
-         ORDER BY line.position, list.parent_index, condition.position",
-    )?;
-    let mut rows = statement.query([topic])?;
-    let mut lines = Vec::<TopicLine>::new();
-    while let Some(row) = rows.next()? {
-        let id = row.get(14)?;
-        if lines.last().is_none_or(|line| line.id != id) {
-            let conditions = Some(Vec::new());
-            lines.push(TopicLine { id, conditions });
-        }
-        let Some(line) = lines.last_mut() else {
-            continue;
-        };
-        if row.get::<_, Option<bool>>(15)? == Some(false) {
-            line.conditions = None;
-        }
-        if let Some(conditions) = &mut line.conditions
-            && row.get::<_, Option<u16>>(4)?.is_some()
-        {
-            conditions.push(read_item(row)?);
-        }
-    }
-    Ok(lines)
-}
-
-fn read_items(
-    connection: &Connection,
-    owner: u32,
-    owner_kind: &str,
-    index: u32,
-) -> rusqlite::Result<Vec<ConditionItem>> {
-    connection
-        .prepare_cached(
-            "SELECT operator, flags, comparison_value, comparison_global_id, function_index,
-                    param1_raw, param1_form_id, param1_string,
-                    param2_raw, param2_form_id, param2_string,
-                    run_on, reference_id, param3
-             FROM record_conditions
-             WHERE owner_id = ?1 AND owner_kind = ?2 AND parent_index = ?3 ORDER BY position",
-        )?
-        .query_map(params![owner, owner_kind, index], read_item)?
-        .collect()
-}
-
-fn read_item(row: &Row<'_>) -> rusqlite::Result<ConditionItem> {
-    let form = |column| -> rusqlite::Result<Option<FormId>> {
-        Ok(row.get::<_, Option<u32>>(column)?.map(FormId))
+/// Read the lines of a topic in their order.
+fn load_topic(records: &Records, topic: u32) -> Result<Vec<TopicLine>, String> {
+    let read = || -> Result<Vec<_>, String> {
+        let lines = records.topic_lines(topic)?.into_iter();
+        lines
+            .map(|id| {
+                let mut lists = records.lists(id)?;
+                lists.retain(|list| list.owner_kind == "INFO");
+                let conditions = match lists.iter().all(|list| list.complete) {
+                    true if lists.is_empty() => Some(Vec::new()),
+                    true => {
+                        let all = records.conditions(id)?;
+                        Some(lists.iter().flat_map(|list| items_of(&all, list)).collect())
+                    }
+                    false => None,
+                };
+                Ok(TopicLine { id, conditions })
+            })
+            .collect()
     };
-    let parameter = |column| -> rusqlite::Result<Parameter> {
-        Ok(Parameter {
-            raw: row.get(column)?,
-            form: form(column + 1)?,
-            text: row.get(column + 2)?,
-        })
+    read().map_err(|error| format!("cannot read the lines of {topic:08X}: {error}"))
+}
+
+/// The conditions of one list among those of its record.
+fn items_of(conditions: &[Condition], list: &List) -> Vec<ConditionItem> {
+    let own = conditions
+        .iter()
+        .filter(|row| row.owner_kind == list.owner_kind && row.list == list.index);
+    own.map(item).collect()
+}
+
+fn item(row: &Condition) -> ConditionItem {
+    let parameter = |parameter: &ConditionParameter| Parameter {
+        raw: parameter.raw,
+        form: parameter.form.map(FormId),
+        text: parameter.text.clone(),
     };
-    let flags = Flags(row.get(1)?);
+    let flags = Flags(row.flags);
     let comparison = if flags.contains(Flags::USE_GLOBAL) {
-        form(3)?.map(Comparison::Global)
+        row.global.map(FormId).map(Comparison::Global)
     } else {
-        row.get::<_, Option<f32>>(2)?.map(Comparison::Value)
+        row.value.map(Comparison::Value)
     };
-    Ok(ConditionItem {
-        function: row.get(4)?,
-        parameters: [parameter(5)?, parameter(8)?],
-        operator: Operator::from_number(row.get(0)?),
+    ConditionItem {
+        function: row.function,
+        parameters: [parameter(&row.parameters[0]), parameter(&row.parameters[1])],
+        operator: Operator::from_number(row.operator),
         comparison: comparison.unwrap_or(Comparison::Missing),
         flags,
-        run_on: RunOn::from_number(row.get(11)?),
-        reference: form(12)?,
-        run_on_argument: row.get(13)?,
-    })
+        run_on: RunOn::from_number(row.run_on),
+        reference: row.reference.map(FormId),
+        run_on_argument: row.run_on_argument,
+    }
 }
 
 /// What a record lost in conversion, from a loose question to a narrow one.
@@ -364,15 +341,6 @@ struct Relationship {
     /// 0 for lover up to 8 for archnemesis.
     rank: u8,
     association: u32,
-}
-
-/// Parts of a row of `reference_details`.
-#[derive(Default)]
-struct Details {
-    lock_level: Option<i64>,
-    open: bool,
-    is_marker: bool,
-    marker: Option<u32>,
 }
 
 /// The relationships by their two actor records, the lower id first.
@@ -510,7 +478,7 @@ fn package_inputs(fields: &Fields) -> Option<HashMap<u8, PackageInput>> {
 
 /// The game state as far as the engine knows it.
 pub struct EngineFacts<'a> {
-    connection: &'a Connection,
+    records: Rc<Records>,
     /// What scripts changed. `None` when scripts are off, and then nothing was changed.
     scripts: Option<&'a WorldState>,
     hour: Option<f64>,
@@ -538,12 +506,12 @@ pub struct EngineFacts<'a> {
 
 impl<'a> EngineFacts<'a> {
     pub fn new(
-        connection: &'a Connection,
+        source: impl RecordSource,
         scripts: Option<&'a WorldState>,
         hour: Option<f64>,
     ) -> Self {
         Self {
-            connection,
+            records: source.records(),
             scripts,
             hour,
             days: None,
@@ -657,8 +625,8 @@ impl<'a> EngineFacts<'a> {
     }
 
     /// The pack that the answers come from.
-    pub fn connection(&self) -> &Connection {
-        self.connection
+    pub fn records(&self) -> &Rc<Records> {
+        &self.records
     }
 
     /// The errors since the last call.
@@ -666,21 +634,17 @@ impl<'a> EngineFacts<'a> {
         self.faults.take()
     }
 
-    /// Keep a database error. An absent row is `None` as well.
-    fn read<T>(&self, answer: rusqlite::Result<Option<T>>) -> Option<T> {
+    /// Keep an error. An absent row is `None` as well.
+    fn read<T>(&self, answer: Result<Option<T>, String>) -> Option<T> {
         answer.unwrap_or_else(|error| {
-            self.faults.borrow_mut().push(error.to_string());
+            self.faults.borrow_mut().push(error);
             None
         })
     }
 
-    /// The first column of the first row for an id. `None` also when it is NULL.
-    fn column(&self, sql: &str, id: u32) -> Option<u32> {
-        let row = self
-            .connection
-            .prepare_cached(sql)
-            .and_then(|mut statement| statement.query_row([id], |row| row.get(0)).optional());
-        self.read(row).flatten()
+    /// How a reference was placed. `None` for one that does not exist.
+    fn placed(&self, reference: u32) -> Option<Placed> {
+        self.read(self.records.placed(reference))
     }
 
     fn is_record(&self, record: u32, record_type: &str) -> Option<bool> {
@@ -701,23 +665,13 @@ impl<'a> EngineFacts<'a> {
             let place = self.player?;
             return Some((place.interior.unwrap_or(place.worldspace), place.position)); // silent-ok: outside of interiors the worldspace is the space.
         }
-        let row = self
-            .connection
-            .prepare_cached(
-                "SELECT CASE WHEN is_exterior THEN worldspace_id ELSE cell_id END,
-                        pos_x, pos_y, pos_z
-                 FROM \"references\" WHERE id = ?1",
-            )
-            .and_then(|mut statement| {
-                statement
-                    .query_row([reference.0], |row| {
-                        let space: Option<u32> = row.get(0)?;
-                        let place = [row.get(1)?, row.get(2)?, row.get(3)?];
-                        Ok(space.map(|space| (space, place)))
-                    })
-                    .optional()
-            });
-        self.read(row).flatten()
+        let placed = self.placed(reference.0)?;
+        let space = match placed.is_exterior? {
+            true => placed.worldspace,
+            false => placed.cell,
+        };
+        let [x, y, z] = placed.position;
+        Some((space?, [x?, y?, z?]))
     }
 
     /// From one reference to another in the same space.
@@ -732,11 +686,8 @@ impl<'a> EngineFacts<'a> {
         if let Some(known) = self.cache.types.borrow().get(&record) {
             return Some(known.clone());
         }
-        let row = self
-            .connection
-            .prepare_cached("SELECT record_type FROM records WHERE form_id = ?1")
-            .and_then(|mut statement| statement.query_row([record], |row| row.get(0)).optional());
-        let found: String = self.read(row)?;
+        let tag = self.read(self.records.record_type(record))?;
+        let found = String::from_utf8_lossy(&tag).into_owned();
         let mut types = self.cache.types.borrow_mut();
         types.insert(record, found.clone());
         Some(found)
@@ -757,26 +708,8 @@ impl<'a> EngineFacts<'a> {
     }
 
     fn read_fields(&self, record: u32, record_type: &str) -> Option<Fields> {
-        let row = self
-            .connection
-            .prepare_cached("SELECT data FROM records WHERE form_id = ?1 AND record_type = ?2")
-            .and_then(|mut statement| {
-                statement
-                    .query_row(params![record, record_type], |row| row.get::<_, Vec<u8>>(0))
-                    .optional()
-            });
-        let data = self.read(row)?;
-        let mut aligned = rkyv::util::AlignedVec::<16>::new();
-        aligned.extend_from_slice(&data);
-        match rkyv::from_bytes::<shared::records::ArchivedRecordData, rkyv::rancor::Error>(&aligned)
-        {
-            Ok(record) => Some(Fields(Rc::new(record.subrecords))),
-            Err(error) => {
-                let fault = format!("{record_type} {record:08X} cannot be decoded: {error}");
-                self.faults.borrow_mut().push(fault);
-                None
-            }
-        }
+        let (tag, data) = self.read(self.records.record(record))?;
+        (tag == *record_type.as_bytes()).then(|| Fields(Rc::new(data.subrecords)))
     }
 
     /// The base record as authored. It can stand for a leveled actor.
@@ -787,10 +720,7 @@ impl<'a> EngineFacts<'a> {
         if let Some(known) = self.cache.bases.borrow().get(&reference.0) {
             return Some(*known);
         }
-        let base = self.column(
-            "SELECT base_form_id FROM \"references\" WHERE id = ?1",
-            reference.0,
-        )?;
+        let base = self.placed(reference.0)?.base?;
         self.cache.bases.borrow_mut().insert(reference.0, base);
         Some(base)
     }
@@ -877,8 +807,7 @@ impl<'a> EngineFacts<'a> {
         let quest = match owner_kind {
             "QUST" => return Some(FormId(owner)),
             "INFO" => {
-                let topic =
-                    self.column("SELECT topic_id FROM info_topics WHERE info_id = ?1", owner)?;
+                let topic = self.read(self.records.line_topic(owner))?;
                 self.fields(topic, "DIAL")?.link(b"QNAM")?
             }
             // The inputs of the package template follow after `PKCU` and use the same tag.
@@ -939,35 +868,29 @@ impl<'a> EngineFacts<'a> {
     /// The same for one kind of loss. A record that was cut off gives the tag it was cut in, so a tag
     /// that says nothing about the aliases or the event can stand for lost stages.
     fn lost_fields(&self, owner: u32, owner_kind: &str, lost: Lost) -> Option<bool> {
-        let incomplete = self
-            .connection
-            .prepare_cached(
-                "SELECT EXISTS(
-                    SELECT 1 FROM condition_lists
-                    WHERE owner_id = ?1 AND owner_kind = ?2 AND complete = 0
-                      AND (?3 = 0 OR after_index IS NULL AND after_tag IS NOT NULL
-                          AND (?3 = 1 OR after_tag NOT IN (
-                              'ENAM', 'ALST', 'ALLS', 'ALED', 'FNAM', 'ALFI', 'ALFL', 'ALFR',
-                              'ALUA', 'ALFA', 'KNAM', 'ALRT', 'ALEQ', 'ALEA', 'ALCO', 'ALCA',
-                              'ALNA', 'ALNT', 'ALFE', 'ALFD', 'ALSP', 'ALFC', 'KWDA', 'CNTO')))
-                )",
-            )
-            .and_then(|mut statement| {
-                statement.query_row(params![owner, owner_kind, lost as u8], |row| {
-                    row.get::<_, bool>(0)
-                })
-            });
-        match incomplete {
-            Ok(lost) => Some(lost),
-            // Minimal test databases without `condition_lists` have no lost condition lists.
-            Err(error) if error.to_string().contains("no such table: condition_lists") => {
-                Some(false)
-            }
-            Err(error) => {
-                self.faults.borrow_mut().push(error.to_string());
-                None
-            }
+        // Small test databases without condition lists have no lost ones.
+        if !self.records.has(Table::Lists) {
+            return Some(false);
         }
+        // What stands in a quest for its aliases and its event.
+        const OF_ALIASES: [&str; 24] = [
+            "ENAM", "ALST", "ALLS", "ALED", "FNAM", "ALFI", "ALFL", "ALFR", "ALUA", "ALFA", "KNAM",
+            "ALRT", "ALEQ", "ALEA", "ALCO", "ALCA", "ALNA", "ALNT", "ALFE", "ALFD", "ALSP", "ALFC",
+            "KWDA", "CNTO",
+        ];
+        let lists = self.read(self.records.lists(owner).map(Some))?;
+        let mut rows = lists
+            .iter()
+            .filter(|list| list.owner_kind == owner_kind && !list.complete);
+        Some(rows.any(|list| {
+            let field = list.after_tag.as_deref();
+            let field = field.filter(|_| list.after_index.is_none());
+            match lost {
+                Lost::Any => true,
+                Lost::Fields => field.is_some(),
+                Lost::Places => field.is_some_and(|tag| !OF_ALIASES.contains(&tag)),
+            }
+        }))
     }
 
     /// The reference for an alias, when it is certain that it can fill the alias in a new game.
@@ -984,10 +907,7 @@ impl<'a> EngineFacts<'a> {
                 let reference = self.placed_actor(actor)?;
                 // Creation Kit wiki, Persistence (Creation Kit) (revision 24039): the reference has
                 // to be persistent, or needs a persist location.
-                let flags = self.column(
-                    "SELECT header_flags FROM \"references\" WHERE id = ?1",
-                    reference,
-                )?;
+                let flags = self.placed(reference)?.header_flags?;
                 if flags & PERSISTENT == 0 {
                     self.fields(reference, "ACHR")?.link(b"XLCN")?;
                 }
@@ -1018,10 +938,10 @@ impl<'a> EngineFacts<'a> {
     /// Whether it is certain that a placed reference can fill an alias. `is_named` is for an alias
     /// that names the reference itself.
     fn can_fill(&self, reference: u32, is_named: bool, flags: AliasFlags) -> bool {
-        let Some(header) = self.column(
-            "SELECT header_flags FROM \"references\" WHERE id = ?1",
-            reference,
-        ) else {
+        let Some(header) = self
+            .placed(reference)
+            .and_then(|placed| placed.header_flags)
+        else {
             return false;
         };
         let is_dead =
@@ -1047,21 +967,13 @@ impl<'a> EngineFacts<'a> {
     fn placed_references(&self, actor: u32) -> Option<Vec<u32>> {
         let mut known = self.cache.placed_actors.borrow_mut();
         if known.is_none() {
-            let rows = self
-                .connection
-                .prepare(
-                    "SELECT placed.base_form_id, placed.id FROM records \
-                     JOIN \"references\" AS placed ON placed.id = records.form_id \
-                     WHERE records.record_type = 'ACHR'",
-                )
-                .and_then(|mut statement| {
-                    statement
-                        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                        .collect::<rusqlite::Result<Vec<(u32, u32)>>>()
-                });
             let mut placed = HashMap::<_, Vec<_>>::new();
-            for (actor, reference) in self.read(rows.map(Some))? {
-                placed.entry(actor).or_default().push(reference);
+            for reference in self.read(self.records.of_type(*b"ACHR").map(Some))? {
+                if let Some(found) = self.read(self.records.placed(reference).map(Some))?
+                    && let Some(actor) = found.base
+                {
+                    placed.entry(actor).or_default().push(reference);
+                }
             }
             *known = Some(placed);
         }
@@ -1195,16 +1107,8 @@ impl<'a> EngineFacts<'a> {
     }
 
     fn read_relationships(&self) -> Relationships {
-        let records = self
-            .connection
-            .prepare("SELECT form_id FROM records WHERE record_type = 'RELA'")
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| row.get(0))?
-                    .collect::<rusqlite::Result<Vec<u32>>>()
-            });
         let mut relationships = Relationships::default();
-        let Some(records) = self.read(records.map(Some)) else {
+        let Some(records) = self.read(self.records.of_type(*b"RELA").map(Some)) else {
             relationships.incomplete = true;
             return relationships;
         };
@@ -1252,15 +1156,7 @@ impl<'a> EngineFacts<'a> {
         if let Some(known) = &*self.cache.givers.borrow() {
             return known.clone();
         }
-        let quests = self
-            .connection
-            .prepare("SELECT form_id FROM records WHERE record_type = 'QUST'")
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| row.get(0))?
-                    .collect::<rusqlite::Result<Vec<u32>>>()
-            });
-        let Some(quests) = self.read(quests.map(Some)) else {
+        let Some(quests) = self.read(self.records.of_type(*b"QUST").map(Some)) else {
             *self.cache.givers.borrow_mut() = Some(None);
             return None;
         };
@@ -1593,25 +1489,21 @@ impl<'a> EngineFacts<'a> {
         self.read(state.map(Result::ok)).map(|enabled| !enabled)
     }
 
-    fn enable_inputs(&self, reference: u32) -> rusqlite::Result<Option<InitialEnableInputs>> {
-        self.connection
-            .prepare_cached(
-                "SELECT header_flags, enable_parent_id, enable_parent_flags
-                 FROM \"references\" WHERE id = ?1",
-            )?
-            .query_row([reference], |row| {
-                let parent_id = row.get::<_, Option<u32>>(1)?.filter(|parent| *parent != 0);
-                Ok(InitialEnableInputs {
-                    header_flags: row.get(0)?,
-                    parent_id,
-                    // Only a reference with a parent has these flags.
-                    parent_flags: match parent_id {
-                        Some(_) => row.get(2)?,
-                        None => 0,
-                    },
-                })
-            })
-            .optional()
+    fn enable_inputs(&self, reference: u32) -> Result<Option<InitialEnableInputs>, String> {
+        let Some(placed) = self.records.placed(reference)? else {
+            return Ok(None);
+        };
+        let missing = || format!("reference {reference:08X} has no enable flags");
+        let parent_id = placed.enable_parent.filter(|parent| *parent != 0);
+        Ok(Some(InitialEnableInputs {
+            header_flags: placed.header_flags.ok_or_else(missing)?,
+            parent_id,
+            // Only a reference with a parent has these flags.
+            parent_flags: match parent_id {
+                Some(_) => placed.enable_parent_flags.ok_or_else(missing)?,
+                None => 0,
+            },
+        }))
     }
 
     /// Whether a script enabled or disabled a parent that decides the state of a reference.
@@ -1826,24 +1718,7 @@ impl<'a> EngineFacts<'a> {
     /// with something of the kind have a row.
     fn details(&self, reference: FormId) -> Option<Details> {
         self.authored_base(reference)?;
-        let row = self
-            .connection
-            .prepare_cached(
-                "SELECT lock_level, open_by_default, map_marker, map_marker_flags
-                 FROM reference_details WHERE reference_id = ?1",
-            )
-            .and_then(|mut statement| {
-                statement
-                    .query_row([reference.0], |row| {
-                        Ok(Details {
-                            lock_level: row.get(0)?,
-                            open: row.get(1)?,
-                            is_marker: row.get(2)?,
-                            marker: row.get(3)?,
-                        })
-                    })
-                    .optional()
-            });
+        let row = self.records.details(reference.0);
         // silent-ok: a reference without a row has none of the details.
         self.read(row.map(|details| Some(details.unwrap_or_default())))
     }
@@ -1986,7 +1861,7 @@ impl<'a> EngineFacts<'a> {
         if let Some(known) = self.cache.topics.borrow().get(&topic) {
             return Ok(Rc::clone(known));
         }
-        let lines = Rc::new(load_topic(self.connection, topic)?);
+        let lines = Rc::new(load_topic(&self.records, topic)?);
         let mut topics = self.cache.topics.borrow_mut();
         topics.insert(topic, Rc::clone(&lines));
         Ok(lines)
@@ -2005,7 +1880,7 @@ impl<'a> EngineFacts<'a> {
             return false;
         };
         // What scripts and time changed came after the start.
-        let mut facts = EngineFacts::new(self.connection, None, None);
+        let mut facts = EngineFacts::new(&self.records, None, None);
         facts.cache = Rc::clone(&self.cache);
         facts.is_start = true;
         let scope = Scope {
@@ -2032,7 +1907,7 @@ impl<'a> EngineFacts<'a> {
 
     fn read_match_conditions(&self, quest: u32, alias: u16) -> Option<Vec<ConditionItem>> {
         let before = matches_follow(&self.fields(quest, "QUST")?.0, alias)?;
-        let lists = load_lists(self.connection, quest);
+        let lists = load_lists(&self.records, quest);
         let lists = lists.map_err(|error| self.faults.borrow_mut().push(error));
         let mut lists = lists.ok()?.into_iter(); // silent-ok: the error is kept with the faults.
         lists
@@ -2042,15 +1917,13 @@ impl<'a> EngineFacts<'a> {
 
     /// The scripts of a record.
     fn script_names(&self, record: u32) -> Option<Vec<String>> {
-        let names = self
-            .connection
-            .prepare_cached("SELECT script_name FROM scripts WHERE form_id = ?1")
-            .and_then(|mut statement| {
-                statement
-                    .query_map([record], |row| row.get(0))?
-                    .collect::<rusqlite::Result<_>>()
-            });
-        self.read(names.map(Some))
+        let scripts = self.read(self.records.scripts(record).map(Some))?;
+        // Without all of them nobody knows which one a variable belongs to.
+        if !scripts.unreadable.is_empty() {
+            self.faults.borrow_mut().extend(scripts.unreadable);
+            return None;
+        }
+        Some(scripts.names)
     }
 
     /// The value of a script variable before any script ran. A later owner of the script, such as the
@@ -2087,7 +1960,7 @@ impl<'a> EngineFacts<'a> {
             // A property named `Name` keeps its value in the variable `::Name_var`.
             let mut property = None;
             for (owner, script) in owners.iter().rev() {
-                for candidate in authored_properties(self.connection, *owner, script) {
+                for candidate in authored_properties(&self.records, *owner, script) {
                     if let PropertyStatus::Unreadable(reason) = &candidate.status {
                         self.faults.borrow_mut().push(format!(
                             "script {script} property {}: {reason}",
@@ -2141,21 +2014,13 @@ impl<'a> EngineFacts<'a> {
         None
     }
 
-    /// The exterior cell at a place of a worldspace. A `stored` cell wins over others there. The
-    /// persistent cell of the worldspace claims the place 0, 0 as well, but it is the last choice.
+    /// The exterior cell at a place of a worldspace. A `stored` cell wins over others there.
     fn exterior_cell(&self, world: u32, (x, y): (f64, f64), stored: Option<u32>) -> Option<u32> {
+        // A place beyond the range of the numbers is in no cell either.
+        let square = [x, y].map(|part| (part / CELL_SIDE).floor() as i32);
         let row = self
-            .connection
-            .prepare_cached(
-                "SELECT id FROM cells WHERE worldspace_id = ?1 AND grid_x = ?2 AND grid_y = ?3
-                 ORDER BY flags & 1024, id = ?4 DESC, id LIMIT 1",
-            )
-            .and_then(|mut statement| {
-                let (grid_x, grid_y) = ((x / CELL_SIDE).floor(), (y / CELL_SIDE).floor());
-                statement
-                    .query_row(params![world, grid_x, grid_y, stored], |row| row.get(0))
-                    .optional()
-            });
+            .records
+            .exterior_cell(world, (square[0], square[1]), stored);
         self.read(row)
     }
 
@@ -2202,30 +2067,17 @@ impl<'a> EngineFacts<'a> {
             };
             return cell.map(FormId);
         }
-        let row = self
-            .connection
-            .prepare_cached(
-                "SELECT cell_id, worldspace_id, is_exterior, pos_x, pos_y FROM \"references\"
-                 WHERE id = ?1",
-            )
-            .and_then(|mut statement| {
-                statement
-                    .query_row([reference.0], |row| {
-                        let cell: u32 = row.get(0)?;
-                        let world: Option<u32> = row.get(1)?;
-                        let exterior: bool = row.get(2)?;
-                        let place: (f64, f64) = (row.get(3)?, row.get(4)?);
-                        Ok((cell, world, exterior.then_some(place)))
-                    })
-                    .optional()
-            });
-        let (cell, world, exterior) = self.read(row)?;
-        let Some((x, y)) = exterior else {
+        let placed = self.placed(reference.0)?;
+        let cell = placed.cell?;
+        if !placed.is_exterior? {
             return Some(FormId(cell));
-        };
+        }
+        let [x, y, _] = placed.position;
+        let place = (f64::from(x?), f64::from(y?));
         // A persistent reference is stored in one cell for the whole worldspace, so the position
         // decides.
-        self.exterior_cell(world?, (x, y), Some(cell)).map(FormId)
+        self.exterior_cell(placed.worldspace?, place, Some(cell))
+            .map(FormId)
     }
 
     fn placed_worldspace(&self, reference: FormId) -> Option<Option<FormId>> {
@@ -2234,15 +2086,7 @@ impl<'a> EngineFacts<'a> {
             let outside = place.interior.is_none();
             return Some(outside.then_some(FormId(place.worldspace)));
         }
-        let row = self
-            .connection
-            .prepare_cached("SELECT worldspace_id FROM \"references\" WHERE id = ?1")
-            .and_then(|mut statement| {
-                statement
-                    .query_row([reference.0], |row| row.get::<_, Option<u32>>(0))
-                    .optional()
-            });
-        Some(self.read(row)?.map(FormId))
+        Some(self.placed(reference.0)?.worldspace.map(FormId))
     }
 
     fn cell_location(&self, reference: FormId, editor: bool) -> Option<Option<u32>> {
@@ -2251,21 +2095,7 @@ impl<'a> EngineFacts<'a> {
         } else {
             self.cell(reference)?
         };
-        let of_cell = self
-            .connection
-            .prepare_cached("SELECT location_id FROM cell_environment WHERE cell_id = ?1")
-            .and_then(|mut statement| {
-                statement
-                    .query_row([cell.0], |row| row.get::<_, Option<u32>>(0))
-                    .optional()
-            });
-        let of_cell = match of_cell {
-            Ok(row) => row.flatten(),
-            Err(error) => {
-                self.faults.borrow_mut().push(error.to_string());
-                return None;
-            }
-        };
+        let of_cell = self.read(self.records.cell_location(cell.0).map(Some))?;
         if of_cell.is_some() {
             return Some(of_cell);
         }
@@ -2797,14 +2627,7 @@ impl GameState for EngineFacts<'_> {
 
     fn is_cell_in_region(&self, reference: FormId, region: FormId) -> Option<bool> {
         let cell = self.cell(reference)?;
-        let row = self
-            .connection
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM cell_regions WHERE cell_id = ?1 AND region_id = ?2)",
-            )
-            .and_then(|mut statement| {
-                statement.query_row([cell.0, region.0], |row| row.get::<_, bool>(0))
-            });
+        let row = self.records.is_cell_in_region(cell.0, region.0);
         self.read(row.map(Some))
     }
 
@@ -3177,10 +3000,7 @@ impl GameState for EngineFacts<'_> {
         if self.record_type(reference.0)? != "ACHR" {
             return None;
         }
-        let header = self.column(
-            "SELECT header_flags FROM \"references\" WHERE id = ?1",
-            reference.0,
-        )?;
+        let header = self.placed(reference.0)?.header_flags?;
         Some(header & STARTS_DEAD != 0)
     }
 
@@ -3405,17 +3225,7 @@ impl GameState for EngineFacts<'_> {
         if reference.0 == PLAYER_REFERENCE {
             return None;
         }
-        let row = self
-            .connection
-            .prepare_cached(r#"SELECT rot_x, rot_y, rot_z FROM "references" WHERE id = ?1"#)
-            .and_then(|mut statement| {
-                statement
-                    .query_row([reference.0], |row| {
-                        Ok([row.get::<_, Option<f32>>(0)?, row.get(1)?, row.get(2)?])
-                    })
-                    .optional()
-            });
-        let [x, y, z] = self.read(row)?;
+        let [x, y, z] = self.placed(reference.0)?.rotation;
         let angles = [x?, y?, z?].map(f32::to_degrees);
         angles
             .iter()
@@ -3720,11 +3530,7 @@ impl GameState for EngineFacts<'_> {
         if reference.0 == PLAYER_REFERENCE {
             return Some(self.player?.interior.is_some());
         }
-        let exterior = self.column(
-            "SELECT is_exterior FROM \"references\" WHERE id = ?1",
-            reference.0,
-        )?;
-        Some(exterior == 0)
+        Some(!self.placed(reference.0)?.is_exterior?)
     }
 
     fn has_reference_type(&self, reference: FormId, kind: FormId) -> Option<bool> {
@@ -3748,22 +3554,12 @@ impl GameState for EngineFacts<'_> {
         if reference.0 != PLAYER_REFERENCE {
             self.authored_base(reference)?;
         }
-        let row = self
-            .connection
-            .prepare_cached(
-                "SELECT linked_ref_id FROM reference_linked_refs
-                 WHERE reference_id = ?1 AND keyword_id IS ?2 ORDER BY position LIMIT 1",
-            )
-            .and_then(|mut statement| {
-                let keyword = keyword.map(|keyword| keyword.0);
-                statement
-                    .query_row(params![reference.0, keyword], |row| row.get(0))
-                    .optional()
-            });
-        match self.read(row.map(Some))? {
-            // The link names a reference that the converter could not keep.
-            Some(None) => None,
-            Some(Some(linked)) => Some(Some(FormId(linked))),
+        let link = self
+            .records
+            .link(reference.0, keyword.map(|keyword| keyword.0));
+        match self.read(link.map(Some))? {
+            // The link can name a reference that the converter could not keep.
+            Some(link) => Some(Some(FormId(link.linked?))),
             None => Some(None),
         }
     }
@@ -3999,14 +3795,9 @@ pub struct Coverage {
 }
 
 /// Count the conditions of the whole pack, perks included.
-pub fn coverage(connection: &Connection) -> rusqlite::Result<Coverage> {
-    let mut statement = connection.prepare(
-        "SELECT function_index, COUNT(*) FROM record_conditions
-         GROUP BY function_index ORDER BY COUNT(*) DESC, function_index",
-    )?;
-    let counts = statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<Vec<(u16, u64)>>>()?;
+pub fn coverage(source: impl RecordSource) -> Result<Coverage, String> {
+    let mut counts = source.records().functions()?;
+    counts.sort_by_key(|(function, count)| (std::cmp::Reverse(*count), *function));
     let (covered, missing): (Vec<_>, Vec<_>) = counts
         .into_iter()
         .partition(|(number, _)| ConditionFunction::from_number(*number).is_some());
@@ -4030,8 +3821,9 @@ fn coverage_command() -> ConsoleCommand {
         "ConditionCoverage",
         "count the conditions of the pack whose function the evaluator has",
         |world, _| {
-            let coverage = coverage(&open_database(&pack_directory(world)?)?)
-                .map_err(|error| error.to_string())?;
+            let coverage = coverage(&open_records(
+                &pack_directory(world)?.join("skyrim_world.db"),
+            )?)?;
             let missing: Vec<_> = coverage
                 .missing
                 .iter()
@@ -4065,7 +3857,7 @@ fn evaluate_command() -> ConsoleCommand {
                     Some(state) => facts.with_scenario(state),
                     None => facts,
                 };
-                let lists = load_lists(facts.connection(), owner)?;
+                let lists = load_lists(facts.records(), owner)?;
                 if lists.is_empty() {
                     return Err(format!("{owner:08X} has no condition lists"));
                 }
@@ -4170,7 +3962,7 @@ impl Moment {
 /// The files of a pack that answers come from, and what was worked out from them. They stay on the
 /// thread that opened them.
 pub struct FactSources {
-    connection: Connection,
+    records: Rc<Records>,
     /// The converted scripts. `None` when the pack has none.
     script_defaults: Option<ScriptDefaults>,
     cache: Rc<RecordCache>,
@@ -4179,7 +3971,7 @@ pub struct FactSources {
 impl FactSources {
     /// Open the pack in a folder of converted assets.
     pub fn open(pack: &Path) -> Result<Self, String> {
-        let connection = open_database(pack)?;
+        let records = open_records(&pack.join("skyrim_world.db"))?;
         let scripts = pack.join("scripts");
         let script_defaults = scripts
             .is_dir()
@@ -4187,7 +3979,7 @@ impl FactSources {
             .transpose()
             .map_err(|error| format!("cannot read the scripts of the pack: {error}"))?;
         Ok(Self {
-            connection,
+            records,
             script_defaults,
             cache: Rc::default(),
         })
@@ -4195,19 +3987,26 @@ impl FactSources {
 
     /// Answer questions about one moment.
     pub fn facts<'a>(&'a self, moment: &'a Moment) -> EngineFacts<'a> {
-        let facts = EngineFacts::new(&self.connection, moment.scripts.as_ref(), moment.hour)
-            .with_days(moment.days)
-            .with_providers(&moment.providers)
-            .with_view(&moment.view)
-            .with_player(moment.player)
-            .with_weather(moment.weather)
-            .with_memory(moment.memory.clone())
-            .with_random_numbers(moment.seed)
-            .with_cache(Rc::clone(&self.cache));
+        let facts = moment.facts(&self.records, &self.cache);
         match &self.script_defaults {
             Some(defaults) => facts.with_script_defaults(defaults),
             None => facts,
         }
+    }
+}
+
+impl Moment {
+    /// Answer questions about this moment.
+    fn facts(&self, source: impl RecordSource, cache: &Rc<RecordCache>) -> EngineFacts<'_> {
+        EngineFacts::new(source, self.scripts.as_ref(), self.hour)
+            .with_days(self.days)
+            .with_providers(&self.providers)
+            .with_view(&self.view)
+            .with_player(self.player)
+            .with_weather(self.weather)
+            .with_memory(self.memory.clone())
+            .with_random_numbers(self.seed)
+            .with_cache(Rc::clone(cache))
     }
 }
 
@@ -4291,10 +4090,21 @@ pub fn player_place(world: &mut World) -> Option<PlayerPlace> {
     })
 }
 
-fn open_database(pack: &Path) -> Result<Connection, String> {
-    let path = pack.join("skyrim_world.db");
-    shared::database::open_read_only(&path)
-        .map_err(|error| format!("cannot open {}: {error}", path.display()))
+/// Open the packed records beside a `skyrim_world.db`.
+pub fn open_records(database: &Path) -> Result<Rc<Records>, String> {
+    let (records, made) = Records::open_or_pack(database).map_err(|error| {
+        format!(
+            "cannot read the records of {}: {error:#}",
+            database.display()
+        )
+    })?;
+    if let Some(reason) = made {
+        warn!(
+            "no usable packed records ({reason}); they were made in memory, which is slow. \
+             `converter pack <converted folder>` makes the file"
+        );
+    }
+    Ok(Rc::new(records))
 }
 
 /// The folder of the converted assets.
@@ -4308,6 +4118,7 @@ pub fn pack_directory(world: &World) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use condition_rules::UnknownReport;
+    use rusqlite::{Connection, params};
 
     mod runtime;
     use shared::records::{ArchivedRecordData, ArchivedSubRecord};
@@ -5158,16 +4969,19 @@ mod tests {
     #[test]
     fn a_scan_that_failed_is_no_answer_and_is_tried_again() {
         let connection = pack();
-        let facts = EngineFacts::new(&connection, None, None);
+        insert(&connection, INSIDE, "ACHR", vec![]);
+        let cache = Rc::default();
+        let facts = || EngineFacts::new(&connection, None, None).with_cache(Rc::clone(&cache));
         let rename = |from: &str, to: &str| {
             let sql = format!("ALTER TABLE \"{from}\" RENAME TO \"{to}\"");
             connection.execute_batch(&sql).unwrap();
         };
         rename("references", "away");
-        assert_eq!(facts.dead_count(FormId(COPY)), None);
-        assert!(!facts.take_faults().is_empty());
+        let failed = facts();
+        assert_eq!(failed.dead_count(FormId(COPY)), None);
+        assert!(!failed.take_faults().is_empty());
         rename("away", "references");
-        assert_eq!(facts.dead_count(FormId(COPY)), Some(0));
+        assert_eq!(facts().dead_count(FormId(COPY)), Some(0));
     }
 
     #[test]
@@ -5750,6 +5564,7 @@ mod tests {
                     (512, 'Child', 0, 0, NULL, NULL, NULL, 9, NULL, NULL);",
             )
             .unwrap();
+        let facts = EngineFacts::new(&connection, None, None).with_script_defaults(&defaults);
         let value = |name| facts.script_variable(FormId(INSIDE), name);
         assert_eq!(value("::Count_var"), Some(9.0));
         assert_eq!(value("::Open_var"), Some(1.0));
@@ -5771,6 +5586,14 @@ mod tests {
             Some(7.0)
         );
         assert_eq!(without.quest_variable(FormId(RUNNING), "Ready"), None);
+
+        // Another script of the reference has no readable name, and could have the variable too.
+        connection
+            .execute_batch("INSERT INTO scripts VALUES (512, x'00ff');")
+            .unwrap();
+        let facts = EngineFacts::new(&connection, None, None).with_script_defaults(&defaults);
+        assert_eq!(facts.script_variable(FormId(INSIDE), "::Count_var"), None);
+        assert!(facts.take_faults()[0].contains("cannot be read"));
     }
 
     #[test]
@@ -5882,7 +5705,9 @@ mod tests {
         );
         // The player has no record of a reference.
         let fields = vec![(*b"ACBS", acbs(false, 0)), (*b"KWDA", link(KEYWORD))];
+        assert_eq!(facts.take_faults(), Vec::<String>::new());
         insert(&connection, PLAYER_BASE, "NPC_", fields);
+        let facts = EngineFacts::new(&connection, None, None);
         assert_eq!(
             facts.form_has_keyword(PLAYER_REFERENCE, KEYWORD),
             Some(true)
@@ -6185,6 +6010,7 @@ mod tests {
              INSERT INTO reference_linked_refs VALUES (512,0,NULL,513),(513,0,NULL,NULL);",
             )
             .unwrap();
+        let facts = EngineFacts::new(&connection, None, None);
         let empty = |id| {
             facts.null_package_data(
                 Scope {
@@ -6381,14 +6207,10 @@ mod tests {
     fn measure_a_real_pack() {
         let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
         let subject = std::env::var("MUDCRAB_CONDITION_SUBJECT").unwrap();
-        let connection = shared::database::open_read_only(path).unwrap();
-        let owners: Vec<u32> = connection
-            .prepare("SELECT DISTINCT owner_id FROM condition_lists")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
+        let connection = std::rc::Rc::new(
+            world_data::records::Records::open(std::path::Path::new(&path)).unwrap(),
+        );
+        let owners = connection.ids(Table::Lists);
         // `SkyrimClear` in the first morning, with the player where the engine starts by default.
         let start = EngineConfig::default();
         let mut facts = EngineFacts::new(&connection, None, Some(8.0))
@@ -6500,13 +6322,7 @@ mod tests {
         for (key, count) in &ranked {
             println!("{count:6} function {}: {}", key.function, key.reason);
         }
-        let quests: Vec<u32> = connection
-            .prepare("SELECT form_id FROM records WHERE record_type = 'QUST'")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
+        let quests = connection.of_type(*b"QUST").unwrap();
         let starts = quests.iter().filter_map(|quest| facts.quest_start(*quest));
         let with_game: Vec<_> = starts.filter(|start| start.starts_with_game()).collect();
         let known = with_game.iter().filter(|start| start.new_game().is_some());

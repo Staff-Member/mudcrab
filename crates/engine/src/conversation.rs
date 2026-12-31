@@ -1108,12 +1108,13 @@ mod tests {
                 }
             }
             game.app.update();
-            let talk = game.conversation().talk.as_ref().unwrap();
-            (talk.marked, talk.choices.is_some())
+            let talk = game.conversation().talk.as_ref();
+            talk.map(|talk| (talk.marked, talk.choices.is_some()))
         };
-        assert_eq!(click(&mut game), (0, true));
+        assert_eq!(click(&mut game), Some((0, true)));
         game.app.insert_resource(ConsoleState::default());
-        assert_eq!(click(&mut game), (1, false));
+        // This choice is a goodbye, and the thread can answer it within the same frame.
+        assert!(matches!(click(&mut game), None | Some((1, false))));
     }
 
     #[test]

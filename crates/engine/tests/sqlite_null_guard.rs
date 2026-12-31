@@ -3,7 +3,7 @@
 //! The VMAD property reader once read every value column as `Option<_>` and then replaced
 //! NULL with `0`, `""` or `false` (`object.unwrap_or(0)`, `string.unwrap_or_default()`). A
 //! corrupt row then looked like a real zero value. This test parses the production code of
-//! `crates/engine/src` and reports that shape: a fallback to a default value on a value that
+//! `crates/engine/src` and `crates/world-data/src` and reports that shape: a fallback to a default value on a value that
 //! comes from a SQLite row.
 //!
 //! A value comes from a row when it is
@@ -53,7 +53,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
     // The flags are read only with an enable parent, and `map_enable_inputs` rejects a parent
     // with no flags first.
     (
-        "crates/engine/src/world/database.rs",
+        "crates/world-data/src/database.rs",
         "map_enable_inputs",
         "parent_flags: parent_flags.unwrap_or(0),",
     ),
@@ -411,13 +411,25 @@ fn join_module(segments: &[String]) -> String {
     segments.join("::")
 }
 
+/// The name of the crate `world-data` in paths.
+const WORLD_DATA: &str = "world_data";
+
 fn file_module_segments(relative: &str) -> Vec<String> {
-    let trimmed = relative
-        .strip_prefix("crates/engine/src/")
-        .unwrap_or(relative)
-        .strip_suffix(".rs")
-        .unwrap_or(relative);
+    // The other crate stands as a module `world_data` beside the engine's own.
+    let (trimmed, is_world_data) = match relative.strip_prefix("crates/world-data/src/") {
+        Some(rest) => (rest, true),
+        None => (
+            relative
+                .strip_prefix("crates/engine/src/")
+                .unwrap_or(relative),
+            false,
+        ),
+    };
+    let trimmed = trimmed.strip_suffix(".rs").unwrap_or(relative);
     let mut parts = vec!["crate".to_string()];
+    if is_world_data {
+        parts.push(WORLD_DATA.to_string());
+    }
     let segments: Vec<&str> = trimmed.split('/').filter(|part| !part.is_empty()).collect();
     for (index, segment) in segments.iter().enumerate() {
         let is_last = index + 1 == segments.len();
@@ -451,7 +463,17 @@ fn type_path_segments(ty: &Type) -> Option<Vec<String>> {
 
 fn resolve_use_prefix(current_mod: &[String], segments: &[String]) -> Vec<String> {
     match segments.first().map(String::as_str) {
+        Some("crate") if current_mod.get(1).map(String::as_str) == Some(WORLD_DATA) => {
+            let mut out = vec!["crate".to_string(), WORLD_DATA.to_string()];
+            out.extend(segments.iter().skip(1).cloned());
+            out
+        }
         Some("crate") => segments.to_vec(),
+        Some(WORLD_DATA) => {
+            let mut out = vec!["crate".to_string()];
+            out.extend(segments.iter().cloned());
+            out
+        }
         Some("self") => {
             let mut out = current_mod.to_vec();
             out.extend(segments.iter().skip(1).cloned());
@@ -1967,6 +1989,7 @@ fn the_engine_readers_keep_null_absent() {
     let workspace = root.parent().unwrap().parent().unwrap();
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
+    rust_files(&workspace.join("crates/world-data/src"), &mut files);
     files.sort();
     let owned_sources: Vec<(String, String, File)> = files
         .iter()

@@ -26,7 +26,7 @@ use crate::{
     line_scripts::LineSaid,
     objectives::ObjectiveNotice,
     papyrus_host::{
-        Effect, HostConfig, PLAYER_REFERENCE, PapyrusHost, SLICE_SCRIPTS, SqliteForms, WorldState,
+        Effect, HostConfig, PLAYER_REFERENCE, PackedForms, PapyrusHost, SLICE_SCRIPTS, WorldState,
     },
     physics::{CursorCapture, PlayerBody},
     world::components::{ExpectedModelBounds, FormId, StreamingCamera},
@@ -84,7 +84,7 @@ impl Plugin for PapyrusScriptsPlugin {
             );
             return;
         }
-        let forms = match SqliteForms::open(&database) {
+        let forms = match PackedForms::open(&database) {
             Ok(forms) => forms,
             Err(error) => {
                 warn!(target: "papyrus", "--papyrus-scripts: {error}; scripts stay off");
@@ -814,7 +814,7 @@ mod tests {
             .execute_batch("DROP TABLE script_properties; DROP TABLE script_property_values;")
             .unwrap();
         drop(connection);
-        let error = SqliteForms::open(&pack.path().join("skyrim_world.db"))
+        let error = PackedForms::open(&pack.path().join("skyrim_world.db"))
             .err()
             .expect("a legacy database is refused");
         assert!(error.contains("legacy record reader"), "{error}");

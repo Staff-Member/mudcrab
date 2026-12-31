@@ -2379,6 +2379,7 @@ dependencies = [
  "walkdir",
  "wgpu",
  "windows-sys 0.61.2",
+ "world-data",
  "zstd",
 ]
 
@@ -2886,6 +2887,7 @@ dependencies = [
  "uuid",
  "wgpu",
  "windows-sys 0.61.2",
+ "world-data",
  "zip",
 ]
 
@@ -8155,6 +8157,19 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "world-data"
+version = "0.1.0"
+dependencies = [
+ "color-eyre",
+ "memmap2",
+ "rkyv",
+ "rusqlite",
+ "shared",
+ "tempfile",
+ "tracing",
+]
 
 [[package]]
 name = "writeable"

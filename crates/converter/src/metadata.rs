@@ -30,7 +30,7 @@ use crate::{
         conversion_is_complete, convert_staged_scripts, discover, installed_archive_owners,
         non_mo2_archive_is_active, overlay_loose_assets, publish_new_directory,
         report_projection_omissions, sort_archives_by_load_order, staging_path, texture_sources,
-        validate_artifacts, write_streaming_cost_catalog,
+        validate_artifacts, write_packed_world, write_streaming_cost_catalog,
     },
     records::addons::RuntimeSchemas,
     reuse::{Kind, Plan},
@@ -325,13 +325,26 @@ impl AssetPipeline {
         };
         // The rebuilt manifest is final here; the catalog must describe exactly those bytes.
         // Like the normal route, a catalog failure fails the rebuild before publication.
-        if let Err(error) = write_streaming_cost_catalog(&staging) {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(error);
-        }
+        let packed =
+            write_streaming_cost_catalog(&staging).and_then(|()| write_packed_world(&staging));
+        let packed = match packed {
+            Ok(packed) => packed,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&staging);
+                return Err(error);
+            }
+        };
         report.artifacts.push(PathBuf::from(
             shared::streaming_costs::STREAMING_COST_FILE_NAME,
         ));
+        if packed.is_some() {
+            for name in [
+                world_data::packed::FILE_NAME,
+                world_data::records::FILE_NAME,
+            ] {
+                report.artifacts.push(PathBuf::from(name));
+            }
+        }
         let publication_started = Instant::now();
         if let Err(error) =
             publish_new_directory(&staging, &config.output_dir, &output_lock, registry)

@@ -256,23 +256,17 @@ impl EngineFacts<'_> {
     }
 
     fn read_story_tree(&self) -> Option<StoryTree> {
-        let rows = self.connection.prepare_cached(
-            "SELECT form_id, record_type FROM records WHERE record_type IN ('SMEN','SMBN','SMQN') ORDER BY form_id"
-        ).and_then(|mut statement| {
-            let rows=statement.query_map([],|row|Ok((row.get::<_,u32>(0)?,row.get::<_,String>(1)?)))?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
-        });
-        let rows = match rows {
-            Ok(rows) => rows,
-            Err(e) => {
-                self.faults.borrow_mut().push(e.to_string());
-                return None;
-            }
-        };
+        let mut rows = Vec::new();
+        for kind in ["SMEN", "SMBN", "SMQN"] {
+            let tag = kind.as_bytes().try_into().ok()?; // silent-ok: each name has four letters.
+            let ids = self.read(self.records.of_type(tag).map(Some))?;
+            rows.extend(ids.into_iter().map(|id| (id, kind)));
+        }
+        rows.sort_unstable();
         let mut tree = StoryTree::default();
         let mut groups = BTreeMap::<u32, BTreeMap<u32, Option<u32>>>::new();
         for (id, kind) in rows {
-            let fields = self.fields(id, &kind)?;
+            let fields = self.fields(id, kind)?;
             if kind == "SMEN" {
                 let event = fields.link(b"ENAM")?;
                 if tree.roots.insert(event, id).is_some() {
@@ -405,7 +399,9 @@ mod tests {
     #[ignore = "needs a converted pack and two reference ids"]
     fn measure_dialogue_event_context() {
         let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
-        let db = shared::database::open_read_only(path).unwrap();
+        let db = std::rc::Rc::new(
+            world_data::records::Records::open(std::path::Path::new(&path)).unwrap(),
+        );
         let pair = std::env::var("MUDCRAB_STORY_PAIR").unwrap();
         let (a, b) = pair.split_once(',').unwrap();
         let a = u32::from_str_radix(a, 16).unwrap();
@@ -467,7 +463,9 @@ mod tests {
     #[ignore = "needs a converted pack"]
     fn measure_story_routes() {
         let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
-        let db = shared::database::open_read_only(path).unwrap();
+        let db = std::rc::Rc::new(
+            world_data::records::Records::open(std::path::Path::new(&path)).unwrap(),
+        );
         let facts = EngineFacts::new(&db, None, None).with_random_numbers(7);
         let tree = facts.read_story_tree().unwrap();
         assert!(!tree.roots.is_empty());

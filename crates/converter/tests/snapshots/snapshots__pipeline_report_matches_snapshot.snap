@@ -86,7 +86,9 @@ expression: report
     "streaming-costs.json",
     "terrain/default-diffuse.ktx2",
     "terrain/default-normal.ktx2",
-    "texture-sources.json"
+    "texture-sources.json",
+    "world_areas.pack",
+    "world_records.pack"
   ],
   "cache_hits": 0,
   "complete": true,
@@ -188,7 +190,8 @@ expression: report
     "pack_swap": "[elapsed_ms]",
     "runtime_pack_costs": "[elapsed_ms]",
     "runtime_pack_linking": "[elapsed_ms]",
-    "runtime_pack_preparation": "[elapsed_ms]"
+    "runtime_pack_preparation": "[elapsed_ms]",
+    "runtime_pack_world": "[elapsed_ms]"
   },
   "skipped": 0,
   "terrain": null,

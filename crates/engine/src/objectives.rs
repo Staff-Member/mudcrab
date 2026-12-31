@@ -377,14 +377,12 @@ mod tests {
     #[ignore = "needs a converted pack; set MUDCRAB_CONDITION_PACK"]
     fn measure_the_texts_of_a_real_pack() {
         let pack = std::env::var_os("MUDCRAB_CONDITION_PACK").expect("MUDCRAB_CONDITION_PACK");
-        let connection = rusqlite::Connection::open(pack).unwrap();
+        let connection = std::path::Path::new(&pack);
+        let connection = std::rc::Rc::new(world_data::records::Records::open(connection).unwrap());
         let facts = EngineFacts::new(&connection, None, None);
-        let mut statement = connection
-            .prepare("SELECT form_id FROM records WHERE record_type = 'QUST'")
-            .unwrap();
-        let quests = statement.query_map([], |row| row.get::<_, u32>(0)).unwrap();
+        let quests = connection.of_type(*b"QUST").unwrap();
         let (mut whole, mut open, mut without) = (0, 0, 0);
-        for quest in quests.map(Result::unwrap) {
+        for quest in quests {
             let Some(fields) = facts.fields(quest, "QUST") else {
                 continue;
             };

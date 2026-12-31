@@ -486,7 +486,8 @@ def _scan_file_queries(source, rel):
 
 def scan_queries(root):
     queries = []
-    for path in sorted((root / "crates/engine/src").rglob("*.rs")):
+    files = [*(root / "crates/engine/src").rglob("*.rs"), *(root / "crates/world-data/src").rglob("*.rs")]
+    for path in sorted(files):
         if path.stem == "tests" or path.stem.endswith("_tests") or "tests" in path.parts:
             continue
         source = path.read_text(encoding="utf-8")

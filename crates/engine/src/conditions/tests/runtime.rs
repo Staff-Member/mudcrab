@@ -2,10 +2,21 @@
 
 use super::*;
 
+/// The records of a test, which can still change.
+struct FactSources {
+    connection: Connection,
+    cache: Rc<RecordCache>,
+}
+
+impl FactSources {
+    fn facts<'a>(&self, moment: &'a Moment) -> EngineFacts<'a> {
+        moment.facts(&self.connection, &self.cache)
+    }
+}
+
 fn sources() -> FactSources {
     FactSources {
         connection: pack(),
-        script_defaults: None,
         cache: Rc::default(),
     }
 }

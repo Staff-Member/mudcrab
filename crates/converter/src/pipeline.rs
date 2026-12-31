@@ -643,6 +643,14 @@ impl AssetPipeline {
         report.artifacts.push(PathBuf::from(
             shared::streaming_costs::STREAMING_COST_FILE_NAME,
         ));
+        for name in [
+            world_data::packed::FILE_NAME,
+            world_data::records::FILE_NAME,
+        ] {
+            if config.output_dir.join(name).is_file() {
+                report.artifacts.push(PathBuf::from(name));
+            }
+        }
         report.publication_elapsed_ms = publication_started.elapsed().as_millis();
         report
             .phase_elapsed_ms
@@ -4678,6 +4686,7 @@ fn publish_runtime_pack(
         timings.measure("runtime_pack_costs", || {
             write_streaming_cost_catalog(&pack_staging)
         })?;
+        timings.measure("runtime_pack_world", || write_packed_world(&pack_staging))?;
         publish_directory_locked_with_timings(
             &pack_staging,
             output,
@@ -4711,6 +4720,36 @@ pub(crate) fn write_streaming_cost_catalog(pack: &Path) -> Result<()> {
     let catalog = crate::streaming_costs::analyze_pack(pack)?;
     fs::write(destination, serde_json::to_vec_pretty(&catalog)?)?;
     Ok(())
+}
+
+/// The files that the game reads instead of the database.
+#[derive(Debug)]
+pub struct PackedWorld {
+    pub areas: world_data::packed::Packed,
+    pub records: world_data::records::Packed,
+}
+
+/// Packs the areas and the records of the world for direct reading, see [`world_data::packed`] and
+/// [`world_data::records`]. Call it when the database of the pack is final. A pack without a database
+/// has neither.
+pub fn write_packed_world(pack: &Path) -> Result<Option<PackedWorld>> {
+    let database = pack.join("skyrim_world.db");
+    if !database.is_file() {
+        return Ok(None);
+    }
+    let areas_path = pack.join(world_data::packed::FILE_NAME);
+    let records_path = pack.join(world_data::records::FILE_NAME);
+    let (areas, records) = std::thread::scope(|scope| {
+        let areas = scope.spawn(|| world_data::packed::write(&database, &areas_path));
+        let records = world_data::records::write(&database, &records_path);
+        (areas.join(), records)
+    });
+    let areas = areas.map_err(|_| color_eyre::eyre::eyre!("packing the areas panicked"))??;
+    let records = records?;
+    for absent in &records.absent {
+        eprintln!("warning: the packed records leave out {absent}");
+    }
+    Ok(Some(PackedWorld { areas, records }))
 }
 
 /// Publishes ingestion blobs into the persistent cache, repairing corrupt copies.

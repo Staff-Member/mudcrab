@@ -159,7 +159,7 @@ impl<'a> Dialogue<'a> {
         let mut menu = Menu::default();
         let entered = self.facts.memory().borrow();
         let entered = entered.exclusive_branch(self.speaker.0);
-        for branch in self.ids("SELECT form_id FROM records WHERE record_type = 'DLBR'", [])? {
+        for branch in self.of_type(*b"DLBR")? {
             let Some(fields) = self.facts.fields(branch, "DLBR") else {
                 continue;
             };
@@ -227,10 +227,8 @@ impl<'a> Dialogue<'a> {
     fn unasked(&self, kind: [u8; 4]) -> Result<Answer, String> {
         let mut topics = Vec::new();
         // The search in the data only leaves out most of the other topics.
-        for topic in self.ids(
-            "SELECT form_id FROM records WHERE record_type = 'DIAL' AND instr(data, ?1)",
-            [kind.as_slice()],
-        )? {
+        let found = self.facts.records().of_type_with(*b"DIAL", kind);
+        for topic in found.map_err(unreadable)? {
             if self.record(topic, "DIAL")?.find(b"SNAM") == Some(kind.as_slice()) {
                 topics.push((self.quest_priority(topic)?, topic));
             }
@@ -415,8 +413,7 @@ impl<'a> Dialogue<'a> {
 
     /// Remember that the actor says a line. One of another branch ends an exclusive branch.
     fn remember(&self, line: u32) -> Result<(), String> {
-        let sql = "SELECT topic_id FROM info_topics WHERE info_id = ?1";
-        let topic = self.ids(sql, [line])?.first().copied();
+        let topic = self.facts.records().line_topic(line)?;
         let topic = topic.ok_or_else(|| format!("line {line:08X} has no topic"))?;
         let branch = self.record(topic, "DIAL")?.link(b"BNAM");
         let branch = branch.filter(|branch| *branch != 0);
@@ -612,7 +609,7 @@ impl<'a> Dialogue<'a> {
             ),
         };
         if answer.0 != Verdict::False {
-            for list in load_lists(self.facts.connection(), quest)? {
+            for list in load_lists(self.facts.records(), quest)? {
                 let after = list.after.as_ref().map(|(tag, _)| tag.as_str());
                 // Conditions that were lost without their place can be the ones of the dialogue.
                 let lost = after.is_none() && list.items.is_none();
@@ -658,16 +655,15 @@ impl<'a> Dialogue<'a> {
             .ok_or_else(|| format!("{id:08X} is no {record_type} that can be read"))
     }
 
-    fn ids(&self, sql: &str, of: impl rusqlite::Params) -> Result<Vec<u32>, String> {
-        let read = || {
-            let mut statement = self.facts.connection().prepare_cached(sql)?;
-            let rows = statement.query_map(of, |row| row.get(0))?;
-            rows.collect::<rusqlite::Result<Vec<u32>>>()
-        };
-        read().map_err(|error| {
-            format!("cannot read the dialogue (a pack from an older converter has none): {error}")
-        })
+    /// Every record of a type.
+    fn of_type(&self, tag: [u8; 4]) -> Result<Vec<u32>, String> {
+        let records = self.facts.records().of_type(tag);
+        records.map_err(unreadable)
     }
+}
+
+fn unreadable(error: String) -> String {
+    format!("cannot read the dialogue: {error}")
 }
 
 fn choice(topic: &Topic) -> (u32, String) {
@@ -1504,7 +1500,9 @@ mod tests {
     fn the_topics_of_a_real_pack() {
         let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
         let subject = std::env::var("MUDCRAB_CONDITION_SUBJECT").unwrap();
-        let connection = shared::database::open_read_only(path).unwrap();
+        let connection = std::rc::Rc::new(
+            world_data::records::Records::open(std::path::Path::new(&path)).unwrap(),
+        );
         let cache = std::rc::Rc::default();
         let dialogue = |speaker| {
             let facts = EngineFacts::new(&connection, None, Some(12.0))
@@ -1518,13 +1516,9 @@ mod tests {
         let first = dialogue(speaker);
         println!("{}", describe(&first).unwrap().join("\n"));
         println!("{:?}, errors {:?}", started.elapsed(), first.take_faults());
-        let actors = first
-            .ids(
-                "SELECT id FROM \"references\" JOIN records ON form_id = id
-                 WHERE record_type = 'ACHR' ORDER BY id % 9973 LIMIT ?1",
-                [400],
-            )
-            .unwrap();
+        let mut actors = first.of_type(*b"ACHR").unwrap();
+        actors.sort_by_key(|actor| actor % 9973);
+        actors.truncate(400);
         // An actor from a leveled list has no known record.
         let is_known = |actor: &u32| first.facts.base_record(FormId(*actor)).is_some();
         let actors: Vec<_> = actors.into_iter().filter(is_known).take(40).collect();

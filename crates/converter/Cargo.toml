@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 shared = { path = "../shared" }
+world-data = { path = "../world-data" }
 game-files = { path = "../game-files" }
 mo2 = { path = "../mo2" }
 mesh-tools.workspace = true

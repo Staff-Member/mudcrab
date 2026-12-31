@@ -12,6 +12,7 @@
     "crates/dummy-content/src/nif.rs": 15,
     "crates/engine/examples/color_pipeline_probe.rs": 1,
     "crates/engine/examples/material_texel_probe.rs": 1,
+    "crates/engine/src/actor_animation.rs": 1,
     "crates/engine/src/lights.rs": 2,
     "crates/engine/src/metrics.rs": 2,
     "crates/engine/src/physics/carry.rs": 2,
@@ -19,7 +20,6 @@
     "crates/engine/src/streaming/runtime.rs": 1,
     "crates/engine/src/sun.rs": 1,
     "crates/engine/src/texture_fallback.rs": 1,
-    "crates/engine/src/world/actor_catalog.rs": 1,
     "crates/engine/src/world/environment/interior.rs": 1,
     "crates/shared/src/grass.rs": 1,
     "crates/shared/src/grass_settings.rs": 1,
@@ -48,7 +48,6 @@
     "docs/research/spud/wave2/render-submission.md": 1,
     "docs/research/streaming-comparison-results.md": 1,
     "docs/research/terrain-batching-matched-protocol-20261009.md": 3,
-    "docs/research/water.md": 1,
     "docs/research/z-fighting-audit-20261008.md": 1,
     "docs/specs/converters/db-schema.md": 4,
     "docs/specs/converters/extensions.md": 1,
@@ -58,5 +57,5 @@
     "docs/specs/engine/tonemap-tuning.md": 1,
     "docs/specs/modding/launcher.md": 1
   },
-  "revision": 5
+  "revision": 6
 }
