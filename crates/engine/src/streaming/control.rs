@@ -172,11 +172,11 @@ impl Default for ControllerSettings {
             // floors, so they must keep up with a sprinting player on their own.
             minimum: StageBudgets {
                 max_scene_jobs: 8,
-                max_model_activations: 8,
+                max_model_activations: 16,
                 max_cell_commits: 1,
                 max_upload_bytes_per_frame: 8 * MIB,
                 max_commit_micros: 250,
-                max_activation_micros: 500,
+                max_activation_micros: 1_000,
                 max_collision_micros: 250,
                 max_admission_micros: 200,
             },
@@ -301,6 +301,9 @@ pub(crate) struct ControllerState {
     recovery: bool,
     recovery_reduced: bool,
     recovery_memory_pressure: bool,
+    /// Whether a full queue or the memory limit took part in this pause. Only then must the queues
+    /// drain before intake resumes. A pause that slow frames alone began ends when they do.
+    recovery_waits_for_queues: bool,
     recovering_low_seconds: f64,
     recovering_drain_seconds: f64,
     motion_remaining_seconds: f64,
@@ -325,6 +328,7 @@ impl Default for ControllerState {
             recovery: false,
             recovery_reduced: false,
             recovery_memory_pressure: false,
+            recovery_waits_for_queues: false,
             recovering_low_seconds: 0.0,
             recovering_drain_seconds: 0.0,
             motion_remaining_seconds: 0.0,
@@ -506,9 +510,11 @@ impl ControllerState {
         let reduced_pressure = input.memory_blocked || frame_pressure || frame_spike;
         let pressure = queue_pressure || reduced_pressure;
         self.recovery_memory_pressure |= input.memory_blocked;
+        self.recovery_waits_for_queues |= queue_pressure || input.memory_blocked;
         if input.loading_phase && !input.memory_blocked && !self.recovery_memory_pressure {
             self.recovery = false;
             self.recovery_reduced = false;
+            self.recovery_waits_for_queues = false;
             self.recovering_low_seconds = 0.0;
             self.recovering_drain_seconds = 0.0;
         }
@@ -545,18 +551,26 @@ impl ControllerState {
         if pressure {
             self.recovery = true;
             self.recovering_low_seconds = 0.0;
-            self.ramp_fraction = 0.0;
+            // One slow frame halves the budgets above the floor. Pressure that lasts brings them
+            // down to it within a few frames.
+            self.ramp_fraction = if queue_pressure || input.memory_blocked {
+                0.0
+            } else {
+                self.ramp_fraction * 0.5
+            };
         } else if self.recovery {
             if timing_recovered
-                && input
-                    .backlog
-                    .all_at_or_below(settings.low_watermarks, settings.high_watermarks)
+                && (!self.recovery_waits_for_queues
+                    || input
+                        .backlog
+                        .all_at_or_below(settings.low_watermarks, settings.high_watermarks))
             {
                 self.recovering_low_seconds += delta;
                 if self.recovering_low_seconds >= recovery_hold {
                     self.recovery = false;
                     self.recovery_reduced = false;
                     self.recovery_memory_pressure = false;
+                    self.recovery_waits_for_queues = false;
                     self.recovering_low_seconds = 0.0;
                     self.recovering_drain_seconds = 0.0;
                 }
@@ -1129,6 +1143,71 @@ mod tests {
         }
     }
 
+    /// Placements that waited between the watermarks kept new loads paused long after the slow
+    /// frame that began the pause.
+    #[test]
+    fn a_pause_that_only_slow_frames_began_does_not_wait_for_the_queues() {
+        let settings = adaptive();
+        let walking = ControllerInput {
+            delta_seconds: 0.025,
+            frame_ms: Some(16.0),
+            streaming_work_ms: 1.0,
+            camera_moving: true,
+            backlog: DownstreamBacklog {
+                ready_placements: settings.low_watermarks.ready_placements + 1,
+                ..Default::default()
+            },
+            ..input()
+        };
+        for (full_queue, resumes) in [(false, true), (true, false)] {
+            let mut state = ControllerState {
+                startup_complete: true,
+                ..Default::default()
+            };
+            let mut slow = ControllerInput {
+                streaming_work_ms: 10.0,
+                ..walking
+            };
+            if full_queue {
+                slow.backlog.ready_placements = settings.high_watermarks.ready_placements;
+            }
+            assert!(!state.tick(&settings, slow).allow_scene_intake);
+            assert_eq!(
+                advance(&mut state, &settings, walking, 6).allow_scene_intake,
+                resumes
+            );
+        }
+    }
+
+    #[test]
+    fn one_slow_frame_does_not_restart_the_budget_ramp() {
+        let settings = adaptive();
+        let walking = ControllerInput {
+            delta_seconds: 0.025,
+            frame_ms: Some(16.0),
+            streaming_work_ms: 1.0,
+            camera_moving: true,
+            ..input()
+        };
+        let slow = ControllerInput {
+            streaming_work_ms: 10.0,
+            ..walking
+        };
+        let jobs_after = |slow_frames| {
+            let mut state = ControllerState {
+                startup_complete: true,
+                ..Default::default()
+            };
+            advance(&mut state, &settings, slow, slow_frames);
+            advance(&mut state, &settings, walking, 6)
+                .budgets
+                .max_scene_jobs
+        };
+        let middle = (settings.minimum.max_scene_jobs + settings.cruise.max_scene_jobs) / 2;
+        assert!(jobs_after(1) >= middle);
+        assert!(jobs_after(10) < middle);
+    }
+
     #[test]
     fn memory_pressure_retains_the_long_hold_for_its_entire_startup_episode() {
         let settings = adaptive_with_long_holds();
@@ -1374,7 +1453,8 @@ mod tests {
         assert_eq!(spike.mode, ControllerMode::Recovery);
         assert!(spike.reasons.frame_pressure);
         assert!(!spike.allow_scene_intake);
-        let recovered = advance(&mut state, &settings, slow_base, 30);
+        // Half a second later: past the pause, still on the ramp.
+        let recovered = advance(&mut state, &settings, slow_base, 10);
         assert_ne!(recovered.mode, ControllerMode::Recovery);
         assert!(recovered.allow_scene_intake);
         assert!(recovered.budgets.max_scene_jobs < decision.budgets.max_scene_jobs);

@@ -5,6 +5,7 @@
 //! limit the loss of culling granularity; batches never cross a chunk, material, or render state.
 
 use super::{TerrainCoverage, TerrainSurfaceReady};
+use crate::streaming::runtime::MergedGroundCost;
 use crate::terrain_lod_noise::NoisyTerrainLodMaterial;
 use crate::terrain_upload::TerrainMeshUploadReadiness;
 use crate::visibility_optimization::StructuralHierarchyNode;
@@ -436,6 +437,33 @@ impl LodBatchPreparation<'_, '_> {
         })
     }
 
+    /// What merging these patches will hold: the merged vertices and indices on the processor and
+    /// on the graphics card, and each member's own index list. The merge itself works on a copy of
+    /// the sources.
+    pub(super) fn merged_cost(
+        &self,
+        patches: &[(Entity, TerrainCoverage)],
+        children: &Query<&Children>,
+        mesh_handles: &Query<&Mesh3d>,
+        meshes: &Assets<Mesh>,
+    ) -> MergedGroundCost {
+        let mut vertices = 0u64;
+        let mut indices = 0u64;
+        for &(patch, _) in patches {
+            let entities = std::iter::once(patch).chain(children.iter_descendants(patch));
+            for handle in mesh_handles.iter_many(entities) {
+                if let Some(mesh) = meshes.get(handle.id()) {
+                    vertices += mesh.get_vertex_size() * mesh.count_vertices() as u64;
+                    indices += mesh.indices().map_or(0, Indices::len) as u64 * 4;
+                }
+            }
+        }
+        MergedGroundCost {
+            resident_bytes: 2 * vertices + 3 * indices,
+            transient_bytes: vertices + indices,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start_task(
         &self,
@@ -587,12 +615,12 @@ pub(super) fn install(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     readiness: Option<&TerrainMeshUploadReadiness>,
-) {
+) -> Vec<AssetId<Mesh>> {
     let source_children = children
         .get(root)
         .map(|children| children.iter().collect())
         .unwrap_or_default();
-    let batches = prepared
+    let batches: Vec<_> = prepared
         .into_iter()
         .map(|prepared| {
             let mesh = meshes.add(prepared.mesh);
@@ -633,6 +661,7 @@ pub(super) fn install(
             }
         })
         .collect();
+    let merged = batches.iter().map(|batch| batch.mesh.id()).collect();
     commands.entity(root).insert((
         LodTerrainBatches {
             batches,
@@ -641,6 +670,7 @@ pub(super) fn install(
         },
         TerrainSurfaceReady,
     ));
+    merged
 }
 
 fn spawn_render_mesh(
@@ -2816,7 +2846,7 @@ mod tests {
     }
 
     #[test]
-    fn request_controls_keep_original_lod_sources_without_generated_batches() {
+    fn ground_is_merged_under_request_controls() {
         use super::super::{LodChunkRoot, batch_ready_lod_chunks};
         use crate::streaming::StreamingCommitBudget;
         use shared::lod::{ChunkAnchor, ChunkKey, LodOrigin};
@@ -2853,31 +2883,23 @@ mod tests {
             budget.remaining = 1;
             budget.frame_started = std::time::Instant::now();
         }
-        app.world_mut()
-            .run_system_once(batch_ready_lod_chunks)
-            .unwrap();
-        assert!(
-            app.world().get::<LodTerrainBatches>(fixture.root).is_none(),
-            "request-controlled runs must not activate generated batches"
-        );
-        assert!(
-            !app.world()
-                .entity(fixture.root)
-                .contains::<PendingLodTerrainBatching>(),
-            "the pending conversion is dropped rather than retried under controls"
-        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.world().get::<LodTerrainBatches>(fixture.root).is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            app.world_mut()
+                .resource_mut::<StreamingCommitBudget>()
+                .frame_started = std::time::Instant::now();
+            app.world_mut()
+                .run_system_once(batch_ready_lod_chunks)
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert!(
             fixture
                 .primitives
                 .iter()
                 .all(|&entity| app.world().get_entity(entity).is_ok()),
-            "original LOD source hierarchy stays alive under request controls"
-        );
-        assert_eq!(app.world().resource::<StreamingCommitBudget>().commits, 0);
-        assert!(
-            app.world()
-                .resource::<LodStreaming>()
-                .terrain_batch_controls_warned
+            "the separate pieces stay until the merged meshes are uploaded"
         );
     }
 

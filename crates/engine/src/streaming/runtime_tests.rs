@@ -2767,3 +2767,95 @@ fn a_failed_cell_load_is_land_free_only_without_a_cell_record() {
         assert_eq!(streaming.has_no_unloaded_land(key), no_cell_record);
     }
 }
+
+fn ground_cost(resident_bytes: u64, transient_bytes: u64) -> MergedGroundCost {
+    MergedGroundCost {
+        resident_bytes,
+        transient_bytes,
+    }
+}
+
+#[test]
+fn merged_ground_waits_for_memory_without_counting_as_pressure() {
+    let (mut app, _directory) = fixture(true);
+    let root = app.world_mut().spawn_empty().id();
+    let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+    let limit = runtime.memory_limit.unwrap();
+    assert!(runtime.merged_ground_fits(ground_cost(limit - 8, 8)));
+    assert!(!runtime.merged_ground_fits(ground_cost(limit, 8)));
+    assert!(!runtime.merged_ground_fits(ground_cost(u64::MAX, 8)));
+    assert_eq!(runtime.ledger.totals().denied_total, 0);
+
+    assert!(runtime.reserve_merged_ground(root, ground_cost(limit - 8, 8)));
+    assert!(!runtime.merged_ground_fits(ground_cost(1, 0)));
+    assert!(
+        runtime.reserve_merged_ground(root, ground_cost(limit - 8, 8)),
+        "a chunk claims its memory once"
+    );
+    assert_eq!(runtime.ledger.totals().peak_bytes(), Some(limit));
+
+    runtime.pressure_blocked = true;
+    assert!(!runtime.merged_ground_fits(ground_cost(0, 0)));
+}
+
+#[test]
+fn merged_ground_is_charged_until_its_meshes_are_gone() {
+    let (mut app, _directory) = fixture(true);
+    let root = app.world_mut().spawn_empty().id();
+    let mesh = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Mesh::from(Cuboid::default()));
+    let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+    assert!(runtime.reserve_merged_ground(root, ground_cost(100, 20)));
+    let totals = |app: &App| app.world().resource::<StreamingRuntime>().ledger.totals();
+
+    observe_at(&mut app, 1);
+    assert_eq!(
+        totals(&app).transient_bytes,
+        20,
+        "the merge is still running"
+    );
+    app.world_mut()
+        .resource_mut::<StreamingRuntime>()
+        .install_merged_ground(root, vec![mesh.id()]);
+    observe_at(&mut app, 2);
+    assert_eq!(totals(&app).transient_bytes, 0);
+    assert_eq!(totals(&app).resident_bytes, 100);
+
+    app.world_mut().despawn(root);
+    for frame in 3..10 {
+        observe_at(&mut app, frame);
+    }
+    assert_eq!(
+        totals(&app).resident_bytes,
+        100,
+        "the merged mesh still exists"
+    );
+    drop(mesh);
+    app.update();
+    for frame in 10..14 {
+        observe_at(&mut app, frame);
+    }
+    assert_eq!(totals(&app).resident_bytes, 0);
+}
+
+#[test]
+fn a_failed_merge_gives_its_memory_back() {
+    let (mut app, _directory) = fixture(true);
+    let root = app.world_mut().spawn_empty().id();
+    let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+    assert!(runtime.reserve_merged_ground(root, ground_cost(100, 20)));
+    runtime.abandon_merged_ground(root);
+    for frame in 1..5 {
+        observe_at(&mut app, frame);
+    }
+    assert_eq!(
+        app.world()
+            .resource::<StreamingRuntime>()
+            .ledger
+            .totals()
+            .peak_bytes(),
+        Some(0)
+    );
+}

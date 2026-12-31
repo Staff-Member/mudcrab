@@ -183,7 +183,9 @@ on, a value starts at 0 and each frame adds `min(frame time / fFadeInTime, 0.1)`
 value per cell and does not blend the near land in.
 STAND-IN(#1224): the retail qualifying quadrant, the two direct-set conditions and the draw of a fading cell are not known (unverified).
 
-Mudcrab also limits the rectangle to cells that its streaming allows. A cell is
+Mudcrab also leaves out each cell that its streaming does not allow, wherever it is in the rectangle.
+Its neighbours are still lowered: a vertex goes down when every cell within 15 units of it is
+allowed. A cell is
 allowed if its near terrain is ready, or if it is proven to have no near land: it is resident
 without terrain and without a `LAND` record, or the database has no `CELL` record for its grid
 square. A cell whose `LAND` record the pack omitted (#1210), a cell whose load failed in any other

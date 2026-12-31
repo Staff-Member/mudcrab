@@ -88,6 +88,13 @@ struct CellReservation {
     dependencies_cached: bool,
 }
 
+/// Memory of one chunk's merged distant ground.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct MergedGroundCost {
+    pub(super) resident_bytes: u64,
+    pub(super) transient_bytes: u64,
+}
+
 struct ResourceWatch {
     demand: PreparationDemand,
     root_scene: Option<AssetId<WorldAsset>>,
@@ -100,6 +107,13 @@ struct ResourceWatch {
     /// An orphan that a new claim may take over, as of the last observation, because waiting for its
     /// disposal could last forever. See [`StreamingRuntime::awaits_disposal`].
     claimable: bool,
+}
+
+/// The claim of one distant ground chunk on the memory of its merged meshes.
+struct MergedGroundReservation {
+    owner: String,
+    /// The merged meshes exist, so the upload can be observed.
+    installed: bool,
 }
 
 #[derive(Resource)]
@@ -116,6 +130,8 @@ pub(crate) struct StreamingRuntime {
     scenes: BTreeMap<SceneKey, SceneReservation>,
     cells: HashMap<CellKey, CellReservation>,
     placements: HashMap<Entity, String>,
+    /// Merged distant ground by chunk root. See [`Self::reserve_merged_ground`].
+    merged_ground: HashMap<Entity, MergedGroundReservation>,
     watches: BTreeMap<String, ResourceWatch>,
     prepared_resources: HashSet<String>,
     next_resource: u64,
@@ -200,6 +216,7 @@ impl FromWorld for StreamingRuntime {
             scenes: default(),
             cells: default(),
             placements: default(),
+            merged_ground: default(),
             watches: default(),
             prepared_resources: default(),
             next_resource: 0,
@@ -703,6 +720,74 @@ impl StreamingRuntime {
             if let Some(watch) = self.watches.get_mut(&cell.resource) {
                 watch.root_entity = Some(root);
             }
+        }
+    }
+
+    /// Whether merged ground of this size fits now. A caller that is told no waits: unlike a denied
+    /// reservation this does not count as memory pressure, because the separate pieces are drawn
+    /// meanwhile and nothing is missing.
+    pub(super) fn merged_ground_fits(&self, cost: MergedGroundCost) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        if self.pressure_blocked {
+            return false;
+        }
+        let limit = self.memory_limit.unwrap_or(0);
+        limit == 0
+            || self
+                .ledger
+                .totals()
+                .peak_bytes()
+                .and_then(|bytes| bytes.checked_add(cost.resident_bytes))
+                .and_then(|bytes| bytes.checked_add(cost.transient_bytes))
+                .is_some_and(|bytes| bytes <= limit)
+    }
+
+    /// Claims the memory of a chunk's merged ground before the merge starts. The claim ends when
+    /// the chunk's root is gone and its meshes have left both worlds.
+    pub(super) fn reserve_merged_ground(&mut self, root: Entity, cost: MergedGroundCost) -> bool {
+        if !self.enabled || self.merged_ground.contains_key(&root) {
+            return true;
+        }
+        let owner = format!("merged-ground:{}", root.to_bits());
+        if !self.ledger.reserve(
+            owner.clone(),
+            vec![ResourceReservation {
+                key: owner.clone(),
+                resident_bytes: cost.resident_bytes,
+                transient_bytes: cost.transient_bytes,
+            }],
+            self.memory_limit.unwrap_or(0),
+        ) {
+            return false;
+        }
+        self.add_watch(owner.clone(), None, None, None);
+        self.merged_ground.insert(
+            root,
+            MergedGroundReservation {
+                owner,
+                installed: false,
+            },
+        );
+        true
+    }
+
+    /// Records the merged meshes, whose upload ends the claim on working memory and whose removal
+    /// ends the whole claim.
+    pub(super) fn install_merged_ground(&mut self, root: Entity, meshes: Vec<AssetId<Mesh>>) {
+        if let Some(merged) = self.merged_ground.get_mut(&root)
+            && let Some(watch) = self.watches.get_mut(&merged.owner)
+        {
+            watch.demand.meshes = meshes;
+            merged.installed = true;
+        }
+    }
+
+    /// Gives up the claim of a merge that failed.
+    pub(super) fn abandon_merged_ground(&mut self, root: Entity) {
+        if let Some(merged) = self.merged_ground.remove(&root) {
+            self.abandon(&merged.owner);
         }
     }
 
@@ -1367,6 +1452,29 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
         {
             runtime.ledger.mark_prepared(owner);
             runtime.prepared_resources.insert(owner.clone());
+        }
+    }
+    let absent_ground: Vec<_> = runtime
+        .merged_ground
+        .keys()
+        .filter(|root| world.get_entity(**root).is_err())
+        .copied()
+        .collect();
+    for root in absent_ground {
+        runtime.abandon_merged_ground(root);
+    }
+    for merged in runtime.merged_ground.values() {
+        if merged.installed
+            && !runtime.prepared_resources.contains(&merged.owner)
+            && watch_prepared(
+                world,
+                &bridge,
+                gpu.as_ref(),
+                &runtime.watches[&merged.owner],
+            )
+        {
+            runtime.ledger.mark_prepared(&merged.owner);
+            runtime.prepared_resources.insert(merged.owner.clone());
         }
     }
     let scene_ids: HashSet<_> = runtime

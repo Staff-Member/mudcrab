@@ -10,8 +10,8 @@ use crate::{
     profiling::ProfilingState,
     swap_bridge::{SwapDrawn, SwapPrepared, SwapWaiting},
     terrain_lod_noise::{
-        LandNoise, LandNoiseMaterials, LodOverlapBuffer, LodOverlapUpload, NoisyTerrainLodMaterial,
-        TerrainLodSettings,
+        LOD_OVERLAP_SIDE, LandNoise, LandNoiseMaterials, LodOverlap, LodOverlapBuffer,
+        LodOverlapUpload, NoisyTerrainLodMaterial, TerrainLodSettings,
     },
     visual_profile::VisualProfile,
     world::{
@@ -209,11 +209,10 @@ pub(crate) struct LodStreaming {
     /// level-32 tier holds none, and then tier 16 is the widest tier.
     level32_present: bool,
     land_fades: LandFades,
-    pub(super) overlap_rect: Vec4,
-    /// The inclusive cell bounds behind `overlap_rect`. Absolute cells, so a render-origin
-    /// rebase does not change them.
-    overlap_bounds: Option<(IVec2, IVec2)>,
-    applied_overlap_rect: Option<Vec4>,
+    pub(super) overlap: LodOverlap,
+    /// The cells behind `overlap`. Absolute cells, so a render-origin rebase does not change them.
+    lowered_cells: HashSet<IVec2>,
+    applied_overlap: Option<LodOverlap>,
     overlap_admitted: HashSet<Entity>,
     /// The worldspace's LOD origin, in cells, taken from its chunks. LOD blocks align to it
     /// (RF-LOD-001). Zero until a chunk arrives.
@@ -224,7 +223,6 @@ pub(crate) struct LodStreaming {
     terrain_batch_fallback_chunks: u64,
     terrain_batch_pending_cpu_chunks: usize,
     terrain_batch_completion_report: Option<(u64, u64, u64)>,
-    terrain_batch_controls_warned: bool,
 }
 
 impl Default for LodStreaming {
@@ -251,9 +249,9 @@ impl Default for LodStreaming {
             applied_selection: AppliedSelection::default(),
             level32_present: false,
             land_fades: LandFades::default(),
-            overlap_rect: LodOverlapBuffer::EMPTY_RECT,
-            overlap_bounds: None,
-            applied_overlap_rect: None,
+            overlap: LodOverlap::EMPTY,
+            lowered_cells: HashSet::new(),
+            applied_overlap: None,
             overlap_admitted: HashSet::new(),
             grid_origin: IVec2::ZERO,
             visibility_stream_radius: None,
@@ -262,7 +260,6 @@ impl Default for LodStreaming {
             terrain_batch_fallback_chunks: 0,
             terrain_batch_pending_cpu_chunks: 0,
             terrain_batch_completion_report: None,
-            terrain_batch_controls_warned: false,
         }
     }
 }
@@ -1437,35 +1434,13 @@ pub(super) fn batch_ready_lod_chunks(
     )>,
     mut streaming: ResMut<LodStreaming>,
     mut profiler: ResMut<ProfilingState>,
+    mut runtime: Option<ResMut<super::runtime::StreamingRuntime>>,
 ) {
     streaming.terrain_batch_commit_used = false;
     let pending_dispatch = pending.iter().len();
     let mut in_flight_count = in_flight.iter().len();
     let pending_cpu = pending_dispatch + in_flight_count;
     let pending_gpu = activation.pending_count();
-    // Derived batches retain source scene assets and allocate additional meshes outside the
-    // scene-admission ledger. While request controls are enabled, the original hierarchy stays
-    // active and no batch is activated. Fixed mode can batch when request controls are off.
-    if requests::enabled(&config) {
-        if pending_cpu != 0 && !streaming.terrain_batch_controls_warned {
-            warn!(
-                "terrain LOD batching disabled with streaming admission/control limits; original meshes remain active until generated retained-byte reservations are supported"
-            );
-            streaming.terrain_batch_controls_warned = true;
-        }
-        for (entity, _, _) in &pending {
-            commands
-                .entity(entity)
-                .remove::<terrain_batching::PendingLodTerrainBatching>();
-        }
-        for (entity, _, _) in &in_flight {
-            commands
-                .entity(entity)
-                .remove::<terrain_batching::LodTerrainBatchTask>();
-        }
-        record_terrain_batch_progress(&mut streaming, &mut profiler, 0, pending_gpu);
-        return;
-    }
     record_terrain_batch_progress(&mut streaming, &mut profiler, pending_cpu, pending_gpu);
     if !preparation.has_render_backend() {
         for (entity, _, _) in &pending {
@@ -1522,7 +1497,7 @@ pub(super) fn batch_ready_lod_chunks(
                 streaming.terrain_batch_prepared_chunks += 1;
                 profiler.increment("lod/terrain_batch_chunks_prepared", 1);
                 profiler.increment("lod/terrain_batches_created", batches.len() as u64);
-                terrain_batching::install(
+                let merged = terrain_batching::install(
                     entity,
                     source,
                     batches,
@@ -1531,6 +1506,9 @@ pub(super) fn batch_ready_lod_chunks(
                     &mut meshes,
                     preparation.upload_readiness(),
                 );
+                if let Some(runtime) = &mut runtime {
+                    runtime.install_merged_ground(entity, merged);
+                }
                 streaming.submission_dirty = true;
                 if prepared_visibility_revision != streaming.visibility_revision {
                     streaming.visibility_dirty = true;
@@ -1539,6 +1517,9 @@ pub(super) fn batch_ready_lod_chunks(
                 committed += 1;
             }
             Err(reason) => {
+                if let Some(runtime) = &mut runtime {
+                    runtime.abandon_merged_ground(entity);
+                }
                 streaming.terrain_batch_fallback_chunks += 1;
                 debug!(?key, %reason, "terrain LOD keeps its original scene hierarchy");
                 profiler.increment("lod/terrain_batch_fallback_chunks", 1);
@@ -1571,6 +1552,15 @@ pub(super) fn batch_ready_lod_chunks(
         let Ok((_, _, item)) = pending.get(entity) else {
             continue;
         };
+        // The merged meshes come on top of the source scene, so they need memory of their own. While
+        // there is none, the chunk stays queued and its separate pieces stay drawn.
+        if let Some(runtime) = &mut runtime {
+            let cost = preparation.merged_cost(&item.patches, &children, &mesh_handles, &meshes);
+            if !runtime.merged_ground_fits(cost) || !runtime.reserve_merged_ground(entity, cost) {
+                profiler.increment("lod/terrain_batch_memory_waits", 1);
+                break;
+            }
+        }
         match preparation.start_task(
             entity,
             item.source.clone(),
@@ -1589,6 +1579,9 @@ pub(super) fn batch_ready_lod_chunks(
                 in_flight_count += 1;
             }
             Err(reason) => {
+                if let Some(runtime) = &mut runtime {
+                    runtime.abandon_merged_ground(entity);
+                }
                 streaming.terrain_batch_fallback_chunks += 1;
                 debug!(?key, %reason, "terrain LOD keeps its original scene hierarchy");
                 profiler.increment("lod/terrain_batch_fallback_chunks", 1);
@@ -1698,9 +1691,9 @@ impl QuadrantPatches {
 #[derive(Default)]
 pub(super) struct TerrainLodIndex {
     patches: HashMap<Entity, IndexedPatch>,
-    quadrants: HashMap<(IVec2, u8), QuadrantPatches>,
+    quadrants: HashMap<(IVec2, u8), QuadrantPatches, bevy::platform::hash::FixedHasher>,
     /// Quadrants whose patches changed since their visibility was last applied.
-    changed: HashSet<(IVec2, u8)>,
+    changed: HashSet<(IVec2, u8), bevy::platform::hash::FixedHasher>,
     /// Quadrants that retained batches covered at the last refresh: the next refresh's capacity.
     batch_quadrants: usize,
     ready_lod_patches: usize,
@@ -1884,7 +1877,7 @@ fn apply_quadrant_selection(
     apply: bool,
     batch_available: &HashMap<(IVec2, u8), u8, bevy::platform::hash::FixedHasher>,
     blocks: &BlockAvailability,
-    hidden_quadrants: &HashSet<(IVec2, u8)>,
+    hidden_quadrants: &HashSet<(IVec2, u8), bevy::platform::hash::FixedHasher>,
     patch_visibility: &mut Query<&mut Visibility, LodPatchFilter>,
     visible_total: &mut usize,
 ) -> bool {
@@ -2161,15 +2154,16 @@ pub(super) fn update_terrain_lod_visibility(
 
         // Quadrants hidden by `XCLC` land-hide flags without a `TerrainPatch` or
         // `MergedTerrainCoverage` stay suppressed so intentional ground holes remain open.
-        let hidden_quadrants: HashSet<(IVec2, u8)> = hidden_terrain
-            .quadrants
-            .iter()
-            .flat_map(|coverage| {
-                (0..4u8)
-                    .filter(move |&quadrant| (coverage.mask & (1 << quadrant)) != 0)
-                    .map(move |quadrant| (coverage.grid, quadrant))
-            })
-            .collect();
+        let hidden_quadrants: HashSet<(IVec2, u8), bevy::platform::hash::FixedHasher> =
+            hidden_terrain
+                .quadrants
+                .iter()
+                .flat_map(|coverage| {
+                    (0..4u8)
+                        .filter(move |&quadrant| (coverage.mask & (1 << quadrant)) != 0)
+                        .map(move |quadrant| (coverage.grid, quadrant))
+                })
+                .collect();
         let index = &mut *index;
         index.blocks_changed = false;
         // A whole block cannot hide one quadrant. A block that holds a land-hide quadrant is not
@@ -2226,20 +2220,32 @@ pub(super) fn update_terrain_lod_visibility(
         // batch removal also recomputes every quadrant (a held quadrant's tier bits may have
         // come from the removed batch) but still writes only the ones whose selection moved.
         let apply_all = force_apply || radius_changed || hidden_changed;
+        // The record of the last selection follows this one: only the quadrants that moved, came
+        // or went are written, because rebuilding it for every quadrant is a large share of the
+        // refresh.
+        let mut selected = std::mem::take(&mut streaming.p1().applied_selection);
         if full_refresh {
             index.quadrants.retain(|key, quadrant| {
                 let wanted = wanted_for_cell(key.0);
-                apply_quadrant_selection(
+                let before = quadrant.selected;
+                let has_changed = changed.contains(key);
+                let keep = apply_quadrant_selection(
                     *key,
                     quadrant,
                     wanted,
-                    apply_all || changed.contains(key),
+                    apply_all || has_changed,
                     &batch_available,
                     &blocks,
                     &hidden_quadrants,
                     &mut patch_visibility,
                     &mut visible_patches,
-                )
+                );
+                if !keep {
+                    selected.remove(key);
+                } else if has_changed || quadrant.selected != before {
+                    selected.insert(*key, quadrant.selected);
+                }
+                keep
             });
         } else {
             for key in changed {
@@ -2259,6 +2265,9 @@ pub(super) fn update_terrain_lod_visibility(
                     &mut visible_patches,
                 ) {
                     index.quadrants.remove(&key);
+                    selected.remove(&key);
+                } else {
+                    selected.insert(key, quadrant.selected);
                 }
             }
         }
@@ -2285,16 +2294,25 @@ pub(super) fn update_terrain_lod_visibility(
         // The batch selector takes the index's answer for every quadrant it still holds, plus a
         // fresh selection from retained member tiers alone for batch-only quadrants whose
         // sources were already finalized away.
-        let mut selected: HashMap<(IVec2, u8), Option<LodTier>, bevy::platform::hash::FixedHasher> =
-            HashMap::with_capacity_and_hasher(
-                index.quadrants.len() + batch_available.len(),
-                bevy::platform::hash::FixedHasher,
+        //
+        // A different length means that the record also held batch-only quadrants, or was cleared
+        // with its worldspace: then it is built again.
+        if selected.len() != index.quadrants.len() {
+            selected.clear();
+            selected.extend(
+                index
+                    .quadrants
+                    .iter()
+                    .map(|(key, quadrant)| (*key, quadrant.selected)),
             );
-        selected.extend(
+        }
+        #[cfg(test)]
+        assert!(
             index
                 .quadrants
                 .iter()
-                .map(|(key, quadrant)| (*key, quadrant.selected)),
+                .all(|(key, quadrant)| selected.get(key) == Some(&quadrant.selected)),
+            "the kept selection must equal a rebuilt one"
         );
         for (&key, &available) in &batch_available {
             selected.entry(key).or_insert_with(|| {
@@ -2323,6 +2341,9 @@ pub(super) fn update_terrain_lod_visibility(
         profiler.set_gauge("lod/ready_terrain_patches", ready_lod_patches as f64);
         profiler.set_gauge("lod/visible_terrain_patches", visible_total as f64);
         profiler.record_elapsed("lod/visibility", started);
+        if let Some(budget) = budget.as_deref_mut() {
+            budget.selection_ms = started.elapsed().as_secs_f64() * 1000.0;
+        }
     } else if upload_completed {
         let upload_started = Instant::now();
         batches.finish_uploads();
@@ -2795,64 +2816,68 @@ fn retail_overlap_bounds(
     min.cmple(max).all().then_some((min, max))
 }
 
-/// The cells that Mudcrab's streaming allows in the lowering rectangle: inclusive bounds grown
-/// outward from `centre` within `radius`.
+/// The cells of the grid around `centre` that Mudcrab's streaming allows to be lowered.
 ///
 /// STAND-IN(#1223): Mudcrab streams cells in any order, while the retail rule (RF-S9-A7-1,
-/// unreviewed transfer) knows no cell that is still loading. So the rectangle is also limited to
-/// cells whose near land is drawn or that have no land, and it is empty while `centre` still
-/// waits. With the whole grid loaded this changes nothing.
+/// unreviewed transfer) knows no cell that is still loading. So lowering is also limited to cells
+/// whose near land is drawn or that have no land. Each cell counts on its own: LOD land that stayed
+/// up under a drawn cell because a neighbour still loads would show through it. With the whole grid
+/// loaded this changes nothing.
 ///
-/// Returns `None` when no cell in the grid has ready near land or when `centre` itself is waiting
-/// for terrain. A cell that is proven to have no near land ([`StreamingWorld::has_no_unloaded_land`]
-/// and no terrain patch) does not stop an edge. A cell whose load failed otherwise does (#1208).
-fn streamed_cell_bounds(
+/// Empty when no cell in the grid has ready near land. A cell that is proven to have no near land
+/// ([`StreamingWorld::has_no_unloaded_land`] and no terrain patch) is lowered. A cell whose load
+/// failed otherwise is not (#1208).
+fn streamed_cells(
     centre: IVec2,
     radius: i32,
     cell_ready: impl Fn(IVec2) -> bool,
-    cell_allows_edge: impl Fn(IVec2) -> bool,
-) -> Option<(IVec2, IVec2)> {
-    if radius < 0 || !cell_allows_edge(centre) {
-        return None;
+    cell_no_land: impl Fn(IVec2) -> bool,
+) -> HashSet<IVec2> {
+    let grid = |radius: i32| {
+        (-radius..=radius)
+            .flat_map(move |y| (-radius..=radius).map(move |x| centre + IVec2::new(x, y)))
+    };
+    let allowed = |cell: &IVec2| cell_ready(*cell) || cell_no_land(*cell);
+    // The shader can only leave out cells within `LOD_OVERLAP_SIDE`.
+    let radius = if radius >= LOD_OVERLAP_SIDE / 2 && !grid(radius).all(|cell| allowed(&cell)) {
+        LOD_OVERLAP_SIDE / 2 - 1
+    } else {
+        radius
+    };
+    let cells: HashSet<IVec2> = grid(radius).filter(allowed).collect();
+    if cells.iter().any(|cell| cell_ready(*cell)) {
+        cells
+    } else {
+        HashSet::new()
     }
-    let mut min_x = centre.x;
-    let mut max_x = centre.x;
-    let mut min_y = centre.y;
-    let mut max_y = centre.y;
-    // Grow each side only when every enclosed cell along that edge (including diagonal corners)
-    // is ready or has no land, so LOD is never lowered under an unloaded corner cell.
-    loop {
-        let mut grew = false;
-        if min_x > centre.x - radius
-            && (min_y..=max_y).all(|y| cell_allows_edge(IVec2::new(min_x - 1, y)))
-        {
-            min_x -= 1;
-            grew = true;
-        }
-        if max_x < centre.x + radius
-            && (min_y..=max_y).all(|y| cell_allows_edge(IVec2::new(max_x + 1, y)))
-        {
-            max_x += 1;
-            grew = true;
-        }
-        if min_y > centre.y - radius
-            && (min_x..=max_x).all(|x| cell_allows_edge(IVec2::new(x, min_y - 1)))
-        {
-            min_y -= 1;
-            grew = true;
-        }
-        if max_y < centre.y + radius
-            && (min_x..=max_x).all(|x| cell_allows_edge(IVec2::new(x, max_y + 1)))
-        {
-            max_y += 1;
-            grew = true;
-        }
-        if !grew {
-            break;
+}
+
+/// The inclusive bounds around `cells`; `None` when there are none.
+fn cell_bounds(cells: &HashSet<IVec2>) -> Option<(IVec2, IVec2)> {
+    cells.iter().fold(None, |bounds, &cell| {
+        let (min, max) = bounds.unwrap_or((cell, cell));
+        Some((min.min(cell), max.max(cell)))
+    })
+}
+
+/// What the LOD land vertex shader reads for these lowered cells.
+fn overlap_for_cells(cells: &HashSet<IVec2>, origin: IVec2) -> LodOverlap {
+    let bounds = cell_bounds(cells);
+    let mut overlap = LodOverlap {
+        rect: overlap_rect_for_bounds(bounds, origin),
+        ..LodOverlap::EMPTY
+    };
+    if let Some((min, max)) = bounds {
+        let last = (max - min).min(IVec2::splat(LOD_OVERLAP_SIDE - 1));
+        for row in 0..=last.y {
+            for column in 0..=last.x {
+                if !cells.contains(&(min + IVec2::new(column, row))) {
+                    overlap.holes[row as usize / 4][row as usize % 4] |= 1 << column;
+                }
+            }
         }
     }
-    let any_ready = (min_y..=max_y).any(|y| (min_x..=max_x).any(|x| cell_ready(IVec2::new(x, y))));
-    any_ready.then_some((IVec2::new(min_x, min_y), IVec2::new(max_x, max_y)))
+    overlap
 }
 
 /// Converts inclusive cell bounds to the render-origin-relative `(centre.xy, half_extents.zw - 15)`
@@ -2917,9 +2942,9 @@ pub(super) fn shrink_terrain_lod_overlap(
 ) {
     let allowed = inputs
         .survey(&lod.overlap_admitted, CulledPatches::Wait)
-        .bounds(&lod.land_fades, &inputs.config.lod_fade);
-    let bounds = intersect_cell_bounds(lod.overlap_bounds, allowed);
-    publish_overlap_bounds(&mut lod, bounds, inputs.origin.0, upload);
+        .lowered(&lod.land_fades, &inputs.config.lod_fade);
+    let cells = allowed.intersection(&lod.lowered_cells).copied().collect();
+    publish_lowered_cells(&mut lod, cells, inputs.origin.0, upload);
 }
 
 /// Advances the land fades, computes the lowering rectangle from this frame's visibility and
@@ -2937,17 +2962,17 @@ pub(super) fn update_terrain_lod_overlap(
     lod.land_fades
         .advance(worldspace_id, &survey.drawn_land, fade, time.delta_secs());
     metrics.pending_land_fades = lod.land_fades.pending(fade);
-    let bounds = survey.bounds(&lod.land_fades, fade);
+    let cells = survey.lowered(&lod.land_fades, fade);
     lod.overlap_admitted = survey.admitted;
-    publish_overlap_bounds(&mut lod, bounds, inputs.origin.0, upload);
+    publish_lowered_cells(&mut lod, cells, inputs.origin.0, upload);
 }
 
 impl LodStreaming {
     /// Whether the distant land is lowered under every cell of the grid around `centre`, so none of
     /// it can show through the near land.
     pub(crate) fn land_is_lowered_around(&self, centre: IVec2, radius: i32) -> bool {
-        self.overlap_bounds.is_some_and(|(min, max)| {
-            min.cmple(centre - radius).all() && max.cmpge(centre + radius).all()
+        (-radius..=radius).all(|y| {
+            (-radius..=radius).all(|x| self.lowered_cells.contains(&(centre + IVec2::new(x, y))))
         })
     }
 }
@@ -2969,18 +2994,24 @@ struct OverlapSurvey {
     drawn_land: HashSet<IVec2>,
     /// `None` in an interior and without a camera or a stream radius.
     grid: Option<LoadedGrid>,
-    /// The bounds that Mudcrab's streaming allows ([`streamed_cell_bounds`]).
-    streamed: Option<(IVec2, IVec2)>,
+    /// The cells that Mudcrab's streaming allows ([`streamed_cells`]).
+    streamed: HashSet<IVec2>,
 }
 
 impl OverlapSurvey {
-    /// The inclusive cell bounds that may be lowered with these land fades.
-    fn bounds(&self, fades: &LandFades, settings: &LodFadeSettings) -> Option<(IVec2, IVec2)> {
-        let grid = self.grid?;
+    /// The cells that may be lowered with these land fades.
+    fn lowered(&self, fades: &LandFades, settings: &LodFadeSettings) -> HashSet<IVec2> {
+        let Some(grid) = self.grid else {
+            return HashSet::new();
+        };
         let retail = retail_overlap_bounds(grid.centre, grid.radius, |cell| {
             self.drawn_land.contains(&cell) && fades.is_fading(cell, settings)
         });
-        intersect_cell_bounds(retail, self.streamed)
+        let Some((min, max)) = retail else {
+            return HashSet::new();
+        };
+        let inside = |cell: &&IVec2| cell.cmpge(min).all() && cell.cmple(max).all();
+        self.streamed.iter().filter(inside).copied().collect()
     }
 }
 
@@ -2993,27 +3024,17 @@ enum CulledPatches {
     LowerWhenPrepared,
 }
 
-fn intersect_cell_bounds(
-    left: Option<(IVec2, IVec2)>,
-    right: Option<(IVec2, IVec2)>,
-) -> Option<(IVec2, IVec2)> {
-    let ((left_min, left_max), (right_min, right_max)) = left.zip(right)?;
-    let min = left_min.max(right_min);
-    let max = left_max.min(right_max);
-    min.cmple(max).all().then_some((min, max))
-}
-
-fn publish_overlap_bounds(
+fn publish_lowered_cells(
     lod: &mut LodStreaming,
-    bounds: Option<(IVec2, IVec2)>,
+    cells: HashSet<IVec2>,
     origin: IVec2,
     mut upload: LodOverlapUpload,
 ) {
-    let overlap_rect = overlap_rect_for_bounds(bounds, origin);
-    lod.overlap_bounds = bounds;
-    lod.overlap_rect = overlap_rect;
-    if lod.applied_overlap_rect != Some(overlap_rect) && upload.write(overlap_rect) {
-        lod.applied_overlap_rect = Some(overlap_rect);
+    let overlap = overlap_for_cells(&cells, origin);
+    lod.lowered_cells = cells;
+    lod.overlap = overlap;
+    if lod.applied_overlap != Some(overlap) && upload.write(overlap) {
+        lod.applied_overlap = Some(overlap);
     }
 }
 
@@ -3052,7 +3073,7 @@ impl TerrainOverlapInputs<'_, '_> {
             admitted: HashSet::new(),
             drawn_land: HashSet::new(),
             grid: None,
-            streamed: None,
+            streamed: HashSet::new(),
         };
         if let Some(centre) = centre {
             let worldspace_id =
@@ -3149,9 +3170,7 @@ impl TerrainOverlapInputs<'_, '_> {
                     })
             };
             survey.streamed =
-                streamed_cell_bounds(centre, config.stream_radius, cell_ready, |cell| {
-                    cell_ready(cell) || cell_no_land(cell)
-                });
+                streamed_cells(centre, config.stream_radius, cell_ready, cell_no_land);
             survey.drawn_land = merged_ready
                 .iter()
                 .chain(drawn_quadrants.iter().filter(|&&cell| cell_ready(cell)))
@@ -4994,7 +5013,7 @@ mod tests {
         // Waiting patches without SwapPrepared keep LOD un-lowered even when culled.
         app.update();
         assert_eq!(
-            app.world().resource::<LodStreaming>().overlap_rect,
+            app.world().resource::<LodStreaming>().overlap.rect,
             LodOverlapBuffer::EMPTY_RECT
         );
 
@@ -5009,7 +5028,7 @@ mod tests {
         set_visible_meshes(&mut app, vec![centre_patches[0]]);
         app.update();
         assert_eq!(
-            app.world().resource::<LodStreaming>().overlap_rect,
+            app.world().resource::<LodStreaming>().overlap.rect,
             LodOverlapBuffer::EMPTY_RECT
         );
 
@@ -5021,7 +5040,7 @@ mod tests {
         set_visible_meshes(&mut app, Vec::new());
         app.update();
         assert_eq!(
-            app.world().resource::<LodStreaming>().overlap_rect,
+            app.world().resource::<LodStreaming>().overlap.rect,
             Vec4::new(
                 0.5 * CELL_SIZE,
                 0.5 * CELL_SIZE,
@@ -5034,7 +5053,7 @@ mod tests {
         set_visible_meshes(&mut app, vec![centre_patches[1]]);
         app.update();
         assert_eq!(
-            app.world().resource::<LodStreaming>().overlap_rect,
+            app.world().resource::<LodStreaming>().overlap.rect,
             Vec4::new(
                 0.5 * CELL_SIZE,
                 0.5 * CELL_SIZE,
@@ -5057,7 +5076,7 @@ mod tests {
         }
         app.update();
         assert_eq!(
-            app.world().resource::<LodStreaming>().overlap_rect,
+            app.world().resource::<LodStreaming>().overlap.rect,
             Vec4::new(
                 CELL_SIZE,
                 0.5 * CELL_SIZE,
@@ -5066,14 +5085,14 @@ mod tests {
             )
         );
 
-        // Losing readiness on one centre quadrant clears the lowering rectangle so LOD stays up.
+        // Losing readiness on one centre quadrant raises LOD under the centre cell only.
         app.world_mut()
             .entity_mut(centre_patches[0])
             .remove::<TerrainSurfaceReady>();
         app.update();
         assert_eq!(
-            app.world().resource::<LodStreaming>().overlap_rect,
-            LodOverlapBuffer::EMPTY_RECT
+            app.world().resource::<LodStreaming>().overlap.rect,
+            overlap_rect_for_bounds(Some((IVec2::X, IVec2::X)), IVec2::ZERO)
         );
     }
 
@@ -5119,7 +5138,7 @@ mod tests {
         let with_east = overlap_rect_for_bounds(Some((IVec2::ZERO, IVec2::X)), IVec2::ZERO);
         let rect = |app: &mut App| {
             app.update();
-            app.world().resource::<LodStreaming>().overlap_rect
+            app.world().resource::<LodStreaming>().overlap.rect
         };
 
         // Never requested: unknown.
@@ -5167,7 +5186,7 @@ mod tests {
             let overlap = app
                 .world_mut()
                 .resource_mut::<Assets<ShaderBuffer>>()
-                .add(ShaderBuffer::from(LodOverlapBuffer::EMPTY_RECT));
+                .add(ShaderBuffer::from(LodOverlap::EMPTY));
             app.insert_resource(LodOverlapBuffer(overlap.clone()));
             let asset = app
                 .world()
@@ -5269,7 +5288,7 @@ mod tests {
             let overlap = app
                 .world_mut()
                 .resource_mut::<Assets<ShaderBuffer>>()
-                .add(ShaderBuffer::from(LodOverlapBuffer::EMPTY_RECT));
+                .add(ShaderBuffer::from(LodOverlap::EMPTY));
             app.insert_resource(LodOverlapBuffer(overlap));
             let asset = app
                 .world()
@@ -5452,26 +5471,52 @@ mod tests {
     }
 
     #[test]
-    fn terrain_overlap_excludes_unready_diagonal_corner_cells() {
-        let bounds = streamed_cell_bounds(
-            IVec2::ZERO,
-            1,
-            |cell| matches!((cell.x, cell.y), (0, 0) | (1, 0) | (0, 1)),
-            |cell| matches!((cell.x, cell.y), (0, 0) | (1, 0) | (0, 1)),
+    fn one_late_cell_leaves_a_hole_instead_of_holding_its_neighbours_up() {
+        let set = |cells: &[(i32, i32)]| -> HashSet<IVec2> {
+            cells.iter().copied().map(IVec2::from).collect()
+        };
+        let ready = set(&[(0, 0), (1, 0), (0, 1)]);
+        let cells = streamed_cells(IVec2::ZERO, 1, |cell| ready.contains(&cell), |_| false);
+        assert_eq!(cells, ready);
+        // The rectangle encloses the diagonal cell (1, 1) that is still loading; its bit keeps it up.
+        let origin = IVec2::new(3, -2);
+        let overlap = overlap_for_cells(&cells, origin);
+        assert_eq!(
+            overlap.rect,
+            overlap_rect_for_bounds(Some((IVec2::ZERO, IVec2::ONE)), origin)
         );
-        // (1, 0) and (0, 1) are ready while diagonal (1, 1) is still loading: the rectangle
-        // must not enclose (1, 1) and instead grows only where the full edge is ready.
-        assert_eq!(bounds, Some((IVec2::ZERO, IVec2::new(1, 0))));
+        assert_eq!(overlap.holes[0], UVec4::new(0, 0b10, 0, 0));
+        assert_eq!(overlap.holes[1..], [UVec4::ZERO; 7]);
 
-        // Once the diagonal corner (1, 1) finishes loading, all four cells in [0..=1] x [0..=1]
-        // qualify and the rectangle expands over the full 2x2 quadrant corner.
-        let full_quad = streamed_cell_bounds(
-            IVec2::ZERO,
-            1,
-            |cell| matches!((cell.x, cell.y), (0, 0) | (1, 0) | (0, 1) | (1, 1)),
-            |cell| matches!((cell.x, cell.y), (0, 0) | (1, 0) | (0, 1) | (1, 1)),
+        // The player's own cell may be the late one.
+        let around: HashSet<IVec2> = grid_cells().filter(|cell| *cell != IVec2::ZERO).collect();
+        let cells = streamed_cells(IVec2::ZERO, 1, |cell| around.contains(&cell), |_| false);
+        assert_eq!(cells, around);
+        assert_eq!(
+            overlap_for_cells(&cells, IVec2::ZERO).holes[0],
+            UVec4::new(0, 0b10, 0, 0)
         );
-        assert_eq!(full_quad, Some((IVec2::ZERO, IVec2::new(1, 1))));
+
+        // Cells without land alone lower nothing.
+        let none = streamed_cells(IVec2::ZERO, 1, |_| false, |_| true);
+        assert!(none.is_empty());
+        assert_eq!(overlap_for_cells(&none, IVec2::ZERO), LodOverlap::EMPTY);
+    }
+
+    /// The shader has bits for 32 cells a side. A wider grid with a late cell keeps to them.
+    #[test]
+    fn a_grid_wider_than_the_hole_bits_shrinks_only_while_a_cell_is_late() {
+        let late = IVec2::new(20, 0);
+        let waiting = streamed_cells(IVec2::ZERO, 20, |cell| cell != late, |_| false);
+        assert_eq!(
+            cell_bounds(&waiting),
+            Some((IVec2::splat(-15), IVec2::splat(15)))
+        );
+        let whole = streamed_cells(IVec2::ZERO, 20, |_| true, |_| false);
+        assert_eq!(
+            cell_bounds(&whole),
+            Some((IVec2::splat(-20), IVec2::splat(20)))
+        );
     }
 
     #[test]
@@ -6932,7 +6977,7 @@ mod tests {
         }
 
         fn overlap_rect(&self) -> Vec4 {
-            self.world.resource::<LodStreaming>().overlap_rect
+            self.world.resource::<LodStreaming>().overlap.rect
         }
     }
 
@@ -7118,17 +7163,17 @@ mod tests {
         assert_eq!(seam.visibility(lod[0]), Visibility::Hidden);
     }
 
-    /// The rectangle the render world holds: `ExtractSchedule` copies the buffer only in a frame
+    /// The lowered cells the render world holds: `ExtractSchedule` copies the buffer only in a frame
     /// whose asset events name it, and it copies the value the frame ends with.
     #[derive(Resource)]
-    struct UploadedRect(Vec4);
+    struct UploadedOverlap(LodOverlap);
 
     /// LOD land materials that were marked as modified.
     #[derive(Resource, Default)]
     struct ModifiedLodMaterials(usize);
 
-    fn record_uploaded_rect(
-        mut uploaded: ResMut<UploadedRect>,
+    fn record_uploaded_overlap(
+        mut uploaded: ResMut<UploadedOverlap>,
         mut events: bevy::ecs::message::MessageReader<AssetEvent<ShaderBuffer>>,
         buffers: Res<Assets<ShaderBuffer>>,
         mut modified: ResMut<ModifiedLodMaterials>,
@@ -7138,10 +7183,15 @@ mod tests {
             if let AssetEvent::Added { id } | AssetEvent::Modified { id } = event
                 && let Some(data) = buffers.get(*id).and_then(|buffer| buffer.data.as_ref())
             {
-                let value = |index: usize| {
-                    f32::from_le_bytes(data[index * 4..index * 4 + 4].try_into().unwrap())
+                let word = |index: usize| {
+                    u32::from_le_bytes(data[index * 4..index * 4 + 4].try_into().unwrap())
                 };
-                uploaded.0 = Vec4::new(value(0), value(1), value(2), value(3));
+                uploaded.0 = LodOverlap {
+                    rect: Vec4::from_array(std::array::from_fn(|i| f32::from_bits(word(i)))),
+                    holes: std::array::from_fn(|row| {
+                        UVec4::from_array(std::array::from_fn(|i| word(4 + row * 4 + i)))
+                    }),
+                };
             }
         }
         modified.0 += material_events
@@ -7173,13 +7223,13 @@ mod tests {
         .init_resource::<StreamingMetrics>()
         .insert_resource(RenderOrigin(IVec2::ZERO))
         .insert_resource(LodStreaming::default())
-        .insert_resource(UploadedRect(LodOverlapBuffer::EMPTY_RECT))
+        .insert_resource(UploadedOverlap(LodOverlap::EMPTY))
         .init_resource::<ModifiedLodMaterials>()
-        .add_systems(Last, record_uploaded_rect);
+        .add_systems(Last, record_uploaded_overlap);
         let overlap = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .add(ShaderBuffer::from(LodOverlapBuffer::EMPTY_RECT));
+            .add(ShaderBuffer::from(LodOverlap::EMPTY));
         app.insert_resource(LodOverlapBuffer(overlap));
         register(&mut app);
         let material = app
@@ -7244,16 +7294,16 @@ mod tests {
                 update_terrain_lod_overlap.after(VisibilitySystems::CheckVisibility),
             );
         }
-        let all = (IVec2::splat(-1), IVec2::splat(1));
-        let without_east = (IVec2::splat(-1), IVec2::new(0, 1));
+        let all: HashSet<IVec2> = grid_cells().collect();
+        let without_east: HashSet<IVec2> = grid_cells().filter(|cell| *cell != IVec2::X).collect();
         let rebased = IVec2::new(1, 0);
         for (register, same_frame) in [
             (register_terrain_lod_overlap as fn(&mut App), true),
             (visibility_pass_only as fn(&mut App), false),
         ] {
             let (mut app, camera, east) = upload_timing_app(register);
-            let mut held = overlap_rect_for_bounds(Some(all), IVec2::ZERO);
-            assert_eq!(app.world().resource::<UploadedRect>().0, held);
+            let mut held = overlap_for_cells(&all, IVec2::ZERO);
+            assert_eq!(app.world().resource::<UploadedOverlap>().0, held);
 
             // A render-origin rebase, as `update_render_origin` applies it in `Update`.
             app.world_mut().resource_mut::<RenderOrigin>().0 = rebased;
@@ -7262,23 +7312,23 @@ mod tests {
                 .unwrap()
                 .translation
                 .x -= CELL_SIZE;
-            let after_rebase = overlap_rect_for_bounds(Some(all), rebased);
+            let after_rebase = overlap_for_cells(&all, rebased);
             assert_ne!(after_rebase, held);
             app.update();
-            let uploaded = app.world().resource::<UploadedRect>().0;
+            let uploaded = app.world().resource::<UploadedOverlap>().0;
             assert_eq!(uploaded, if same_frame { after_rebase } else { held });
             app.update();
-            assert_eq!(app.world().resource::<UploadedRect>().0, after_rebase);
+            assert_eq!(app.world().resource::<UploadedOverlap>().0, after_rebase);
             held = after_rebase;
 
             // Near terrain unloads under the east edge of the rectangle.
             app.world_mut().despawn(east[0]);
-            let after_loss = overlap_rect_for_bounds(Some(without_east), rebased);
+            let after_loss = overlap_for_cells(&without_east, rebased);
             app.update();
-            let uploaded = app.world().resource::<UploadedRect>().0;
+            let uploaded = app.world().resource::<UploadedOverlap>().0;
             assert_eq!(uploaded, if same_frame { after_loss } else { held });
             app.update();
-            assert_eq!(app.world().resource::<UploadedRect>().0, after_loss);
+            assert_eq!(app.world().resource::<UploadedOverlap>().0, after_loss);
 
             // The whole grid unloads, as a teleport or a space change does.
             let mut patches = app
@@ -7289,11 +7339,11 @@ mod tests {
                 app.world_mut().despawn(patch);
             }
             app.update();
-            let uploaded = app.world().resource::<UploadedRect>().0;
+            let uploaded = app.world().resource::<UploadedOverlap>().0;
             assert_eq!(
                 uploaded,
                 if same_frame {
-                    LodOverlapBuffer::EMPTY_RECT
+                    LodOverlap::EMPTY
                 } else {
                     after_loss
                 }
@@ -7302,19 +7352,6 @@ mod tests {
             // specialized again. The rectangle changes while land fades in, so it must not do that.
             assert_eq!(app.world().resource::<ModifiedLodMaterials>().0, 0);
         }
-    }
-
-    #[test]
-    fn the_shrink_pass_only_keeps_cells_of_the_previous_rectangle() {
-        let rect = |min: (i32, i32), max: (i32, i32)| Some((IVec2::from(min), IVec2::from(max)));
-        let previous = rect((-1, -1), (1, 1));
-        assert_eq!(
-            intersect_cell_bounds(previous, rect((0, -2), (2, 2))),
-            rect((0, -1), (1, 1))
-        );
-        assert_eq!(intersect_cell_bounds(previous, rect((3, 3), (4, 4))), None);
-        assert_eq!(intersect_cell_bounds(None, previous), None);
-        assert_eq!(intersect_cell_bounds(previous, None), None);
     }
 
     #[test]
@@ -7393,7 +7430,7 @@ mod tests {
             "real Camera3d VisibleEntities should track ready TerrainPatch meshes"
         );
         assert_eq!(
-            app.world().resource::<LodStreaming>().overlap_rect,
+            app.world().resource::<LodStreaming>().overlap.rect,
             LodOverlapBuffer::EMPTY_RECT,
             "in-view prepared+waiting quadrants must keep LOD un-lowered until SwapWaiting clears"
         );
@@ -7408,7 +7445,7 @@ mod tests {
             .get(TypeId::of::<Mesh3d>());
         assert!(visible_culled.is_empty());
         assert_ne!(
-            app.world().resource::<LodStreaming>().overlap_rect,
+            app.world().resource::<LodStreaming>().overlap.rect,
             LodOverlapBuffer::EMPTY_RECT,
             "frustum-culled prepared quadrants admit into overlap_rect"
         );
@@ -7417,7 +7454,7 @@ mod tests {
         app.world_mut().entity_mut(camera).insert(look_at_center);
         app.update();
         assert_ne!(
-            app.world().resource::<LodStreaming>().overlap_rect,
+            app.world().resource::<LodStreaming>().overlap.rect,
             LodOverlapBuffer::EMPTY_RECT,
             "previously admitted patches turning back into view must stay lowered while SwapWaiting"
         );
@@ -7738,7 +7775,7 @@ mod tests {
             .resource_mut::<Time>()
             .advance_by(Duration::from_secs(1));
         app.update();
-        app.world().resource::<LodStreaming>().overlap_bounds
+        cell_bounds(&app.world().resource::<LodStreaming>().lowered_cells)
     }
 
     fn grid_cells() -> impl Iterator<Item = IVec2> {

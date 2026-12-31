@@ -537,6 +537,9 @@ struct StreamingCommitBudget {
     lod_priority: bool,
     reserved_for_lod: bool,
     prefer_deferred_response: bool,
+    /// This frame's distant terrain selection. It follows the camera, not the budgets, so like
+    /// `StreamingRuntime::bookkeeping_ms` it is not work that the loader can shed.
+    selection_ms: f64,
 }
 
 impl Default for StreamingCommitBudget {
@@ -548,6 +551,7 @@ impl Default for StreamingCommitBudget {
             lod_priority: false,
             reserved_for_lod: false,
             prefer_deferred_response: true,
+            selection_ms: 0.0,
         }
     }
 }
@@ -1911,15 +1915,16 @@ fn collect_cells(
 
 fn finish_streaming_commit_budget(
     config: Res<EngineConfig>,
-    budget: Res<StreamingCommitBudget>,
+    mut budget: ResMut<StreamingCommitBudget>,
     mut metrics: ResMut<StreamingMetrics>,
     mut profiler: ResMut<ProfilingState>,
     mut runtime: Option<ResMut<runtime::StreamingRuntime>>,
     loading_phase: Option<Res<LoadingPhase>>,
 ) {
+    let selection_ms = std::mem::take(&mut budget.selection_ms);
     if let Some(runtime) = runtime.as_mut() {
         let window_ms = budget.frame_started.elapsed().as_secs_f64() * 1000.0;
-        runtime.previous_commit_ms = (window_ms - runtime.bookkeeping_ms).max(0.0);
+        runtime.previous_commit_ms = (window_ms - runtime.bookkeeping_ms - selection_ms).max(0.0);
     }
     if budget.commits == 0 {
         return;
@@ -14777,6 +14782,24 @@ mod tests {
         assert!(work(0.0) >= 20.0);
         // The clock runs on, so only a bookkeeping share beyond the whole window is exact.
         assert_eq!(work(1_000_000.0), 0.0);
+
+        // Distant terrain selection is left out once, for the frame that ran it.
+        app.world_mut()
+            .resource_mut::<StreamingCommitBudget>()
+            .selection_ms = 1_000_000.0;
+        app.world_mut()
+            .resource_mut::<runtime::StreamingRuntime>()
+            .bookkeeping_ms = 0.0;
+        let mut finish = || {
+            app.world_mut()
+                .run_system_once(finish_streaming_commit_budget)
+                .unwrap();
+            app.world()
+                .resource::<runtime::StreamingRuntime>()
+                .previous_commit_ms
+        };
+        assert_eq!(finish(), 0.0);
+        assert!(finish() >= 20.0);
     }
 
     #[test]

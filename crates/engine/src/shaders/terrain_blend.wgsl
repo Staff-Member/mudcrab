@@ -77,6 +77,20 @@ fn lod_land_drop(
     return select(0.0, width_scale * (drop_amount + transformed_z * 1e-9), inside);
 }
 
+// The loaded cells that all LOD land shares. `rect` is the rectangle around the lowered cells: centre
+// XY, then half extents minus 15. `holes` marks the cells inside it whose near land is not drawn
+// yet, one bit a cell: `holes[row / 4][row % 4]`, bit `column`, from the south-west corner.
+struct LodOverlap {
+    rect: vec4<f32>,
+    holes: array<vec4<u32>, 8>,
+}
+
+// The column or row that the point `side` units (15 or -15) away from `position` lies in.
+fn lod_overlap_cell(position: f32, rect_centre: f32, rect_half: f32, side: f32) -> f32 {
+    let low = rect_centre - rect_half - 15.0;
+    return clamp(floor((position + side - low) / 4096.0), 0.0, 31.0);
+}
+
 // Beyond 70,000 units, bias LOD clip Z slightly farther away (`+0.5 * saturate((clipZ - 70000) * 0.0001)`).
 // `clip.w` (the view depth in Bevy's infinite reverse-Z) approximates retail's forward-Z pre-divide
 // `clipZ`, which is about 12 units lower at 70,000, so this ramp starts that much early. Bevy depth
