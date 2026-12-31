@@ -2160,9 +2160,14 @@ fn terrain_water_fixture_snapshot() -> TerrainSnapshot {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a Bevy system: each argument is a resource it reads"
+)]
 fn setup_terrain_water_fixture(
     mut commands: Commands,
     config: Res<EngineConfig>,
+    profile: Res<crate::visual_profile::VisualProfile>,
     reflection: Res<WaterReflectionTexture>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut terrain_materials: ResMut<Assets<TerrainMaterial>>,
@@ -2223,6 +2228,7 @@ fn setup_terrain_water_fixture(
         ));
     }
     let [deep_r, deep_g, deep_b] = DEFAULT_WATER_DEEP_COLOR;
+    let water_units = crate::retail_lighting::LightUnits::of(*profile);
     commands.spawn((
         Name::new("Terrain/water fixture water"),
         Mesh3d(meshes.add(Plane3d::default().mesh().size(2200.0, 2200.0))),
@@ -2232,6 +2238,7 @@ fn setup_terrain_water_fixture(
                     base_color: crate::render::water_deep_color(
                         [deep_r, deep_g, deep_b],
                         crate::sky::SkyPalette::SKYRIM_CLEAR_DAY_WATER_MULTIPLIER,
+                        water_units,
                     ),
                     metallic: 0.15,
                     perceptual_roughness: 0.06,
@@ -2241,6 +2248,7 @@ fn setup_terrain_water_fixture(
                     ..default()
                 },
                 extension: WaterExtension::with_reflection(reflection.0.clone(), Some(flow_normal))
+                    .with_light_units(water_units)
                     .with_water_multiplier(
                         crate::sky::SkyPalette::SKYRIM_CLEAR_DAY_WATER_MULTIPLIER,
                     )
