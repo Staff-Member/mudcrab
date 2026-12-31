@@ -134,12 +134,18 @@ impl SkinTextureSet {
                 .is_some_and(|(folder, _)| matches!(folder, "male" | "female"))
         };
         // silent-ok: a split always yields a first part.
-        let name = self.diffuse.rsplit('/').next().unwrap_or_default();
+        let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+        let named = |path: &str, parts: [&str; 2]| {
+            let name = name(path);
+            parts.iter().any(|part| name.contains(part))
+        };
         folder(&self.diffuse)
             && folder(&self.normal)
-            && ["body_1.", "hands_1."]
-                .iter()
-                .any(|part| name.contains(part))
+            && named(&self.diffuse, ["body_1.", "hands_1."])
+            // A set may change the gloss alone.
+            && self.specular.as_deref().is_none_or(|specular| {
+                folder(specular) && named(specular, ["body_1_s.", "hands_1_s."])
+            })
     }
 }
 
@@ -284,7 +290,10 @@ struct SkinToneSourceMaterial<M: Material>(Handle<M>);
 
 /// What tells one derived material from another of the same model material: the tone's bits and the
 /// diffuse and normal map of the skin texture set.
-type DerivedSkin = (Option<[u32; 3]>, Option<[AssetId<Image>; 2]>);
+type DerivedSkin = (
+    Option<[u32; 3]>,
+    Option<(AssetId<Image>, AssetId<Image>, Option<AssetId<Image>>)>,
+);
 
 /// One material per model material, tone and skin texture set. The cache holds ids, not handles: a
 /// derived material is freed with the last surface that draws with it, as a cell unloads, and
@@ -389,7 +398,13 @@ fn apply_actor_skin_tone<M: TintedSkinMaterial>(
             if skin.is_none() && tone.is_none() {
                 continue;
             }
-            let skin_key = skin.map(|skin| [skin.diffuse.id(), skin.normal.id()]);
+            let skin_key = skin.map(|skin| {
+                (
+                    skin.diffuse.id(),
+                    skin.normal.id(),
+                    skin.specular.as_ref().map(Handle::id),
+                )
+            });
             let key = (source.id(), (tone_key, skin_key));
             let cached = cache
                 .0

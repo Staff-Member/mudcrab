@@ -762,7 +762,10 @@ impl ActorCatalog {
             .find(model.base_form_id)
             .or_else(|| {
                 // A pack from before the converter dressed leveled actors has only the pick's own
-                // outfit, matched to the pick's race and sex.
+                // outfit, matched to the pick's race and sex. In a later one the base drew nothing.
+                if self.outfits.leveled_actors {
+                    return None;
+                }
                 let picked = self.models.get(&model.supplier(USE_INVENTORY))?;
                 (picked.race_id == model.race_id && picked.sex == model.sex)
                     .then(|| self.outfits.find(picked.base_form_id))?
@@ -1235,8 +1238,9 @@ mod tests {
             insert_actor(&connection, id, 0, "male", "unresolved", None, None);
         }
         let directory = tempfile::tempdir().unwrap();
-        let outfits = ActorOutfitCatalog {
+        let mut outfits = ActorOutfitCatalog {
             version: VERSION,
+            leveled_actors: false,
             outfits: vec![ActorOutfit {
                 npc_id: 0x10,
                 outfit_id: 9,
@@ -1271,6 +1275,17 @@ mod tests {
         for id in [0x23, 0x24] {
             assert!(catalog.spawn_plan(catalog.get(id).unwrap()).is_err());
         }
+
+        // A catalog that knows leveled actors has no row for one that drew nothing.
+        outfits.leveled_actors = true;
+        std::fs::write(
+            directory.path().join(PATH),
+            serde_json::to_vec(&outfits).unwrap(),
+        )
+        .unwrap();
+        let catalog = ActorCatalog::from_connection_with_assets_root(&connection, directory.path());
+        let plan = catalog.spawn_plan(catalog.get(0x20).unwrap()).unwrap();
+        assert_eq!(plan.outfit, None);
     }
 
     #[test]
@@ -1786,6 +1801,7 @@ mod tests {
     fn blacksmith_outfit(npc: u32) -> shared::actor_outfits::ActorOutfitCatalog {
         shared::actor_outfits::ActorOutfitCatalog {
             version: shared::actor_outfits::VERSION,
+            leveled_actors: true,
             outfits: vec![shared::actor_outfits::ActorOutfit {
                 npc_id: npc,
                 outfit_id: 0x57c4c,

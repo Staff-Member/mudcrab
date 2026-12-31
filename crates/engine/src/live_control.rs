@@ -135,6 +135,8 @@ pub(crate) fn stop(world: &mut World) {
         return;
     }
     control.on = false;
+    // The game never got these presses, so there is nothing to release.
+    control.held.retain(|held| held.sent);
     for held in &mut control.held {
         held.seconds = 0.0;
     }
@@ -314,6 +316,10 @@ fn snap(world: &mut World, args: &[&str]) -> Result<String, String> {
     {
         return Err("the window is minimised and draws nothing; restore it, or start the game with --hidden-window".into());
     }
+    // The window gives one picture per frame, to one request.
+    if world.query::<&Screenshot>().iter(world).next().is_some() {
+        return Err("another picture is still being taken; try again".into());
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
@@ -448,6 +454,29 @@ mod tests {
         assert_eq!(capture(&app), CursorCapture::Released);
         app.update();
         assert!(paused(&app));
+    }
+
+    #[test]
+    fn a_press_that_was_never_sent_ends_with_the_control() {
+        let mut app = session();
+        run(&mut app, "Control on");
+        run(&mut app, "Press w 5");
+        run(&mut app, "Control off");
+        app.update();
+        let keys = app.world().resource::<ButtonInput<KeyCode>>();
+        assert!(!keys.just_pressed(KeyCode::KeyW) && !keys.pressed(KeyCode::KeyW));
+    }
+
+    #[test]
+    fn two_pictures_at_once_are_refused() {
+        let mut app = session();
+        let directory = tempfile::tempdir().unwrap();
+        let mut snap = |name: &str| {
+            let path = directory.path().join(name);
+            run(&mut app, &format!("Snap {}", path.display()))
+        };
+        assert!(snap("a.png").starts_with("picture requested"));
+        assert!(snap("b.png").contains("still being taken"));
     }
 
     #[test]

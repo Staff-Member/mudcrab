@@ -17,7 +17,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use crate::{
     config::EngineConfig,
     console::{AppConsoleExt, ConsoleCommand},
-    door_crossing::travel_through,
+    door_crossing::{ALREADY_CROSSING, DoorCrossing, travel_through},
     doors::{DoorDestination, LoadDoor},
     physics::{LookIntent, TeleportPlayer},
     streaming::{ActiveSpace, RenderOrigin, StreamingWorld},
@@ -224,6 +224,13 @@ fn teleport_to_cell(
     grid_y: i32,
     worldspace_id: u32,
 ) -> Result<(), String> {
+    // The crossing would still end at its own door after the player has moved.
+    if world
+        .get_resource::<DoorCrossing>()
+        .is_some_and(DoorCrossing::is_active)
+    {
+        return Err(ALREADY_CROSSING.to_owned());
+    }
     let space = *world
         .get_resource::<ActiveSpace>()
         .ok_or("no world is streaming in this run")?;
@@ -277,7 +284,6 @@ mod tests {
     use super::*;
     use crate::{
         console::{ConsoleState, execute_line},
-        door_crossing::DoorCrossing,
         physics::headless,
         sky::CameraSpace,
         world::components::StreamingCamera,
@@ -616,6 +622,19 @@ mod tests {
         // A second move cannot start until the first has ended.
         execute_line(app.world_mut(), "coc riverwoodtrader");
         assert!(scrollback(&app).contains("already on the way"));
+    }
+
+    /// Also when the cell is loaded and the player could be put there at once.
+    #[test]
+    fn coe_waits_for_a_crossing_to_end() {
+        let directory = database();
+        let mut app = command_app(&directory);
+        execute_line(app.world_mut(), "coc riverwoodtrader");
+        let before = (target(&app), camera_position(&mut app));
+        execute_line(app.world_mut(), "coe 5 -12");
+        assert!(scrollback(&app).contains("already on the way"));
+        app.update();
+        assert_eq!((target(&app), camera_position(&mut app)), before);
     }
 
     /// The planner keeps only the active space resident, so a move out of an interior switches the

@@ -34,6 +34,7 @@ pub fn resolve_actor_outfits(
 ) -> ActorOutfitCatalog {
     let mut catalog = ActorOutfitCatalog {
         version: VERSION,
+        leveled_actors: true,
         ..Default::default()
     };
     let with_race: HashMap<u32, &ActorModelRow> = models

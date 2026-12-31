@@ -182,6 +182,11 @@ impl EmittingMaterial for StandardMaterial {
     fn base_mut(&mut self) -> &mut StandardMaterial {
         self
     }
+
+    /// An unlit surface, such as the glow of a fire, shows only its base colour.
+    fn uses_additive_source_colour(&self) -> bool {
+        self.unlit
+    }
 }
 
 impl EmittingMaterial for NifDepthMaterial {
@@ -190,7 +195,7 @@ impl EmittingMaterial for NifDepthMaterial {
     }
 
     fn uses_additive_source_colour(&self) -> bool {
-        self.extension.state.uses_effect_emittance
+        self.extension.state.uses_effect_emittance || self.base.unlit
     }
 }
 
@@ -539,6 +544,19 @@ mod tests {
             Color::linear_rgba(2.0, 1.0, 0.5, 0.5)
         );
         assert_eq!(night.extension.state, state);
+    }
+
+    /// The glow of a fire has no decal flags. It is unlit, so its emission sits in the base colour.
+    #[test]
+    fn an_unlit_glow_takes_the_colour_it_shows() {
+        let glow = StandardMaterial {
+            base_color: Color::linear_rgba(2.0, 2.0, 2.0, 0.5),
+            unlit: true,
+            ..default()
+        };
+        let lit = lit_by(&glow, LinearRgba::rgb(1.0, 0.5, 0.25));
+        assert_eq!(lit.base_color, Color::linear_rgba(2.0, 1.0, 0.5, 0.5));
+        assert_eq!(lit.emissive, glow.emissive);
     }
 
     #[test]
