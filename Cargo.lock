@@ -2348,6 +2348,7 @@ dependencies = [
  "ddsfile",
  "dummy-content",
  "flate2",
+ "game-files",
  "glam 0.32.1",
  "gltf",
  "image_dds 0.7.2",
@@ -2855,6 +2856,7 @@ dependencies = [
  "ddsfile",
  "dummy-content",
  "flate2",
+ "game-files",
  "gif",
  "gltf",
  "image 0.25.10",
@@ -3190,6 +3192,25 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "game-files"
+version = "0.1.0"
+dependencies = [
+ "bcdec_rs",
+ "color-eyre",
+ "dummy-content",
+ "flate2",
+ "ktx2",
+ "lz4_flex",
+ "memmap2",
+ "proptest",
+ "serde",
+ "serde_json",
+ "shared",
+ "tempfile",
+ "winreg",
 ]
 
 [[package]]
@@ -4200,13 +4221,13 @@ dependencies = [
  "bevy",
  "converter",
  "crossbeam-channel",
+ "game-files",
  "mo2",
  "rusqlite",
  "serde_json",
  "shared",
  "tempfile",
  "tokio",
- "winreg",
 ]
 
 [[package]]

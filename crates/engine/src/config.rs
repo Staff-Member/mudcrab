@@ -535,6 +535,8 @@ pub struct EngineConfig {
     /// Launch setting ownership, including accepted INI values and automatic grass coverage.
     pub settings_overrides: Vec<String>,
     pub assets_dir: PathBuf,
+    /// Skyrim's own `Data` folder, where textures are read from. `None` looks for it.
+    pub data_dir: Option<PathBuf>,
     /// Explicit local report destination. `None` uses the per-user application-data directory.
     pub bug_report_dir: Option<PathBuf>,
     pub worldspace_id: u32,
@@ -918,6 +920,7 @@ impl Default for EngineConfig {
             grass_tuning_info: false,
             settings_overrides: Vec::new(),
             assets_dir: PathBuf::from("modern_assets"),
+            data_dir: None,
             bug_report_dir: None,
             worldspace_id: 0x3c,
             start_grid: (0, 0),
@@ -1071,6 +1074,7 @@ Streams converted cells from a world database. With no options it reads
 
 Assets and start position:
   --assets <dir>                        converted asset directory to stream (default: modern_assets)
+  --data <dir>                          Skyrim's Data directory, read for textures (default: found)
   --worldspace <id>                     worldspace form id, decimal or 0x-hex (default: 0x3c)
   --grid-x <cell>                       starting cell x (default: 0)
   --grid-y <cell>                       starting cell y (default: 0)
@@ -1770,6 +1774,13 @@ impl EngineConfig {
                         "a directory holding converted assets",
                         args.next(),
                     )?;
+                }
+                "--data" => {
+                    config.data_dir = Some(take_value(
+                        "--data",
+                        "Skyrim's Data directory",
+                        args.next(),
+                    )?);
                 }
                 "--bug-report-dir" => {
                     let path = take_raw(

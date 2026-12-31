@@ -5,6 +5,7 @@ members = [
     "crates/converter",
     "crates/dummy-content",
     "crates/engine",
+    "crates/game-files",
     "crates/launcher",
     "crates/mo2",
     "crates/retail-rules",

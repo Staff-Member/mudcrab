@@ -16,10 +16,11 @@ pub mod runner;
 pub mod state;
 pub mod status;
 
-use crate::{LauncherSet, game_detection};
+use crate::LauncherSet;
 use bevy::prelude::*;
 use converter::Cancellation;
 use crossbeam_channel::Receiver;
+use game_files::detection as game_detection;
 use runner::RunMessage;
 use state::{ConversionState, Effect, Input};
 use std::fmt::Write as _;

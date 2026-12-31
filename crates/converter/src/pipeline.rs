@@ -49,6 +49,11 @@ use color_eyre::{
     Result,
     eyre::{WrapErr, bail, ensure, eyre},
 };
+use game_files::load_order::archive_stem_matches_plugin;
+pub(crate) use game_files::load_order::{
+    archive_load_order_priority, installed_archive_owners, non_mo2_archive_is_active,
+    sort_archives_by_load_order,
+};
 use log::{info, warn};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -4672,34 +4677,6 @@ fn prune_removed_mo2_outputs(staging: &Path, sources: &[PathBuf]) -> Result<()> 
     Ok(())
 }
 
-/// Record installed direct-Data archive owners, including disabled and recovered-away plugins.
-/// Plugins sharing a stem can share companions; any surviving plugin with that stem activates them.
-pub(crate) fn installed_archive_owners(
-    data_dir: &Path,
-    files: &[PathBuf],
-    plugins: &[PathBuf],
-) -> BTreeMap<String, bool> {
-    let active_stems: BTreeSet<_> = plugins
-        .iter()
-        .filter_map(|path| path.file_stem())
-        .map(|stem| shared::plugin_selection::normalize_plugin_name(&stem.to_string_lossy()))
-        .collect();
-    files
-        .iter()
-        .filter(|path| extension(path, &["esm", "esp", "esl"]))
-        .filter(|path| {
-            path.strip_prefix(data_dir)
-                .is_ok_and(|relative| relative.components().count() == 1)
-        })
-        .filter_map(|path| path.file_stem())
-        .map(|stem| {
-            let stem = shared::plugin_selection::normalize_plugin_name(&stem.to_string_lossy());
-            let active = active_stems.contains(&stem);
-            (stem, active)
-        })
-        .collect()
-}
-
 /// Keep all root plugin identities in the winning MO2 VFS, including unchecked and rejected owners.
 /// Physical sources can live outside Data; recovered winning source paths determine active status.
 pub(crate) fn mo2_installed_archive_owners(
@@ -4728,20 +4705,6 @@ pub(crate) fn mo2_installed_archive_owners(
     owners
 }
 
-/// Apply selection to owned companions while retaining unowned standalone and base archives.
-/// The longest matching installed stem owns the archive, so an active prefix cannot activate
-/// a more specifically named disabled or recovered-away plugin's companion.
-pub(crate) fn non_mo2_archive_is_active(archive: &Path, owners: &BTreeMap<String, bool>) -> bool {
-    let stem = shared::plugin_selection::normalize_plugin_name(
-        &archive.file_stem().unwrap_or_default().to_string_lossy(),
-    );
-    owners
-        .iter()
-        .filter(|(owner, _)| archive_stem_matches_plugin(&stem, owner))
-        .max_by_key(|(owner, _)| owner.len())
-        .is_none_or(|(_, active)| *active)
-}
-
 /// Lists active BSAs from the same recursive Data discovery used by non-MO2 conversion.
 pub fn active_data_bsa_paths(data: &Path, plugins: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut files = discover(data)?;
@@ -4749,16 +4712,6 @@ pub fn active_data_bsa_paths(data: &Path, plugins: &[PathBuf]) -> Result<Vec<Pat
     files.retain(|path| extension(path, &["bsa"]) && non_mo2_archive_is_active(path, &owners));
     sort_archives_by_load_order(&mut files, plugins);
     Ok(files)
-}
-
-/// Match an exact normalized stem or an owner followed by a space, dash or underscore.
-/// Ownership, MO2 activity and priority share this companion-name boundary.
-fn archive_stem_matches_plugin(stem: &str, plugin: &str) -> bool {
-    stem == plugin
-        || stem
-            .strip_prefix(plugin)
-            .and_then(|suffix| suffix.chars().next())
-            .is_some_and(|separator| matches!(separator, ' ' | '-' | '_'))
 }
 
 /// Checks whether an archive stem matches an active plugin, including suffixed companion archives.
@@ -4773,41 +4726,6 @@ pub(crate) fn mo2_archive_is_active(archive: &Path, plugins: &[PathBuf]) -> bool
             let plugin = shared::plugin_selection::normalize_plugin_name(&plugin.to_string_lossy());
             archive_stem_matches_plugin(&stem, &plugin)
         })
-}
-
-/// Sort archives by their longest matching active stem's load order, then lowercase stem.
-/// Priority retains the legacy space/dash/underscore suffixes; unmatched archives sort last
-/// and same-stem plugins retain the first owner's priority.
-/// Ties follow normalized path order, with the raw path deciding normalized collisions.
-pub(crate) fn sort_archives_by_load_order(archives: &mut [PathBuf], plugins: &[PathBuf]) {
-    archives.sort_by_cached_key(|archive| {
-        (
-            archive_load_order_priority(archive, plugins).unwrap_or(usize::MAX),
-            crate::esm::load_order::normalize_plugin_name(
-                &archive.file_stem().unwrap_or_default().to_string_lossy(),
-            ),
-            normalize_separators(archive).to_ascii_lowercase(),
-            archive.clone(),
-        )
-    });
-}
-
-/// Resolve the most specific active owner, retaining the first slot when owner stems are equal.
-pub(crate) fn archive_load_order_priority(archive: &Path, plugins: &[PathBuf]) -> Option<usize> {
-    let plugin_stems = plugins
-        .iter()
-        .filter_map(|path| path.file_stem())
-        .map(|stem| shared::plugin_selection::normalize_plugin_name(&stem.to_string_lossy()))
-        .collect::<Vec<_>>();
-    let stem = shared::plugin_selection::normalize_plugin_name(
-        &archive.file_stem().unwrap_or_default().to_string_lossy(),
-    );
-    plugin_stems
-        .iter()
-        .enumerate()
-        .filter(|(_, plugin)| archive_stem_matches_plugin(&stem, plugin))
-        .max_by_key(|(index, plugin)| (plugin.len(), std::cmp::Reverse(*index)))
-        .map(|(index, _)| index)
 }
 
 fn extension(path: &Path, expected: &[&str]) -> bool {

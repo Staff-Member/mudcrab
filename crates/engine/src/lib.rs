@@ -34,6 +34,7 @@ pub mod fingerprint;
 pub mod focus_pause;
 pub mod frame_budget;
 pub mod frame_sequence;
+mod game_textures;
 pub mod grass;
 pub mod grass_render;
 pub mod grass_tuning;

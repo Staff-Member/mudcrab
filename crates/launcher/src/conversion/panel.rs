@@ -8,7 +8,8 @@ use super::{
     OutputReady, OutputState, PendingInputs, output_is_safe_target, output_state,
     state::{self, Controls, Input},
 };
-use crate::{engine_process::EngineProcess, game_detection, handlers};
+use crate::{engine_process::EngineProcess, handlers};
+use game_files::detection as game_detection;
 
 /// Why Start, Start over and Resume are refused while the engine started by Play runs: publishing
 /// renames the Output folder, which fails on Windows while the game has its files open, and an

@@ -7,7 +7,6 @@
 mod components;
 mod conversion;
 mod engine_process;
-mod game_detection;
 mod handlers;
 mod mo2_settings;
 mod ui;

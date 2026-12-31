@@ -472,6 +472,11 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             )
         })?;
     }
+    let game_textures = if reads_asset_tree && !config.streaming_fixture {
+        crate::game_textures::open(&config)?
+    } else {
+        None
+    };
     // The terrain heights along a route are read here, before the window opens, so that following
     // the ground costs nothing while the run is measured.
     let mut route_ground = None;
@@ -767,6 +772,9 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
     let records_measurements = crate::fingerprint::records_measurements(&config);
     app.insert_resource(crate::sun::GameClock::from_config(&config));
     let visual_profile = config.visual_profile;
+    if let Some(textures) = game_textures {
+        crate::game_textures::register(&mut app, &config.assets_dir, textures);
+    }
     app.insert_resource(config.visual_profile)
         .insert_resource(config.color_grade)
         .insert_resource(config.visual_preset)

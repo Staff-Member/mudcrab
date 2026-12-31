@@ -38,7 +38,7 @@ fn find_skyrim_in_root(root: PathBuf) -> Option<PathBuf> {
 
 /// Checks whether a given directory is a valid Skyrim `Data` folder by searching
 /// for `Skyrim.esm` case-insensitively on both Windows and POSIX file systems.
-pub(crate) fn is_skyrim_data_dir(data_dir: &Path) -> bool {
+pub fn is_skyrim_data_dir(data_dir: &Path) -> bool {
     data_dir.join("Skyrim.esm").is_file()
         || data_dir.join("skyrim.esm").is_file()
         || fs::read_dir(data_dir)
@@ -59,7 +59,7 @@ pub(crate) fn is_skyrim_data_dir(data_dir: &Path) -> bool {
 /// The `Data` folder a dropped path means, if it means one at all: the path itself when it is a
 /// `Data` folder, or its own `Data` subfolder when a Skyrim installation root was dropped. `None`
 /// means the folder is not a Skyrim installation and belongs in the Output row.
-pub(crate) fn data_dir_from_drop(path: &Path) -> Option<PathBuf> {
+pub fn data_dir_from_drop(path: &Path) -> Option<PathBuf> {
     if is_skyrim_data_dir(path) {
         return Some(path.to_owned());
     }

@@ -6,7 +6,7 @@ use std::{
 };
 
 /// Read metadata and payload ranges from one open file or from an existing byte slice.
-pub(super) enum ArchiveSource<'a> {
+pub enum ArchiveSource<'a> {
     Slice(&'a [u8]),
     File {
         reader: Mutex<(BufReader<File>, Option<usize>)>,
@@ -15,7 +15,7 @@ pub(super) enum ArchiveSource<'a> {
 }
 
 impl<'a> ArchiveSource<'a> {
-    pub(super) fn from_file(file: File) -> io::Result<Self> {
+    pub fn from_file(file: File) -> io::Result<Self> {
         let len = i64::try_from(file.metadata()?.len())
             .and_then(usize::try_from)
             .map_err(|_| io::Error::other("archive length does not fit file offsets"))?;
@@ -25,7 +25,7 @@ impl<'a> ArchiveSource<'a> {
         })
     }
 
-    pub(super) fn with_file<T>(&self, read: impl FnOnce(&File) -> io::Result<T>) -> io::Result<T> {
+    pub fn with_file<T>(&self, read: impl FnOnce(&File) -> io::Result<T>) -> io::Result<T> {
         let Self::File { reader, .. } = self else {
             return Err(io::Error::other("archive has no open file"));
         };
@@ -40,18 +40,22 @@ impl<'a> ArchiveSource<'a> {
         result
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn len(&self) -> usize {
         match self {
             Self::Slice(bytes) => bytes.len(),
             Self::File { len, .. } => *len,
         }
     }
 
-    pub(super) fn read(&self, start: usize, len: usize) -> io::Result<Cow<'a, [u8]>> {
+    pub fn read(&self, start: usize, len: usize) -> io::Result<Cow<'a, [u8]>> {
         self.read_range(start, len, false)
     }
 
-    pub(super) fn read_payload(&self, start: usize, len: usize) -> io::Result<Cow<'a, [u8]>> {
+    pub fn read_payload(&self, start: usize, len: usize) -> io::Result<Cow<'a, [u8]>> {
         self.read_range(start, len, true)
     }
 
