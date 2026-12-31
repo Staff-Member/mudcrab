@@ -1,6 +1,7 @@
 {
   "format_version": 1,
   "readers": {
+    "crates/engine/src/actor_behavior.rs::prepare::38d80a80ba145d10::1": "f57b3366d8b0cfd2",
     "crates/engine/src/actor_rest_pose.rs::prepare::08bcaac9528eda3e::1": "d8c0dbd15891c744",
     "crates/engine/src/actor_rest_pose.rs::prepare::93d85a4b8a991800::1": "abdd0670b57bdf8c",
     "crates/engine/src/actor_rest_pose.rs::query_row::01c91d0bec511411::1": "45f1ac334ed79f10",
