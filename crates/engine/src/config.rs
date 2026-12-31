@@ -946,7 +946,7 @@ impl Default for EngineConfig {
             grass: true,
             grass_disabled_by_terrain: false,
             grass_radius: grass.cell_radius,
-            grass_uploads_per_frame: 2,
+            grass_uploads_per_frame: 64,
             grass_density_multiplier: 1.0,
             grass_min_spacing: grass.min_grass_size as f32,
             grass_fade_start: grass.start_fade_distance as f32,
@@ -1101,7 +1101,7 @@ Grass (enabled by default with a valid cache):
   --grass-tuning <path>                hot-reload appearance TOML (or MUDCRAB_GRASS_TUNING)
   --grass-tuning-info <path>           print appearance provenance JSON; no window or GPU
   --grass-radius <cells>               generated cell radius (default: 2)
-  --grass-uploads-per-frame <count>     species upload budget; 0 is unlimited (default: 2)
+  --grass-uploads-per-frame <count>     species upload budget; 0 is unlimited (default: 64)
   --grass-density <scale>              density multiplier (default: 1)
   --grass-min-spacing <units>          candidate spacing (default: 20)
   --grass-fade-start <units>           fade start distance (default: 7000)

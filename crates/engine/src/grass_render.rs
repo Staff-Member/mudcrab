@@ -313,6 +313,8 @@ struct GrassUniform {
     tuning_surface: Vec4,
     tuning_color: Vec4,
     tuning_specular: Vec4,
+    /// `x`: how far the batch has grown since it arrived, 0 to 1.
+    growth: Vec4,
 }
 
 /// Load requested grass species and release handles after their last batch leaves.
@@ -625,6 +627,7 @@ fn attach_grass_primitives(
                     tuning_surface: crate::grass_tuning::GrassTuning::default().as_uniforms()[1],
                     tuning_color: crate::grass_tuning::GrassTuning::default().as_uniforms()[2],
                     tuning_specular: crate::grass_tuning::GrassTuning::default().as_uniforms()[3],
+                    growth: Vec4::ZERO,
                 },
             };
             commands.entity(entity).with_children(|parent| {
@@ -650,6 +653,12 @@ fn attach_grass_primitives(
     }
 }
 
+/// `fGrassFadeInTime`: seconds in which the grass of a cell that arrives comes up
+/// (`docs/research/spud/wave2/grass-far-water.md`, row grass-fade-in).
+const GRASS_FADE_IN_SECS: f32 = 1.8;
+/// The largest step of one frame (same row).
+const GRASS_FADE_IN_STEP_CAP: f32 = 0.1;
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // Independent per-view ECS inputs.
 /// Update propagated grass uniforms and readiness after deferred batch/primitive admission.
 fn update_grass_uniforms(
@@ -668,7 +677,7 @@ fn update_grass_uniforms(
     >,
     retired_views: Query<Entity, (With<GrassView>, Without<StreamingCamera>)>,
     mut primitives: Query<(&GlobalTransform, &mut GrassPrimitive)>,
-    shots: Option<Res<crate::shots::ShotsRun>>,
+    (shots, time): (Option<Res<crate::shots::ShotsRun>>, Option<Res<Time<Real>>>),
     controls: Option<Res<GrassCaptureControls>>,
     fade: Res<GrassFade>,
     fogs: Query<(), (With<StreamingCamera>, With<bevy::pbr::DistanceFog>)>,
@@ -681,6 +690,13 @@ fn update_grass_uniforms(
     models: Res<GrassModels>,
     mut metrics: ResMut<GrassRenderMetrics>,
 ) {
+    // Pictures for comparison must not depend on how long ago a cell arrived.
+    let growth = match time {
+        Some(time) if shots.is_none() => {
+            (time.delta_secs() / GRASS_FADE_IN_SECS).min(GRASS_FADE_IN_STEP_CAP)
+        }
+        _ => 1.0,
+    };
     // The profile is read once at startup. Grass takes retail's light units only under `skyrim`.
     let units = profile
         .as_deref()
@@ -732,6 +748,7 @@ fn update_grass_uniforms(
         primitive.proof_view = view;
         primitive.uniform.world_from_cell = transform.to_matrix();
         primitive.uniform.model = primitive.model;
+        primitive.uniform.growth.x = (primitive.uniform.growth.x + growth).min(1.0);
         if let Some(tuning) = &tuning {
             let [light, surface, color, specular] = tuning.effective.as_uniforms();
             primitive.uniform.tuning_light = light;
@@ -1294,6 +1311,7 @@ pub(crate) fn spawn_grass_primitive_for_binding_test(
                 tuning_surface: crate::grass_tuning::GrassTuning::default().as_uniforms()[1],
                 tuning_color: crate::grass_tuning::GrassTuning::default().as_uniforms()[2],
                 tuning_specular: crate::grass_tuning::GrassTuning::default().as_uniforms()[3],
+                growth: Vec4::X,
             },
         })
         .id()
@@ -3237,6 +3255,7 @@ mod tests {
                 tuning_surface: crate::grass_tuning::GrassTuning::default().as_uniforms()[1],
                 tuning_color: crate::grass_tuning::GrassTuning::default().as_uniforms()[2],
                 tuning_specular: crate::grass_tuning::GrassTuning::default().as_uniforms()[3],
+                growth: Vec4::X,
             },
         }
     }
@@ -3479,7 +3498,7 @@ mod tests {
             let bytes = encoded.into_inner();
             assert_eq!(
                 bytes.len(),
-                432,
+                448,
                 "the attached GPU uniform must retain the authored texture transform"
             );
             // WGSL mat3 columns each occupy sixteen bytes in uniform storage.

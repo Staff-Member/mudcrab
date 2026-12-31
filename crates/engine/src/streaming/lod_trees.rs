@@ -44,6 +44,10 @@ const TREE_FADE_IN_SECS: f32 = 1.2;
 const TREE_FADE_STEP_CAP: f32 = 0.1;
 /// Maximum SHA-256 verification tasks active at once for tree LOD chunks.
 const DEFAULT_VERIFY_WORKERS: usize = 4;
+/// Tree chunks committed per frame outside a loading phase. A chunk is one small mesh of crossed
+/// cards, so it has its own allowance instead of waiting behind cells, terrain and buildings for
+/// the shared one.
+const TREE_CHUNK_COMMITS_PER_FRAME: usize = 8;
 
 /// Root entity of one resident 4-cell tree LOD chunk.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -806,8 +810,16 @@ pub(super) fn update_lod_trees(
             trees.material = Some(handle.clone());
             handle
         });
+        // A loading phase lifts the shared allowance to `usize::MAX`; tree chunks follow it.
+        let tree_limit = TREE_CHUNK_COMMITS_PER_FRAME.max(budget.remaining);
+        let mut tree_commits = 0;
         for key in ready_keys {
-            if budget.remaining == 0 || budget.elapsed_limit_reached(runtime.as_deref(), &config) {
+            // The first chunk of a frame always commits, so a frame that is already over its time
+            // limit still makes progress.
+            if tree_commits != 0
+                && (tree_commits >= tree_limit
+                    || budget.elapsed_limit_reached(runtime.as_deref(), &config))
+            {
                 break;
             }
             let Some(task) = trees.decoding.remove(&key) else {
@@ -855,8 +867,8 @@ pub(super) fn update_lod_trees(
                             applied_fade,
                         },
                     );
-                    budget.commits += 1;
-                    budget.remaining -= 1;
+                    budget.commits = budget.commits.saturating_add(1);
+                    tree_commits += 1;
                 }
                 Err(failure) => {
                     let now = Instant::now();

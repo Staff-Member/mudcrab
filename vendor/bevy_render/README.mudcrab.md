@@ -33,6 +33,7 @@ multi-hundred-millisecond startup and streaming stalls (`bevyengine/bevy#26151`)
 | Clear the unpacking jobs of every view in `clear_bin_unpacking_buffers`, and no longer clear them per view in `write_binned_instance_buffers` | `bevyengine/bevy#26095` (open), ported by hand: the PR targets Bevy `main`, which has separate bin-unpacking and uniform-allocation resources, and 0.19.0 has only `BinUnpackingBuffers`. The `bevy_pbr` half is in `../bevy_pbr/README.mudcrab.md` | `src/batching/gpu_preprocessing.rs` |
 | Allow asynchronous pipeline compilation on macOS Metal in `create_pipeline_task` and `PipelineCache::new`, while keeping explicit synchronous requests and other macOS backends synchronous | `bevyengine/bevy#26151` (open upstream issue; no upstream fix PR exists on Bevy `main` as of 2026-11-28). `crates/engine/Cargo.toml` enables `wgpu`'s `std` feature on macOS for thread-local error scopes | `src/render_resource/pipeline_cache.rs`, `src/lib.rs` |
 | Finish the render graph's command encoders on the compute task pool in `PendingCommandBuffers::take`, in the same submission order, instead of one after another on the render thread | Mudcrab; no upstream issue or PR | `src/renderer/render_context.rs` |
+| Count the mesh allocator's allocations every 30th extraction instead of every one, because the count walks every key while both worlds wait | Mudcrab; no upstream issue or PR | `src/diagnostic/mesh_allocator_diagnostic_plugin.rs` |
 
 Every Mudcrab comment starts with `mudcrab:`, so `grep -rn "mudcrab:" src` lists the touched spots.
 

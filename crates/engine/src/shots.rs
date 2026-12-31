@@ -1049,7 +1049,7 @@ fn grass_capture_counts(
             } else {
                 1.0
             };
-            if (instance.candidate_slot() as f32) < fraction * batch.slot_count as f32 {
+            if batch.draws_at(instance, fraction) {
                 counts[2] += 1;
             }
         }
