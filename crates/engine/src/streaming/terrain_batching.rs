@@ -747,6 +747,9 @@ pub(crate) struct LodBatchVisibility<'w, 's> {
     commands: Commands<'w, 's>,
     readiness: Option<Res<'w, TerrainMeshUploadReadiness>>,
     finalize_budget: Option<Res<'w, super::TerrainBatchFinalizeBudget>>,
+    /// The last chunk that activation looked at. The next frame goes on behind it, so that chunks
+    /// that still wait for the GPU cannot hold up the others.
+    last_checked: Local<'s, Option<Entity>>,
 }
 
 impl LodBatchVisibility<'_, '_> {
@@ -781,7 +784,8 @@ impl LodBatchVisibility<'_, '_> {
         self.finalize_within_budget(replaced_sources, Instant::now(), u64::MAX, u64::MAX, 1) > 0
     }
 
-    /// Finalizes uploaded batches within the frame's time and entity-despawn budget.
+    /// Finalizes uploaded batches within the frame's time and entity-despawn budget. It looks at one
+    /// chunk at least.
     pub(super) fn finalize_within_budget(
         &mut self,
         replaced_sources: &mut HashSet<Entity>,
@@ -790,65 +794,76 @@ impl LodBatchVisibility<'_, '_> {
         batch_budget_micros: u64,
         max_despawn_patches: usize,
     ) -> usize {
-        let candidates: Vec<(Entity, usize)> =
-            {
-                let Some(readiness) = self.readiness.as_deref() else {
-                    return 0;
-                };
-                if !readiness.has_render_backend() {
-                    return 0;
-                }
-                if frame_started.elapsed().as_micros() >= u128::from(max_commit_micros) {
-                    return 0;
-                }
-                self.chunks
-                    .iter()
-                    .filter_map(|(entity, chunk, ready)| {
-                        chunk.source_children.as_ref()?;
-                        ready?;
-                        // CPU source readiness does not prove GPU preparation. Keep the source scene until
-                        // the immutable source buffers are prepared as well: later index-mask transitions
-                        // use those retained buffers for their exact coverage fallback.
-                        let mut sources_ready = true;
-                        let mut patch_count = 0usize;
-                        for member in chunk.batches.iter().flat_map(|batch| &batch.members) {
-                            patch_count += 1;
-                            // An externally changed source keeps its hierarchy and readiness lifecycle.
-                            // Virtual coverage may replace only the exact validated ready source set.
-                            if !self.source_states.get(member.source_patch).is_ok_and(
-                                |(coverage, ready)| ready && *coverage == member.coverage,
-                            ) {
-                                return None;
-                            }
-                            if !readiness.is_ready(member.source.id()) {
-                                readiness.request(member.source.id());
-                                sources_ready = false;
-                            }
-                        }
-                        (sources_ready
-                            && chunk.batches.iter().all(|batch| {
-                                !batch.pending_upload || readiness.is_ready(batch.mesh.id())
-                            }))
-                        .then_some((entity, patch_count))
-                    })
-                    .collect()
-            };
+        if !self.has_render_backend()
+            || frame_started.elapsed().as_micros() >= u128::from(max_commit_micros)
+        {
+            return 0;
+        }
         let started = Instant::now();
+        let mut waiting: Vec<Entity> = self
+            .chunks
+            .iter()
+            .filter(|(_, chunk, ready)| chunk.source_children.is_some() && ready.is_some())
+            .map(|(entity, ..)| entity)
+            .collect();
+        waiting.sort_unstable();
+        if let Some(last) = *self.last_checked {
+            let next = waiting.partition_point(|&entity| entity <= last);
+            waiting.rotate_left(next);
+        }
         let mut activated = 0usize;
         let mut despawned_patches = 0usize;
-        for (entity, patch_count) in candidates {
-            if activated > 0
+        for (checked, entity) in waiting.into_iter().enumerate() {
+            // Checking a chunk costs time as well: it visits every patch. A frame that checked the
+            // whole backlog had no time left to activate more than one chunk of it.
+            if checked > 0
                 && (despawned_patches >= max_despawn_patches
                     || started.elapsed().as_micros() >= u128::from(batch_budget_micros)
                     || frame_started.elapsed().as_micros() >= u128::from(max_commit_micros))
             {
                 break;
             }
-            self.finalize_chunk(entity, replaced_sources);
-            activated += 1;
-            despawned_patches += patch_count;
+            *self.last_checked = Some(entity);
+            if let Some(patch_count) = self.uploaded_patches(entity) {
+                self.finalize_chunk(entity, replaced_sources);
+                activated += 1;
+                despawned_patches += patch_count;
+            }
         }
         activated
+    }
+
+    fn has_render_backend(&self) -> bool {
+        self.readiness
+            .as_deref()
+            .is_some_and(TerrainMeshUploadReadiness::has_render_backend)
+    }
+
+    /// The number of patches of a chunk that can replace its source scene now, or `None` while one
+    /// of its meshes is missing on the GPU.
+    fn uploaded_patches(&self, entity: Entity) -> Option<usize> {
+        let readiness = self.readiness.as_deref()?;
+        let (_, chunk, _) = self.chunks.get(entity).ok()?;
+        let members = || chunk.batches.iter().flat_map(|batch| &batch.members);
+        // An externally changed source keeps its hierarchy and readiness lifecycle.
+        // Virtual coverage may replace only the exact validated ready source set.
+        if !members().all(|member| {
+            self.source_states
+                .get(member.source_patch)
+                .is_ok_and(|(coverage, ready)| ready && *coverage == member.coverage)
+        }) {
+            return None;
+        }
+        // CPU source readiness does not prove GPU preparation. Keep the source scene until
+        // the immutable source buffers are prepared as well: later index-mask transitions
+        // use those retained buffers for their exact coverage fallback.
+        let sources_ready = readiness.request_all(members().map(|member| member.source.id()));
+        (sources_ready
+            && chunk
+                .batches
+                .iter()
+                .all(|batch| !batch.pending_upload || readiness.is_ready(batch.mesh.id())))
+        .then(|| members().count())
     }
 
     fn finalize_chunk(&mut self, entity: Entity, replaced_sources: &mut HashSet<Entity>) {
@@ -2843,6 +2858,40 @@ mod tests {
                     .all(|&entity| app.world().get_entity(entity).is_err())
             );
         }
+    }
+
+    #[test]
+    fn a_chunk_without_uploads_cannot_hold_up_the_next_one_when_time_is_short() {
+        let mut app = selection_app();
+        let items = [
+            fixture(&mut app, &[IVec2::ZERO], LodTier::Tier4),
+            fixture(&mut app, &[IVec2::new(4, 0)], LodTier::Tier4),
+        ];
+        for item in &items {
+            ready_source(&mut app, item);
+            queue_source(&mut app, item);
+        }
+        let mut roots = items.each_ref().map(|item| item.root);
+        drain_batching(&mut app, &roots);
+        roots.sort_unstable();
+        let [waits, uploaded] = roots;
+        acknowledge_uploads(&app, uploaded);
+        // No time at all: each update looks at one chunk.
+        app.insert_resource(super::super::TerrainBatchFinalizeBudget(0));
+        let merged = |app: &App, root: Entity| {
+            app.world()
+                .get::<LodTerrainBatches>(root)
+                .unwrap()
+                .source_children
+                .is_none()
+        };
+        app.update();
+        app.update();
+        assert!(merged(&app, uploaded));
+        assert!(!merged(&app, waits));
+        acknowledge_uploads(&app, waits);
+        app.update();
+        assert!(merged(&app, waits));
     }
 
     #[test]

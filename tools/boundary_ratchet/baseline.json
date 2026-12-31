@@ -57,6 +57,7 @@
     "app|console|non_pub_reach|console_selection::ConsoleSelectionPlugin": 1,
     "app|console|non_pub_reach|live_console::StdinConsolePlugin": 1,
     "app|doors|non_pub_reach|startup_cover::StartupCoverPlugin": 1,
+    "app|hud|non_pub_reach|coordinates::CoordinatesPlugin": 1,
     "app|materials_terrain|foreign_field_reach|RawTexelPlugin.profile": 1,
     "app|materials_terrain|non_pub_reach|nif_material::MissingNifAlphaData": 1,
     "app|metrics_profiling|foreign_field_reach|StreamingBenchmarkRoute.phase": 4,
@@ -88,6 +89,7 @@
     "app|render_passes|non_pub_reach|sun::sun_rotation": 1,
     "app|render_passes|non_pub_reach|sun::sun_shadow_cascades": 2,
     "app|render_passes|non_pub_reach|sun::update_sun": 1,
+    "app|render_passes|non_pub_reach|sun_shadow_grid::anchor_sun_shadow_grid": 1,
     "app|route|foreign_write|RouteRunner": 1,
     "app|route|non_pub_reach|drive_route": 1,
     "app|route|non_pub_reach|matched_route::MatchedRoute": 2,
@@ -253,6 +255,7 @@
     "config|render_passes|foreign_field_reach|RetailHdrConfig.gamma_min": 1,
     "config|render_passes|non_pub_reach|retail_hdr_chain::MAX_FRAME_TIME_HISTORY": 2,
     "console|doors|non_pub_reach|startup_cover::StartupCover": 2,
+    "console|hud|non_pub_reach|coordinates::skyrim_place": 1,
     "console|materials_terrain|non_pub_reach|terrain_upload::TerrainMeshUploadReadiness": 2,
     "console|physics|foreign_write|CursorCapture": 1,
     "console|physics|non_pub_reach|MotionReset": 1,
@@ -322,6 +325,7 @@
     "grass|world|foreign_field_reach|TerrainSnapshot.land_hide_flags": 1,
     "grass|world|foreign_field_reach|TerrainSnapshot.vertex_colors": 2,
     "grass|world|foreign_field_reach|TerrainSnapshot.water_height": 2,
+    "hud|config|foreign_field_reach|EngineConfig.worldspace_id": 1,
     "materials_terrain|grass|non_pub_reach|grass_render::sanitize_grass_primitives": 1,
     "materials_terrain|render_passes|non_pub_reach|render::retail_terrain_surface": 1,
     "materials_terrain|render_passes|non_pub_reach|render::terrain_layer_sampler": 4,
@@ -969,5 +973,5 @@
     "world|streaming|non_pub_reach|creation_to_bevy": 2,
     "world|streaming|non_pub_reach|streaming::lod::verify_payload_hash": 2
   },
-  "revision": 13
+  "revision": 14
 }

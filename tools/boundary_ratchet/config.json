@@ -321,7 +321,8 @@
         "lights",
         "light_dynamics",
         "emittance",
-        "sun_shadow_fade"
+        "sun_shadow_fade",
+        "sun_shadow_grid"
       ],
       "paths": [
         "crates/engine/src/render.rs",
@@ -429,7 +430,7 @@
     "hud": {
       "layer": 3,
       "owner": "engine",
-      "modules": ["hud"],
+      "modules": ["hud", "coordinates"],
       "paths": [
         "crates/engine/src/hud.rs"
       ],
