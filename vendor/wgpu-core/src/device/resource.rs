@@ -3458,6 +3458,8 @@ impl Device {
             used,
             used_buffer_ranges,
             used_texture_ranges,
+            // mudcrab: see `BindGroup::needs_texture_init`.
+            textures_initialized: AtomicBool::new(false),
             dynamic_binding_info,
             late_buffer_binding_infos,
         };

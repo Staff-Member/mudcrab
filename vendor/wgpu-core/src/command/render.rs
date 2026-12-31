@@ -1949,6 +1949,8 @@ pub(super) fn encode_render_pass(
                 },
                 pending_discard_init_fixups,
                 scope: device.new_usage_scope(),
+                merged_bind_groups: crate::FastHashSet::default(),
+                checked_bind_groups: crate::FastHashSet::default(),
                 binder: Binder::new(),
 
                 temp_offsets: Vec::new(),

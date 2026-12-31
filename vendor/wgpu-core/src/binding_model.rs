@@ -5,7 +5,12 @@ use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
-use core::{fmt, mem::ManuallyDrop, ops::Range};
+use core::{
+    fmt,
+    mem::ManuallyDrop,
+    ops::Range,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use arrayvec::ArrayVec;
 use thiserror::Error;
@@ -1236,6 +1241,9 @@ pub struct BindGroup {
     pub(crate) used: BindGroupStates,
     pub(crate) used_buffer_ranges: Vec<BufferInitTrackerAction>,
     pub(crate) used_texture_ranges: Vec<TextureInitTrackerAction>,
+    // mudcrab: see `needs_texture_init`.
+    /// Every texture of the group is initialized and will stay so.
+    pub(crate) textures_initialized: AtomicBool,
     pub(crate) dynamic_binding_info: Vec<BindGroupDynamicBindingData>,
     /// Actual binding sizes for buffers that don't have `min_binding_size`
     /// specified in BGL. Listed in the order of iteration of `BGL.entries`.
@@ -1267,10 +1275,49 @@ impl BindGroup {
             texture.texture.try_raw(guard)?;
         }
 
+        self.raw_of_checked(guard)
+    }
+
+    // mudcrab: added.
+    /// The raw bind group, without looking at its resources. Only right while the guard that
+    /// [`Self::try_raw`] succeeded with is still held: no resource can be destroyed until then.
+    pub(crate) fn raw_of_checked<'a>(
+        &'a self,
+        guard: &'a SnatchGuard,
+    ) -> Result<&'a dyn hal::DynBindGroup, DestroyedResourceError> {
         self.raw
             .get(guard)
             .map(|raw| raw.as_ref())
             .ok_or_else(|| DestroyedResourceError(self.error_ident()))
+    }
+
+    // mudcrab: added.
+    /// Whether a texture of the group may still need its first contents.
+    ///
+    /// Only a render pass that discards an attachment takes contents away again. A group whose
+    /// textures are all initialized and cannot be attachments therefore needs no more checks. With
+    /// bindless materials a group holds hundreds of textures, and every bind checked them all.
+    pub(crate) fn needs_texture_init(&self) -> bool {
+        if self.textures_initialized.load(Ordering::Relaxed) {
+            return false;
+        }
+        let settled = self.used_texture_ranges.iter().all(|action| {
+            !action
+                .texture
+                .desc
+                .usage
+                .contains(wgt::TextureUsages::RENDER_ATTACHMENT)
+                && action
+                    .texture
+                    .initialization_status
+                    .read()
+                    .check_action(action)
+                    .is_none()
+        });
+        if settled {
+            self.textures_initialized.store(true, Ordering::Relaxed);
+        }
+        !settled
     }
 
     pub(crate) fn validate_dynamic_bindings(

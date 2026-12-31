@@ -10,7 +10,7 @@ use crate::device::{Device, DeviceError, MissingFeatures};
 use crate::pipeline::LateSizedBufferGroup;
 use crate::resource::{DestroyedResourceError, Labeled, ParentDevice, QuerySet};
 use crate::track::{ResourceUsageCompatibilityError, UsageScope};
-use crate::{api_log, binding_model};
+use crate::{api_log, binding_model, FastHashSet};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::str;
@@ -49,6 +49,14 @@ pub(crate) struct PassState<'scope, 'snatch_guard, 'cmd_enc> {
     pub(crate) pending_discard_init_fixups: SurfacesInDiscardState,
 
     pub(crate) scope: UsageScope<'scope>,
+
+    // mudcrab: both sets hold addresses. The command buffer's tracker keeps every bind group of the
+    // pass alive, so an address stands for one group.
+    /// Bind groups whose resources are merged into `scope`. Merging one again changes nothing.
+    pub(crate) merged_bind_groups: FastHashSet<usize>,
+
+    /// Bind groups whose textures were checked while flushing bindings in this pass.
+    pub(crate) checked_bind_groups: FastHashSet<usize>,
 
     pub(crate) binder: Binder,
 
@@ -108,13 +116,21 @@ where
 
         bind_group.validate_dynamic_bindings(index, &state.temp_offsets)?;
 
-        if merge_bind_groups {
+        // mudcrab: skip a group this pass already merged.
+        if merge_bind_groups
+            && !state
+                .merged_bind_groups
+                .contains(&(Arc::as_ptr(bind_group) as usize))
+        {
             // Merge the bind group's resources into the tracker. We only do this
             // for render passes. For compute passes it is done per dispatch in
             // [`flush_bindings`].
             unsafe {
                 state.scope.merge_bind_group(&bind_group.used)?;
             }
+            state
+                .merged_bind_groups
+                .insert(Arc::as_ptr(bind_group) as usize);
         }
         //Note: stateless trackers are not merged: the lifetime reference
         // is held to the bind group itself.
@@ -156,13 +172,21 @@ pub(super) fn flush_bindings_helper(state: &mut PassState) -> Result<(), Destroy
                     .check_action(action)
             }),
         );
-        for action in bind_group.used_texture_ranges.iter() {
-            state.pending_discard_init_fixups.extend(
-                state
-                    .base
-                    .texture_memory_actions
-                    .register_init_action(action),
-            );
+        // mudcrab: check the textures of a group once per pass, and not at all when they are settled.
+        // A pass records its own discards before its first bind or after its last one, so a second
+        // check in one pass finds nothing new.
+        let checked = !state
+            .checked_bind_groups
+            .insert(Arc::as_ptr(bind_group) as usize);
+        if !checked && bind_group.needs_texture_init() {
+            for action in bind_group.used_texture_ranges.iter() {
+                state.pending_discard_init_fixups.extend(
+                    state
+                        .base
+                        .texture_memory_actions
+                        .register_init_action(action),
+                );
+            }
         }
 
         let used_resource = bind_group
@@ -173,7 +197,11 @@ pub(super) fn flush_bindings_helper(state: &mut PassState) -> Result<(), Destroy
 
         state.base.as_actions.extend(used_resource);
 
-        let raw_bg = bind_group.try_raw(state.base.snatch_guard)?;
+        let raw_bg = if checked {
+            bind_group.raw_of_checked(state.base.snatch_guard)?
+        } else {
+            bind_group.try_raw(state.base.snatch_guard)?
+        };
         unsafe {
             state.base.raw_encoder.set_bind_group(
                 pipeline_layout.raw(),

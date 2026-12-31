@@ -552,6 +552,8 @@ pub(super) fn encode_compute_pass(
             dynamic_offset_count: 0,
             pending_discard_init_fixups: SurfacesInDiscardState::new(),
             scope: device.new_usage_scope(),
+            merged_bind_groups: crate::FastHashSet::default(),
+            checked_bind_groups: crate::FastHashSet::default(),
             string_offset: 0,
         },
         active_query: None,
