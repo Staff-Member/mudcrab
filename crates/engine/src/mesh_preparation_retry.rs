@@ -32,6 +32,8 @@ use std::{
 };
 
 const MAX_RESUME_SAMPLES: usize = 16;
+/// Frames without a moment of rest after which the waiting work is named once.
+const STUCK_FRAMES: u32 = 1200;
 
 pub struct MeshPreparationRetryPlugin;
 
@@ -431,6 +433,8 @@ fn publish_retry_readiness(
     resources: PreparationResources,
     bridge: Option<Res<crate::capture_frame::RetryReadiness>>,
     pipelines: Option<Res<bevy::render::render_resource::PipelineCache>>,
+    materials: Option<Res<bevy::pbr::RenderMaterialInstances>>,
+    mut waited: Local<u32>,
 ) {
     let Some(bridge) = bridge else {
         return;
@@ -447,8 +451,36 @@ fn publish_retry_readiness(
         add_queue_candidates(&mut candidates, queues);
     }
     candidates.extend(pending.meshes.keys().copied());
-    *bridge.0.lock().unwrap() =
-        pipelines.map(|pipelines| candidates.len() + pipelines.waiting_pipelines().count());
+    let waiting_pipelines = pipelines
+        .as_ref()
+        .map(|pipelines| pipelines.waiting_pipelines().count());
+    let waits = !candidates.is_empty() || waiting_pipelines.is_some_and(|count| count > 0);
+    *waited = if waits { waited.saturating_add(1) } else { 0 };
+    if *waited == STUCK_FRAMES {
+        let entities: Vec<_> = candidates
+            .iter()
+            .take(MAX_RESUME_SAMPLES)
+            .map(|entity| {
+                let mesh = resources
+                    .instances
+                    .as_ref()
+                    .and_then(|instances| instances.mesh_asset_id(*entity));
+                let material = materials
+                    .as_ref()
+                    .and_then(|materials| materials.instances.get(entity))
+                    .map(|instance| instance.asset_id);
+                (*entity, mesh, material)
+            })
+            .collect();
+        warn!(
+            ?waiting_pipelines,
+            missing_meshes = pending.meshes.len(),
+            waiting = candidates.len(),
+            ?entities,
+            "drawing has waited for the same kind of work for {STUCK_FRAMES} frames"
+        );
+    }
+    *bridge.0.lock().unwrap() = waiting_pipelines.map(|pipelines| candidates.len() + pipelines);
 }
 
 #[cfg(test)]
