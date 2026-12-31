@@ -64,7 +64,7 @@ pub(crate) const UNDERWATER_BLUR_RANGE: f32 = 500.0;
 pub(crate) const UNDERWATER_BLUR_STRENGTH: f32 = 1.0;
 
 /// The settings of the pass, one per camera that is under water. The component exists only while
-/// the camera is fully below the surface, so the pass costs nothing above it.
+/// some of the camera's near plane is below the surface, so the pass costs nothing above it.
 #[derive(Component, Clone, Copy, Debug, PartialEq, ExtractComponent, ShaderType)]
 pub(crate) struct UnderwaterPass {
     /// rgb = the fog colour `C` (linear): the Shallow Color times the Water Multiplier;
@@ -74,6 +74,10 @@ pub(crate) struct UnderwaterPass {
     fog_range: Vec4,
     /// x = blur focus, y = blur range, z = blur strength, w unused.
     blur: Vec4,
+    /// The height above the water of the near plane: x at the middle of the picture, y and z added
+    /// from there to its right and top edges, w unused. Only the pixels below the water are drawn
+    /// as underwater.
+    waterline: Vec4,
 }
 
 impl UnderwaterPass {
@@ -92,6 +96,15 @@ impl UnderwaterPass {
                 UNDERWATER_BLUR_STRENGTH,
                 0.0,
             ),
+            waterline: Vec4::new(-1.0, 0.0, 0.0, 0.0),
+        }
+    }
+
+    /// Limits the pass to the part of the picture below the water (see `waterline`).
+    pub(crate) fn with_waterline(self, waterline: Vec3) -> Self {
+        Self {
+            waterline: waterline.extend(0.0),
+            ..self
         }
     }
 }

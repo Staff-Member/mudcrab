@@ -15,9 +15,11 @@
 //!
 //! What Mudcrab does now, and differently from retail: the fog and the blur are one post-pass
 //! (`underwater_pass.rs`) over the view-space depth, and the atmospheric distance fog is switched
-//! off while it runs. The pass applies only when the camera is fully below the surface (mode 2),
-//! because the crossing mode (mode 1) needs retail's underwater plane mask, which the engine has not
-//! got yet (#698).
+//! off while the camera is fully below (mode 2). In the crossing mode (mode 1) the pass draws only
+//! the pixels whose point on the near plane is below the surface.
+//!
+//! STAND-IN(#698): retail masks the crossing with an underwater plane mask, which is not traced. The
+//! height of each pixel's near-plane point takes its place.
 
 use crate::{
     sky::SkyPalette,
@@ -94,10 +96,13 @@ impl UnderwaterFog {
 pub(crate) struct UnderwaterState {
     mode: UnderwaterMode,
     fog: Option<UnderwaterFog>,
+    /// The near plane's height above the surface: at its middle, and what its right and top edges
+    /// add.
+    waterline: Vec3,
 }
 
 impl UnderwaterState {
-    /// The fog to draw, only while the camera is fully below the surface.
+    /// The fog that takes the place of the air's, only while the camera is fully below the surface.
     pub(crate) fn fog(&self) -> Option<UnderwaterFog> {
         (self.mode == UnderwaterMode::Below)
             .then_some(self.fog)
@@ -110,7 +115,14 @@ impl UnderwaterState {
         Self {
             mode: UnderwaterMode::Below,
             fog: Some(fog),
+            waterline: Vec3::NEG_X,
         }
+    }
+
+    /// The post-pass settings while any of the picture is below the surface.
+    fn pass(&self, camera_near: f32) -> Option<UnderwaterPass> {
+        let fog = self.fog.filter(|_| self.mode != UnderwaterMode::Above)?;
+        Some(fog.pass(camera_near).with_waterline(self.waterline))
     }
 
     #[cfg(test)]
@@ -144,6 +156,23 @@ pub(crate) fn near_plane_heights(
         highest = highest.max(height);
     }
     (lowest, highest)
+}
+
+/// The near plane's height above `surface_height`: at its middle, and what its right and top edges
+/// add.
+fn near_plane_waterline(
+    camera: &GlobalTransform,
+    near: f32,
+    vertical_fov: f32,
+    aspect_ratio: f32,
+    surface_height: f32,
+) -> Vec3 {
+    let half_height = near * (vertical_fov * 0.5).tan();
+    Vec3::new(
+        camera.translation().y + camera.forward().y * near - surface_height,
+        camera.right().y * half_height * aspect_ratio,
+        camera.up().y * half_height,
+    )
 }
 
 /// The share of the near plane under the surface: `clamp((H - zmin) / (zmax - zmin), 0, 1)`
@@ -260,9 +289,12 @@ pub(crate) fn update_underwater_state(
                 .max_by(|a, b| a.0.total_cmp(&b.0))?;
             let (lowest, highest) =
                 near_plane_heights(transform, lens.near, lens.fov, lens.aspect_ratio);
-            // The camera is "in water" when the eye is under the surface: the engine's stand-in for the
-            // physics water callback that sets retail's flag (RF-WATER-034).
-            let mode = underwater_mode(eye.y < surface, surface, lowest, highest);
+            // The camera is "in water" when any of its near plane is under the surface: the engine's
+            // stand-in for the physics water callback that sets retail's flag (RF-WATER-034). The eye
+            // may still be above it then, but the near plane already cuts the water away.
+            let mode = underwater_mode(surface > lowest, surface, lowest, highest);
+            let waterline =
+                near_plane_waterline(transform, lens.near, lens.fov, lens.aspect_ratio, surface);
             let form_id = body.surface().water_type_form_id;
             let colors = catalog
                 .as_deref()
@@ -270,6 +302,7 @@ pub(crate) fn update_underwater_state(
                 .and_then(|(catalog, id)| catalog.water_colors(id));
             Some((
                 mode,
+                waterline,
                 underwater_fog_for(
                     form_id,
                     colors,
@@ -278,15 +311,18 @@ pub(crate) fn update_underwater_state(
             ))
         });
     let wanted = match found {
-        Some((mode, fog)) => UnderwaterState {
+        Some((mode, waterline, fog)) => UnderwaterState {
             mode,
             fog: Some(fog),
+            waterline,
         },
         None => UnderwaterState::default(),
     };
     if *state != wanted {
         // Which record and which colour the pass will use, for judging underwater looks from a log.
-        if let Some(fog) = wanted.fog.filter(|_| wanted.mode == UnderwaterMode::Below) {
+        if wanted.fog() != state.fog()
+            && let Some(fog) = wanted.fog()
+        {
             let colour = fog.color.to_srgba();
             info!(
                 source = %fog.source,
@@ -298,8 +334,8 @@ pub(crate) fn update_underwater_state(
         }
         *state = wanted;
     }
-    // The post-pass rides on the camera while it is fully below the surface (and the player has
-    // not turned fog off); above it the component is gone and the pass costs nothing.
+    // The post-pass rides on the camera while any of its near plane is below the surface (and the
+    // player has not turned fog off); above it the component is gone and the pass costs nothing.
     let fog_on = settings.as_deref().is_none_or(|settings| settings.fog);
     let Ok((entity, _, projection, has_pass)) = camera.single() else {
         return;
@@ -308,9 +344,9 @@ pub(crate) fn update_underwater_state(
         Projection::Perspective(lens) => lens.near,
         _ => return,
     };
-    match state.fog().filter(|_| fog_on) {
-        Some(fog) => {
-            commands.entity(entity).insert(fog.pass(near));
+    match state.pass(near).filter(|_| fog_on) {
+        Some(pass) => {
+            commands.entity(entity).insert(pass);
         }
         None if has_pass => {
             commands.entity(entity).remove::<UnderwaterPass>();
@@ -376,7 +412,24 @@ mod tests {
     }
 
     #[test]
-    fn only_the_fully_below_mode_draws_the_fog() {
+    fn the_waterline_follows_the_height_and_the_pitch() {
+        let fov = 90.0_f32.to_radians();
+        // Looking level just above the water: the middle is above it, the bottom edge below.
+        let line = near_plane_waterline(&camera_at(101.0, 0.0), 15.0, fov, 2.0, 100.0);
+        assert!((line - Vec3::new(1.0, 0.0, 15.0)).length() < 1.0e-4);
+        // Looking straight down from there, all of the near plane is below the water.
+        let down = near_plane_waterline(
+            &camera_at(101.0, -90.0_f32.to_radians()),
+            15.0,
+            fov,
+            2.0,
+            100.0,
+        );
+        assert!((down - Vec3::new(-14.0, 0.0, 0.0)).length() < 1.0e-3);
+    }
+
+    #[test]
+    fn only_the_fully_below_mode_replaces_the_air_fog() {
         let fog = UnderwaterFog {
             color: Color::WHITE,
             near: -500.0,
@@ -386,7 +439,11 @@ mod tests {
         let state = |mode| UnderwaterState {
             mode,
             fog: Some(fog),
+            waterline: Vec3::ZERO,
         };
+        assert!(state(UnderwaterMode::Below).pass(15.0).is_some());
+        assert!(state(UnderwaterMode::Crossing).pass(15.0).is_some());
+        assert!(state(UnderwaterMode::Above).pass(15.0).is_none());
         assert_eq!(state(UnderwaterMode::Below).fog(), Some(fog));
         assert_eq!(state(UnderwaterMode::Crossing).fog(), None);
         assert_eq!(state(UnderwaterMode::Above).fog(), None);
@@ -723,6 +780,15 @@ mod tests {
                     source: UnderwaterFogSource::NoRecord,
                 }
                 .pass(lens.near)
+                .with_waterline(near_plane_waterline(
+                    app.world()
+                        .get::<GlobalTransform>(camera)
+                        .expect("a camera"),
+                    lens.near,
+                    lens.fov,
+                    lens.aspect_ratio,
+                    100.0,
+                ))
             )
         );
         // Above the surface the component is gone.

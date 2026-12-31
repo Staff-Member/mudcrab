@@ -11,6 +11,9 @@ struct UnderwaterPass {
     fog_range: vec4<f32>,
     // x = blur focus, y = blur range, z = blur strength (RF-WATER-015, RF-WATER-053).
     blur: vec4<f32>,
+    // The height above the water of the near plane: x at the middle of the picture, y and z added
+    // from there to its right and top edges.
+    waterline: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> settings: UnderwaterPass;
@@ -55,6 +58,12 @@ fn blur_vertical(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(in.position.xy);
     let sharp = textureLoad(source, pixel, 0);
+    // A pixel whose view starts above the water is not underwater. The near plane cuts away the
+    // water in front of the others, so this line meets the surface that is still drawn.
+    let height = settings.waterline.x + dot(settings.waterline.yz, vec2<f32>(2.0 * in.uv.x - 1.0, 1.0 - 2.0 * in.uv.y));
+    if height >= 0.0 {
+        return sharp;
+    }
     let z = textureLoad(bed_depth, pixel, 0).x;
     // A negative depth is the unresolved sentinel: the depth is unknown this frame, so the frame
     // is left as it is.
