@@ -902,7 +902,9 @@ fn seal_pack(
         index.len() <= MAX_INDEX_BYTES,
         "archive pack index exceeds limit"
     );
-    let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
+    // On Windows the canonical path keeps the rename below working past 260 characters.
+    let canonical_directory = fs::canonicalize(&directory)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(&canonical_directory)?;
     let mut digest = Sha256::new();
     let mut write = |bytes: &[u8]| -> Result<()> {
         temporary.write_all(bytes)?;
@@ -940,7 +942,7 @@ fn seal_pack(
         }
     } else {
         temporary
-            .persist(&destination)
+            .persist(canonical_directory.join(format!("{hash}.pack")))
             .map_err(|error| error.error)?;
         // Repaired paths contain this generation's newly written bytes too.
         created_packs.lock().unwrap().insert(destination.clone());

@@ -27,6 +27,7 @@ use color_eyre::{
     Result,
     eyre::{WrapErr, ensure},
 };
+use game_files::textures::{GameTextures, TextureSources};
 use rayon::prelude::*;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -51,7 +52,7 @@ pub enum Cause {
     /// The authored path names no file in the game data: Bethesda never shipped it, or the path
     /// has a typo. The converter prunes the slot, so the surface renders with no texture.
     SourceTextureAbsent,
-    /// The game data has the `.dds`, but the pack has no converted `.ktx2` for it.
+    /// The game data has the `.dds`, but the engine cannot load it for this pack.
     ConvertedTextureMissing,
     /// The pack has the converted texture, but the GLB does not reference it for this mesh.
     SlotUnreferenced,
@@ -540,18 +541,27 @@ impl SourceCatalog {
 // Pack view
 // ---------------------------------------------------------------------------------------------
 
-/// The converted textures a pack holds, by base key (`textures/a/b.ktx2`), ignoring sampler and
-/// transfer aliases.
+/// The textures the engine can load for a pack, by base key (`textures/a/b.ktx2`), ignoring
+/// sampler and transfer aliases: the game's own files and the pack's.
 #[derive(Debug, Default)]
 pub struct PackTextures {
     bases: HashSet<String>,
     /// Lowercase relative path of every `.ktx2` file, as the engine resolves a URI.
     files: HashSet<String>,
+    /// Base keys of the game's own textures. The engine serves any alias of these.
+    game: HashSet<String>,
 }
 
 impl PackTextures {
     pub fn scan(pack: &Path) -> Result<Self> {
         let mut index = Self::default();
+        if let Some(sources) = TextureSources::read_from_pack(pack)? {
+            index.game = GameTextures::open(&sources)?
+                .keys()
+                .filter_map(|key| Some(format!("{}.ktx2", key.strip_suffix(".dds")?)))
+                .collect();
+            index.bases.clone_from(&index.game);
+        }
         let root = pack.join("textures");
         if !root.is_dir() {
             return Ok(index);
@@ -580,7 +590,9 @@ impl PackTextures {
     }
 
     pub fn has_file(&self, relative: &str) -> bool {
-        self.files.contains(&relative.to_ascii_lowercase())
+        let relative = relative.to_ascii_lowercase();
+        self.files.contains(&relative)
+            || runtime_texture_source(&relative).is_some_and(|base| self.game.contains(&base))
     }
 }
 

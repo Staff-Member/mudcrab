@@ -83,7 +83,7 @@ use shared::terrain_mesh::{
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, BufReader, BufWriter, Read, Write},
+    io::{self, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
 };
 
@@ -97,14 +97,14 @@ const WHITE_SIDE: u32 = 4;
 const MAX_MIP_DEPTH: u32 = u32::BITS;
 
 /// One land texture of the mod list: an LTEX record's diffuse file and, if the texture set has
-/// one, its normal map. Both are converted `.ktx2` files under the output root.
+/// one, its normal map: the game's own DDS files, or KTX2 files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandTextureSource {
     /// The LTEX FormID in load-order numbering; 0 names the default texture and is not a source.
     pub ltex_form_id: u32,
-    /// The converted diffuse texture.
+    /// The diffuse texture.
     pub diffuse: PathBuf,
-    /// The converted normal map, when the texture set has one.
+    /// The normal map, when the texture set has one.
     pub normal: Option<PathBuf>,
 }
 
@@ -1113,15 +1113,22 @@ struct SourceHeader {
     level_count: u32,
 }
 
-/// Reads the header of one converted texture. An `Err` is the reason the texture is skipped: a
+/// Reads one land texture as KTX2. A path ending in `.dds` is one of the game's own files.
+fn read_texture(path: &Path) -> Result<Vec<u8>> {
+    let bytes = fs::read(path).wrap_err_with(|| format!("failed to read {}", path.display()))?;
+    if path.extension().is_some_and(|extension| extension == "dds") {
+        return game_files::dds::to_ktx2(&bytes);
+    }
+    Ok(bytes)
+}
+
+/// Reads the header of one texture. An `Err` is the reason the texture is skipped: a
 /// layout a land texture cannot have, or a file that cannot be read.
 fn read_header(path: &Path) -> std::result::Result<SourceHeader, String> {
-    let mut file = fs::File::open(path).map_err(|error| format!("cannot be opened: {error}"))?;
-    let mut head = [0u8; ktx2::Header::LENGTH];
-    file.read_exact(&mut head)
-        .map_err(|error| format!("is not a KTX2 texture: {error}"))?;
-    let header = ktx2::Header::from_bytes(&head)
-        .map_err(|error| format!("is not a KTX2 texture: {error:?}"))?;
+    let bytes = read_texture(path).map_err(|error| format!("cannot be read: {error:#}"))?;
+    let reader =
+        ktx2::Reader::new(&bytes).map_err(|error| format!("is not a KTX2 texture: {error:?}"))?;
+    let header = reader.header();
     if header.pixel_depth > 1 || header.face_count > 1 || header.layer_count > 1 {
         return Err("is a 3D, cubemap or array texture; a land texture is one 2D image".into());
     }
@@ -1152,10 +1159,7 @@ fn read_header(path: &Path) -> std::result::Result<SourceHeader, String> {
         Some(format) => SourceFormat::Native(format),
         None => {
             // No vkFormat: the converter's UASTC fallback. The colour model tells it from other
-            // universal formats; only the whole file has the descriptor.
-            let bytes = fs::read(path).map_err(|error| format!("cannot be read: {error}"))?;
-            let reader = ktx2::Reader::new(&bytes)
-                .map_err(|error| format!("is not a KTX2 texture: {error:?}"))?;
+            // universal formats.
             if reader.color_model() != Some(ktx2::ColorModel::UASTC) {
                 return Err(format!(
                     "has no vkFormat and its colour model is {:?}, not UASTC",
@@ -1176,7 +1180,7 @@ fn read_header(path: &Path) -> std::result::Result<SourceHeader, String> {
 /// Reads one converted texture and decompresses every mip level; the file must still be what
 /// `member` planned.
 fn read_levels(path: &Path, member: &MemberPlan) -> Result<Vec<Vec<u8>>> {
-    let bytes = fs::read(path).wrap_err_with(|| format!("failed to read {}", path.display()))?;
+    let bytes = read_texture(path)?;
     let reader = ktx2::Reader::new(&bytes)
         .map_err(|error| eyre!("{} is not a KTX2 texture: {error:?}", path.display()))?;
     let header = reader.header();

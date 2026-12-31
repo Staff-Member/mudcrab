@@ -1,7 +1,7 @@
 # Converting game data
 
 The converter turns a Skyrim Special Edition `Data` folder into the asset pack the engine streams:
-a SQLite world database (`skyrim_world.db`), glTF 2.0 meshes, KTX2 textures and Luau scripts. The
+a SQLite world database (`skyrim_world.db`), glTF 2.0 meshes, and Luau scripts. Textures are not converted; the engine reads the game's own. The
 launcher runs it for you; this guide covers the command line and the options behind the
 launcher's settings.
 
@@ -66,45 +66,14 @@ This reads the original manifest and stages failed inputs, assets from failed ar
 
 The default is a preview: inspect `repair-report.json` and the staged `assets/` folder; the published pack is unchanged except when recovering an earlier interrupted publication. Repeat with `--apply` to validate existing artifact hashes and publish the repairs. Conversion and repair share exclusive output locking and cannot run while the engine holds its runtime read lock. Publication writes a rollback journal before replacing files and updates the manifest last; the next conversion or repair recovers an interrupted repair. Publication is recoverable, not atomic for readers that do not acquire the lock.
 
-The configuration must match the original conversion, and unresolved failures or failed integration prevent publication. For MO2 conversions, the profile name and enabled-mod list are part of that configuration match; run a normal conversion before repair if the enabled-mod list changed or the pack was created with an older path-based MO2 identity. Supply the original encoding settings when needed: `--texture-encoder`, `--texture-fallback-quality`, `--texture-uastc-level`, and `--texture-zstd-level` (and the corresponding GPU options). GPU repair uses the same GPU encoding worker as conversion, including configured quality and CPU fallback. Changes to MO2 window settings or disabled mod entries do not invalidate the whole conversion cache; winning asset and plugin changes are tracked separately.
+The configuration must match the original conversion, and unresolved failures or failed integration prevent publication. For MO2 conversions, the profile name and enabled-mod list are part of that configuration match; run a normal conversion before repair if the enabled-mod list changed or the pack was created with an older path-based MO2 identity. For a pack made with texture encoding settings, supply the same ones (`--texture-encoder`, `--texture-fallback-quality`, `--texture-uastc-level`, `--texture-zstd-level` and the GPU options) so the configuration matches. They change no output. Changes to MO2 window settings or disabled mod entries do not invalidate the whole conversion cache; winning asset and plugin changes are tracked separately.
 
-## GPU texture encoding
+## Textures
 
-The converter copies textures whose DDS blocks a GPU can sample directly (DXT1–DXT5, BC1–BC7) into KTX2 unchanged. Ordinary source textures that need encoding use the CPU by default: uncompressed 8-bit RGB(A) (24-bit, X8R8G8B8, A8R8G8B8, A8B8G8R8, DXGI BGRA/BGRX) is block-compressed to native BC7, and the remaining textures are encoded to UASTC (Basis Universal). With `--texture-encoder gpu` a wgpu compute shader encodes every texture it takes, uncompressed RGB(A) included, to UASTC instead, writing KTX2 with the same Zstandard supercompression, so the engine needs no changes:
+The converter does not convert textures. It writes `texture-sources.json`, the list of archives and
+loose folders the engine reads them from. See [textures](../specs/converters/textures.md).
 
-```bash
-cargo run --release -p converter --bin converter -- "<Skyrim Data>" "<output directory>" --texture-encoder gpu
-```
-
-Measured by the encoder's author on a full Skyrim SE conversion (Ryzen 5 5600G, RTX 5090, NVMe), from scratch:
-
-| | CPU encoder | GPU encoder |
-| --- | --- | --- |
-| Whole conversion | 28 min 08 s | 8 min 55 s |
-| Texture stage (10,236 encoded, 22,709 copied) | 20 min 37 s | 1 min 29 s |
-
-The CPU timings were measured before the CPU path wrote native BC for uncompressed textures (as of #119); they describe UASTC encoding on the CPU.
-
-On the author's 20 sample textures, quality was about 0.3–0.5 dB PSNR below the CPU encoder's UASTC level 2, both after BC7 transcoding (desktop) and as ASTC (mobile). The comparison tool is not part of this repository, so treat these figures as indicative.
-
-Those samples do not demonstrate mobile/browser pack loading. Native BC still bypasses GPU
-encoding, and CPU fallback can emit BC7. See the [desktop texture contract and
-portable-output deferral](../adr/0014-phase1-desktop-texture-contract.md). Portable-profile work is
-tracked in [#548](https://github.com/Mudcrab-Team/mudcrab/issues/548).
-
-- `--gpu-quality N` — endpoint refinement passes, 0–8 (default 2).
-- `--gpu-batch-mb N` — source megabytes packed into one GPU dispatch (default 256).
-
-Textures the GPU path cannot take (volume textures, formats it cannot decode) use the CPU encoder, as does the whole run when no hardware GPU is available. If the GPU fails mid-run (a driver error or a lost device), everything it had not finished is encoded on the CPU instead. Encoded textures are cached separately per encoder, so switching it reconverts only them; copied textures and meshes are reused.
-
-Generated terrain LOD atlases use the GPU by default in new CLI runs and
-`PipelineConfig::new`. Their encoder is independent of ordinary source textures,
-which still default to CPU. To use the GPU for both:
-
-```bash
-cargo run --release -p converter --bin converter -- "<Skyrim Data>" "<output directory>" --texture-encoder gpu --cpu-jobs 8 --io-jobs 4
-```
-
+The converter still makes the distant-land pictures itself, on the graphics card by default.
 Use `--lod-encoder cpu` to select CPU terrain encoding. Existing serialized
 configs without `lod_texture_encoder` retain the legacy CPU setting.
 

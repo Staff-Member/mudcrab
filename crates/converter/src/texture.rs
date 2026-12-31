@@ -440,12 +440,6 @@ pub(crate) fn publish_ktx2_file(output: &Path, ktx2: &[u8]) -> Result<()> {
     publish
 }
 
-/// Whether the converter copies this DDS's blocks instead of encoding them.
-/// Only the remaining textures are worth sending to the GPU encoder.
-pub(crate) fn preserves_native_blocks(dds: &Dds, encoding: TextureEncoding) -> bool {
-    native_ktx2_format(dds, encoding).is_some()
-}
-
 /// Maps a DDS to its native KTX2 `VkFormat` when the source blocks can be
 /// preserved byte-for-byte. Returns `None` for formats that must still go
 /// through the UASTC path (uncompressed sources, legacy packed pixels).
@@ -1798,18 +1792,6 @@ pub(crate) fn decode_packed_rgba8_mips(dds: &Dds) -> Result<Vec<(u32, u32, Vec<u
         Ok(())
     })?;
     Ok(levels)
-}
-
-/// True when every mip of a packed DDS with a `payload_len` byte payload is
-/// stored with tight rows, so the GPU encoder can read it in place. `dds` may
-/// hold only the header.
-pub(crate) fn has_tight_packed_rows(dds: &Dds, payload_len: usize) -> bool {
-    packed_rgba8_layout(dds).is_some_and(|layout| {
-        plan_packed_mips(dds, layout, payload_len).is_ok_and(|mips| {
-            mips.iter()
-                .all(|mip| mip.pitch == mip.width as usize * layout.bytes_per_pixel)
-        })
-    })
 }
 
 // Keep the cache local to one atlas and bounded even for a large caller.
@@ -3188,76 +3170,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// How an uncompressed DDS is routed under each `--texture-encoder`
-    /// setting, without a GPU. The default CPU encoder block-compresses it to
-    /// native BC. The GPU encoder claims the same texture (`takes`) and
-    /// uploads the decoded pixels as they are (`PreparedTexture`), so the
-    /// native compression of this module never runs for it; native block
-    /// formats are copied in both modes and the GPU does not claim them. The
-    /// CPU entry point is also what the pipeline calls when the GPU path
-    /// declines a texture, so that fallback gets the same native BC output.
-    #[test]
-    fn uncompressed_dds_routing_per_texture_encoder() {
-        use crate::texture_gpu::{self, PreparedTexture};
-
-        let write_dds = |dds: &Dds, name: &str, dir: &tempfile::TempDir| {
-            let path = dir.path().join(name);
-            let mut bytes = Vec::new();
-            dds.write(&mut bytes).unwrap();
-            std::fs::write(&path, &bytes).unwrap();
-            (path, bytes)
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let argb = packed_dds(D3DFormat::A8R8G8B8, 8, 8, 2, gradient);
-        let xrgb = x8r8g8b8_fixture();
-        let bc1 = Dds::new_dxgi(NewDxgiParams {
-            height: 8,
-            width: 8,
-            depth: None,
-            format: DxgiFormat::BC1_UNorm,
-            mipmap_levels: None,
-            array_layers: None,
-            caps2: None,
-            is_cubemap: false,
-            resource_dimension: D3D10ResourceDimension::Texture2D,
-            alpha_mode: AlphaMode::Straight,
-        })
-        .unwrap();
-        let encoding = TextureEncoding::ColorSrgb;
-
-        for (dds, name, expected) in [
-            (&argb, "argb.dds", ktx2::Format::BC7_SRGB_BLOCK),
-            (&xrgb, "xrgb.dds", ktx2::Format::BC7_SRGB_BLOCK),
-        ] {
-            let (path, bytes) = write_dds(dds, name, &dir);
-            // GPU encoder: claims the texture and uploads the uncompressed payload.
-            assert!(texture_gpu::takes(&path, encoding), "{name}: GPU takes it");
-            let prepared = PreparedTexture::from_dds(bytes, encoding).unwrap();
-            assert!(!prepared.upload().is_empty(), "{name}: pixels uploaded");
-            // Default CPU encoder, and the GPU path's per-texture fallback.
-            let output = dir.path().join(format!("{name}.ktx2"));
-            TextureConverter::convert_dds_to_ktx2_with_options(
-                &path,
-                &output,
-                encoding,
-                ETC1S_QUALITY_DEFAULT,
-                UASTC_LEVEL_DEFAULT,
-                ZSTD_LEVEL_DEFAULT,
-            )
-            .unwrap();
-            let ktx = std::fs::read(&output).unwrap();
-            assert_eq!(
-                ktx2::Reader::new(&ktx).unwrap().header().format,
-                Some(expected),
-                "{name}: CPU path is native BC"
-            );
-        }
-
-        // Native block formats are copied by the CPU converter in either mode.
-        let (path, _) = write_dds(&bc1, "bc1.dds", &dir);
-        assert!(!texture_gpu::takes(&path, encoding), "native BC1 not taken");
-    }
-
     /// Builds a packed uncompressed DDS whose every mip is the gradient at
     /// that mip size, stored in the byte order of the requested layout.
     fn packed_dds(
@@ -3684,76 +3596,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The GPU encoder reads a 24-bit chain in place only when its rows are tight;
-    /// a DWORD-aligned chain (header pitch 16 for width 5, or lower mips of a
-    /// width-4 chain) is decoded on the CPU, so no row is read shifted. Bytes
-    /// after a tight chain do not stop it being read in place.
-    #[test]
-    fn gpu_reads_24_bit_chains_in_place_only_when_tight() {
-        let encoding = TextureEncoding::ColorSrgb;
-        // (width, height, mips, header pitch of the tight chain)
-        for (width, mips, tight_pitch) in [(5u32, 3u32, 15u32), (4, 3, 12)] {
-            for (aligned, trailing) in [(false, false), (false, true), (true, false)] {
-                let mut payload = Vec::new();
-                let mut expected_rgba = Vec::new();
-                let mut first = 0;
-                let mut base_pitch = 0;
-                for mip in 0..mips {
-                    let (w, h) = ((width >> mip).max(1), (4u32 >> mip).max(1));
-                    let tight = w as usize * 3;
-                    let row_bytes = if aligned {
-                        tight.next_multiple_of(4)
-                    } else {
-                        tight
-                    };
-                    if mip == 0 {
-                        base_pitch = row_bytes as u32;
-                    }
-                    let (stored, level) = bgr_level(w, h, row_bytes, first);
-                    payload.extend_from_slice(&stored);
-                    expected_rgba.extend_from_slice(&level);
-                    first += w * h;
-                }
-                let mut stored = payload.clone();
-                if trailing {
-                    // Fewer bytes than an aligned chain adds, which would be ambiguous.
-                    stored.extend_from_slice(&[0xAB; 2]);
-                }
-                let bytes = hand_built_dds((width, 4, mips), base_pitch, RGB24, None, &stored);
-                let prepared =
-                    crate::texture_gpu::PreparedTexture::from_dds(bytes, encoding).unwrap();
-                let in_place = prepared
-                    .images
-                    .iter()
-                    .all(|image| image.format == crate::texture_gpu::SourceFormat::Bgr8);
-                let label = format!(
-                    "width {width} aligned={aligned} trailing={trailing} (tight pitch {tight_pitch})"
-                );
-                if aligned && payload.len() != tight_chain_len(width, 4, mips) {
-                    assert!(!in_place, "{label}: decoded on the CPU");
-                    assert!(
-                        prepared
-                            .images
-                            .iter()
-                            .all(|image| image.format == crate::texture_gpu::SourceFormat::Rgba8),
-                        "{label}: RGBA levels"
-                    );
-                    assert_eq!(prepared.upload(), expected_rgba, "{label}: pixels");
-                } else {
-                    assert!(in_place, "{label}: referenced in place");
-                    assert_eq!(prepared.upload(), payload, "{label}: payload untouched");
-                }
-            }
-        }
-    }
-
-    /// Byte size of a tight 24-bit chain for a `width` x `height` base with `mips` levels.
-    fn tight_chain_len(width: u32, height: u32, mips: u32) -> usize {
-        (0..mips)
-            .map(|mip| ((width >> mip).max(1) * (height >> mip).max(1) * 3) as usize)
-            .sum()
-    }
-
     #[test]
     fn packed_rows_follow_the_header_pitch_and_ignore_trailing_bytes() {
         let (tight, expected, tight_pitch) = bgr_chain(false);
@@ -3890,42 +3732,6 @@ pub(crate) mod tests {
                 Some(ktx2::Format::BC7_SRGB_BLOCK),
                 "pitch {pitch}"
             );
-        }
-    }
-
-    /// The GPU encoder reads a 32-bit chain in place only when mip 0 is tight;
-    /// a padded mip 0 is decoded on the CPU so both paths read the same rows.
-    #[test]
-    fn gpu_reads_x8r8g8b8_in_place_only_when_mip_0_is_tight() {
-        use crate::texture_gpu::{PreparedTexture, SourceFormat};
-        let encoding = TextureEncoding::ColorSrgb;
-        let (padded, expected) = padded_x8_chain(80);
-        let bytes = hand_built_dds((16, 4, 3), 80, XRGB, None, &padded);
-        let prepared = PreparedTexture::from_dds(bytes, encoding).unwrap();
-        assert!(
-            prepared
-                .images
-                .iter()
-                .all(|image| image.format == SourceFormat::Rgba8),
-        );
-        assert_eq!(
-            prepared.upload(),
-            expected.concat(),
-            "padded: decoded pixels"
-        );
-
-        let (tight, _) = padded_x8_chain(64);
-        for pitch in [64, 80, 1000] {
-            let bytes = hand_built_dds((16, 4, 3), pitch, XRGB, None, &tight);
-            let prepared = PreparedTexture::from_dds(bytes, encoding).unwrap();
-            assert!(
-                prepared
-                    .images
-                    .iter()
-                    .all(|image| image.format == SourceFormat::Bgrx8),
-                "pitch {pitch}: referenced in place"
-            );
-            assert_eq!(prepared.upload(), tight, "pitch {pitch}: payload untouched");
         }
     }
 

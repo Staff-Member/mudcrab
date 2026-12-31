@@ -1,5 +1,7 @@
 //! Warm resolver-state cache proofs and targeted repair eligibility, using synthetic assets only.
 
+mod common;
+
 use converter::{
     AssetPipeline, PipelineConfig,
     cache::{ConversionManifest, configuration_hash, hash_bytes, hash_file},
@@ -921,8 +923,9 @@ async fn assert_repair_rejects_stale_contract(contracts: &[&str]) {
     for dependency in
         MeshConverter::glb_texture_dependencies(&output.join("meshes/mixed.glb")).unwrap()
     {
+        let name = dependency.uri.trim_start_matches("../");
         assert!(
-            output.join("meshes").join(&dependency.uri).is_file(),
+            common::engine_texture(&output, name).is_some(),
             "historical fixture has a missing texture: {}",
             dependency.uri
         );

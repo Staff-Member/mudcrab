@@ -472,7 +472,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             )
         })?;
     }
-    let game_textures = if reads_asset_tree && !config.streaming_fixture {
+    let game_textures = if reads_asset_tree && streaming_fixture_dir.is_none() {
         crate::game_textures::open(&config)?
     } else {
         None
@@ -773,7 +773,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
     app.insert_resource(crate::sun::GameClock::from_config(&config));
     let visual_profile = config.visual_profile;
     if let Some(textures) = game_textures {
-        crate::game_textures::register(&mut app, &config.assets_dir, textures);
+        textures.register(&mut app);
     }
     app.insert_resource(config.visual_profile)
         .insert_resource(config.color_grade)

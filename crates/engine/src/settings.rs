@@ -3648,10 +3648,17 @@ mod tests {
             serde_json::from_slice::<RenderingSettings>(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             persisted.color_grade,
-            crate::color_pipeline::SceneGradeMode::SnapshotSrgb.index()
+            RenderingSettings::default().color_grade
         );
         let (reloaded, file) = prepare_settings_at(&mut config, Some(path));
-        assert_eq!(reloaded.color_grade, persisted.color_grade);
+        // A reset selects the default profile, which keeps a grade of its own.
+        assert!(reloaded.running_skyrim);
+        assert_eq!(
+            reloaded.color_grade,
+            crate::visual_profile::VisualProfile::Skyrim
+                .default_color_grade()
+                .index()
+        );
         assert!(!file.preserve_unavailable_record_mode);
     }
 

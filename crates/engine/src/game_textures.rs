@@ -6,7 +6,7 @@
 //! does not have, is read from the converted pack.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock},
 };
 
@@ -23,24 +23,28 @@ use bevy::{
 use color_eyre::eyre::{Result, WrapErr, bail};
 use game_files::{
     dds, detection,
-    textures::{GameTextures, TextureSources},
+    textures::{GameTextures, TextureSources, source_key},
 };
-use shared::texture_aliases::{SRGB_TEXTURE_SUFFIX, WRAP_TEXTURE_SUFFIXES};
 
 type OpenTextures = std::result::Result<GameTextures, String>;
 /// The archives' name tables, read on a thread of their own while the engine starts.
-pub(crate) type Textures =
-    Arc<LazyLock<OpenTextures, Box<dyn FnOnce() -> OpenTextures + Send + Sync>>>;
+type Index = Arc<LazyLock<OpenTextures, Box<dyn FnOnce() -> OpenTextures + Send + Sync>>>;
+
+/// The game's textures and the converted pack they stand in front of.
+pub struct Textures {
+    index: Index,
+    pack: PathBuf,
+}
 
 /// Finds the game's textures: in `--data`, else where the pack says it was converted from, else in
 /// the installed game. A pack that still holds converted textures runs without the game.
-pub(crate) fn open(config: &crate::config::EngineConfig) -> Result<Option<Textures>> {
-    let pack = &config.assets_dir;
+pub fn open(config: &crate::config::EngineConfig) -> Result<Option<Textures>> {
+    let (pack, data) = config.texture_folders();
     let from_pack = || -> Result<Option<TextureSources>> {
         Ok(TextureSources::read_from_pack(pack)?
             .filter(|sources| sources.archives.iter().all(|archive| archive.is_file())))
     };
-    let sources = if let Some(data) = &config.data_dir {
+    let sources = if let Some(data) = data {
         if !detection::is_skyrim_data_dir(data) {
             bail!("--data {} does not hold Skyrim.esm", data.display());
         }
@@ -57,17 +61,24 @@ pub(crate) fn open(config: &crate::config::EngineConfig) -> Result<Option<Textur
              --data \"C:/Program Files (x86)/Steam/steamapps/common/Skyrim Special Edition/Data\""
         );
     };
-    let textures: Textures = Arc::new(LazyLock::new(Box::new(move || {
-        GameTextures::open(&sources).map_err(|error| format!("{error:#}"))
+    let index: Index = Arc::new(LazyLock::new(Box::new(move || {
+        let textures = GameTextures::open(&sources).map_err(|error| format!("{error:#}"))?;
+        for problem in textures.unreadable() {
+            error!("Textures are missing: {problem}");
+        }
+        Ok(textures)
     })));
-    let opening = textures.clone();
+    let opening = index.clone();
     std::thread::Builder::new()
         .name("texture index".to_owned())
         .spawn(move || {
             LazyLock::force(&opening);
         })
         .wrap_err("cannot start the thread that lists the game's textures")?;
-    Ok(Some(textures))
+    Ok(Some(Textures {
+        index,
+        pack: pack.to_owned(),
+    }))
 }
 
 /// The plugins the pack was converted from, in load order.
@@ -82,22 +93,24 @@ fn plugins(pack: &Path) -> Result<Vec<String>> {
     read().wrap_err_with(|| format!("cannot read the load order in {}", path.display()))
 }
 
-/// Puts the game's textures in front of the pack. Call this before `AssetPlugin` is added.
-pub(crate) fn register(app: &mut App, pack: &Path, textures: Textures) {
-    let mut pack = AssetSource::get_default_reader(pack.to_string_lossy().into_owned());
-    app.register_asset_source(
-        AssetSourceId::Default,
-        AssetSourceBuilder::new(move || {
-            Box::new(GameTextureReader {
-                textures: textures.clone(),
-                pack: pack(),
-            })
-        }),
-    );
+impl Textures {
+    /// Puts the game's textures in front of the pack. Call this before `AssetPlugin` is added.
+    pub fn register(self, app: &mut App) {
+        let mut pack = AssetSource::get_default_reader(self.pack.to_string_lossy().into_owned());
+        app.register_asset_source(
+            AssetSourceId::Default,
+            AssetSourceBuilder::new(move || {
+                Box::new(GameTextureReader {
+                    textures: self.index.clone(),
+                    pack: pack(),
+                })
+            }),
+        );
+    }
 }
 
 struct GameTextureReader {
-    textures: Textures,
+    textures: Index,
     pack: Box<dyn ErasedAssetReader>,
 }
 
@@ -137,21 +150,6 @@ impl AssetReader for GameTextureReader {
     }
 }
 
-/// The game's name for a converted texture path, or `None` for any other file.
-fn source_key(path: &Path) -> Option<String> {
-    let name = path.to_str()?.replace('\\', "/").to_ascii_lowercase();
-    let name = name.strip_suffix(".ktx2")?;
-    if !name.starts_with("textures/") {
-        return None;
-    }
-    let name = WRAP_TEXTURE_SUFFIXES
-        .iter()
-        .find_map(|suffix| name.strip_suffix(suffix))
-        .unwrap_or(name);
-    let name = name.strip_suffix(SRGB_TEXTURE_SUFFIX).unwrap_or(name);
-    Some(format!("{name}.dds"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,7 +179,7 @@ mod tests {
         }
     }
 
-    /// A texture comes from the game, and the pack supplies what the game does not have.
+    /// Textures come from the game and the pack supplies the rest (docs/adr/0016-read-the-games-own-textures.md).
     #[test]
     fn textures_load_from_an_archive_and_then_from_the_pack() {
         let directory = tempfile::tempdir().unwrap();
@@ -211,11 +209,11 @@ mod tests {
             archives: vec![archive],
             loose: Vec::new(),
         };
-        let textures: Textures = Arc::new(LazyLock::new(Box::new(move || {
+        let index: Index = Arc::new(LazyLock::new(Box::new(move || {
             GameTextures::open(&sources).map_err(|error| format!("{error:#}"))
         })));
         let mut app = App::new();
-        register(&mut app, &pack, textures);
+        Textures { index, pack }.register(&mut app);
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Image>()
             .register_asset_loader(ImageLoader::new(CompressedImageFormats::BC));

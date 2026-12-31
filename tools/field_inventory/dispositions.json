@@ -70942,8 +70942,8 @@
           "anchor": "texture_set_slot_path(&view, form_id, b\"TX03\"),"
         },
         {
-          "path": "crates/converter/src/pipeline.rs",
-          "anchor": "(\"glow_path\", TextureSemantic::Emissive),"
+          "path": "crates/converter/src/texture_audit.rs",
+          "anchor": "(\"glow\", \"glow_path\"),"
         },
         {
           "path": "crates/converter/src/material.rs",
@@ -70974,8 +70974,8 @@
           "anchor": "texture_set_slot_path(&view, form_id, b\"TX03\"),"
         },
         {
-          "path": "crates/converter/src/pipeline.rs",
-          "anchor": "(\"glow_path\", TextureSemantic::Emissive),"
+          "path": "crates/converter/src/texture_audit.rs",
+          "anchor": "(\"glow\", \"glow_path\"),"
         },
         {
           "path": "crates/converter/src/material.rs",
@@ -71006,8 +71006,8 @@
           "anchor": "texture_set_slot_path(&view, form_id, b\"TX03\"),"
         },
         {
-          "path": "crates/converter/src/pipeline.rs",
-          "anchor": "(\"glow_path\", TextureSemantic::Emissive),"
+          "path": "crates/converter/src/texture_audit.rs",
+          "anchor": "(\"glow\", \"glow_path\"),"
         },
         {
           "path": "crates/converter/src/material.rs",
@@ -71038,8 +71038,8 @@
           "anchor": "texture_set_slot_path(&view, form_id, b\"TX03\"),"
         },
         {
-          "path": "crates/converter/src/pipeline.rs",
-          "anchor": "(\"glow_path\", TextureSemantic::Emissive),"
+          "path": "crates/converter/src/texture_audit.rs",
+          "anchor": "(\"glow\", \"glow_path\"),"
         },
         {
           "path": "crates/converter/src/material.rs",
@@ -71063,15 +71063,15 @@
     "TXST.TX06.multilayer": {
       "disposition": "dropped",
       "owner": "Mudcrab maintainers",
-      "reason": "Exported to texture_sets and converted. Not sampled: mudcrab refuses a swap set that fills this slot, and skyrim applies the set without it, because only the face and multilayer techniques read it and a swap reaches neither.",
+      "reason": "Exported to texture_sets. Not sampled: mudcrab refuses a swap set that fills this slot, and skyrim applies the set without it, because only the face and multilayer techniques read it and a swap reaches neither.",
       "evidence": [
         {
           "path": "crates/converter/src/esm/exporter.rs",
           "anchor": "texture_set_slot_path(&view, form_id, b\"TX03\"),"
         },
         {
-          "path": "crates/converter/src/pipeline.rs",
-          "anchor": "(\"glow_path\", TextureSemantic::Emissive),"
+          "path": "crates/converter/src/texture_audit.rs",
+          "anchor": "(\"glow\", \"glow_path\"),"
         },
         {
           "path": "crates/converter/src/material.rs",

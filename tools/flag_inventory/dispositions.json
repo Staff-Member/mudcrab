@@ -2220,11 +2220,11 @@
       "evidence": [
         {
           "anchor": "const FILE_COMPRESSION_TOGGLE: u32 = 0x4000_0000;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "^ (record.size_flags & FILE_COMPRESSION_TOGGLE != 0);",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2235,15 +2235,15 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "stored_size,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "issue": "#1034",
@@ -2255,11 +2255,11 @@
       "evidence": [
         {
           "anchor": "const ARCHIVE_COMPRESSED: u32 = 0x0004;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "let is_compressed = (archive_flags & ARCHIVE_COMPRESSED != 0)",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2270,11 +2270,11 @@
       "evidence": [
         {
           "anchor": "const ARCHIVE_EMBED_FILE_NAMES: u32 = 0x0100;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "if archive_flags & ARCHIVE_EMBED_FILE_NAMES != 0 {",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2285,15 +2285,15 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "ensure!(",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "issue": "#1034",
@@ -2305,15 +2305,15 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "ensure!(",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "issue": "#1034",
@@ -2325,11 +2325,11 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2340,11 +2340,11 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2355,11 +2355,11 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2370,11 +2370,11 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2385,15 +2385,15 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "stored_size,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "issue": "#1034",

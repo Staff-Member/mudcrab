@@ -51,7 +51,8 @@ In original Skyrim, `.esp` files override records from `Skyrim.esm` based on loa
 ### B. Dynamic On-the-Fly Asset Conversion (Loose Files & BSA Mods)
 
 - Mods containing loose `.nif` or `.dds` files are detected by the Virtual Filesystem (VFS).
-- The converter transpiles mod `.nif` files to `.glb` and `.dds` textures to `.ktx2` in a local cache directory (`mod_cache/`).
+- The engine reads mod `.dds` textures as they are, by load order.
+- The converter transpiles mod `.nif` files to `.glb` in a local cache directory (`mod_cache/`).
 
 ### C. Legacy Papyrus Scripts (`.pex` Mods)
 

@@ -373,6 +373,7 @@
         "terrain_normal",
         "texture_binding",
         "texture_fallback",
+        "game_textures",
         "raw_texel",
         "shader_validation",
         "ambient_pixel_tests"
@@ -392,6 +393,7 @@
         "crates/engine/src/texture_binding.rs",
         "crates/engine/src/texture_binding",
         "crates/engine/src/texture_fallback.rs",
+        "crates/engine/src/game_textures.rs",
         "crates/engine/src/raw_texel.rs",
         "crates/engine/src/shader_validation.rs",
         "crates/engine/src/ambient_pixel_tests.rs"

@@ -1,11 +1,13 @@
 //! Read-only analysis of published runtime assets for streaming reservations.
-//! The analyzer reads GLB JSON and KTX2 headers/level tables, never decodes images
+//! The analyzer reads GLB JSON and texture headers, never decodes images
 //! or meshes and never writes into the pack. Unknown estimates remain explicit.
 
 use color_eyre::{
     Result,
     eyre::{WrapErr, bail, ensure},
 };
+use game_files::textures::{GameTextures, TextureSources};
+use rayon::prelude::*;
 use serde_json::Value;
 use shared::streaming_costs::{
     ByteEstimate, EstimateQuality, ResourceCost, ResourceKind, SceneCost, StreamingCostCatalog,
@@ -14,7 +16,7 @@ use shared::streaming_costs::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 use walkdir::WalkDir;
@@ -76,6 +78,35 @@ pub fn analyze_pack(assets_root: &Path) -> Result<StreamingCostCatalog> {
             files.insert(key.clone(), path).is_none(),
             "canonical asset path collision for {key}"
         );
+    }
+    // The game's own textures, under the converted names that models and records use.
+    if let Some(sources) = TextureSources::read_from_pack(&root)? {
+        let textures = GameTextures::open(&sources)?;
+        let keys: Vec<&str> = textures.keys().collect();
+        let estimates: Vec<(String, ByteEstimate)> = keys
+            .into_par_iter()
+            .filter_map(|key| {
+                let stem = key.strip_suffix(".dds")?;
+                // A name no model can refer to costs nothing.
+                shared::streaming_costs::canonical_resource_key(key).ok()?;
+                let estimate = textures
+                    .read(key)?
+                    .and_then(|bytes| {
+                        let image = game_files::dds::to_ktx2(&bytes)?;
+                        let length = image.len() as u64;
+                        inspect_texture_header(&mut Cursor::new(image), length)
+                    })
+                    .unwrap_or_else(|error| {
+                        ByteEstimate::unknown(&format!("Texture metadata unavailable: {error}"))
+                    });
+                Some((format!("{stem}.ktx2"), estimate))
+            })
+            .collect();
+        for (key, estimate) in estimates {
+            catalog
+                .resources
+                .insert(key, ResourceCost::new(ResourceKind::Texture, estimate));
+        }
     }
     // Analyze each shared image once, including images used directly by terrain/water.
     for (key, path) in &files {
@@ -476,16 +507,23 @@ fn inspect_scene(
                     "external image is not a converted KTX2 texture"
                 );
                 dependency_keys.insert(texture_key.clone());
-                resources.entry(texture_key).or_insert_with(|| {
-                    ResourceCost::new(
-                        ResourceKind::Texture,
-                        inspect_texture(&texture_path).unwrap_or_else(|error| {
-                            ByteEstimate::unknown(&format!(
-                                "External texture metadata unavailable: {error}"
-                            ))
-                        }),
-                    )
-                });
+                if !resources.contains_key(&texture_key) {
+                    // An alias names the same image with other sampling, so it costs the same.
+                    let source = crate::asset_path::runtime_texture_source(&texture_key)
+                        .and_then(|source| resources.get(&source))
+                        .cloned();
+                    let cost = source.unwrap_or_else(|| {
+                        ResourceCost::new(
+                            ResourceKind::Texture,
+                            inspect_texture(&texture_path).unwrap_or_else(|error| {
+                                ByteEstimate::unknown(&format!(
+                                    "External texture metadata unavailable: {error}"
+                                ))
+                            }),
+                        )
+                    });
+                    resources.insert(texture_key, cost);
+                }
             } else if image.get("mimeType").and_then(Value::as_str) == Some("image/ktx2") {
                 let image_view = views
                     .get(usize::try_from(field_u64(image, "bufferView")?)?)
@@ -641,7 +679,7 @@ fn inspect_texture_region(path: &Path, offset: u64, length: u64) -> Result<ByteE
     inspect_texture_header(&mut file, length)
 }
 
-fn inspect_texture_header(file: &mut File, file_bytes: u64) -> Result<ByteEstimate> {
+fn inspect_texture_header(file: &mut (impl Read + Seek), file_bytes: u64) -> Result<ByteEstimate> {
     let region_offset = file.stream_position()?;
     ensure!(
         file_bytes >= ktx2::Header::LENGTH as u64,
@@ -784,7 +822,7 @@ fn inspect_texture_header(file: &mut File, file_bytes: u64) -> Result<ByteEstima
 }
 
 fn universal_texture_texel_bytes(
-    file: &mut File,
+    file: &mut (impl Read + Seek),
     header: &ktx2::Header,
     region_offset: u64,
 ) -> Result<(u64, bool)> {

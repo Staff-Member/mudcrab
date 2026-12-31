@@ -10,24 +10,21 @@ use crate::{
         IngestionCacheEntry, configuration_hash, hash_file, link_or_copy,
     },
     check::{CheckMode, CheckProblem, check_output},
-    config::{PipelineConfig, TextureEncoder},
+    config::PipelineConfig,
     esm::grass_cache::{validate_grass_cache, write_grass_cache},
     integration::finalize_world_database_with_sources,
     mesh::{MeshConverter, NifSnapshot},
     pipeline::{
-        collect_texture_semantics, installed_archive_owners, mo2_archive_is_active,
-        mo2_installed_archive_owners, non_mo2_archive_is_active, plugin_paths,
-        publish_srgb_texture_aliases, sort_archives_by_load_order, source_texture_key,
-        validate_artifact,
+        installed_archive_owners, mo2_archive_is_active, mo2_installed_archive_owners,
+        non_mo2_archive_is_active, plugin_paths, sort_archives_by_load_order, validate_artifact,
     },
     script::ScriptConverter,
-    texture::{TextureConverter, TextureEncoding, publish_ktx2_file},
-    texture_gpu::{self, GpuJob, GpuUastc, PreparedTexture},
 };
 use color_eyre::{
     Result,
     eyre::{WrapErr, bail, ensure},
 };
+use game_files::textures::{SOURCES_FILE, TextureSources};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -706,6 +703,7 @@ pub fn repair_failed_with_provenance(
     let cache = config.ingestion_cache_dir().join(".ingestion-cache");
     let new_cache = directory.join(".ingestion-cache");
     let mut repaired_archives = BTreeSet::new();
+    let mut texture_archives = Vec::new();
     for archive in archives {
         let archive_key = &archive_keys[&archive];
         let failure_key = manifest
@@ -773,6 +771,7 @@ pub fn repair_failed_with_provenance(
                 )
             });
         }
+        texture_archives.push(archive.clone());
         for file in runtime_archive_files(entry) {
             let Some((asset_kind, ext, _)) = kind(&file.path) else {
                 continue;
@@ -879,7 +878,7 @@ pub fn repair_failed_with_provenance(
     // Parsing every skeleton is costly, so it happens at most once per run and
     // only if a mesh needs repair.
     let skeletons = OnceCell::new();
-    for extension in ["nif", "dds", "pex"] {
+    for extension in ["nif", "pex"] {
         let count = sources
             .keys()
             .filter(|key| {
@@ -893,36 +892,22 @@ pub fn repair_failed_with_provenance(
             .inputs_by_kind
             .insert(extension.into(), count as u64);
     }
-    let gpu = match config.texture_encoder {
-        TextureEncoder::Gpu { quality, batch_mb } => match GpuUastc::new(quality, batch_mb) {
-            Ok(mut gpu) => {
-                gpu.zstd_level = config.texture_zstd_level;
-                Some(gpu)
-            }
-            Err(error) => {
-                eprintln!("GPU texture encoder unavailable ({error:#}); using CPU encoder");
-                None
-            }
-        },
-        TextureEncoder::Cpu => None,
-    };
     let mut verified_archives = BTreeSet::new();
     let mut changed = BTreeSet::<String>::new();
-    eprintln!(
-        "Resolved {} runtime sources; inspecting published texture semantics",
-        sources.len()
-    );
+    eprintln!("Resolved {} runtime sources", sources.len());
     let source_textures = sources
         .keys()
         .filter(|key| key.starts_with("textures/") && key.ends_with(".dds"))
         .cloned()
         .collect();
-    let mut semantics = collect_texture_semantics(&published, &source_textures)?;
-    for key in targets
-        .clone()
-        .into_iter()
-        .filter(|key| !key.ends_with(".dds"))
-    {
+    for key in targets {
+        // The engine reads textures from the game's files; an available one needs no repair.
+        if key.ends_with(".dds") {
+            if sources.contains_key(&key) {
+                manifest.failures.remove(&key);
+            }
+            continue;
+        }
         if is_authoring_resource(&key) {
             manifest.failures.remove(&key);
             manifest.excluded_inputs.insert(
@@ -933,21 +918,18 @@ pub fn repair_failed_with_provenance(
             continue;
         }
         attempt(
-            config,
-            gpu.as_ref(),
             &staged,
             &key,
             &sources,
             &mesh_sources,
             &skeletons,
             &mut verified_archives,
-            &semantics,
             &mut manifest,
             &mut changed,
             &mut report,
         );
     }
-    // Alias discovery and pruning need retained as well as repaired GLBs. Copy
+    // Pruning needs retained as well as repaired GLBs. Copy
     // mutable artifacts so a preview cannot rewrite the published pack through links.
     for entry in WalkDir::new(&published).follow_links(false) {
         let entry = entry?;
@@ -975,99 +957,30 @@ pub fn repair_failed_with_provenance(
             }
         }
     }
-    for (key, values) in collect_texture_semantics(&staged, &source_textures)? {
-        semantics.entry(key).or_default().extend(values);
+    // Which archives and loose files win may have changed since the pack was converted.
+    let sources_file = staged.join(SOURCES_FILE);
+    if sources_file.exists() {
+        fs::remove_file(&sources_file)?;
     }
-    // Stage existing texture dependencies by link, and repair missing dependencies
-    // from their winning DDS sources. Never prune a texture that actually exists in Data.
-    let mut meshes = Vec::new();
-    for entry in WalkDir::new(&staged).follow_links(false) {
-        let entry = entry?;
-        if entry.file_type().is_file()
-            && entry
-                .path()
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
-        {
-            meshes.push(
-                entry
-                    .path()
-                    .strip_prefix(&staged)?
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            );
-        }
+    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    TextureSources {
+        archives: texture_archives
+            .iter()
+            .filter(|archive| {
+                archive
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("bsa"))
+            })
+            .map(|archive| absolute(archive))
+            .collect(),
+        loose: sources
+            .iter()
+            .filter(|(key, source)| source.archive.is_none() && key.ends_with(".dds"))
+            .map(|(key, source)| (key.clone(), absolute(&source.path)))
+            .collect(),
     }
-    meshes.sort();
-    for mesh in &meshes {
-        for dependency in MeshConverter::glb_texture_dependencies(&staged.join(mesh))? {
-            let destination = resolve_asset_uri(&staged, &staged.join(mesh), &dependency.uri)?;
-            let relative = destination
-                .strip_prefix(&staged)?
-                .to_string_lossy()
-                .replace('\\', "/");
-            let base = source_texture_key(&relative)?;
-            let old = checked_destination(&config.output_dir, &base)?;
-            let encoding = TextureEncoding::from_semantics(
-                &semantics.get(&base).cloned().unwrap_or_default(),
-            )?;
-            let compatible =
-                old.is_file() && crate::texture::inspect_ktx2(&fs::read(&old)?, encoding).is_ok();
-            if compatible {
-                let to = checked_destination(&staged, &base)?;
-                if !to.exists() {
-                    fs::create_dir_all(to.parent().unwrap())?;
-                    link_or_copy(&old, &to)?;
-                }
-            } else {
-                let source = base
-                    .strip_suffix(".ktx2")
-                    .map(|stem| format!("{stem}.dds"))
-                    .unwrap();
-                if sources.contains_key(&source) {
-                    targets.insert(source);
-                } else {
-                    ensure!(
-                        !old.is_file(),
-                        "texture {base} needs a new encoding, but its DDS source is unavailable"
-                    );
-                }
-            }
-        }
-    }
-    for key in targets.into_iter().filter(|key| key.ends_with(".dds")) {
-        attempt(
-            config,
-            gpu.as_ref(),
-            &staged,
-            &key,
-            &sources,
-            &mesh_sources,
-            &skeletons,
-            &mut verified_archives,
-            &semantics,
-            &mut manifest,
-            &mut changed,
-            &mut report,
-        );
-    }
-    let aliases = publish_srgb_texture_aliases(&staged)?;
-    for alias in aliases {
-        let key = alias.to_string_lossy().replace('\\', "/");
-        let base = source_texture_key(&key)?;
-        // Publish new aliases or refresh an alias whose underlying texture was repaired.
-        if changed.contains(&base) || !config.output_dir.join(&key).is_file() {
-            changed.insert(key.clone());
-            record_output(
-                &mut manifest,
-                format!("alias:{key}"),
-                key.clone(),
-                hash_file(&staged.join(&base))?,
-                &staged,
-            )?;
-        }
-    }
-
+    .write_to_pack(&staged)?;
+    changed.insert(SOURCES_FILE.into());
     for file in MeshConverter::prune_dangling_texture_uris_with_sources(&staged, &source_textures)?
     {
         if !file.removed_uris.is_empty() {
@@ -1087,28 +1000,9 @@ pub fn repair_failed_with_provenance(
             }
         }
     }
-    for mesh in &meshes {
-        for dependency in MeshConverter::glb_texture_dependencies(&staged.join(mesh))? {
-            let target = resolve_asset_uri(&staged, &staged.join(mesh), &dependency.uri)?;
-            // A failed DDS remains in the failure list, not a silent material prune.
-            if !target.is_file() {
-                let relative = target
-                    .strip_prefix(&staged)?
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let base = source_texture_key(&relative)?;
-                let key = format!("{}.dds", base.strip_suffix(".ktx2").unwrap());
-                ensure!(
-                    manifest.failures.contains_key(&key),
-                    "unresolved texture {} in final {mesh}",
-                    dependency.uri
-                );
-            }
-        }
-    }
     let mut lua = None;
     for relative in &changed {
-        validate_artifact(&staged, Path::new(relative), &semantics, &mut lua)?;
+        validate_artifact(&staged, Path::new(relative), &mut lua)?;
     }
     for entry in manifest
         .entries
@@ -1504,15 +1398,12 @@ fn canonical_failure_asset_key(key: &str, data_root: &Path) -> Result<Option<Str
 /// Attempts one staged repair, updating manifest entries and counts or recording the failure.
 #[allow(clippy::too_many_arguments)]
 fn attempt(
-    config: &PipelineConfig,
-    gpu: Option<&GpuUastc>,
     staged: &Path,
     key: &str,
     sources: &BTreeMap<String, Source>,
     mesh_sources: &BTreeMap<PathBuf, PathBuf>,
     skeletons: &OnceCell<crate::mesh::SkeletonIndex>,
     verified: &mut BTreeSet<PathBuf>,
-    semantics: &BTreeMap<String, BTreeSet<crate::texture::TextureSemantic>>,
     manifest: &mut ConversionManifest,
     changed: &mut BTreeSet<String>,
     report: &mut RepairReport,
@@ -1582,13 +1473,7 @@ fn attempt(
         } else if ext == "pex" {
             ScriptConverter::convert_pex_to_luau(&source.path, &target)?;
         } else {
-            let encoding = TextureEncoding::from_semantics(
-                &semantics.get(&output).cloned().unwrap_or_default(),
-            )?;
-            source_hash.push_str(&format!(":texture-encoding:{encoding:?}"));
-            if let Some(label) = convert_texture(config, gpu, &source.path, &target, encoding)? {
-                source_hash.push_str(&label);
-            }
+            bail!("unsupported repair target: {key}");
         }
         record_output(manifest, key.into(), output.clone(), source_hash, staged)?;
         changed.insert(output);
@@ -1600,64 +1485,6 @@ fn attempt(
         eprintln!("Repair failed: {key}: {error:#}");
         manifest.failures.insert(key.into(), format!("{error:#}"));
     }
-}
-
-/// Uses the normal GPU worker and labels only successfully published GPU output.
-fn convert_texture(
-    config: &PipelineConfig,
-    gpu: Option<&GpuUastc>,
-    source: &Path,
-    target: &Path,
-    encoding: TextureEncoding,
-) -> Result<Option<String>> {
-    if let Some(gpu) = gpu
-        && let Ok(bytes) = fs::read(source)
-        && let Ok(texture) = PreparedTexture::from_dds(bytes, encoding)
-    {
-        let (sender, receiver) = texture_gpu::job_channel(gpu);
-        let queued = sender
-            .send(GpuJob {
-                texture,
-                encoding,
-                tag: (),
-            })
-            .is_ok();
-        drop(sender);
-        if queued {
-            let result = std::sync::Mutex::new(None);
-            texture_gpu::run_batcher(
-                gpu,
-                receiver,
-                config.cpu_jobs,
-                || false,
-                |(), encoded| {
-                    *result.lock().unwrap() =
-                        Some(encoded.and_then(|encoded| publish_ktx2_file(target, &encoded.bytes)));
-                },
-            );
-            match result.into_inner().unwrap() {
-                Some(Ok(())) => return Ok(Some(texture_gpu::cache_label(gpu.quality))),
-                failure => {
-                    eprintln!(
-                        "GPU texture conversion failed for {} ({failure:?}); using CPU encoder",
-                        source.display()
-                    );
-                    if target.exists() {
-                        fs::remove_file(target)?;
-                    }
-                }
-            }
-        }
-    }
-    TextureConverter::convert_dds_to_ktx2_with_options(
-        source,
-        target,
-        encoding,
-        config.texture_fallback_quality,
-        config.texture_uastc_level,
-        config.texture_zstd_level,
-    )?;
-    Ok(None)
 }
 
 /// Verifies both repaired inputs and their winning archive-backed dependencies.
@@ -2033,7 +1860,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             crate::cache::shared_storage_root(&linked),
-            Some(root.path().join("common/.mudcrab-local"))
+            Some(
+                fs::canonicalize(root.path().join("common"))
+                    .unwrap()
+                    .join(".mudcrab-local")
+            )
         );
         // No checkout anywhere above: unresolvable, never a silent guess.
         let plain = root.path().join("plain");
@@ -2424,95 +2255,6 @@ mod tests {
         assert!(!keys.contains("scripts/missing.pex"));
     }
 
-    fn texture_source(root: &Path, format: ddsfile::D3DFormat) -> PathBuf {
-        let mut dds = ddsfile::Dds::new_d3d(ddsfile::NewD3dParams {
-            height: 4,
-            width: 4,
-            depth: None,
-            format,
-            mipmap_levels: Some(1),
-            caps2: None,
-        })
-        .unwrap();
-        dds.data.fill(127);
-        let source = root.join(format!("{format:?}.dds"));
-        dds.write(&mut fs::File::create(&source).unwrap()).unwrap();
-        source
-    }
-
-    #[test]
-    fn unavailable_gpu_repair_uses_cpu_options_without_gpu_label() {
-        let root = tempfile::tempdir().unwrap();
-        let source = texture_source(root.path(), ddsfile::D3DFormat::A8R8G8B8);
-        let mut config = PipelineConfig::new(root.path(), root.path());
-        config.texture_encoder = TextureEncoder::Gpu {
-            quality: 3,
-            batch_mb: 1,
-        };
-        config.texture_uastc_level = 0;
-        config.texture_zstd_level = 0;
-        let repaired = root.path().join("repaired.ktx2");
-        let normal = root.path().join("normal.ktx2");
-        assert_eq!(
-            convert_texture(
-                &config,
-                None,
-                &source,
-                &repaired,
-                TextureEncoding::ColorSrgb
-            )
-            .unwrap(),
-            None
-        );
-        TextureConverter::convert_dds_to_ktx2_with_options(
-            &source,
-            &normal,
-            TextureEncoding::ColorSrgb,
-            config.texture_fallback_quality,
-            config.texture_uastc_level,
-            config.texture_zstd_level,
-        )
-        .unwrap();
-        assert_eq!(fs::read(repaired).unwrap(), fs::read(normal).unwrap());
-    }
-
-    #[test]
-    fn hardware_repair_labels_gpu_output_but_not_native_blocks() {
-        let root = tempfile::tempdir().unwrap();
-        let mut gpu = match GpuUastc::new(3, 1) {
-            Ok(gpu) => gpu,
-            Err(error) => {
-                eprintln!("SKIP hardware repair encoding: {error:#}");
-                return;
-            }
-        };
-        gpu.zstd_level = 6;
-        let config = PipelineConfig::new(root.path(), root.path());
-        for (format, expected) in [
-            (
-                ddsfile::D3DFormat::A8R8G8B8,
-                Some(texture_gpu::cache_label(3)),
-            ),
-            (ddsfile::D3DFormat::DXT1, None),
-        ] {
-            let source = texture_source(root.path(), format);
-            let target = source.with_extension("ktx2");
-            assert_eq!(
-                convert_texture(
-                    &config,
-                    Some(&gpu),
-                    &source,
-                    &target,
-                    TextureEncoding::ColorSrgb
-                )
-                .unwrap(),
-                expected
-            );
-            crate::texture::inspect_ktx2(&fs::read(target).unwrap(), TextureEncoding::ColorSrgb)
-                .unwrap();
-        }
-    }
-
     /// Verifies failed publication restores original files and repair paths cannot traverse outside the pack.
     #[test]
     fn publication_rolls_back_and_rejects_escaping_paths() {
@@ -2668,7 +2410,6 @@ mod tests {
             ),
             (skeleton_key.into(), skeleton),
         ]);
-        let config = PipelineConfig::new(&data, root.path().join("output"));
         for loose in [false, true] {
             if loose {
                 sources.insert(
@@ -2700,15 +2441,12 @@ mod tests {
                 failures: BTreeMap::new(),
             };
             attempt(
-                &config,
-                None,
                 &staged,
                 key,
                 &sources,
                 &mesh_sources,
                 &OnceCell::new(),
                 &mut BTreeSet::new(),
-                &BTreeMap::new(),
                 &mut manifest,
                 &mut BTreeSet::new(),
                 &mut report,
@@ -2746,7 +2484,6 @@ mod tests {
         )]);
         let staged = root.path().join("staged");
         fs::create_dir(&staged).unwrap();
-        let config = PipelineConfig::new(&data, root.path().join("output"));
         let mut manifest = ConversionManifest::default();
         let mut report = RepairReport {
             directory: staged.clone(),
@@ -2760,15 +2497,12 @@ mod tests {
         };
 
         attempt(
-            &config,
-            None,
             &staged,
             key,
             &sources,
             &BTreeMap::new(),
             &OnceCell::new(),
             &mut BTreeSet::new(),
-            &BTreeMap::new(),
             &mut manifest,
             &mut BTreeSet::new(),
             &mut report,

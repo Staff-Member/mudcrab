@@ -124,7 +124,7 @@ impl Header {
                 !cube || caps2 & CAPS2_ALL_FACES == CAPS2_ALL_FACES,
                 "DDS cube map does not hold six faces"
             );
-            legacy_pixels(bytes, flags)?
+            header_pixels(bytes, flags)?
         };
         let depth = if caps2 & CAPS2_VOLUME != 0 {
             word(24)?.max(1)
@@ -242,7 +242,7 @@ fn dxgi_pixels(format: u32) -> Result<Pixels> {
     })
 }
 
-fn legacy_pixels(bytes: &[u8], flags: u32) -> Result<Pixels> {
+fn header_pixels(bytes: &[u8], flags: u32) -> Result<Pixels> {
     if flags & PIXEL_FOURCC != 0 {
         let code = &bytes[84..88];
         return Ok(Pixels::Blocks(match code {
@@ -375,14 +375,22 @@ fn unpack_pixels(level: &[u8], pixels: Pixels, out: &mut Vec<u8>) {
     // The two layouts nearly every uncompressed Skyrim texture has.
     if masks[..3] == BGRA_MASKS[..3] && (opaque || masks[3] == BGRA_MASKS[3]) && !luminance {
         if bytes == 3 {
-            out.extend(level.chunks_exact(3).flat_map(|p| [p[2], p[1], p[0], 255]));
+            out.extend(
+                level
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .flat_map(|p| [p[2], p[1], p[0], 255]),
+            );
             return;
         }
         if bytes == 4 {
             let floor = if opaque { 255 } else { 0 };
             out.extend(
                 level
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .flat_map(|p| [p[2], p[1], p[0], p[3] | floor]),
             );
             return;
@@ -440,21 +448,26 @@ fn unpack_blocks(
             Block::Bc4 => {
                 let mut red = [0u8; 16];
                 bcdec_rs::bc4(stored, &mut red, 4, false);
-                for (pixel, red) in pixels.chunks_exact_mut(4).zip(red) {
+                for (pixel, red) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(red) {
                     pixel[..3].copy_from_slice(&[red, 0, 0]);
                 }
             }
             Block::Bc5 => {
                 let mut both = [0u8; 32];
                 bcdec_rs::bc5(stored, &mut both, 8, false);
-                for (pixel, both) in pixels.chunks_exact_mut(4).zip(both.chunks_exact(2)) {
+                for (pixel, both) in pixels
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(both.as_chunks::<2>().0.iter())
+                {
                     pixel[..3].copy_from_slice(&[both[0], both[1], 0]);
                 }
             }
             _ => bail!("{block:?} DDS image has sides that are not a multiple of four"),
         }
         let (left, top) = (index % columns * 4, index / columns * 4);
-        for (row, pixels) in pixels.chunks_exact(16).enumerate() {
+        for (row, pixels) in pixels.as_chunks::<16>().0.iter().enumerate() {
             let y = top + row;
             if y >= height {
                 break;

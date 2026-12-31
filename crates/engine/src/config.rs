@@ -11,7 +11,11 @@ use bevy::{
     prelude::{IVec2, Msaa, Resource},
 };
 use shared::lod::LodTier;
-use std::{fmt, path::PathBuf, sync::Arc};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// Most IO threads `--io-threads` accepts; `0` still asks for the automatic size. Each thread
 /// reserves 128 MiB of address space (`app::IO_TASK_STACK_BYTES`), so an unbounded count could
@@ -1588,6 +1592,12 @@ impl EngineConfig {
             .then(|| self.max_upload_mib_per_frame.saturating_mul(1024 * 1024))
     }
 
+    /// Where textures are looked for: the converted pack, and the game's data folder when
+    /// `--data` names one.
+    pub fn texture_folders(&self) -> (&Path, Option<&Path>) {
+        (&self.assets_dir, self.data_dir.as_deref())
+    }
+
     /// Interactive exterior play owns the mouse/controller; automated camera paths keep their
     /// existing movement and framing. A `--benchmark-jump` run is one of those even without a frame
     /// limit: the jump moves only the camera, and in WALK the camera follow would put it straight
@@ -2938,6 +2948,12 @@ mod tests {
         "--output", // world-inspect, profiling, startup runner, repeat-terrain-startup.py
         "--pairs-output", // correlate_drawables.py
         "--pre-vl-out", // extract_retail_stages.py
+        "--gates-out", // extract_retail_stages.py
+        "--dalc-faces", // extract_retail_stages.py
+        "--ref-height", // extract_retail_stages.py
+        "--renderdoc-mcp", // extract_retail_stages.py
+        "--tail-draws", // extract_retail_stages.py
+        "--exe-sha256", // extract_retail_stages.py
         "--cell",   // world-inspect
         "--radius", // world-inspect
         "--library-path", // ld-linux
@@ -2991,6 +3007,12 @@ mod tests {
         "--output", // world inspection, profiling, startup runner
         "--pairs-output", // correlate_drawables.py
         "--pre-vl-out", // extract_retail_stages.py
+        "--gates-out", // extract_retail_stages.py
+        "--dalc-faces", // extract_retail_stages.py
+        "--ref-height", // extract_retail_stages.py
+        "--renderdoc-mcp", // extract_retail_stages.py
+        "--tail-draws", // extract_retail_stages.py
+        "--exe-sha256", // extract_retail_stages.py
         "--native-preset", // prepare_skyrim_comparison.py
         "--calibration", // prepare_skyrim_comparison.py
         "--timeout", // run_skyrim_comparison.py

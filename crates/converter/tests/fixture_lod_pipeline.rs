@@ -419,7 +419,7 @@ async fn resumed_conversion_drops_removed_textures_and_stale_provenance() {
     );
     let asset_files = |root: &Path| {
         let mut files = std::collections::BTreeMap::new();
-        for directory in ["meshes", "textures", "scripts"] {
+        for directory in ["meshes", "scripts"] {
             for entry in walkdir::WalkDir::new(root.join(directory)) {
                 let entry = entry.unwrap();
                 if entry.file_type().is_file() {

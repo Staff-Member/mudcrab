@@ -1,6 +1,6 @@
 # Asset & Data Modernization Pipeline Strategy
 
-This document outlines the conversion pipeline to ingest legacy Skyrim formats (`.bsa`, `.dds`, `.nif`, `.hkx`, `.esm`) and output modern asset standards suitable for modern web & native runtimes (Bevy Engine, glTF 2.0, KTX2, WebGPU).
+This document outlines the conversion pipeline to ingest legacy Skyrim formats (`.bsa`, `.dds`, `.nif`, `.hkx`, `.esm`) and output modern asset standards suitable for modern web & native runtimes (Bevy Engine, glTF 2.0, WebGPU). Textures are not converted: the engine reads the game's own ([textures](textures.md)).
 
 The converter uses the in-house reader by default. `--record-reader legacy`
 selects the hand-written reader; `--record-reader inhouse` selects the default
@@ -288,8 +288,8 @@ Creation fallback warnings are typed entries in the report's `selection_warnings
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                     Modern Asset Output Formats                             │
 │  ┌──────────────────────────┬──────────────────────┬─────────────────────┐  │
-│  │   glTF 2.0 / glb         │   KTX2 / Basis       │   JSON / BSON / Ron │  │
-│  │   (Meshes, PBR, Skeleton)│   (GPU Textures)     │(Cell & Scene Graphs)│  │
+│  │   glTF 2.0 / glb         │ texture-sources.json │   JSON / BSON / Ron │  │
+│  │   (Meshes, PBR, Skeleton)│ (list of game files) │(Cell & Scene Graphs)│  │
 │  └──────────────────────────┴──────────────────────┴─────────────────────┘  │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -302,7 +302,7 @@ Creation fallback warnings are typed entries in the report's `selection_warnings
 | :---------------------------- | :------------------------------------------- | :----------------------------------------------------------------- | :------------------------------------- |
 | **`.bsa` / `.ba2`**           | Directory Hierarchy / VFS                    | Extracted compressed virtual filesystem                            | Rust (`flate2`, `lz4_flex`)            |
 | **`.nif`**                    | **`glTF 2.0` (`.glb`)**                      | Standard 3D geometry, mesh hierarchies, PBR materials, skinning    | `nif-parser` ➔ `gltf` crate            |
-| **`.dds` (BC1-BC7)**          | **`KTX2` / native formats or UASTC**         | Native preservation, BC7 encoding or UASTC fallback                  | `ddsfile` / `intel_tex_2` / `basis-universal` |
+| **`.dds`**                    | **not converted**                            | The engine reads the game's own files; the converter writes `texture-sources.json` | `game-files` |
 | **`.hkx` (Havok)**            | **glTF Animations & Rapier 3D Colliders**    | Skeletal animation clips & physics collision meshes                | Havok XML exporter / custom parser     |
 | **`.esm` / `.esp`**           | **`SQLite3` / Binary (Bincode / rkyv)**      | High-performance spatial indexing, memory-mapped zero-copy queries | `rusqlite` / `rkyv` / `zerocopy`       |
 | **`.pex` / `.psc` (Papyrus)** | **`Luau` Scripts**                           | High-performance, sandboxed scripting engine                       | `mlua` / Papyrus-to-Luau AST Transpiler |
@@ -324,13 +324,11 @@ Creation fallback warnings are typed entries in the report's `selection_warnings
 - **Skinning & Rigging:**
   - Map `NiSkinInstance` & `NiSkinData` bone weights directly to glTF `skins` and `joints`.
 
-### B. Texture Transcoder (`.dds` ➔ `.ktx2`)
+### B. Textures
 
-- Converts DirectDraw Surface files into KTX2 with native payloads, CPU-encoded BC7 or UASTC fallback.
-- Derives sRGB, linear-normal, or linear-data encoding from the texture slot recorded by the
-  published GLB/world database; filenames and extensions do not determine color space.
-- Preserves source alpha and authored mip levels, validates the published KTX2 metadata/hash, and
-  aborts the transactional publication when any required texture fails.
+- Not converted. `texture-sources.json` lists the archives and loose folders the engine reads them
+  from ([textures](textures.md), [ADR-0016](../../adr/0016-read-the-games-own-textures.md)).
+- Pictures the converter makes itself (LOD atlases, default land, merged-terrain arrays) are KTX2.
 - Asset paths use one lowercase canonical key. Archive overlays follow plugin load order, loose
   files have highest priority, and normalized collisions inside one source layer are fatal.
   The shared matcher attaches an archive to its longest matching active plugin stem, using
@@ -339,7 +337,7 @@ Creation fallback warnings are typed entries in the report's `selection_warnings
   follow attached ones. This deterministic tie policy has not been established as equivalent
   to every mod manager's archive insertion order. BSA header file-type categories are advisory;
   unknown category bits do not relax layout, count, offset or compression validation.
-- Runtime transcoding applies to UASTC outputs only. Native BC and newly encoded BC7 require compatible BC GPU support. GPU encoder selection does not make a pack portable. The [desktop texture contract](../../adr/0014-phase1-desktop-texture-contract.md) records the deferral of the mobile/web profile. Its implementation and validation are tracked in [#548](https://github.com/Mudcrab-Team/mudcrab/issues/548).
+- BC textures require compatible GPU support. The [desktop texture contract](../../adr/0014-phase1-desktop-texture-contract.md) records the deferral of the mobile/web profile. Its implementation and validation are tracked in [#548](https://github.com/Mudcrab-Team/mudcrab/issues/548).
 
 ### C. World & Scene Database (`.esm` ➔ `SQLite3` + `rkyv` Zero-Copy Cache)
 
@@ -369,7 +367,7 @@ Creation fallback warnings are typed entries in the report's `selection_warnings
 
 The converter pipeline is orchestrated asynchronously using **`tokio`** task concurrency and channels (`tokio::sync::mpsc`):
 
-- **Non-blocking Concurrency:** Heavy I/O decompression and file transformations execute concurrently using `tokio::spawn` and `tokio::task::spawn_blocking` for CPU-bound transcode tasks (`dds` ➔ `ktx2` and `nif` ➔ `glb`).
+- **Non-blocking Concurrency:** Heavy I/O decompression and file transformations execute concurrently using `tokio::spawn` and `tokio::task::spawn_blocking` for CPU-bound transcode tasks (`nif` ➔ `glb`).
 - **Async Progress Reporting:** Sends `ProgressEvent` updates across a `tokio::sync::mpsc::Sender` to the launcher UI or CLI without thread blocking.
 - **Unified Interface:** Exposes `AssetPipeline::run_async(config, progress_tx).await` as the single high-leverage entry point for modernizing game assets, and `run_async_with_cancel(config, progress_tx, cancellation)` for a caller that can stop it (the command-line converter's Ctrl+C handler).
 
@@ -382,7 +380,6 @@ that affect that kind's bytes:
 | Kind | Settings proof | Source proof |
 | :--- | :--- | :--- |
 | NIF -> GLB | Mesh producer contract and current mesh output contracts | NIF and available skeleton bytes, plus scoped material-repair revision and source-texture presence |
-| DDS -> KTX2 | Texture producer, fallback quality, UASTC level, Zstd level and CPU/GPU encoder quality | DDS bytes, resolved `TextureEncoding` from the freshly rebuilt database and accepted GLBs, plus the applicable GPU encoding label |
 | PEX -> Luau | Script ABI | PEX bytes; known producer eligibility is checked separately |
 
 `derived_outputs` is an optional map keyed by canonical output path, separate
@@ -423,8 +420,7 @@ identities; future recipe byte changes require their own identity change.
 
 Worker counts, GPU batch size and `--no-lod` do not affect these settings proofs.
 A reader/schema edit that leaves the actual asset dependencies and encoding
-unchanged therefore permits reuse. A role edit that changes one DDS's resolved
-encoding changes that DDS's source proof and rebuilds it. Reuse still requires
+unchanged therefore permits reuse. Reuse still requires
 the published output to exist with its recorded size and SHA-256.
 Staging journal entries carry the same per-kind settings proof and also require
 the current producer contract and matching source/output bytes; older journal
@@ -460,10 +456,10 @@ its digest. Each entry is pinned to the compiled schema digest it was reviewed a
 and to a hash in `schema_lineage.rs`, and CODEOWNERS covers both files. A schema edit
 therefore refuses older packs again until a maintainer reviews the entry afresh. A
 saved script ABI newer than the converter's is refused. An output folder inside any
-asset pack is refused. `--reuse-assets` adds no lane that rebuilds a stale `nif` or `dds`
+asset pack is refused. `--reuse-assets` adds no lane that rebuilds a stale `nif`
 kind; it refuses and points to a normal conversion into an APFS clone of the package,
-never into a registered pack. That conversion needs the same `--record-reader inhouse
---texture-encoder gpu --gpu-quality 2` settings the package was made with, needs the
+never into a registered pack. That conversion needs the same `--record-reader inhouse`
+setting the package was made with, needs the
 project owner's explicit approval because it is a conversion, and reuses every other kind
 by its own proof. On the reference pack, one appended mesh contract name cost about 14
 minutes of converter time with LOD and about 65 GiB of transient disk, mostly the

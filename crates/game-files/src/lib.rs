@@ -8,6 +8,7 @@ pub mod dds;
 pub mod detection;
 pub mod load_order;
 pub mod source;
+pub mod source_names;
 pub mod textures;
 
 #[cfg(test)]

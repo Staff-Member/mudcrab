@@ -937,7 +937,6 @@ mod tests {
             Some(&|_| {
                 vec![Ok(EncodedTexture {
                     bytes: wrong_mips.clone(),
-                    sha256: String::new(),
                 })]
             }),
         )
@@ -963,7 +962,6 @@ mod tests {
                 vec![
                     Ok(EncodedTexture {
                         bytes: first.clone(),
-                        sha256: String::new(),
                     }),
                     Err(color_eyre::eyre::eyre!("injected dispatch error")),
                 ]

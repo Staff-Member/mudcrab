@@ -1,13 +1,14 @@
 {
   "counts": {
     "condition-rules": 0,
-    "converter": 282,
+    "converter": 266,
     "dummy-content": 23,
     "engine": 115,
-    "launcher": 1,
+    "game-files": 2,
+    "launcher": 0,
     "mo2": 0,
     "retail-rules": 0,
     "shared": 0
   },
-  "revision": 3
+  "revision": 4
 }

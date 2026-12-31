@@ -7,7 +7,7 @@
   ],
   "format_version": 1,
   "owner": "asset/streaming maintainers",
-  "reason": "External model/texture paths are assets, not SQL field payloads. This slice names the store; no asset completeness or shader-use claim.",
+  "reason": "External model paths and the texture names in them are assets, not SQL field payloads. The textures themselves are read from the game files (ADR-0016). This slice names the store; no asset completeness or shader-use claim.",
   "reviewed_at_commit": "99ac022c441810f0a8e0e571e1c950f80a6f9c71",
   "states": {
     "decoded": "unknown",

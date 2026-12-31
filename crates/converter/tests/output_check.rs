@@ -150,7 +150,7 @@ fn a_deleted_artifact_is_missing() {
 #[test]
 fn a_truncated_artifact_has_the_wrong_size() {
     let converted = convert_fixture();
-    let artifact = converted.artifact(".ktx2");
+    let artifact = converted.artifact(".glb");
     let path = converted.output.join(&artifact);
     let bytes = fs::read(&path).unwrap();
     fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();

@@ -13,6 +13,8 @@ use color_eyre::{
 };
 use serde::{Deserialize, Serialize};
 
+use shared::texture_aliases::{SRGB_TEXTURE_SUFFIX, WRAP_TEXTURE_SUFFIXES};
+
 use crate::{
     bsa::{self, BsaEntry},
     load_order,
@@ -127,8 +129,11 @@ fn has_extension(path: &Path, expected: &str) -> bool {
 }
 
 /// The one spelling of a texture's name: lowercase, forward slashes, below `textures/`. `None`
-/// for a file that is not a DDS texture.
+/// for a file that is not a DDS texture or belongs to an authoring tool's own folder.
 pub fn texture_key(name: &str) -> Option<String> {
+    if crate::source_names::is_authoring_source_name(name) {
+        return None;
+    }
     let name = name.replace('\\', "/").to_lowercase();
     if !name.ends_with(".dds") {
         return None;
@@ -145,6 +150,21 @@ pub fn texture_key(name: &str) -> Option<String> {
         .then(|| format!("textures/{}", parts[start..].join("/")))
 }
 
+/// The game's name for a converted texture path, or `None` for any other file.
+pub fn source_key(path: &Path) -> Option<String> {
+    let name = path.to_str()?.replace('\\', "/").to_ascii_lowercase();
+    let name = name.strip_suffix(".ktx2")?;
+    if !name.starts_with("textures/") {
+        return None;
+    }
+    let name = WRAP_TEXTURE_SUFFIXES
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(name);
+    let name = name.strip_suffix(SRGB_TEXTURE_SUFFIX).unwrap_or(name);
+    Some(format!("{name}.dds"))
+}
+
 enum Place {
     Loose(PathBuf),
     Archived { archive: usize, entry: BsaEntry },
@@ -159,10 +179,13 @@ struct Archive {
 pub struct GameTextures {
     archives: Vec<Archive>,
     places: HashMap<String, Place>,
+    unreadable: Vec<String>,
 }
 
 impl GameTextures {
-    /// Reads the name tables of the archives, several at a time. No texture is read yet.
+    /// Reads the name tables of the archives, several at a time. No texture is read yet. An
+    /// archive that cannot be read is left out and listed by [`Self::unreadable`], so one damaged
+    /// mod does not take every other texture with it.
     pub fn open(sources: &TextureSources) -> Result<Self> {
         let read = |path: &PathBuf| -> Result<(Archive, Vec<(String, BsaEntry)>)> {
             let open = || -> Result<_> {
@@ -194,11 +217,20 @@ impl GameTextures {
                         .join()
                         .map_err(|_| eyre!("reading an archive's name table panicked"))?
                 })
-                .collect::<Result<Vec<_>>>()
-        })?;
+                .collect::<Vec<Result<_>>>()
+        });
         let mut archives = Vec::with_capacity(tables.len());
         let mut places = HashMap::new();
-        for (index, (archive, entries)) in tables.into_iter().enumerate() {
+        let mut unreadable = Vec::new();
+        for table in tables {
+            let (archive, entries) = match table {
+                Ok(table) => table,
+                Err(error) => {
+                    unreadable.push(format!("{error:#}"));
+                    continue;
+                }
+            };
+            let index = archives.len();
             archives.push(archive);
             for (key, entry) in entries {
                 places.insert(
@@ -213,7 +245,16 @@ impl GameTextures {
         for (key, path) in &sources.loose {
             places.insert(key.clone(), Place::Loose(path.clone()));
         }
-        Ok(Self { archives, places })
+        Ok(Self {
+            archives,
+            places,
+            unreadable,
+        })
+    }
+
+    /// Why each archive that was left out could not be read.
+    pub fn unreadable(&self) -> &[String] {
+        &self.unreadable
     }
 
     pub fn len(&self) -> usize {
@@ -256,7 +297,7 @@ mod tests {
     fn archive(path: &Path, entries: &[(&str, &[u8])], compression: fixture::Compression) {
         let entries: Vec<_> = entries
             .iter()
-            .map(|(name, bytes)| Entry::new(*name, *bytes))
+            .map(|(name, bytes)| Entry::new(name, bytes))
             .collect();
         fs::write(path, fixture::v105(&entries, compression).unwrap()).unwrap();
     }
@@ -272,6 +313,8 @@ mod tests {
             ("data/textures/a/textures/b.dds", Some("textures/b.dds")),
             ("textures/a.tga", None),
             ("textures/../a.dds", None),
+            ("CalienteTools/BodySlide/Textures/a.dds", None),
+            ("%43alienteTools/textures/a.dds", None),
         ] {
             assert_eq!(texture_key(name).as_deref(), key, "{name}");
         }
@@ -320,6 +363,15 @@ mod tests {
             assert_eq!(textures.read(key).unwrap().unwrap(), bytes, "{key}");
         }
         assert!(textures.read("textures/d.dds").is_none());
+
+        let broken = data.join("Broken.bsa");
+        fs::write(&broken, b"not an archive").unwrap();
+        let mut damaged = sources.clone();
+        damaged.archives.insert(0, broken);
+        let textures = GameTextures::open(&damaged).unwrap();
+        assert_eq!(textures.read("textures/b.dds").unwrap().unwrap(), b"mod b");
+        assert_eq!(textures.unreadable().len(), 1);
+        assert!(textures.unreadable()[0].contains("Broken.bsa"));
 
         let pack = directory.path();
         assert_eq!(TextureSources::read_from_pack(pack).unwrap(), None);

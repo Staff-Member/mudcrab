@@ -2,6 +2,8 @@
 
 - **Status:** Accepted on 2026-11-15; Route B scope approved by a maintainer on 2026-11-06
 - **Date:** 2026-10-31
+- **Partly replaced:** [ADR-0016](0016-read-the-games-own-textures.md) ended the conversion of DDS
+  files. The rows on generated pictures and the portable-profile deferral still stand.
 
 ## Context
 

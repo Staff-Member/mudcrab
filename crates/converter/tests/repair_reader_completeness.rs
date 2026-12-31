@@ -3,7 +3,7 @@ use converter::{
     AssetPipeline, PipelineConfig, PipelineReport, config::RecordReader,
     esm::types::ArchivedRecordData, repair::repair_failed,
 };
-use dummy_content::{dds, rng::Rng};
+use dummy_content::pex;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::{fs, path::Path, process::Command};
@@ -63,23 +63,19 @@ fn plugin_bytes(record_loss: bool) -> Vec<u8> {
     bytes
 }
 
-/// Keep a known valid replacement texture separate from the initially broken source.
-fn texture_bytes() -> Vec<u8> {
-    dds::generate(
-        &dds::Spec::new(dds::Format::Bc1Unorm, 4, 4),
-        &mut Rng::new(0x1389_74A5),
-    )
-    .unwrap()
+/// Keep a known valid replacement script separate from the initially broken source.
+fn script_bytes() -> Vec<u8> {
+    pex::minimal("Repair").unwrap()
 }
 
 /// Create one independent asset failure and optional reader loss without game inputs.
 fn fixture(root: &Path, record_loss: bool, reader: Option<RecordReader>) -> PipelineConfig {
     let data = root.join("Data");
-    fs::create_dir_all(data.join("textures")).unwrap();
+    fs::create_dir_all(data.join("scripts")).unwrap();
     fs::write(data.join("repair.esm"), plugin_bytes(record_loss)).unwrap();
     fs::write(
-        data.join("textures/repair.dds"),
-        b"invalid DDS before repair",
+        data.join("scripts/repair.pex"),
+        b"invalid PEX before repair",
     )
     .unwrap();
     let mut config = PipelineConfig::new(data, root.join("pack"));
@@ -140,8 +136,8 @@ fn assert_neighbors(output: &Path) {
     );
 }
 
-/// Require the independent texture failure before repairing only its source bytes.
-async fn publish_and_fix_texture(config: &PipelineConfig, record_loss: bool) {
+/// Require the independent script failure before repairing only its source bytes.
+async fn publish_and_fix_script(config: &PipelineConfig, record_loss: bool) {
     let report = publish(config).await;
     assert!(!report.complete);
     assert_eq!(report.skipped, 1);
@@ -154,16 +150,16 @@ async fn publish_and_fix_texture(config: &PipelineConfig, record_loss: bool) {
     let manifest = json(&config.output_dir.join("conversion-manifest.json"));
     let failures = manifest["failures"].as_object().unwrap();
     assert_eq!(failures.len(), 1);
-    assert!(failures.contains_key("textures/repair.dds"));
+    assert!(failures.contains_key("scripts/repair.pex"));
     assert_neighbors(&config.output_dir);
-    fs::write(config.data_dir.join("textures/repair.dds"), texture_bytes()).unwrap();
+    fs::write(config.data_dir.join("scripts/repair.pex"), script_bytes()).unwrap();
 }
 
-/// Reader-loss recovery remains incomplete after the unrelated DDS is successfully repaired.
+/// Reader-loss recovery remains incomplete after the unrelated script is successfully repaired.
 async fn assert_mixed_repair(reader: RecordReader) {
     let directory = tempfile::tempdir().unwrap();
     let config = fixture(directory.path(), true, Some(reader));
-    publish_and_fix_texture(&config, true).await;
+    publish_and_fix_script(&config, true).await;
     let input_before = fs::read(config.data_dir.join("repair.esm")).unwrap();
     let diagnostics_path = config.output_dir.join("inhouse-reader-diagnostics.json");
     let diagnostics_before = fs::read(&diagnostics_path).ok();
@@ -174,7 +170,7 @@ async fn assert_mixed_repair(reader: RecordReader) {
     let manifest = json(&config.output_dir.join("conversion-manifest.json"));
     assert_eq!(
         manifest["complete"], false,
-        "repairing a DDS must not certify unresolved reader data loss"
+        "repairing a script must not certify unresolved reader data loss"
     );
     assert_eq!(manifest["record_data_complete"], false);
     let report = json(&repaired.directory.join("repair-report.json"));
@@ -185,13 +181,13 @@ async fn assert_mixed_repair(reader: RecordReader) {
         input_before
     );
     assert_eq!(fs::read(diagnostics_path).ok(), diagnostics_before);
-    assert!(config.output_dir.join("textures/repair.ktx2").is_file());
+    assert!(config.output_dir.join("scripts/repair.luau").is_file());
     let check =
         converter::check_output(&config.output_dir, converter::CheckMode::Full, |_, _| {}).unwrap();
     assert_eq!(check.problems, [converter::CheckProblem::Incomplete]);
 
     // A full conversion can establish record completeness after fixing that source.
-    // It must retain the successfully repaired texture through ordinary cache reuse.
+    // It must retain the successfully repaired script through ordinary cache reuse.
     fs::write(config.data_dir.join("repair.esm"), plugin_bytes(false)).unwrap();
     let recovered = publish(&config).await;
     assert!(recovered.complete, "{recovered:?}");
@@ -221,7 +217,7 @@ async fn legacy_reader_loss_survives_successful_asset_repair() {
 async fn asset_only_repair_becomes_complete() {
     let directory = tempfile::tempdir().unwrap();
     let config = fixture(directory.path(), false, None);
-    publish_and_fix_texture(&config, false).await;
+    publish_and_fix_script(&config, false).await;
     let repaired = repair_failed(&config, true).unwrap();
     assert!(repaired.published);
     assert!(repaired.failures.is_empty());
@@ -238,7 +234,7 @@ async fn asset_only_repair_becomes_complete() {
 async fn historical_manifest_without_reader_proof_stays_incomplete() {
     let directory = tempfile::tempdir().unwrap();
     let config = fixture(directory.path(), false, None);
-    publish_and_fix_texture(&config, false).await;
+    publish_and_fix_script(&config, false).await;
     let path = config.output_dir.join("conversion-manifest.json");
     let mut original = json(&path);
     original
@@ -284,7 +280,7 @@ async fn cli_repair_reports_remaining_reader_loss_with_asset_only_success_contro
         let directory = tempfile::tempdir().unwrap();
         let config = fixture(directory.path(), record_loss, None);
         assert_eq!(config.record_reader, RecordReader::Inhouse);
-        publish_and_fix_texture(&config, record_loss).await;
+        publish_and_fix_script(&config, record_loss).await;
         let result = repair_cli(&config);
         let combined = format!(
             "{}\n{}",
@@ -297,7 +293,7 @@ async fn cli_repair_reports_remaining_reader_loss_with_asset_only_success_contro
             "native repair must preserve record completeness: {combined}"
         );
         assert!(manifest["failures"].as_object().unwrap().is_empty());
-        assert!(config.output_dir.join("textures/repair.ktx2").is_file());
+        assert!(config.output_dir.join("scripts/repair.luau").is_file());
         assert!(combined.contains("Repair published"), "{combined}");
         assert_eq!(
             result.status.code(),

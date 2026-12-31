@@ -2,14 +2,12 @@
 
 use super::*;
 use crate::config::RecordReader;
-use dummy_content::{Entry, ba2, dds, esm, inhouse_perks as native, layout, rng::Rng};
+use dummy_content::{Entry, ba2, dds, inhouse_perks as native, layout, rng::Rng};
 use serde_json::Value;
 
 const ARCHIVE_NAME: &str = "skyrim - review.ba2";
 const SECOND_ARCHIVE_NAME: &str = "skyrim - secondreview.ba2";
 const ARCHIVE_PAYLOAD: &[u8] = b"review archive payload";
-const ROLE_TEXTURE_SOURCE: &str = "textures/review_role.dds";
-const ROLE_TEXTURE_OUTPUT: &str = "textures/review_role.ktx2";
 /// The last producer whose texture containers stored level data largest-first.
 const PRODUCER_27: u32 = 27;
 
@@ -202,14 +200,14 @@ async fn reader_switch_reuses_archives_and_assets_but_rebuilds_database_and_cell
     append_broken_stat_neighbors(&fixture.data);
     let legacy = fixture.config(RecordReader::Legacy);
     let first = publish(legacy.clone()).await;
-    assert_eq!(first.converted, 6);
+    assert_eq!(first.converted, 4);
     assert_eq!(first.cache_hits, 0);
     let expected = asset_bytes(&fixture.output);
-    assert_eq!(expected.len(), 5);
+    assert_eq!(expected.len(), 3);
     let original_archive = manifest(&fixture.output).archives[ARCHIVE_NAME].clone();
     let warm = publish(legacy).await;
     assert_eq!(warm.converted, 0);
-    assert_eq!(warm.cache_hits, 6);
+    assert_eq!(warm.cache_hits, 4);
 
     let database = Connection::open(fixture.output.join("skyrim_world.db")).unwrap();
     database
@@ -233,7 +231,7 @@ async fn reader_switch_reuses_archives_and_assets_but_rebuilds_database_and_cell
         switched.converted, 0,
         "reader identity must not re-encode unchanged assets or re-extract archives"
     );
-    assert_eq!(switched.cache_hits, 6);
+    assert_eq!(switched.cache_hits, 4);
     assert_eq!(
         manifest(&fixture.output).archives[ARCHIVE_NAME],
         original_archive
@@ -297,7 +295,7 @@ async fn reader_switch_reuses_archives_and_assets_but_rebuilds_database_and_cell
 
 /// Known full settings retain unchanged BC1/BC5 textures and PEX, but cannot prove mesh contracts.
 #[tokio::test]
-async fn known_legacy_full_hashes_retain_textures_and_pex_without_nif_kind_keys() {
+async fn known_legacy_full_hashes_retain_pex_without_nif_kind_keys() {
     for contract in [
         "historical",
         "projection-1",
@@ -363,8 +361,8 @@ async fn known_legacy_full_hashes_retain_textures_and_pex_without_nif_kind_keys(
         }
         let report = publish(config.clone()).await;
         let rejected = matches!(contract, "unproven" | "projection-3-nonenglish");
-        assert_eq!(report.converted, if rejected { 5 } else { 1 });
-        assert_eq!(report.cache_hits, if rejected { 1 } else { 5 });
+        assert_eq!(report.converted, if rejected { 3 } else { 1 });
+        assert_eq!(report.cache_hits, if rejected { 1 } else { 3 });
         assert_asset_bytes(&fixture.output, &expected);
         let published = manifest(&fixture.output);
         assert_eq!(published.archives, archive_proof);
@@ -394,7 +392,7 @@ async fn known_legacy_full_hashes_retain_textures_and_pex_without_nif_kind_keys(
 async fn metadata_identity_drift_preserves_verified_assets_and_archives() {
     let fixture = Fixture::new(true);
     let config = fixture.config(RecordReader::Inhouse);
-    assert_eq!(publish(config.clone()).await.converted, 6);
+    assert_eq!(publish(config.clone()).await.converted, 4);
     let expected = asset_bytes(&fixture.output);
     let original_archives = manifest(&fixture.output).archives;
     drift_metadata_identity(&fixture.output);
@@ -420,7 +418,7 @@ async fn metadata_identity_drift_preserves_verified_assets_and_archives() {
         rebuilt.converted, 0,
         "a metadata-only identity change must retain asset and archive candidates"
     );
-    assert_eq!(rebuilt.cache_hits, 6);
+    assert_eq!(rebuilt.cache_hits, 4);
     assert_eq!(manifest(&fixture.output).archives, original_archives);
     assert_asset_bytes(&fixture.output, &expected);
     assert_eq!(
@@ -549,70 +547,6 @@ async fn explicit_invalidation_discards_archive_candidates() {
     assert_eq!(invalidated.cache_hits, 0);
 }
 
-/// Publishes a plugin-only texture role edit without changing any texture or model input bytes.
-fn write_role_plugin(data: &Path, slot: usize) {
-    let mut bytes = esm::plugin(&esm::Plugin {
-        author: layout::GENERATED_AUTHOR,
-        worldspace: layout::GENERATED_WORLDSPACE,
-        cells: &[esm::PRESET_EXTERIOR_CELL],
-        model_path: layout::GENERATED_MODEL_PATH,
-        diffuse: layout::GENERATED_DIFFUSE_PATH,
-        normal_texture: layout::GENERATED_NORMAL_PATH,
-    })
-    .unwrap();
-    let mut slots = [None; 8];
-    slots[slot] = Some(ROLE_TEXTURE_SOURCE);
-    bytes.extend_from_slice(&esm::texture_set(0x5000, slots).unwrap());
-    layout::write_plugin(data, &bytes).unwrap();
-}
-
-/// A changed resolved texture role rebuilds its DDS while independent outputs remain cache hits.
-#[tokio::test]
-async fn texture_role_change_after_metadata_drift_rebuilds_only_affected_dds() {
-    let fixture = Fixture::new(true);
-    write_dds(&fixture.data, ROLE_TEXTURE_SOURCE, dds::Format::Bc1Unorm);
-    write_role_plugin(&fixture.data, 3);
-    let config = fixture.config(RecordReader::Inhouse);
-    assert_eq!(publish(config.clone()).await.converted, 7);
-    let before = manifest(&fixture.output);
-    let mut expected = asset_bytes(&fixture.output);
-    let old_texture = expected.remove(ROLE_TEXTURE_OUTPUT).unwrap();
-    let dds_hash = hash_file(&fixture.data.join(ROLE_TEXTURE_SOURCE)).unwrap();
-    write_role_plugin(&fixture.data, 4);
-    drift_metadata_identity(&fixture.output);
-
-    let changed = publish(config).await;
-    assert_eq!(
-        changed.converted, 1,
-        "only the DDS whose encoding changed must rebuild"
-    );
-    assert_eq!(changed.cache_hits, 6);
-    assert_asset_bytes(&fixture.output, &expected);
-    assert_ne!(
-        fs::read(fixture.output.join(ROLE_TEXTURE_OUTPUT)).unwrap(),
-        old_texture
-    );
-    assert_eq!(
-        hash_file(&fixture.data.join(ROLE_TEXTURE_SOURCE)).unwrap(),
-        dds_hash
-    );
-    let after = manifest(&fixture.output);
-    assert_ne!(
-        after.entries[ROLE_TEXTURE_SOURCE].source_hash,
-        before.entries[ROLE_TEXTURE_SOURCE].source_hash
-    );
-    assert_eq!(after.archives, before.archives);
-    let database = Connection::open(fixture.output.join("skyrim_world.db")).unwrap();
-    let height: String = database
-        .query_row(
-            "SELECT height_path FROM texture_sets WHERE id=20480",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(height, ROLE_TEXTURE_SOURCE);
-}
-
 /// Repeated metadata publication preserves original reader, settings, producer and asset bytes.
 #[tokio::test]
 async fn repeated_metadata_migrations_preserve_recorded_asset_producer() {
@@ -697,7 +631,7 @@ async fn historical_legacy_reader_identity_with_current_nif_proof_survives_repea
             .unwrap(),
             _ => unreachable!(),
         };
-        // Retain the fresh mesh proof; historical combined settings cover DDS/PEX.
+        // Retain the fresh mesh proof; historical combined settings cover PEX.
         original
             .asset_configuration_hashes
             .retain(|kind, _| kind == "nif");
@@ -780,11 +714,11 @@ async fn historical_legacy_reader_identity_with_current_nif_proof_survives_repea
         let report = publish(second_config.clone()).await;
         assert_eq!(
             report.converted, 1,
-            "metadata retention lacks only the archive cache; these DDS recipes are unchanged"
+            "metadata retention lacks only the archive cache"
         );
         assert_eq!(
-            report.cache_hits, 5,
-            "current NIF and known historical DDS/PEX proofs remain valid"
+            report.cache_hits, 3,
+            "current NIF and known historical PEX proofs remain valid"
         );
         assert_asset_bytes(&second_output, &expected);
         let warm = publish(second_config).await;
@@ -792,7 +726,7 @@ async fn historical_legacy_reader_identity_with_current_nif_proof_survives_repea
             warm.converted, 0,
             "re-extracted archive must become reusable"
         );
-        assert_eq!(warm.cache_hits, 6);
+        assert_eq!(warm.cache_hits, 4);
         assert_asset_bytes(&second_output, &expected);
     }
 }

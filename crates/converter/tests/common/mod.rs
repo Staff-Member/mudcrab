@@ -135,3 +135,22 @@ pub fn assert_reader_notice_publication(report: &PipelineReport, output: &Path) 
         );
     }
 }
+
+/// The game file the engine loads for a converted texture name, or `None` when the pack's list of
+/// sources holds no such texture.
+#[allow(dead_code)]
+pub fn engine_texture(output: &Path, name: &str) -> Option<Vec<u8>> {
+    use game_files::textures::{GameTextures, TextureSources, source_key};
+    let sources = TextureSources::read_from_pack(output).unwrap()?;
+    let textures = GameTextures::open(&sources).unwrap();
+    textures
+        .read(&source_key(Path::new(name)).unwrap())
+        .map(Result::unwrap)
+}
+
+/// The width and height in a DDS header.
+#[allow(dead_code)]
+pub fn dds_size(bytes: &[u8]) -> (u32, u32) {
+    let field = |offset: usize| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    (field(16), field(12))
+}

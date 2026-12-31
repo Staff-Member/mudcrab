@@ -52,7 +52,7 @@ async fn plugin_changes_rebuild_the_database_without_reconverting_unchanged_asse
     assert!(first.converted > 0);
     assert_eq!(first.cache_hits, 0);
     let mesh = fs::read(output.join("meshes/generated.glb")).unwrap();
-    let texture = fs::read(output.join("textures/generated_color.ktx2")).unwrap();
+    let texture = common::engine_texture(&output, "textures/generated_color.ktx2").unwrap();
 
     // Change only a game setting in the source plugin; the world database is
     // rebuilt each run and must observe it even though asset hashes are unchanged.
@@ -75,7 +75,7 @@ async fn plugin_changes_rebuild_the_database_without_reconverting_unchanged_asse
     assert_eq!(second.skipped, 0);
     assert_eq!(fs::read(output.join("meshes/generated.glb")).unwrap(), mesh);
     assert_eq!(
-        fs::read(output.join("textures/generated_color.ktx2")).unwrap(),
+        common::engine_texture(&output, "textures/generated_color.ktx2").unwrap(),
         texture
     );
     let conn = Connection::open(output.join("skyrim_world.db")).unwrap();

@@ -45,7 +45,7 @@ streams the converted world for you to walk through. Skyrim is not playable as a
 ## Features
 
 - **Convert once, play from modern formats.** Plugins become a SQLite world database, meshes become
-  glTF 2.0, textures become KTX2, and Papyrus scripts are transpiled to Luau. Reconversion reuses
+  glTF 2.0, textures are read straight from the game's own files, and Papyrus scripts are transpiled to Luau. Reconversion reuses
   unchanged assets.
 - **A streaming open world.** Cells load around the player from an R-tree spatial index. Load doors
   fade through black while the destination loads.
@@ -129,7 +129,7 @@ Skyrim's Tamriel, which the fixture does not contain.
 
 - [`architecture.md`](docs/specs/engine/architecture.md): core engine architecture and phase milestones.
 - [`nif-to-gltf.md`](docs/specs/converters/nif-to-gltf.md): 3D mesh converter (`mesh-tools`).
-- [`dds-to-ktx2.md`](docs/specs/converters/dds-to-ktx2.md): texture compressor (`basis-universal` + `ddsfile`).
+- [`textures.md`](docs/specs/converters/textures.md): how the engine reads the game's own textures, and which pictures the converter still makes.
 - [`esm-to-sqlite.md`](docs/specs/converters/esm-to-sqlite.md): master database (SQLite + `rkyv`).
 - [`pex-to-lua.md`](docs/specs/converters/pex-to-lua.md): Papyrus bytecode to Luau transpilation (`mlua`).
 - [`mods-and-ui.md`](docs/specs/modding/mods-and-ui.md): integrated mod manager and Flash-to-Bevy UI strategy.
@@ -148,19 +148,21 @@ Skyrim's Tamriel, which the fixture does not contain.
 flowchart LR
     data["Skyrim SE Data folder<br/>.esm · .bsa · .nif · .dds · .pex"] --> converter
     mo2["MO2 profile<br/>(optional)"] --> converter
-    converter --> pack["Asset pack<br/>SQLite · glTF 2.0 · KTX2 · Luau"]
+    converter --> pack["Asset pack<br/>SQLite · glTF 2.0 · Luau"]
     pack --> engine["engine<br/>(Bevy)"]
+    data -- textures --> engine
     launcher -. runs .-> converter
     launcher -. starts .-> engine
 ```
 
 The converter does the heavy work offline, so the engine only reads formats a GPU and a database
-understand directly. The workspace is split into these crates:
+understand directly. Skyrim's textures already are such a format, so the engine reads them from the
+game's own files. The workspace is split into these crates:
 
 | Crate | Role |
 | :-- | :-- |
 | [`launcher`](crates/launcher) | Desktop app: finds Skyrim, runs conversions, starts the engine. |
-| [`converter`](crates/converter) | Offline asset pipeline: `.esm` to SQLite, `.nif` to glTF 2.0, `.dds` to KTX2, `.pex` to Luau. |
+| [`converter`](crates/converter) | Offline asset pipeline: `.esm` to SQLite, `.nif` to glTF 2.0, `.pex` to Luau. |
 | [`engine`](crates/engine) | Bevy game binary: streaming, rendering, physics. |
 | [`shared`](crates/shared) | Versioned data contracts shared by the converter and the engine. |
 | [`condition-rules`](crates/condition-rules) | Evaluates Skyrim condition lists; reports what it cannot answer. |
@@ -173,7 +175,8 @@ Mudcrab is built in five phases. The full plans are in [`docs/roadmap/`](docs/ro
 
 - [ ] **[Phase 1: Asset modernization pipeline](docs/roadmap/01-asset-pipeline.md).** Pipeline
   modules are integrated; acceptance remains tracked in [#162](https://github.com/Mudcrab-Team/mudcrab/issues/162).
-  Textures use native BC preservation, CPU BC7 encoding and UASTC fallback.
+  Textures are read from the game's own files
+  ([ADR-0016](docs/adr/0016-read-the-games-own-textures.md)).
   [ADR-0014](docs/adr/0014-phase1-desktop-texture-contract.md) (accepted) defers the portable
   (ASTC/ETC2) texture profile; it is tracked in
   [#548](https://github.com/Mudcrab-Team/mudcrab/issues/548).
