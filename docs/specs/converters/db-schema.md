@@ -2092,7 +2092,7 @@ CREATE TABLE IF NOT EXISTS actor_model_parts (
     npc_id INTEGER NOT NULL,
     slot TEXT NOT NULL,              -- 'body' | 'hands' | 'feet'
     model_path TEXT NOT NULL,
-    armature_race_id INTEGER,        -- ARMA/RNAM: the NPC's race or DefaultRace (25); NULL when RNAM is absent
+    armature_race_id INTEGER,        -- ARMA/RNAM: the NPC's race, its armor race (RACE/RNAM) or DefaultRace (25); NULL when RNAM is absent
     skin_texture_set_id INTEGER,     -- ARMA/NAM0 (male) or NAM1 (female), a TXST
     PRIMARY KEY (npc_id, slot)
 );

@@ -9,10 +9,11 @@ use crate::{
     animation::authoring::{RaceAuthoring, read_race_authoring_fields},
     esm::{extractors::SubrecordView, load_order::StableId, records::RawRecord},
 };
+use shared::armature::ArmatureFit;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// `DefaultRace`, the armature race every humanoid body is shared through.
-pub const DEFAULT_RACE_FORM_ID: u32 = 25;
+pub const DEFAULT_RACE_FORM_ID: u32 = shared::armature::DEFAULT_RACE;
 
 /// `RACE/DATA` flag bit for a race whose heads come from FaceGen.
 const RACE_FACEGEN_HEAD: u32 = 0x2;
@@ -83,13 +84,13 @@ pub enum UnresolvedReason {
     NoArmoRecord,
     /// The armor has no `MODL` armature list.
     ArmoNoModl,
-    /// No armature matched the primary or additional race, or `DefaultRace`.
+    /// No armature matched the race, its armor race, or `DefaultRace`.
     NoMatchingArma,
     /// No head is available: the race has no FaceGen flag and no default head.
     NoFacegenAndNoDefault,
     /// An armature's `BOD2` has no biped slot this catalog stores.
     UnrecognizedSlot,
-    /// Multiple head-slot models remain without a normal body in a creature skin.
+    /// Multiple models of equal rank remain without a normal body in a creature skin.
     AmbiguousCreatureBody,
 }
 
@@ -304,7 +305,7 @@ pub(crate) fn resolve_actor_models_with_race_authoring(
                 }
             })
             .is_some_and(|project| !project.starts_with("meshes/actors/character/"));
-        let creature_head_body = race_view.find(b"DATA").is_some_and(|data| data.len() >= 36)
+        let creature_body = race_view.find(b"DATA").is_some_and(|data| data.len() >= 36)
             && !race_uses_facegen(&race_view)
             && creature_project;
         let mut parts = resolve_body(
@@ -312,7 +313,7 @@ pub(crate) fn resolve_actor_models_with_race_authoring(
             skin_id,
             race_id,
             female,
-            creature_head_body,
+            creature_body,
             id,
             &mut catalog,
         );
@@ -497,46 +498,40 @@ fn npc_weight(view: &SubrecordView<'_>) -> Option<f32> {
     (weight.is_finite() && (0.0..=100.0).contains(&weight)).then_some(weight)
 }
 
-/// `(armature, armature race)` pairs: race-compatible first, `DefaultRace` second.
-pub(crate) type ArmatureTiers = (Vec<(u32, Option<u32>)>, Vec<(u32, Option<u32>)>);
-
-/// Splits an `ARMO`'s armatures by race compatibility, keeping authored order in each tier.
-///
-/// The first tier holds armatures whose own race, or one of their additional races, is
-/// `race_id`; the second holds `DefaultRace` armatures. Both are `(armature, armature race)`.
-/// Skin armor and worn outfit armor share this rule.
-pub(crate) fn partition_armatures(
+/// The armatures of an `ARMO` that fit a race, best fit first, in authored order within each fit.
+/// Each is `(armature, armature race)`. Skin armor and worn outfit armor share this rule.
+pub(crate) fn fitting_armatures(
     records: &HashMap<u32, RawRecord>,
     armatures: &[u32],
     race_id: u32,
-) -> ArmatureTiers {
-    let mut compatible: Vec<(u32, Option<u32>)> = Vec::new();
-    let mut default: Vec<(u32, Option<u32>)> = Vec::new();
-    for &armature_id in armatures {
-        let Some(armature) = records
-            .get(&armature_id)
-            .filter(|armature| &armature.record_type == b"ARMA" && !armature.is_deleted())
-        else {
-            continue;
-        };
-        let armature_view = SubrecordView::new(&armature.subrecords);
-        // A missing or short RNAM is no race at all. Never store race 0 as if it was authored.
-        let armature_race_id = armature_view.get_form_id(b"RNAM");
-        let exact_race = armature_race_id == Some(race_id);
-        let additional_race = armature_view.get_form_ids(b"MODL").into_iter().any(|id| {
-            id != 0
-                && id == race_id
-                && records
-                    .get(&id)
-                    .is_some_and(|race| &race.record_type == b"RACE" && !race.is_deleted())
-        });
-        if exact_race || additional_race {
-            compatible.push((armature_id, armature_race_id));
-        } else if armature_race_id == Some(DEFAULT_RACE_FORM_ID) {
-            default.push((armature_id, Some(DEFAULT_RACE_FORM_ID)));
-        }
-    }
-    (compatible, default)
+) -> Vec<(u32, Option<u32>)> {
+    let live_race = |id: &u32| {
+        records
+            .get(id)
+            .is_some_and(|race| &race.record_type == b"RACE" && !race.is_deleted())
+    };
+    let armor_race = records
+        .get(&race_id)
+        .filter(|_| live_race(&race_id))
+        .and_then(|race| SubrecordView::new(&race.subrecords).get_form_id(b"RNAM"))
+        .filter(live_race);
+    let mut fitting: Vec<_> = armatures
+        .iter()
+        .filter_map(|&armature_id| {
+            let armature = records
+                .get(&armature_id)
+                .filter(|armature| &armature.record_type == b"ARMA" && !armature.is_deleted())?;
+            let view = SubrecordView::new(&armature.subrecords);
+            // A missing or short RNAM is no race at all. Never store race 0 as if it was authored.
+            let own = view.get_form_id(b"RNAM");
+            let mut additional = view.get_form_ids(b"MODL");
+            additional.retain(live_race);
+            let fit = ArmatureFit::find(race_id, armor_race, own, &additional)?;
+            Some((fit, (armature_id, own)))
+        })
+        .collect();
+    fitting.sort_by_key(|(fit, _)| *fit);
+    fitting.into_iter().map(|(_, armature)| armature).collect()
 }
 
 /// Follows effective skin armor -> `ARMO/MODL` -> compatible `ARMA` tiers, and fills biped slots.
@@ -545,7 +540,7 @@ fn resolve_body(
     skin_id: Option<u32>,
     race_id: u32,
     female: bool,
-    creature_head_body: bool,
+    creature_body: bool,
     npc_id: u32,
     catalog: &mut ActorModelCatalog,
 ) -> Vec<ActorModelPartRow> {
@@ -575,21 +570,19 @@ fn resolve_body(
         return Vec::new();
     }
 
-    let (compatible, default) = partition_armatures(records, &armatures, race_id);
-
     let mut parts: Vec<ActorModelPartRow> = Vec::new();
-    let mut creature_candidates = Vec::new();
+    let mut head_candidates = Vec::new();
+    let mut other_candidates = Vec::new();
     let mut seen_paths: BTreeSet<String> = BTreeSet::new();
-    for (armature_id, armature_race_id) in compatible.into_iter().chain(default) {
+    for (armature_id, armature_race_id) in fitting_armatures(records, &armatures, race_id) {
         let armature = &records[&armature_id];
         let view = SubrecordView::new(&armature.subrecords);
         let bod = view.find(b"BOD2").or_else(|| view.find(b"BODT"));
-        let creature_head = creature_head_body
-            && bod
-                .filter(|data| data.len() >= 4)
-                .is_some_and(|data| u32::from_le_bytes(data[..4].try_into().unwrap()) & 1 != 0);
+        let head_slot = bod
+            .and_then(|data| data.first_chunk().copied())
+            .is_some_and(|slots| u32::from_le_bytes(slots) & 1 != 0);
         let standard_slot = classify_slot(bod);
-        let slot = match standard_slot.or_else(|| creature_head.then_some(ActorModelSlot::Body)) {
+        let slot = match standard_slot.or_else(|| creature_body.then_some(ActorModelSlot::Body)) {
             Some(slot) => slot,
             None => {
                 catalog.diagnostics.push(ActorModelDiagnostic {
@@ -611,7 +604,7 @@ fn resolve_body(
         let Some(path) = path else {
             continue;
         };
-        if standard_slot.is_none() && creature_head {
+        if standard_slot.is_none() {
             let skin_tag = if female { b"NAM1" } else { b"NAM0" };
             let candidate = ActorModelPartRow {
                 npc_id,
@@ -621,10 +614,15 @@ fn resolve_body(
                 armature_race_id,
                 skin_texture_set_id: view.get_form_id(skin_tag).filter(|id| *id != 0),
             };
-            if !creature_candidates.iter().any(|row: &ActorModelPartRow| {
+            let candidates = if head_slot {
+                &mut head_candidates
+            } else {
+                &mut other_candidates
+            };
+            if !candidates.iter().any(|row: &ActorModelPartRow| {
                 row.model_path.eq_ignore_ascii_case(&candidate.model_path)
             }) {
-                creature_candidates.push(candidate);
+                candidates.push(candidate);
             }
             continue;
         }
@@ -644,10 +642,15 @@ fn resolve_body(
     }
 
     // Many authored creatures (horse, bear, atronachs, mammoth) put their whole
-    // skin in slot 30. It is a body only when a non-FaceGen creature project has
-    // no ordinary body and exactly one compatible head-slot model. Never let a
-    // head candidate displace an existing biped body or choose between two models.
+    // skin in slot 30; the skeletal dragon puts it in slots 40 and 41. It is a body only when a non-FaceGen creature project has
+    // no ordinary body and exactly one compatible model; head-slot models come first. Never
+    // let a candidate displace an existing biped body or choose between two models.
     if !parts.iter().any(|part| part.slot == ActorModelSlot::Body) {
+        let mut creature_candidates = if head_candidates.is_empty() {
+            other_candidates
+        } else {
+            head_candidates
+        };
         if creature_candidates.len() == 1 {
             parts.push(creature_candidates.pop().unwrap());
         } else if creature_candidates.len() > 1 {

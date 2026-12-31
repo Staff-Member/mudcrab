@@ -2,6 +2,7 @@
 
 pub mod actor_idle_catalog;
 pub mod actor_outfits;
+pub mod armature;
 pub mod asset_lock;
 pub mod billboard;
 pub mod collision;
