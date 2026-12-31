@@ -26,7 +26,7 @@ use crate::{
         give_input, take_input, turn_view,
     },
     streaming::{ActiveSpace, RenderOrigin, StreamingMetrics},
-    world::components::{CELL_SIZE, StreamingCamera},
+    world::components::StreamingCamera,
 };
 
 /// How long a key is held without a given time.
@@ -245,17 +245,10 @@ fn player_state(world: &mut World) -> serde_json::Value {
     let interior = world
         .get_resource::<ActiveSpace>()
         .and_then(ActiveSpace::interior_cell);
-    // The coordinates of an interior are its own. Only the exterior is shifted by the origin.
-    let origin = match world.get_resource::<RenderOrigin>() {
-        Some(origin) if interior.is_none() => origin.0,
-        _ => IVec2::ZERO,
-    };
-    // Skyrim's axes: x is east, y is north and z is up.
-    let place = |at: Vec3| {
-        let east = f64::from(at.x) + f64::from(origin.x) * f64::from(CELL_SIZE);
-        let north = f64::from(-at.z) + f64::from(origin.y) * f64::from(CELL_SIZE);
-        json!([east.round(), north.round(), at.y.round()])
-    };
+    let origin = world
+        .get_resource::<RenderOrigin>()
+        .map_or(IVec2::ZERO, |origin| origin.0);
+    let place = |at: Vec3| json!(crate::coordinates::skyrim_place(at, origin, interior));
     let camera = world
         .query_filtered::<&Transform, With<StreamingCamera>>()
         .iter(world)

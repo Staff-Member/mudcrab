@@ -833,6 +833,12 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
         .add_plugins(room_culling)
         .add_systems(PostUpdate, (keep_windows_hidden, start_minimized))
         .add_systems(Update, crate::sun::update_sun)
+        .add_systems(
+            PostUpdate,
+            crate::sun_shadow_grid::anchor_sun_shadow_grid
+                .after(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades)
+                .before(bevy::light::SimulationLightSystems::UpdateLightFrusta),
+        )
         .add_systems(Update, crate::background_window::hold_focus_with_the_user)
         .add_plugins(crate::terrain_merge::TerrainMergePlugin::new(
             terrain_merge.as_ref(),
@@ -922,6 +928,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 crate::door_crossing::DoorCrossingPlugin,
                 crate::startup_cover::StartupCoverPlugin,
                 crate::hud::HudPlugin,
+                crate::coordinates::CoordinatesPlugin,
             ));
             if app.world().resource::<EngineConfig>().papyrus_scripts {
                 app.add_plugins(crate::papyrus_plugin::PapyrusScriptsPlugin);

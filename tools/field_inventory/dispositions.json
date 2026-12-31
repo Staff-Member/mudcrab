@@ -1394,11 +1394,11 @@
     "ACHR.XRGD.bones": {
       "disposition": "partial",
       "owner": "Mudcrab maintainers",
-      "reason": "The engine lays an actor that starts dead down in this pose when it lists the 18 bones of the humanoid skeleton. Other bone lists, such as those of creatures, and living actors do not use it.",
+      "reason": "The engine lays an actor that starts dead down in this pose when the bone order of its skeleton is known: people, creatures and machines. Living actors and placed objects do not use it.",
       "evidence": [
         {
           "path": "crates/engine/src/actor_rest_pose.rs",
-          "anchor": "fn read(data: &[u8]) -> Option<Self> {"
+          "anchor": "fn read_entries(data: &[u8]) -> Option<Vec<Entry>> {"
         }
       ],
       "issue": "#1028"
@@ -1406,11 +1406,11 @@
     "ACHR.XRGD.bones_bone_bone_id": {
       "disposition": "respected",
       "owner": "Mudcrab maintainers",
-      "reason": "Names the posed part. A pose is used only when these parts are the 18 of the humanoid skeleton in their known order.",
+      "reason": "Tells the bone lists of the humanoid skeletons apart. Creature skeletons are told apart by race and entry count instead.",
       "evidence": [
         {
           "path": "crates/engine/src/actor_rest_pose.rs",
-          "anchor": "fn read(data: &[u8]) -> Option<Self> {"
+          "anchor": "fn read_entries(data: &[u8]) -> Option<Vec<Entry>> {"
         }
       ],
       "issue": "#1028"
@@ -8736,11 +8736,11 @@
         },
         {
           "path": "crates/converter/src/actor_models.rs",
-          "anchor": "let additional_race = armature_view.get_form_ids(b\"MODL\").into_iter().any(|id| {"
+          "anchor": "let mut additional = view.get_form_ids(b\"MODL\");"
         },
         {
           "path": "crates/converter/src/actor_outfits.rs",
-          "anchor": "let (compatible, default) = partition_armatures(records, &armatures, race_id);"
+          "anchor": "for (armature_id, armature_race_id) in fitting_armatures(records, &armatures, race_id) {"
         }
       ]
     },
@@ -8811,7 +8811,7 @@
         },
         {
           "path": "crates/converter/src/actor_models.rs",
-          "anchor": "let armature_race_id = armature_view.get_form_id(b\"RNAM\");"
+          "anchor": "let own = view.get_form_id(b\"RNAM\");"
         },
         {
           "path": "crates/converter/src/esm/exporter.rs",
@@ -8819,7 +8819,7 @@
         },
         {
           "path": "crates/converter/src/actor_outfits.rs",
-          "anchor": "let (compatible, default) = partition_armatures(records, &armatures, race_id);"
+          "anchor": "for (armature_id, armature_race_id) in fitting_armatures(records, &armatures, race_id) {"
         },
         {
           "path": "crates/converter/src/compose.rs",
@@ -62306,17 +62306,17 @@
       ]
     },
     "RACE.RNAM.armor_race": {
-      "disposition": "dropped",
+      "disposition": "respected",
       "owner": "Mudcrab maintainers",
-      "reason": "Armature matching (partition_armatures) checks exact race, ARMA/MODL, and DefaultRace, ignoring RACE/RNAM armor_race fallback for races like Elder or Vampire; legacy esm/mod.rs also omits RACE/RNAM remapping.",
+      "reason": "Armature matching takes a model that fits the race itself, then one that fits its armor race, then one for DefaultRace (shared::armature). The converter remaps the link to load order; for packs from older converters the engine finds the missing bodies itself (late_bodies.rs).",
       "evidence": [
         {
           "path": "crates/converter/src/actor_models.rs",
-          "anchor": "pub(crate) fn partition_armatures("
+          "anchor": "pub(crate) fn fitting_armatures("
         },
         {
           "path": "crates/converter/src/actor_outfits.rs",
-          "anchor": "let (compatible, default) = partition_armatures(records, &armatures, race_id);"
+          "anchor": "for (armature_id, armature_race_id) in fitting_armatures(records, &armatures, race_id) {"
         },
         {
           "path": "crates/converter/src/esm/mod.rs",
@@ -62573,7 +62573,7 @@
       "evidence": [
         {
           "path": "crates/converter/src/esm/mod.rs",
-          "anchor": "b\"WNAM\" if record_type == b\"RACE\" => Fixed(SINGLE),"
+          "anchor": "b\"WNAM\" | b\"RNAM\" if record_type == b\"RACE\" => Fixed(SINGLE),"
         },
         {
           "path": "crates/converter/src/actor_models.rs",

@@ -11,7 +11,8 @@
 //! to the catalog's authored `body` part otherwise.
 //!
 //! A row the converter left without a race takes its traits from a leveled list of actors. The
-//! catalog picks the actor from the `records` table ([`shared::leveled`]) and draws its row.
+//! catalog picks the actor from the `records` table ([`shared::leveled`]) and draws its row. A row
+//! with a race and no body gets one from the same table where it can ([`late_bodies`]).
 
 use super::actor_scale::{ActorHeightQuery, NpcHeightInputs, has_records_table};
 use crate::actor_skin_tone::{ActorSkinTextures, ActorSkinTone, SkinTextureSet};
@@ -31,6 +32,8 @@ use shared::leveled::{
 use shared::records::ArchivedRecordData;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+mod late_bodies;
 
 /// One `actor_models` row plus its `actor_model_parts` rows.
 #[derive(Debug, Clone, PartialEq)]
@@ -229,7 +232,7 @@ impl ActorCatalog {
                 }
             })
             .unwrap_or_default();
-        let outfits = assets_root
+        let mut outfits = assets_root
             .as_deref()
             .map(|root| Self::read_outfits(root, &mut startup_diagnostics))
             .unwrap_or_default();
@@ -423,6 +426,23 @@ impl ActorCatalog {
         }) {
             startup_diagnostics.debug(format!(
                 "actors: no usable skin texture sets ({error}); every race has human skin"
+            ));
+        }
+
+        if let Err(error) = late_bodies::resolve(
+            connection,
+            &mut models,
+            &mut outfits,
+            &mut idle_catalog,
+            &race_sources,
+            |path| {
+                assets_root
+                    .as_ref()
+                    .is_some_and(|root| root.join(path).is_file())
+            },
+        ) {
+            startup_diagnostics.debug(format!(
+                "actors: no records to find missing bodies in ({error}); those actors stay undrawn"
             ));
         }
 

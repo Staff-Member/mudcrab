@@ -15,6 +15,7 @@
 use crate::{
     actor_drive::{ActorGait, ActorGaitNodes, Gait},
     actors::{Actor, ActorSex},
+    world::components::FormId,
 };
 use bevy::{
     animation::{
@@ -280,6 +281,7 @@ type PendingActorAnimations<'w, 's> = Query<
         Entity,
         &'static ActorClips,
         &'static Actor,
+        Option<&'static FormId>,
         Option<&'static IdlePlayback>,
     ),
     (With<ActorBodyReady>, Without<AnimationPlayer>),
@@ -295,22 +297,35 @@ fn clip_animation(gltf: Option<&Gltf>, gait: Gait) -> Option<Handle<AnimationCli
         .cloned()
 }
 
+/// Where in a looping idle of `duration` seconds the placed `reference` starts.
+///
+/// Actors that load together would otherwise breathe and shift their weight in step. The point
+/// depends only on the reference, so a scene looks the same on every load. How the game spreads its
+/// idles is not observed; this is our own choice.
+fn idle_start(reference: u32, duration: f32) -> f32 {
+    // Multiplying by 2^32 over the golden ratio spreads neighbouring FormIDs over the whole clip.
+    let spread = reference.wrapping_mul(0x9E37_79B9) >> 16;
+    let [_, _, high, low] = spread.to_be_bytes();
+    f32::from(u16::from_be_bytes([high, low])) / 65_536.0 * duration
+}
+
 /// Installs every bone's target id and starts the idle clip once the body scene and the clips are
 /// available.
 ///
+/// A looping idle starts at the reference's own point, see [`idle_start`].
 /// An unusable idle clip is reported once and removes the request. Bone transforms keep
 /// their last evaluated pose; switching a request does not restore the bind pose.
 /// An unusable walk or run clip is reported once and falls back to the nearest loaded gait.
 pub(crate) fn start_actor_animations(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    gltfs: Res<Assets<Gltf>>,
+    (gltfs, animations): (Res<Assets<Gltf>>, Res<Assets<AnimationClip>>),
     names: Query<&Name>,
     children: Query<&Children>,
     pending: PendingActorAnimations,
     mut graphs: ResMut<Assets<AnimationGraph>>,
 ) {
-    for (actor, clips, actor_data, playback) in &pending {
+    for (actor, clips, actor_data, reference, playback) in &pending {
         let form_id = format_args!("{:08X}", actor_data.base_form_id);
         let [idle_state, walk_state, run_state] =
             Gait::ALL.map(|gait| asset_server.load_state(clips.handle(gait).id()));
@@ -362,6 +377,11 @@ pub(crate) fn start_actor_animations(
         let walk_clip = optional_gait_clip(walk_gltf, &walk_state, form_id, Gait::Walk);
         let run_clip = optional_gait_clip(run_gltf, &run_state, form_id, Gait::Run);
 
+        let start = reference
+            .zip(animations.get(&idle_clip))
+            .map_or(0.0, |(reference, clip)| {
+                idle_start(reference.0, clip.duration())
+            });
         for target in &targets {
             commands
                 .entity(target.entity)
@@ -377,7 +397,7 @@ pub(crate) fn start_actor_animations(
         let mut transitions = AnimationTransitions::new();
         let active = transitions.play(&mut player, idle_node, Duration::ZERO);
         if playback.is_none_or(|playback| playback.repeat) {
-            active.repeat();
+            active.repeat().set_seek_time(start);
         }
         commands
             .entity(actor)
@@ -738,6 +758,52 @@ mod tests {
                 actor
             ))
         );
+    }
+
+    #[test]
+    fn neighbouring_references_start_their_idle_at_different_points() {
+        let starts = [0x13475, 0x13476, 0x13477].map(|reference| idle_start(reference, 10.0));
+        assert!(starts.iter().all(|start| (0.0..10.0).contains(start)));
+        assert!((starts[0] - starts[1]).abs() > 1.0, "{starts:?}");
+        assert!((starts[1] - starts[2]).abs() > 1.0, "{starts:?}");
+        assert_eq!(
+            idle_start(0x13475, 10.0),
+            starts[0],
+            "the same on every load"
+        );
+        assert_eq!(idle_start(0x13475, 0.0), 0.0);
+    }
+
+    #[test]
+    fn a_placed_actor_starts_its_looping_idle_at_its_own_point() {
+        let (_directory, mut app) = fixture_app();
+        let mut clip = AnimationClip::default();
+        clip.set_duration(10.0);
+        let clip = app
+            .world_mut()
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(clip);
+        let clip_gltf = app
+            .world()
+            .resource::<AssetServer>()
+            .add(gltf_with_animation(IDLE_ANIMATION, clip));
+        let scene = app
+            .world()
+            .resource::<AssetServer>()
+            .add(WorldAsset::new(fixture_body_world()));
+        app.update();
+        let actor = spawn_actor(&mut app, scene, clips_from_one(clip_gltf));
+        app.world_mut().entity_mut(actor).insert(FormId(0x13475));
+        for _ in 0..8 {
+            app.update();
+        }
+
+        let player = app
+            .world()
+            .get::<AnimationPlayer>(actor)
+            .expect("the player");
+        let (_, playing) = player.playing_animations().next().expect("the idle");
+        assert_eq!(playing.seek_time(), idle_start(0x13475, 10.0));
     }
 
     #[derive(Clone, Default)]

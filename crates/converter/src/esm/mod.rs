@@ -1492,9 +1492,10 @@ fn form_id_layout(record_type: &[u8; 4], tag: &[u8]) -> Option<FormIdLayout> {
         }
         // The body chain the actor model catalog follows: a race's skin armor, each armature
         // an armor lists (`MODL` repeats, one FormID per subrecord, so each malformed entry is
-        // dropped alone), and an armature's race. The in-house actors and items schemas remap
-        // all three, and the catalog reads them as load-order FormIDs.
-        b"WNAM" if record_type == b"RACE" => Fixed(SINGLE),
+        // dropped alone), an armature's race, and the race whose armor a race wears (`RACE/RNAM`,
+        // "Armor race" in xEdit). The in-house actors and items schemas remap
+        // the first three, and the catalog reads them as load-order FormIDs.
+        b"WNAM" | b"RNAM" if record_type == b"RACE" => Fixed(SINGLE),
         b"MODL" if record_type == b"ARMO" => Fixed(SINGLE),
         b"RNAM" if record_type == b"ARMA" => Fixed(SINGLE),
         // Additional races repeat as one FormID per MODL subrecord; malformed entries
@@ -2296,7 +2297,10 @@ mod tests {
             record(
                 0x0100_0200,
                 b"RACE",
-                vec![(b"WNAM".to_vec(), 0x0100_0300u32.to_le_bytes().to_vec())],
+                vec![
+                    (b"WNAM".to_vec(), 0x0100_0300u32.to_le_bytes().to_vec()),
+                    (b"RNAM".to_vec(), 0x0100_0202u32.to_le_bytes().to_vec()),
+                ],
             ),
             record(
                 0x0100_0300,
@@ -2347,8 +2351,11 @@ mod tests {
         }
 
         assert_eq!(
-            records[0].subrecords[0].1,
-            0x0200_0300u32.to_le_bytes().to_vec()
+            records[0].subrecords,
+            [
+                (b"WNAM".to_vec(), 0x0200_0300u32.to_le_bytes().to_vec()),
+                (b"RNAM".to_vec(), 0x0200_0202u32.to_le_bytes().to_vec()),
+            ]
         );
         assert_eq!(
             records[1].subrecords,

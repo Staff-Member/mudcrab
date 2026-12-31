@@ -317,7 +317,7 @@ fn skipped_items_are_counted_and_never_fatal() {
 }
 
 #[test]
-fn unresolved_and_raceless_actors_get_no_outfit() {
+fn an_actor_without_a_body_is_dressed_and_one_without_a_race_is_not() {
     let result = resolve(
         vec![
             npc(0x100, Some(0x300), None),
@@ -338,7 +338,8 @@ fn unresolved_and_raceless_actors_get_no_outfit() {
         ],
         &["meshes/a/b.glb"],
     );
-    assert!(result.outfits.is_empty());
+    let dressed: Vec<_> = result.outfits.iter().map(|row| row.npc_id).collect();
+    assert_eq!(dressed, [0x100]);
 }
 
 #[test]

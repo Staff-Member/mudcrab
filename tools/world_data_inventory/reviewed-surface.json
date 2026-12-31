@@ -2,6 +2,7 @@
   "format_version": 1,
   "readers": {
     "crates/engine/src/actor_rest_pose.rs::prepare::08bcaac9528eda3e::1": "d8c0dbd15891c744",
+    "crates/engine/src/actor_rest_pose.rs::prepare::1b3ab21d3fe8b623::1": "abdd0670b57bdf8c",
     "crates/engine/src/app.rs::execute::0e596cae937542cb::1": "307ce12d00a55b28",
     "crates/engine/src/app.rs::execute::679515acc542451d::1": "79bf4948aea77243",
     "crates/engine/src/app.rs::execute::67b9897643d9153f::1": null,
@@ -143,6 +144,8 @@
     "crates/engine/src/world/actor_catalog.rs::prepare::b7739f53c1246c7c::1": null,
     "crates/engine/src/world/actor_catalog.rs::prepare::db741a616bcea57b::1": "e28a6d30f042287f",
     "crates/engine/src/world/actor_catalog.rs::query_row::82e20e9fd11f6a91::1": "c508126dd462e791",
+    "crates/engine/src/world/actor_catalog/late_bodies.rs::prepare::96e543a875239678::1": "5dfc57761e3ca99f",
+    "crates/engine/src/world/actor_catalog/late_bodies.rs::query_row::4652ddae9456e65e::1": null,
     "crates/engine/src/world/actor_scale.rs::query_row::5765c9ca20be4b06::1": "80a2be444c6f122f",
     "crates/engine/src/world/database.rs::prepare::1516ce42dfe0e549::1": null,
     "crates/engine/src/world/database.rs::prepare::1e19934b55b151ef::1": "4dc9f45c19fb5b9b",

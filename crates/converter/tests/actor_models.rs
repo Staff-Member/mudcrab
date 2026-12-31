@@ -1909,6 +1909,56 @@ fn creature_whole_skin_in_retail_head_slot_becomes_its_body() {
 }
 
 #[test]
+fn creature_skin_in_other_slots_is_its_body_unless_a_head_slot_model_exists() {
+    let directory = tempfile::tempdir().unwrap();
+    // Slots 40 and 41, as on the skeletal dragon's skin.
+    let bones = items::armature(0x401, 0x200, 0xC00, Some("Actors/Custom/bones.nif"), None);
+    for (armatures, expected) in [
+        (vec![bones.clone()], "Actors/Custom/bones.nif"),
+        (
+            vec![bones, head_slot_armature(0x400, "Actors/Custom/whole.nif")],
+            "Actors/Custom/whole.nif",
+        ),
+    ] {
+        let mut records = vec![
+            items::npc(0x100, 0x200, false),
+            creature_head_slot_race("Actors/Custom/CreatureProject.hkx", false),
+            items::skin_armor(0x300, &[0x401, 0x400]),
+        ];
+        records.extend(armatures);
+        let path = write_plugin(directory.path(), "bones.esm", &records);
+        let catalog = resolve(&path);
+        let models: Vec<_> = catalog.parts.iter().map(|part| &part.model_path).collect();
+        assert_eq!(models, [expected]);
+    }
+}
+
+#[test]
+fn a_race_wears_the_skin_made_for_its_armor_race() {
+    let directory = tempfile::tempdir().unwrap();
+    let race = items::record(
+        b"RACE",
+        0x200,
+        &[
+            (b"EDID", items::text("Frenzied")),
+            (b"WNAM", 0x300_u32.to_le_bytes().to_vec()),
+            (b"RNAM", 0x201_u32.to_le_bytes().to_vec()),
+        ],
+    );
+    let records = vec![
+        items::npc(0x100, 0x200, false),
+        race,
+        items::race(0x201, "Parent", None, false),
+        items::skin_armor(0x300, &[0x400]),
+        items::armature(0x400, 0x201, items::BIPED_BODY, Some(OTHER_BODY), None),
+    ];
+    let path = write_plugin(directory.path(), "armor_race.esm", &records);
+    let catalog = resolve(&path);
+    assert_eq!(catalog.parts.len(), 1);
+    assert_eq!(catalog.parts[0].model_path, OTHER_BODY);
+}
+
+#[test]
 fn creature_head_slot_never_displaces_a_body_or_guesses_between_models() {
     let directory = tempfile::tempdir().unwrap();
     let base = || {

@@ -1235,11 +1235,11 @@
       "disposition": "partial",
       "evidence": [
         {
-          "anchor": "let creature_head = creature_head_body",
+          "anchor": "let mut creature_candidates = if head_candidates.is_empty() {",
           "path": "crates/converter/src/actor_models.rs"
         },
         {
-          "anchor": "if standard_slot.is_none() && creature_head {",
+          "anchor": "let candidates = if head_slot {",
           "path": "crates/converter/src/actor_models.rs"
         },
         {
@@ -15703,7 +15703,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15722,7 +15722,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15741,7 +15741,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15760,7 +15760,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15779,7 +15779,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15798,7 +15798,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15817,7 +15817,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15836,7 +15836,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15855,7 +15855,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15874,7 +15874,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15893,7 +15893,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15912,7 +15912,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15931,7 +15931,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15950,7 +15950,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15969,7 +15969,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15988,7 +15988,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16007,7 +16007,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16026,7 +16026,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16045,7 +16045,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16064,7 +16064,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16083,7 +16083,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16102,7 +16102,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16121,7 +16121,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16140,7 +16140,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16159,7 +16159,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16178,7 +16178,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16197,7 +16197,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16216,7 +16216,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16235,7 +16235,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16396,7 +16396,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -30644,7 +30644,7 @@
           "path": "crates/converter/src/actor_models.rs"
         },
         {
-          "anchor": "let creature_head_body = race_view.find(b\"DATA\").is_some_and(|data| data.len() >= 36)",
+          "anchor": "let creature_body = race_view.find(b\"DATA\").is_some_and(|data| data.len() >= 36)",
           "path": "crates/converter/src/actor_models.rs"
         },
         {

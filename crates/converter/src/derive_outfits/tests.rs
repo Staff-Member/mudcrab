@@ -186,12 +186,15 @@ fn derives_the_catalog_and_a_receipt_into_the_clone_only() {
     let registered_before = fs::read(fixture.registered.join("skyrim_world.db")).unwrap();
     let report = run(&fixture.options()).unwrap();
     assert_eq!(
-        report.actors_with_outfit, 1,
-        "the unresolved actor wears nothing"
+        report.actors_with_outfit, 2,
+        "an actor without a body wears its outfit too"
     );
-    assert_eq!(report.parts, 1, "the shoes model is not in the pack");
-    assert_eq!(report.skipped["converted_model_missing"], 1);
-    assert_eq!(report.skipped["leveled_list_empty"], 1);
+    assert_eq!(
+        report.parts, 2,
+        "one torso each; the shoes model is not in the pack"
+    );
+    assert_eq!(report.skipped["converted_model_missing"], 2);
+    assert_eq!(report.skipped["leveled_list_empty"], 2);
 
     let catalog: ActorOutfitCatalog =
         serde_json::from_slice(&fs::read(fixture.clone.join(CATALOG_FILE)).unwrap()).unwrap();
@@ -201,14 +204,14 @@ fn derives_the_catalog_and_a_receipt_into_the_clone_only() {
         outfit.parts[0].scene,
         "meshes/clothes/blacksmith/m/torso_1.glb"
     );
-    assert!(catalog.find(0x101).is_none());
+    assert!(catalog.find(0x101).is_some());
 
     let receipt: serde_json::Value =
         serde_json::from_slice(&fs::read(fixture.clone.join(RECEIPT_FILE)).unwrap()).unwrap();
     assert_eq!(receipt["format"], RECEIPT_FORMAT);
     assert_eq!(receipt["game_data_read"], false);
     assert_eq!(receipt["converter_head"], "deadbeef");
-    assert_eq!(receipt["catalog"]["parts"], 1);
+    assert_eq!(receipt["catalog"]["parts"], 2);
     assert_eq!(receipt["clone_of"]["name"], "base");
     assert!(report.bytes_added > 0);
 
@@ -233,7 +236,7 @@ fn a_conversion_writes_the_same_catalog() {
     let writer = Connection::open(fixture.registered.join("skyrim_world.db")).unwrap();
     writer.pragma_update(None, "journal_mode", "wal").unwrap();
     writer
-        .execute("UPDATE actor_models SET resolution='body' WHERE id=257", [])
+        .execute("UPDATE actor_models SET race_id=0 WHERE id=257", [])
         .unwrap();
     let name = write_catalog(&fixture.registered).unwrap();
     assert_eq!(name, Path::new(CATALOG_FILE));
@@ -243,7 +246,7 @@ fn a_conversion_writes_the_same_catalog() {
         catalog.find(0x100).unwrap().parts[0].scene,
         "meshes/clothes/blacksmith/m/torso_1.glb"
     );
-    assert!(catalog.find(0x101).is_some(), "a row in the log counts");
+    assert!(catalog.find(0x101).is_none(), "the log takes the race away");
     assert!(!fixture.registered.join(RECEIPT_FILE).exists());
 
     // Game data without outfits is complete: nobody wears anything.

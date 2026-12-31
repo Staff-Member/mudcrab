@@ -4,14 +4,14 @@
 //! module adds what the actor wears: the default outfit's armor, each armor's armatures matched to
 //! the actor's race and sex, and the converted scene each armature draws. It reads the merged
 //! record map and the already-resolved actor models, so race and sex come from one place, and the
-//! race match is the same rule skin armor uses ([`crate::actor_models::partition_armatures`]).
+//! race match is the same rule skin armor uses ([`crate::actor_models::fitting_armatures`]).
 //!
 //! A leveled list in the outfit is drawn once per actor; see [`leveled`].
 //!
 //! Skipped items never fail the catalog. They are counted by reason, so an empty draw or a model
 //! that is not in the pack is visible without stopping the actor from spawning.
 
-use crate::actor_models::{ActorModelCatalog, ActorModelRow, partition_armatures};
+use crate::actor_models::{ActorModelCatalog, ActorModelRow, fitting_armatures};
 use crate::esm::{extractors::SubrecordView, records::RawRecord};
 use shared::actor_outfits::{ActorOutfit, ActorOutfitCatalog, OutfitPart, VERSION};
 use shared::leveled::{TemplatePick, USE_INVENTORY, USE_TRAITS};
@@ -19,8 +19,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod leveled;
 
-/// Resolves the default outfit of every `NPC_` base that has a body: its own, or the one of the
-/// actor its leveled template gives it. The engine picks the same actor for the body.
+/// Resolves the default outfit of every `NPC_` base that has a race: its own, or the one of the
+/// actor its leveled template gives it. The engine picks the same actor for the body. An actor
+/// whose skin fits no armature still wears its outfit: the Soul Cairn Keepers are only armor.
 ///
 /// `scene_exists` receives a canonical `meshes/**.glb` key and says whether the converted pack
 /// holds it. A part whose scene is absent is skipped, so the engine is never told to draw a model
@@ -35,17 +36,17 @@ pub fn resolve_actor_outfits(
         version: VERSION,
         ..Default::default()
     };
-    let resolved: HashMap<u32, &ActorModelRow> = models
+    let with_race: HashMap<u32, &ActorModelRow> = models
         .models
         .iter()
-        // An unresolved row has no body, and a row without a race cannot match armatures.
-        .filter(|model| model.resolution != "unresolved" && model.race_id != 0)
+        // A row without a race cannot match armatures.
+        .filter(|model| model.race_id != 0)
         .map(|model| (model.id, model))
         .collect();
     for model in &models.models {
         let pick = leveled::template_pick(records, model.id);
         let traits = pick.filter(|pick| model.race_id == 0 && pick.supplies(USE_TRAITS));
-        let Some(body) = resolved.get(&traits.map_or(model.id, |pick| pick.npc_id)) else {
+        let Some(body) = with_race.get(&traits.map_or(model.id, |pick| pick.npc_id)) else {
             continue;
         };
         let Some(outfit_id) = effective_outfit(records, model.id, pick) else {
@@ -166,10 +167,9 @@ fn resolve_item(
     if armatures.is_empty() {
         return skip("armor_without_armature");
     }
-    let (compatible, default) = partition_armatures(records, &armatures, race_id);
     let mut covered = 0u32;
     let mut found = false;
-    for (armature_id, armature_race_id) in compatible.into_iter().chain(default) {
+    for (armature_id, armature_race_id) in fitting_armatures(records, &armatures, race_id) {
         found = true;
         let view = SubrecordView::new(&records[&armature_id].subrecords);
         let Some(mask) = view
