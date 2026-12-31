@@ -376,7 +376,7 @@ fn elements<'a>(
     Ok((0..count).map(move |index| packfile.reader(start + index * size)))
 }
 
-fn names(packfile: &Packfile, at: Reader, offset: u32) -> Result<Vec<String>> {
+pub(crate) fn names(packfile: &Packfile, at: Reader, offset: u32) -> Result<Vec<String>> {
     elements(packfile, at, offset, 8)?
         .map(|name| Ok(name.string(0)?.unwrap_or_default()))
         .collect()
@@ -493,6 +493,7 @@ impl<'a> Nodes<'a> {
             "hkbStateMachine" => Part::StateMachine(self.state_machine(at)?),
             "hkbClipGenerator" => Part::Clip(self.clip(at)?),
             "hkbBlenderGenerator" => Part::Blend(self.blend(at)?),
+            "BSBoneSwitchGenerator" => Part::Blend(self.bone_switch(at)?),
             "hkbManualSelectorGenerator" => Part::Select {
                 generators: self.children(at, 72)?,
                 selected: i32::from(at.i8(88)?),
@@ -737,6 +738,51 @@ impl<'a> Nodes<'a> {
         })
     }
 
+    /// One weight for each bone, or nothing for all bones alike.
+    fn bone_weights(&self, at: Reader) -> Result<Vec<f32>> {
+        let Some(bones) = at.ptr(56)? else {
+            return Ok(Vec::new());
+        };
+        let bytes = self.packfile.reader(bones).array_bytes(48, 4)?;
+        let weights = bytes.as_chunks::<4>().0.iter();
+        Ok(weights.map(|weight| f32::from_le_bytes(*weight)).collect())
+    }
+
+    /// One pose for the body, and others that take over some of its bones. That is a blend whose
+    /// first child has what the others leave over of each bone.
+    fn bone_switch(&mut self, at: Reader) -> Result<Blend> {
+        let child = |generator, bones| BlendChild {
+            generator,
+            weight: 1.0,
+            motion_weight: 1.0,
+            bones,
+            bindings: Vec::new(),
+        };
+        let mut children = vec![child(self.optional(at, 80)?, Vec::new())];
+        let mut left = Vec::new();
+        for taker in elements(self.packfile, at, 88, 8)? {
+            let taker = self.packfile.reader(required(taker, 0, "bone switch")?);
+            let bones = self.bone_weights(taker)?;
+            // Without weights it takes no bone from the others.
+            if bones.is_empty() {
+                continue;
+            }
+            left.resize(bones.len().max(left.len()), 1.0);
+            for (left, taken) in left.iter_mut().zip(&bones) {
+                *left = f32::max(*left - taken, 0.0);
+            }
+            children.push(child(self.optional(taker, 48)?, bones));
+        }
+        children[0].bones = left;
+        Ok(Blend {
+            parameter: 0.0,
+            cycle: [0.0, 1.0],
+            flags: 0,
+            master: None,
+            children,
+        })
+    }
+
     fn blend(&mut self, at: Reader) -> Result<Blend> {
         let children = elements(self.packfile, at, 96, 8)?
             .map(|child| {
@@ -745,18 +791,7 @@ impl<'a> Nodes<'a> {
                     generator: self.optional(at, 48)?,
                     weight: at.f32(64)?,
                     motion_weight: at.f32(68)?,
-                    bones: match at.ptr(56)? {
-                        Some(bones) => self
-                            .packfile
-                            .reader(bones)
-                            .array_bytes(48, 4)?
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .map(|weight| f32::from_le_bytes(*weight))
-                            .collect(),
-                        None => Vec::new(),
-                    },
+                    bones: self.bone_weights(at)?,
                     bindings: self.bindings(at)?,
                 })
             })

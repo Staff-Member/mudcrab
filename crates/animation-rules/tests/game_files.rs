@@ -2,14 +2,15 @@
 
 use animation_rules::{
     behavior::{Behavior, Part, Variable},
-    clip::decode_clip,
+    character::{Character, plain, read_project},
+    clip::{decode_clip, decode_skeleton},
     formula::{Formula, Statement},
     graph::Graph,
     player::{Player, Playing, Rules},
 };
 use game_files::{bsa::iter_raw_entries, detection::find_skyrim_data_dir};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
@@ -332,4 +333,85 @@ fn every_clip_of_the_game_decodes() {
         println!("{} times: {error}, for example {}", files.len(), files[0]);
     }
     assert!(clips > 5_000);
+}
+
+/// Every actor of the game stands still, with its own clips and their real lengths.
+#[test]
+#[ignore = "needs an installed Skyrim"]
+fn every_actor_of_the_game_stands() {
+    let folder = find_skyrim_data_dir().expect("Skyrim's data folder");
+    let archive = std::fs::read(folder.join("Skyrim - Animations.bsa")).unwrap();
+    let entries = iter_raw_entries(&archive).unwrap();
+    let files: BTreeMap<_, _> = entries
+        .iter()
+        .map(|entry| (plain(&entry.name), entry))
+        .collect();
+    let read = |path: &str| {
+        let path = plain(path);
+        let entry = files.get(&path);
+        entry
+            .ok_or_else(|| color_eyre::eyre::eyre!("no {path}"))?
+            .decompress()
+    };
+    let mut projects = 0;
+    for path in files.keys() {
+        // A project lies beside the folders of its parts, and only they have clips.
+        let (base, name) = path.rsplit_once('\\').unwrap();
+        if !path.starts_with("meshes\\actors\\") || base.contains("animations") {
+            continue;
+        }
+        let Ok(characters) = read(path).and_then(|file| read_project(&file)) else {
+            continue;
+        };
+        projects += 1;
+        assert_eq!(characters.len(), 1, "{path}");
+        let below = |path: &str| read(&format!("{base}\\{path}"));
+        let character = Character::read(&below(&characters[0]).unwrap()).unwrap();
+        let skeleton = decode_skeleton(&below(&character.skeleton).unwrap()).unwrap();
+        assert!(!skeleton.bone_names.is_empty(), "{path}");
+        let graph = Graph::join(&character.behavior, |path| Behavior::read(&below(path)?)).unwrap();
+        let own: BTreeSet<_> = character.clips.iter().map(|clip| plain(clip)).collect();
+        for node in &graph.nodes {
+            if let Part::Clip(clip) = &node.part
+                && name != "defaultfemale.hkx"
+            {
+                assert!(own.contains(&plain(&clip.path)), "{path}: {}", clip.path);
+            }
+        }
+        for event in ["moveStart", "moveStop"] {
+            assert!(graph.event(event).is_some(), "{path}: {event}");
+        }
+        let rules = Rules::new(graph);
+        let mut player = Player::new(&rules);
+        for _ in 0..90 {
+            let update = player.update(&rules, 1.0 / 30.0, |path| {
+                let file = below(path).ok()?;
+                Some(decode_clip(&file).ok()?.duration_seconds)
+            });
+            let share: f32 = update.clips.iter().map(|clip| clip.weight).sum();
+            assert!((share - 1.0).abs() < 1e-4, "{path}: {share}");
+        }
+    }
+    assert_eq!(projects, 49);
+}
+
+/// The rules name the clips of men. Women have their own at the same places of their list.
+#[test]
+#[ignore = "needs an installed Skyrim"]
+fn women_find_their_own_clips() {
+    let folder = find_skyrim_data_dir().expect("Skyrim's data folder");
+    let archive = std::fs::read(folder.join("Skyrim - Animations.bsa")).unwrap();
+    let entries = iter_raw_entries(&archive).unwrap();
+    let read = |path: &str| {
+        let path = format!("meshes\\actors\\character\\{path}");
+        let entry = entries.iter().find(|entry| plain(&entry.name) == path);
+        Character::read(&entry.unwrap().decompress().unwrap()).unwrap()
+    };
+    let man = read("characters\\defaultmale.hkx");
+    let woman = read("characters female\\defaultfemale.hkx");
+    let found = woman.stand_for(&man);
+    assert_eq!(found.len(), 108);
+    for (his, hers) in found {
+        assert_eq!(his.replace("\\male\\", "\\female\\"), hers);
+    }
 }
