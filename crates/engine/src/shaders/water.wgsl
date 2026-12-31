@@ -399,14 +399,17 @@ fn reflection_image_uv(world_direction: vec3<f32>) -> vec2<f32> {
 // move. Water is drawn in the transmissive phase only, so no prepass has to agree with this depth.
 // The screen-space reflection's own numbers. Retail's march (`ISWaterSSR`) is not traced, so these
 // are engineering guards: how far a ray looks in world units, its steps across the screen, the
-// halvings that place a hit, how thick a surface may be, and the share of the screen that fades out
-// at each edge.
+// halvings that place a hit, how thick a surface may be, the share of the screen that fades out at
+// each edge, and how far apart the rays of one pixel point. One ray either hits or misses, which
+// cuts reflections off in hard, speckled edges on ripples, so each pixel averages a few.
 const SSR_REACH: f32 = 16384.0;
 const SSR_STEPS: u32 = 40u;
 const SSR_REFINE_STEPS: u32 = 5u;
 const SSR_THICKNESS: f32 = 96.0;
 const SSR_THICKNESS_PER_UNIT: f32 = 0.02;
-const SSR_EDGE: f32 = 0.08;
+const SSR_EDGE: f32 = 0.15;
+const SSR_RAYS: u32 = 4u;
+const SSR_SPREAD: f32 = 0.03;
 
 // How far the opaque scene lies in front of a ray point, in view units: positive when the point is
 // hidden behind something. The point is in NDC. Empty sky and an unwritten snapshot hide nothing.
@@ -421,10 +424,9 @@ fn scene_in_front(point: vec3<f32>) -> f32 {
     return depth_ndc_to_view_z(scene) - depth_ndc_to_view_z(max(point.z, WATER_DEPTH_FLOOR));
 }
 
-// What the reflected ray meets among the things already on the screen: rgb from the scene copy, a
-// its coverage. Special Edition reflects near geometry this way; the reflection camera draws the
-// distant world only.
-fn screen_reflection(origin: vec3<f32>, direction: vec3<f32>) -> vec4<f32> {
+// What one reflected ray meets among the things already on the screen: rgb from the scene copy, a
+// its coverage. `stagger` (0 to 1) moves its steps, so rays side by side probe different points.
+fn screen_ray(origin: vec3<f32>, direction: vec3<f32>, stagger: f32) -> vec4<f32> {
     let miss = vec4<f32>(0.0);
     let origin_view = position_world_to_view(origin);
     let toward_camera = (view.view_from_world * vec4<f32>(direction, 0.0)).z;
@@ -445,7 +447,7 @@ fn screen_reflection(origin: vec3<f32>, direction: vec3<f32>) -> vec4<f32> {
     let span = min(1.0, min(select(1.0, to_edge.x, abs(along.x) >= 1.0e-6), select(1.0, to_edge.y, abs(along.y) >= 1.0e-6)));
     var before = 0.0;
     for (var step = 1u; step <= SSR_STEPS; step += 1u) {
-        let at = span * f32(step) / f32(SSR_STEPS);
+        let at = span * (f32(step) - stagger) / f32(SSR_STEPS);
         if scene_in_front(start + along * at) > 0.0 {
             var near = before;
             var far = at;
@@ -463,12 +465,37 @@ fn screen_reflection(origin: vec3<f32>, direction: vec3<f32>) -> vec4<f32> {
                 let uv = vec2<f32>(0.5 + 0.5 * hit.x, 0.5 - 0.5 * hit.y);
                 let border = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
                 let colour = textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv, 0.0).rgb;
-                return vec4<f32>(colour, clamp(border / SSR_EDGE, 0.0, 1.0));
+                return vec4<f32>(colour, smoothstep(0.0, SSR_EDGE, border));
             }
         }
         before = at;
     }
     return miss;
+}
+
+// One ray of the bundle a pixel averages: spread evenly up and down, alternating sides.
+fn reflection_ray(direction: vec3<f32>, ray: u32) -> vec3<f32> {
+    let side = normalize(cross(direction, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1.0e-5, 0.0, 0.0));
+    let lift = cross(side, direction);
+    let up = SSR_SPREAD * ((2.0 * f32(ray) + 1.0) / f32(SSR_RAYS) - 1.0);
+    let across = 0.5 * SSR_SPREAD * select(-1.0, 1.0, (ray & 1u) == 1u);
+    var spread = direction + lift * up + side * across;
+    // A ray that leaves the water never turns back into it. Seen from below it points down.
+    spread.y = select(spread.y, max(spread.y, 1.0e-3), direction.y > 0.0);
+    return normalize(spread);
+}
+
+// What the surface reflects of the things already on the screen, averaged over a narrow bundle of
+// rays: rgb their colour, a their coverage. Special Edition reflects near geometry from the screen;
+// the reflection camera draws the distant world only.
+fn screen_reflection(origin: vec3<f32>, direction: vec3<f32>) -> vec4<f32> {
+    var sum = vec4<f32>(0.0);
+    for (var ray = 0u; ray < SSR_RAYS; ray += 1u) {
+        let stagger = 1.0 - (f32(ray) + 0.5) / f32(SSR_RAYS);
+        let found = screen_ray(origin, reflection_ray(direction, ray), stagger);
+        sum += vec4<f32>(found.rgb * found.a, found.a);
+    }
+    return vec4<f32>(sum.rgb / max(sum.a, 1.0e-4), sum.a / f32(SSR_RAYS));
 }
 
 @vertex
@@ -558,12 +585,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     reflected.y = max(reflected.y, 0.0);
     let flat_reflected = reflect(view_direction, up);
     let viewport_uv = (in.position.xy - view.viewport.xy) / view.viewport.zw;
-    let reflection_uv = clamp(
-        vec2<f32>(viewport_uv.x, 1.0 - viewport_uv.y) + reflection_image_uv(reflected) - reflection_image_uv(flat_reflected),
-        vec2<f32>(0.0),
-        vec2<f32>(1.0),
-    );
-    let reflection_sample = textureSample(water_reflection, water_reflection_sampler, reflection_uv);
+    let mirror_uv = vec2<f32>(viewport_uv.x, 1.0 - viewport_uv.y) - reflection_image_uv(flat_reflected);
+    // The same narrow bundle of rays as the screen reflection, so outlines against the sky are as
+    // soft in both.
+    var reflection_sum = vec4<f32>(0.0);
+    for (var ray = 0u; ray < SSR_RAYS; ray += 1u) {
+        let uv = clamp(mirror_uv + reflection_image_uv(reflection_ray(reflected, ray)), vec2<f32>(0.0), vec2<f32>(1.0));
+        let found = textureSampleLevel(water_reflection, water_reflection_sampler, uv, 0.0);
+        reflection_sum += vec4<f32>(found.rgb * found.a, found.a);
+    }
+    let reflection_sample = vec4<f32>(reflection_sum.rgb / max(reflection_sum.a, 1.0e-4), reflection_sum.a / f32(SSR_RAYS));
     // refl = lerp(ReflectionColor, env, DNAM 0x14) with env = lerp(sky * FBR, ssr, s),
     // s = sat(distT * fWaterSSRIntensity * ssr.a) (RF-WATER-050). Retail multiplies env by
     // FramebufferRange and the result by its inverse, so env passes unchanged and the flat colour is
