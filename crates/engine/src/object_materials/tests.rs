@@ -431,6 +431,39 @@ fn normal_data(app: &App, material: &Handle<StandardMaterial>) -> Vec<u8> {
     image.data.clone().unwrap()
 }
 
+#[test]
+fn equal_views_of_a_swap_image_are_made_once_and_a_linear_one_needs_no_copy() {
+    use bevy::image::ImageSampler;
+    use bevy::render::render_resource::TextureFormat::{Rgba8Unorm, Rgba8UnormSrgb};
+    let mut images = Assets::<Image>::default();
+    let mut copies = SwapCopies::default();
+    let mut image = Image::default();
+    image.texture_descriptor.format = Rgba8Unorm;
+    let source = images.add(image);
+    let mut view = |images: &mut Assets<Image>, format, sampler| {
+        copies.view(images, &source, format, sampler).unwrap()
+    };
+    assert_eq!(view(&mut images, Rgba8Unorm, ImageSampler::Default), source);
+    let nearest = view(&mut images, Rgba8Unorm, ImageSampler::nearest());
+    assert_ne!(nearest, source);
+    assert_eq!(
+        view(&mut images, Rgba8Unorm, ImageSampler::nearest()),
+        nearest
+    );
+    // An image that decodes always gets a copy of its own.
+    let colour = view(&mut images, Rgba8UnormSrgb, ImageSampler::Default);
+    assert!(colour != source && colour != nearest);
+    assert_eq!(
+        images.get(&colour).unwrap().texture_descriptor.format,
+        Rgba8UnormSrgb
+    );
+    assert_eq!(images.len(), 3);
+    // A copy that nothing uses any more is made again.
+    images.remove(&nearest);
+    let again = view(&mut images, Rgba8Unorm, ImageSampler::nearest());
+    assert!(images.contains(&again));
+}
+
 fn object_app(directory: &Path) -> App {
     let mut app = loader_app_with_formats(directory, CompressedImageFormats::BC);
     // Core scene components are normally registered by DefaultPlugins. This headless app loads
