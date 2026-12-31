@@ -223,6 +223,8 @@ impl Activity {
 pub enum WeatherKind {
     /// Neither rain nor snow.
     Pleasant,
+    /// Cloudy weather.
+    Cloudy,
     /// It rains.
     Rainy,
     /// It snows.
@@ -286,6 +288,50 @@ pub enum ConditionFunction {
     GetQuestRunning,
     /// Whether the subject is in a cell.
     GetInCell,
+    /// Whether the second argument is currently in the specified interior cell.
+    GetInCellParam,
+    /// Whether the first reference is nearer to the subject than the second.
+    IsCloserToAThanB,
+    /// Whether the actor has any relationship of the given association type.
+    HasAssociationTypeAny,
+    /// Whether the actor has a family relationship with anyone.
+    HasFamilyRelationshipAny,
+    /// Whether the reference is a door and currently unlocked.
+    IsUnlockedDoor,
+    /// Whether a resolved run-on found no reference.
+    DoesNotExist,
+    /// Current rotation in degrees on one axis.
+    GetAngle,
+    /// Position at placement on one axis.
+    GetStartingPos,
+    /// Rotation at placement in degrees on one axis.
+    GetStartingAngle,
+    /// Whether the two actors share at least one faction.
+    SameFaction,
+    /// Whether the actor and the player share at least one faction.
+    SameFactionAsPC,
+    /// Whether two actors have the same race.
+    SameRace,
+    /// Whether two actors have the same sex.
+    SameSex,
+    /// Lock difficulty, independent of the current locked state.
+    GetLockLevel,
+    /// Whether the actor has the given class.
+    GetIsClass,
+    /// Whether the player has the given class.
+    GetPCIsClass,
+    /// Whether the actor has the same race as the player.
+    SameRaceAsPC,
+    /// Whether the actor has the same sex as the player.
+    SameSexAsPC,
+    /// Whether the placed object starts open.
+    GetDefaultOpen,
+    /// Whether two references share a current location at the requested level.
+    IsInSameCurrentLocAsRef,
+    /// Keyword data on the location in a quest alias.
+    GetKeywordDataForAlias,
+    /// Highest defined relationship rank of the actor.
+    GetHighestRelationshipRank,
     /// Whether the subject is of a race.
     GetIsRace,
     /// Whether the subject is of a sex.
@@ -298,6 +344,10 @@ pub enum ConditionFunction {
     GetPCIsSex,
     /// Whether the subject is a reference.
     GetIsReference,
+    /// Whether the subject exists and differs from the named reference.
+    Exists,
+    /// Whether either hand holds a two-handed weapon.
+    HasTwoHandedWeaponEquipped,
     /// How far the subject is with sitting down.
     GetSitting,
     /// Whether the subject has an item equipped, or one of a list.
@@ -484,6 +534,28 @@ impl ConditionFunction {
     /// Find the function by its number in the `CTDA` data.
     pub fn from_number(number: u16) -> Option<Self> {
         Some(match number {
+            230 => Self::GetInCellParam,
+            577 => Self::IsCloserToAThanB,
+            617 => Self::HasAssociationTypeAny,
+            618 => Self::HasFamilyRelationshipAny,
+            718 => Self::IsUnlockedDoor,
+            726 => Self::DoesNotExist,
+            8 => Self::GetAngle,
+            10 => Self::GetStartingPos,
+            11 => Self::GetStartingAngle,
+            42 => Self::SameFaction,
+            133 => Self::SameFactionAsPC,
+            43 => Self::SameRace,
+            44 => Self::SameSex,
+            65 => Self::GetLockLevel,
+            68 => Self::GetIsClass,
+            129 => Self::GetPCIsClass,
+            134 => Self::SameRaceAsPC,
+            135 => Self::SameSexAsPC,
+            215 => Self::GetDefaultOpen,
+            603 => Self::IsInSameCurrentLocAsRef,
+            608 => Self::GetKeywordDataForAlias,
+            615 => Self::GetHighestRelationshipRank,
             1 => Self::GetDistance,
             14 => Self::GetActorValue,
             18 => Self::GetCurrentTime,
@@ -502,6 +574,8 @@ impl ConditionFunction {
             74 => Self::GetGlobalValue,
             77 => Self::GetRandomPercent,
             131 => Self::GetPCIsSex,
+            414 => Self::Exists,
+            636 => Self::HasTwoHandedWeaponEquipped,
             136 => Self::GetIsReference,
             159 => Self::GetSitting,
             182 => Self::GetEquipped,
@@ -549,6 +623,7 @@ impl ConditionFunction {
             75 => Self::IsWeather(WeatherKind::Snowy),
             149 => Self::GetIsCurrentWeather,
             248 => Self::IsScenePlaying,
+            267 => Self::IsWeather(WeatherKind::Cloudy),
             266 => Self::IsWeather(WeatherKind::Pleasant),
             375 => Self::GetCrimeGold(Crimes::Violent),
             376 => Self::GetCrimeGold(Crimes::Nonviolent),
@@ -620,6 +695,12 @@ impl ConditionFunction {
                 | Self::GetInSameCell
                 | Self::HasSameEditorLocAsRef
                 | Self::GetHeadingAngle
+                | Self::Exists
+                | Self::IsCloserToAThanB
+                | Self::SameFaction
+                | Self::SameRace
+                | Self::SameSex
+                | Self::IsInSameCurrentLocAsRef
                 | Self::GetRelativeAngle
                 | Self::GetTargetHeight
                 | Self::GetVMScriptVariable
@@ -635,6 +716,17 @@ impl ConditionFunction {
             Self::GetDead
                 | Self::HasLoaded3D
                 | Self::IsPC1stPerson
+                | Self::HasTwoHandedWeaponEquipped
+                | Self::HasFamilyRelationshipAny
+                | Self::IsUnlockedDoor
+                | Self::DoesNotExist
+                | Self::GetHighestRelationshipRank
+                | Self::GetLockLevel
+                | Self::GetDefaultOpen
+                | Self::SameFactionAsPC
+                | Self::SameRaceAsPC
+                | Self::SameSexAsPC
+                | Self::IsWeather(WeatherKind::Cloudy)
                 | Self::GetLowestRelationshipRank
                 | Self::IsCarryable
                 | Self::Activity(Activity::OffersServices)
@@ -677,6 +769,36 @@ const GOLD: FormId = FormId(0xF);
 /// The outer `None` always means "not available", and the condition is then reported as unknown. So
 /// an engine can implement only the systems that it has, and the defaults answer nothing.
 pub trait GameState {
+    /// The actor's class after template inheritance.
+    fn actor_class(&self, _reference: FormId) -> Option<FormId> {
+        None
+    }
+
+    /// World position at placement, independent of subsequent movement.
+    fn starting_position(&self, _reference: FormId) -> Option<[f32; 3]> {
+        None
+    }
+
+    /// Rotation at placement in degrees.
+    fn starting_angles(&self, _reference: FormId) -> Option<[f32; 3]> {
+        None
+    }
+
+    /// Difficulty stored on the reference, even while unlocked.
+    fn lock_level(&self, _reference: FormId) -> Option<u8> {
+        None
+    }
+
+    /// Whether the reference starts open.
+    fn default_open(&self, _reference: FormId) -> Option<bool> {
+        None
+    }
+
+    /// Highest defined relationship rank, zero if the set is known empty.
+    fn highest_relationship_rank(&self, _reference: FormId) -> Option<i8> {
+        None
+    }
+
     /// Ask the runtime about a function without a built-in rule. An absent provider leaves the
     /// function unknown. The evaluator still owns scope resolution and comparison.
     fn runtime_function(&self, _query: RuntimeQuery<'_>) -> Result<f32, UnknownReason> {
@@ -687,6 +809,11 @@ pub trait GameState {
     /// that was picked.
     fn base_record(&self, _reference: FormId) -> Option<FormId> {
         None
+    }
+
+    /// Possible factions and whether they cover every membership of this actor.
+    fn faction_candidates(&self, _reference: FormId) -> (Vec<FormId>, bool) {
+        (Vec::new(), false)
     }
 
     /// Direct membership reading, independent of the rank stored on an actor.
@@ -1322,6 +1449,174 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             ));
         }
         match function {
+            // GetInCellParam (10860) names the cell first, then a reference.
+            ConditionFunction::GetInCellParam => {
+                let cell = record(call, 0)?;
+                let other = record(call, 1)?;
+                Ok(truth(
+                    fact(game.cell(other), "the reference's cell")? == cell,
+                ))
+            }
+            // IsCloserToAThanB (12247). A tie is not closer.
+            ConditionFunction::IsCloserToAThanB => {
+                let actor = subject(call)?;
+                let a = reference(game, call)?;
+                let b = reference_slot(game, call, 1)?;
+                let distance = |to| {
+                    fact(
+                        game.distance(actor, to)
+                            .filter(|v| v.is_finite() && *v >= 0.0),
+                        "the distance",
+                    )
+                };
+                Ok(truth(distance(a)? < distance(b)?))
+            }
+            // HasAssociationTypeAny (11797), HasFamilyRelationshipAny (11812).
+            ConditionFunction::HasAssociationTypeAny
+            | ConditionFunction::HasFamilyRelationshipAny => {
+                let kind = if function == ConditionFunction::HasAssociationTypeAny {
+                    Some(record(call, 0)?)
+                } else {
+                    None
+                };
+                yes_no(
+                    game.has_any_association(subject(call)?, kind),
+                    "the actor's relationships",
+                )
+            }
+            // IsUnlockedDoor (12610). The lock may have changed since placement.
+            ConditionFunction::IsUnlockedDoor => {
+                let id = subject(call)?;
+                if fact(game.object_type(id), "the base object type")? != 29 {
+                    return Ok(0.0);
+                }
+                yes_no(
+                    game.is_locked(id).map(|locked| !locked),
+                    "the current lock state",
+                )
+            }
+            // DoesNotExist (9391). A caller without a known subject is inconclusive.
+            ConditionFunction::DoesNotExist => {
+                if crate::evaluate::found_nothing(call.item, call.scope) {
+                    Ok(1.0)
+                } else {
+                    subject(call)?;
+                    Ok(0.0)
+                }
+            }
+            // SameFaction (15126) and SameFactionAsPC (15127).
+            ConditionFunction::SameFaction | ConditionFunction::SameFactionAsPC => {
+                let actor = subject(call)?;
+                let other = if function == ConditionFunction::SameFaction {
+                    reference(game, call)?
+                } else {
+                    PLAYER
+                };
+                let (mut candidates, mut complete) = game.faction_candidates(actor);
+                if !complete {
+                    // A complete list for either side bounds the intersection.
+                    let (more, known) = game.faction_candidates(other);
+                    candidates.extend(more);
+                    complete = known;
+                }
+                for faction in candidates {
+                    let left = is_member(game, actor, faction);
+                    let right = is_member(game, other, faction);
+                    match (left, right) {
+                        (Ok(0.0), _) | (_, Ok(0.0)) => {}
+                        (Ok(_), Ok(_)) => return Ok(1.0),
+                        _ => complete = false,
+                    }
+                }
+                yes_no(complete.then_some(false), "the actors' shared factions")
+            }
+            // Creation Kit wiki revisions 15129, 15130, 15133 and 15134.
+            ConditionFunction::SameRace | ConditionFunction::SameRaceAsPC => {
+                let actor = subject(call)?;
+                let other = if matches!(function, ConditionFunction::SameRace) {
+                    reference(game, call)?
+                } else {
+                    PLAYER
+                };
+                let race = |id| fact(game.race(id).flatten(), "the race of an actor");
+                Ok(truth(race(actor)? == race(other)?))
+            }
+            ConditionFunction::SameSex | ConditionFunction::SameSexAsPC => {
+                let actor = subject(call)?;
+                let other = if matches!(function, ConditionFunction::SameSex) {
+                    reference(game, call)?
+                } else {
+                    PLAYER
+                };
+                let sex = |id| fact(game.sex(id), "the sex of an actor");
+                Ok(truth(sex(actor)? == sex(other)?))
+            }
+            // GetIsClass (10891) and GetPCIsClass (11318).
+            ConditionFunction::GetIsClass | ConditionFunction::GetPCIsClass => {
+                let class = record(call, 0)?;
+                let actor = if matches!(function, ConditionFunction::GetPCIsClass) {
+                    PLAYER
+                } else {
+                    subject(call)?
+                };
+                Ok(truth(
+                    fact(game.actor_class(actor), "the actor class")? == class,
+                ))
+            }
+            // GetAngle (10429), GetStartingPos (11531), GetStartingAngle (11530).
+            ConditionFunction::GetAngle
+            | ConditionFunction::GetStartingPos
+            | ConditionFunction::GetStartingAngle => {
+                let axis = axis(call, 0)?;
+                let id = subject(call)?;
+                let values = match function {
+                    ConditionFunction::GetAngle => fact(game.angles(id), "the current rotation")?,
+                    ConditionFunction::GetStartingAngle => {
+                        fact(game.starting_angles(id), "the starting rotation")?
+                    }
+                    _ => fact(game.starting_position(id), "the starting position")?,
+                };
+                let value = fact(
+                    values[axis].is_finite().then_some(values[axis]),
+                    "a finite coordinate",
+                )?;
+                Ok(
+                    if axis == 2 && matches!(function, ConditionFunction::GetAngle) {
+                        value.rem_euclid(360.0)
+                    } else {
+                        value
+                    },
+                )
+            }
+            // GetLockLevel (11012) and GetDefaultOpen (10628).
+            ConditionFunction::GetLockLevel => {
+                fact(game.lock_level(subject(call)?), "the lock level").map(f32::from)
+            }
+            ConditionFunction::GetDefaultOpen => {
+                yes_no(game.default_open(subject(call)?), "the default open state")
+            }
+            // IsInSameCurrentLocAsRef (24822).
+            ConditionFunction::IsInSameCurrentLocAsRef => {
+                let actor = subject(call)?;
+                let keyword = optional_record(call, 1)?;
+                let other = reference(game, call)?;
+                compare_locations(game, actor, keyword, Some(other), LocationSource::Current)
+            }
+            // GetKeywordDataForAlias (10954).
+            ConditionFunction::GetKeywordDataForAlias => {
+                let keyword = record(call, 1)?;
+                let location = alias_location(game, call)?.ok_or(EMPTY_LOCATION_ALIAS)?;
+                fact(
+                    game.location_keyword_data(location, keyword),
+                    "the keyword data of the location",
+                )
+            }
+            // GetHighestRelationshipRank (10821).
+            ConditionFunction::GetHighestRelationshipRank => fact(
+                game.highest_relationship_rank(subject(call)?),
+                "the highest relationship rank",
+            )
+            .map(f32::from),
             ConditionFunction::GetItemCount => {
                 let subject = subject(call)?;
                 let mut total = 0_u64;
@@ -1758,14 +2053,34 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
                 // retail-default: Creation Kit wiki, GetFactionRank: -1 outside the faction.
                 .map(|rank| rank.map_or(-1.0, f32::from))
             }
-            ConditionFunction::GetIsReference => {
+            // Exists (22893) compares the subject to an argument, unlike DoesNotExist.
+            ConditionFunction::Exists | ConditionFunction::GetIsReference => {
                 let subject = subject(call)?;
-                match reference(game, call) {
-                    // GetIsReference (Creation Kit wiki 10921) tests reference identity.
-                    // A present subject cannot equal a known empty reference input.
-                    Err(EMPTY_ALIAS | EMPTY_PACKAGE_REFERENCE) => Ok(truth(false)),
-                    other => Ok(truth(subject == other?)),
+                let same = match reference(game, call) {
+                    // GetIsReference (10921). A present subject differs from an empty slot.
+                    Err(EMPTY_ALIAS | EMPTY_PACKAGE_REFERENCE) => false,
+                    other => subject == other?,
+                };
+                Ok(truth(if function == ConditionFunction::Exists {
+                    !same
+                } else {
+                    same
+                }))
+            }
+            // HasTwoHandedWeaponEquipped (11872), including bows and crossbows.
+            ConditionFunction::HasTwoHandedWeaponEquipped => {
+                let actor = subject(call)?;
+                let hands = [0, 1].map(|slot| game.equipped_item_type(actor, slot));
+                if hands.iter().any(|kind| matches!(kind, Some(5..=7 | 12))) {
+                    return Ok(1.0);
                 }
+                yes_no(
+                    hands
+                        .iter()
+                        .all(|kind| matches!(kind, Some(0..=12)))
+                        .then_some(false),
+                    "the equipped hand types",
+                )
             }
             ConditionFunction::GetSitting => {
                 fact(game.sitting(subject(call)?), "the sitting state").map(f32::from)
@@ -2217,9 +2532,17 @@ fn subject_runs_package(call: Call<'_>) -> bool {
 
 /// The reference that the first parameter names: directly, or by an alias of the quest.
 fn reference(game: &(impl GameState + ?Sized), call: Call<'_>) -> Result<FormId, UnknownReason> {
+    reference_slot(game, call, 0)
+}
+
+fn reference_slot(
+    game: &(impl GameState + ?Sized),
+    call: Call<'_>,
+    slot: usize,
+) -> Result<FormId, UnknownReason> {
     let flags = call.item.flags;
     if flags.contains(Flags::USE_ALIASES) {
-        let alias = number(call, 0)?;
+        let alias = number(call, slot)?;
         let quest = call.scope.quest.ok_or(UnknownReason::NoQuest)?;
         return fact(
             game.alias_reference(quest, alias),
@@ -2228,7 +2551,7 @@ fn reference(game: &(impl GameState + ?Sized), call: Call<'_>) -> Result<FormId,
         .ok_or(EMPTY_ALIAS);
     }
     if flags.contains(Flags::USE_PACKAGE_DATA) {
-        let input = number(call, 0)?;
+        let input = number(call, slot)?;
         package(call)?;
         let is_owner = subject_runs_package(call);
         let scope = Scope {
@@ -2238,15 +2561,15 @@ fn reference(game: &(impl GameState + ?Sized), call: Call<'_>) -> Result<FormId,
         return fact(game.package_reference(scope, input), "the package data")?
             .ok_or(EMPTY_PACKAGE_REFERENCE);
     }
-    let named = parameter(call, 0);
-    if named.raw == Some(0) && named.form.is_none() {
+    let named = parameter(call, slot);
+    if slot == 0 && named.raw == Some(0) && named.form.is_none() {
         // The target after run-on and swap. The Creation Kit wiki tells this for `GetRelativeAngle`
         // (revision 11445), and it holds for every function with a reference here.
         return call.scope.target.ok_or(UnknownReason::Unsettled(
             "what an empty reference gives without a target",
         ));
     }
-    record(call, 0)
+    record(call, slot)
 }
 
 /// The location in the quest alias that the first parameter names. `None` when the alias is empty.

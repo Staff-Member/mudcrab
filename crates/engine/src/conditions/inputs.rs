@@ -63,7 +63,7 @@ pub enum SpellSlot {
 }
 
 impl SpellSlot {
-    fn decode(raw: i32) -> Option<Self> {
+    pub(super) fn decode(raw: i32) -> Option<Self> {
         match raw {
             0 => Some(Self::Left),
             1 => Some(Self::Right),
@@ -197,6 +197,7 @@ impl RuntimeInputs {
                     SpellSlot::Voice => {}
                 }
             }
+            context.equipped_spells.remove(&(actor, slot));
             context.spell_keywords.retain(|(who, source, _), _| {
                 *who != actor || SpellSlot::decode(*source) != Some(slot)
             });

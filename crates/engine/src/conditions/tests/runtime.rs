@@ -1607,6 +1607,30 @@ fn measured_ranges_and_faction_ranks_follow_their_snapshot_and_pair() {
 }
 
 #[test]
+fn shared_factions_use_effective_membership_and_preserve_uncertainty() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let ask = |id, observations: &[&str]| {
+        let scenario = scenario::console_scenario(observations).unwrap().unwrap();
+        let facts = EngineFacts::new(&sources.connection, None, None).with_scenario(scenario);
+        let mut test = item(id);
+        test.parameters[0].form = Some(FormId(OUTSIDE));
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(FormId(INSIDE)),
+                ..Scope::default()
+            },
+        })
+    };
+    assert_eq!(ask(42, &["member.200.131=0"]), Ok(1.0));
+    // A negative rank cannot prove membership or nonmembership.
+    assert!(ask(42, &["member.201.130=0"]).is_err());
+    assert_eq!(ask(42, &["member.201.130=0", "member.200.131=0"]), Ok(0.0));
+    assert_eq!(ask(133, &["member.14.777=1", "member.200.777=1"]), Ok(1.0));
+}
+
+#[test]
 fn membership_readings_do_not_replace_ranks_or_other_pairs() {
     use condition_rules::Facts;
     let sources = sources();
@@ -1724,6 +1748,499 @@ fn explicit_loaded_flags_and_relation_codes_are_scoped() {
     for arg in ["loaded.14=0", "relation.1.2=0"] {
         assert!(scenario::console_scenario(&[arg, arg]).is_err());
     }
+}
+
+#[test]
+fn hit_and_death_data_distinguish_missing_records_from_missing_observations() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let scenario = scenario::console_scenario(&[
+        "hit-location.200=1",
+        "killing-limb.200=none",
+        "death-cause.200=3",
+        "death-cause.201=none",
+        "attack-keywords.200=311",
+        "crime-faction.200=301",
+        "threat-ratio.200.201=1.25",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None).with_scenario(scenario);
+    let ask = |id, actor, param| {
+        let mut test = item(id);
+        test.parameters[0].form = Some(FormId(param));
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(FormId(actor)),
+                ..Scope::default()
+            },
+        })
+    };
+    assert_eq!(ask(390, INSIDE, 0), Ok(1.0));
+    assert_eq!(ask(495, INSIDE, 0), Ok(-1.0));
+    assert!(ask(495, OUTSIDE, 0).is_err());
+    assert_eq!(ask(396, INSIDE, 0), Ok(3.0));
+    assert_eq!(ask(396, OUTSIDE, 0), Ok(-1.0));
+    assert_eq!(ask(697, INSIDE, 0x311), Ok(1.0));
+    assert_eq!(ask(697, INSIDE, 0x312), Ok(0.0));
+    assert_eq!(ask(152, INSIDE, 0x301), Ok(1.0));
+    assert_eq!(ask(152, INSIDE, 0x302), Ok(0.0));
+    assert_eq!(ask(477, INSIDE, OUTSIDE), Ok(1.25));
+    assert!(ask(477, OUTSIDE, INSIDE).is_err());
+    for bad in [
+        "hit-location.200=6",
+        "death-cause.200=-2",
+        "threat-ratio.200.201=NaN",
+    ] {
+        assert!(scenario::console_scenario(&[bad]).is_err());
+    }
+}
+
+#[test]
+fn ownership_and_faction_history_do_not_substitute_current_bounties() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let scenario = scenario::console_scenario(&[
+        "infamy.violent.777=8",
+        "infamy.nonviolent.777=7",
+        "infamy.violent.778=1",
+        "unwitnessed-theft.777=6",
+        "crime-gold.14.all.777=200",
+        "cell-owners.300=7,777",
+        "cell-owners.301=none",
+        "resolved-base.14=7",
+        "no-bleedout-recovery.200=1",
+        "talked.201=1",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None).with_scenario(scenario);
+    let ask = |id, arg, owner| {
+        let mut test = item(id);
+        test.parameters[0].form = Some(FormId(arg));
+        test.parameters[1].raw = Some(owner);
+        test.parameters[1].form = (owner != 0).then_some(FormId(owner));
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(FormId(INSIDE)),
+                ..Scope::default()
+            },
+        })
+    };
+    for (id, value) in [(533, 15.0), (534, 8.0), (535, 7.0), (366, 6.0)] {
+        assert_eq!(ask(id, 0x777, 0), Ok(value));
+    }
+    assert!(ask(533, 0x778, 0).is_err());
+    assert_eq!(ask(280, 0x300, 0), Ok(1.0));
+    assert_eq!(ask(280, 0x300, 0x777), Ok(1.0));
+    assert_eq!(ask(280, 0x300, 0x778), Ok(0.0));
+    assert_eq!(ask(280, 0x301, 0), Ok(0.0));
+    assert!(ask(280, 0x302, 0).is_err());
+    assert_eq!(ask(694, 0, 0), Ok(1.0));
+    assert_eq!(ask(172, OUTSIDE, 0), Ok(1.0));
+}
+
+#[test]
+fn spell_identity_expires_on_slot_replacement() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let mut live = RuntimeConditions::default();
+    let actor = FormId(INSIDE);
+    live.inputs_mut()
+        .activity_mut()
+        .equipped_spells
+        .insert((actor, SpellSlot::Left), Some(FormId(0x400)));
+    let ask = |live: &RuntimeConditions, observations: &[&str], slot| {
+        let mut facts = EngineFacts::new(&sources.connection, None, None).with_providers(live);
+        if let Some(scenario) = scenario::console_scenario(observations).unwrap() {
+            facts = facts.with_scenario(scenario);
+        }
+        let mut test = item(595);
+        test.parameters[0].form = Some(FormId(0x400));
+        test.parameters[1].raw = Some(slot);
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(actor),
+                ..Scope::default()
+            },
+        })
+    };
+    assert_eq!(ask(&live, &[], 0), Ok(1.0));
+    assert!(ask(&live, &[], 1).is_err());
+    assert_eq!(ask(&live, &["equipped-spell.200.left=none"], 0), Ok(0.0));
+    assert_eq!(ask(&live, &["equipped-spell.200.voice=401"], 2), Ok(0.0));
+    assert!(ask(&live, &["left-type.200=5"], 0).is_err());
+    live.inputs_mut().set_spell(actor, SpellSlot::Left, None);
+    assert!(ask(&live, &[], 0).is_err());
+}
+
+#[test]
+fn player_history_and_simultaneous_actions_are_independent() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let scenario = scenario::console_scenario(&[
+        "last-action=5",
+        "active-action.2=1",
+        "active-action.13=1",
+        "active-action.5=0",
+        "player-knows.222=0",
+        "misc-stat.Locks_Picked=21",
+        "collected-note.4=1",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None).with_scenario(scenario);
+    let ask = |id, actor, raw| {
+        let mut test = item(id);
+        test.parameters[0].raw = Some(raw);
+        if id == 493 {
+            test.parameters[0].form = Some(FormId(raw));
+        }
+        if id == 312 {
+            test.parameters[0].text = Some("Locks Picked".into());
+        }
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: actor,
+                ..Scope::default()
+            },
+        })
+    };
+    assert_eq!(ask(312, None, 0), Ok(21.0));
+    assert_eq!(ask(367, None, 0), Ok(5.0));
+    assert_eq!(ask(368, None, 5), Ok(0.0));
+    for action in [2, 13] {
+        assert_eq!(ask(368, None, action), Ok(1.0));
+    }
+    assert!(ask(368, None, 1).is_err());
+    assert!(ask(368, None, 15).is_err());
+    assert_eq!(ask(493, None, 0x222), Ok(0.0));
+    assert!(ask(493, None, 0x223).is_err());
+    assert_eq!(ask(381, Some(FormId(PLAYER_REFERENCE)), 4), Ok(1.0));
+    assert_eq!(ask(381, Some(FormId(INSIDE)), 4), Ok(0.0));
+    assert!(ask(381, None, 4).is_err());
+    for bad in [
+        "active-action.0=1",
+        "last-action=15",
+        "player-knows.0=0",
+        "misc-stat.=10",
+    ] {
+        assert!(scenario::console_scenario(&[bad]).is_err(), "{bad}");
+    }
+    assert!(scenario::console_scenario(&["active-action.2=0", "active-action.2=1"]).is_err());
+}
+
+#[test]
+fn crime_and_speaker_bindings_are_directed_and_expire_with_the_other_reference() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let mut live = RuntimeConditions::default();
+    let c = live.inputs_mut().activity_mut();
+    let actor = FormId(INSIDE);
+    let other = FormId(OUTSIDE);
+    c.speakers.insert(actor, Some(other));
+    c.crime_awareness.insert((actor, other, 3), true);
+    let ask = |live: &RuntimeConditions, id, from, to, crime| {
+        let facts = EngineFacts::new(&sources.connection, None, None).with_providers(live);
+        let mut test = item(id);
+        test.parameters[0].form = Some(to);
+        test.parameters[1].raw = crime;
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(from),
+                ..Scope::default()
+            },
+        })
+    };
+    assert_eq!(ask(&live, 122, actor, other, Some(3)), Ok(1.0));
+    assert!(ask(&live, 122, other, actor, Some(3)).is_err());
+    assert!(ask(&live, 122, actor, other, Some(4)).is_err());
+    assert_eq!(
+        ask(&live, 122, actor, other, None),
+        Err(UnknownReason::ParameterMissing(1))
+    );
+    assert_eq!(ask(&live, 370, actor, other, None), Ok(1.0));
+    assert_eq!(ask(&live, 370, actor, actor, None), Ok(0.0));
+    live.inputs_mut().remove_reference(other);
+    assert!(ask(&live, 370, actor, other, None).is_err());
+    assert!(ask(&live, 122, actor, other, Some(3)).is_err());
+}
+
+#[test]
+fn spell_entry_point_facts_belong_to_the_temporary_reference() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let scenario = scenario::console_scenario(&[
+        "effect-keywords.aaa=301,302",
+        "effect-skills.aaa=18,19",
+        "casting-perk.aaa=303",
+        "effect-keywords.bbb=none",
+        "casting-perk.bbb=none",
+        "poison.aaa=1",
+        "waiting.200=0",
+        "owns-cell.200=1",
+        "group-targets.200=3",
+        "weapon-skill.201=6",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None).with_scenario(scenario);
+    let ask = |id, subject, raw| {
+        let mut test = item(id);
+        test.parameters[0].raw = Some(raw);
+        if matches!(id, 693 | 713) {
+            test.parameters[0].form = Some(FormId(raw));
+        }
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(FormId(subject)),
+                ..Scope::default()
+            },
+        })
+    };
+    for (id, n, expected) in [
+        (693, 0x302, 1.0),
+        (693, 0x303, 0.0),
+        (696, 19, 1.0),
+        (696, 20, 0.0),
+        (713, 0x303, 1.0),
+        (721, 0, 1.0),
+    ] {
+        assert_eq!(ask(id, 0xaaa, n), Ok(expected));
+        assert!(ask(id, 0xccc, n).is_err());
+    }
+    assert_eq!(ask(693, 0xbbb, 0x302), Ok(0.0));
+    assert_eq!(ask(713, 0xbbb, 0x303), Ok(0.0));
+    assert!(ask(696, 0xbbb, 19).is_err());
+    assert_eq!(ask(111, INSIDE, 0), Ok(0.0));
+    assert_eq!(ask(146, INSIDE, 0), Ok(1.0));
+    assert_eq!(ask(416, INSIDE, 0), Ok(3.0));
+    assert_eq!(ask(109, OUTSIDE, 6), Ok(1.0));
+    assert_eq!(ask(109, OUTSIDE, 7), Ok(0.0));
+}
+
+#[test]
+fn reference_and_world_observations_have_separate_scopes() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let scenario = scenario::console_scenario(&[
+        "skipping-time=1",
+        "scene-package.200=0",
+        "playable-race.200=1",
+        "item-health.200=1.5",
+        "scale.200=1.25",
+        "turn-direction.200=2",
+        "attacked.200=1",
+        "facing-up.200=0",
+        "knocked-down.200=1",
+        "intimidated-by-player.200=1",
+        "walk-speed.200=75",
+        "continuing-package.200=0",
+        "unconscious.200=1",
+        "left-up.200=0",
+        "actor-running.200=1",
+        "no-rumors.200=0",
+        "ignore-friendly-hits.200=1",
+        "hours-dead.200=3.5",
+        "last-hit-critical.200=0",
+        "ignoring-combat.200=1",
+        "light-level.200=81.5",
+        "wind-speed=0.25",
+        "weather-percent=0.75",
+        "player-murdered=1",
+        "gore-disabled=0",
+        "high-process-count=17",
+        "real-hours=1.5",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None).with_scenario(scenario);
+    let ask = |id, subject| {
+        Functions(&facts).function(Call {
+            item: &item(id),
+            scope: Scope {
+                subject,
+                ..Scope::default()
+            },
+        })
+    };
+    for (id, expected) in [
+        (254, 1.0),
+        (429, 0.0),
+        (723, 1.5),
+        (24, 1.25),
+        (26, 2.0),
+        (63, 1.0),
+        (106, 0.0),
+        (107, 1.0),
+        (116, 1.0),
+        (142, 75.0),
+        (150, 0.0),
+        (242, 1.0),
+        (285, 0.0),
+        (287, 1.0),
+        (320, 0.0),
+        (338, 1.0),
+        (361, 3.5),
+        (508, 0.0),
+        (710, 1.0),
+        (711, 81.5),
+    ] {
+        assert_eq!(ask(id, Some(FormId(INSIDE))), Ok(expected), "{id}");
+        assert!(
+            matches!(ask(id, Some(FormId(OUTSIDE))), Err(UnknownReason::Fact(_))),
+            "{id}"
+        );
+        assert_eq!(ask(id, None), Err(UnknownReason::NoSubject));
+    }
+    for (id, expected) in [
+        (175, 1.0),
+        (265, 1.0),
+        (147, 0.25),
+        (148, 0.75),
+        (176, 1.0),
+        (547, 0.0),
+        (554, 17.0),
+        (716, 1.5),
+    ] {
+        assert_eq!(ask(id, None), Ok(expected), "{id}");
+    }
+    for bad in [
+        "scale.200=0",
+        "walk-speed.200=-1",
+        "light-level.200=151",
+        "turn-direction.200=3",
+        "hours-dead.200=NaN",
+        "weather-percent=1.1",
+        "wind-speed=-1",
+        "real-hours=-1",
+        "actor-running.200=2",
+        "high-process-count=1.5",
+    ] {
+        assert!(scenario::console_scenario(&[bad]).is_err(), "{bad}");
+    }
+    assert!(scenario::console_scenario(&["player-murdered=0", "player-murdered=1"]).is_err());
+}
+
+#[test]
+fn documented_legacy_results_do_not_supply_values_for_other_obsolete_functions() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let facts = EngineFacts::new(&sources.connection, None, None);
+    let ask = |id, subject, raw| {
+        let mut test = item(id);
+        test.parameters[0].raw = raw;
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject,
+                ..Scope::default()
+            },
+        })
+    };
+    let actor = Some(FormId(INSIDE));
+    for id in [64, 112, 128, 282, 306, 437, 473, 488] {
+        let raw = matches!(id, 437 | 473).then_some(0);
+        assert_eq!(ask(id, actor, raw), Ok(if id == 128 { 1.0 } else { 0.0 }));
+        assert_eq!(ask(id, None, raw), Err(UnknownReason::NoSubject));
+    }
+    for id in [437, 473] {
+        assert_eq!(
+            ask(id, actor, None),
+            Err(UnknownReason::ParameterMissing(0))
+        );
+    }
+    for id in [309, 520, 530] {
+        assert_eq!(ask(id, None, None), Ok(0.0));
+    }
+    assert_eq!(
+        ask(521, None, None),
+        Ok(f32::from(u8::from(cfg!(target_os = "windows"))))
+    );
+    for id in [225, 229, 315, 454] {
+        assert_eq!(ask(id, actor, None), Err(UnknownReason::Function));
+    }
+}
+
+#[test]
+fn observations_preserve_faction_zone_limb_and_stage_arguments() {
+    use condition_rules::Facts;
+    let sources = sources();
+    let scenario = scenario::console_scenario(&[
+        "zone.200=300",
+        "zone.201=none",
+        "expelled.301=1",
+        "limb-gone.200.1=0",
+        "critical-stage.200=3",
+        "package-type.200=-1",
+        "sold-stolen=75",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None).with_scenario(scenario);
+    let ask = |id, actor: Option<u32>, n| {
+        let mut test = item(id);
+        test.parameters[0].raw = Some(n);
+        if matches!(id, 193 | 445) {
+            test.parameters[0].form = Some(FormId(n));
+        }
+        Functions(&facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: actor.map(FormId),
+                ..Scope::default()
+            },
+        })
+    };
+    assert_eq!(ask(110, Some(INSIDE), 0), Ok(-1.0));
+    assert_eq!(ask(190, None, 0), Ok(75.0));
+    assert_eq!(ask(193, None, 0x301), Ok(1.0));
+    assert!(ask(193, None, 0x300).is_err());
+    assert_eq!(ask(397, Some(INSIDE), 1), Ok(0.0));
+    assert!(ask(397, Some(INSIDE), 0).is_err());
+    assert_eq!(ask(445, Some(INSIDE), 0x300), Ok(1.0));
+    assert_eq!(ask(445, Some(OUTSIDE), 0x300), Ok(0.0));
+    assert_eq!(ask(528, Some(INSIDE), 3), Ok(1.0));
+    assert_eq!(ask(528, Some(INSIDE), 2), Ok(0.0));
+    assert!(ask(528, Some(INSIDE), 5).is_err());
+    for bad in [
+        "zone.200=0",
+        "limb-gone.200.6=1",
+        "critical-stage.200=5",
+        "package-type.200=-2",
+    ] {
+        assert!(scenario::console_scenario(&[bad]).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn does_not_exist_requires_a_resolved_empty_slot() {
+    let sources = sources();
+    let scenario = scenario::console_scenario(&["alias.333.1=201", "alias.333.2=none"])
+        .unwrap()
+        .unwrap();
+    let facts = EngineFacts::new(&sources.connection, None, None).with_scenario(scenario);
+    let scope = Scope {
+        quest: Some(FormId(0x333)),
+        ..Scope::default()
+    };
+    let ask = |run_on, slot| {
+        let mut test = item(726);
+        test.run_on = run_on;
+        test.run_on_argument = slot;
+        test.comparison = Comparison::Value(1.0);
+        evaluate(&[test], scope, &Functions(&facts)).strict().ok()
+    };
+    assert_eq!(ask(RunOn::QuestAlias, 1), Some(false));
+    assert_eq!(ask(RunOn::QuestAlias, 2), Some(true));
+    assert_eq!(ask(RunOn::QuestAlias, 3), None);
+    assert_eq!(ask(RunOn::Subject, 0), None);
 }
 
 #[test]
@@ -2323,6 +2840,9 @@ fn reference_bindings_distinguish_empty_aliases_from_missing_inputs() {
         "alias.333.1=201",
         "alias.333.2=none",
         "location-alias.333.1=222",
+        "grabbed=201",
+        "location-loaded.222=0",
+        "location-alias.333.2=none",
         "cleared.222=1",
         "package-ref.444.1=201",
         "sight.200.201=1",
@@ -2347,6 +2867,18 @@ fn reference_bindings_distinguish_empty_aliases_from_missing_inputs() {
     };
     assert_eq!(ask(27, Flags::USE_ALIASES, 1), Ok(1.0));
     assert_eq!(ask(27, Flags::USE_PACKAGE_DATA, 1), Ok(1.0));
+    assert_eq!(ask(463, Flags::USE_ALIASES, 1), Ok(1.0));
+    assert!(ask(463, Flags::USE_ALIASES, 2).is_err());
+    assert_eq!(ask(598, Flags::default(), 1), Ok(1.0));
+    assert_eq!(ask(626, Flags::default(), 1), Ok(0.0));
+    assert!(matches!(
+        ask(598, Flags::default(), 2),
+        Err(UnknownReason::Unsettled(_))
+    ));
+    assert!(matches!(
+        ask(626, Flags::default(), 99),
+        Err(UnknownReason::Fact(_))
+    ));
     assert_eq!(ask(250, Flags::USE_ALIASES, 1), Ok(1.0));
     assert_eq!(ask(624, Flags::USE_ALIASES, 1), Ok(0.0));
     assert!(ask(624, Flags::USE_ALIASES, 2).is_err());

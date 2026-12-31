@@ -145,6 +145,8 @@ pub struct WorldState {
     pub globals: HashMap<u32, f32>,
     /// The quests that scripts changed. The others are as a new game starts them.
     pub quests: HashMap<u32, QuestState>,
+    /// Shutdown fragments can still read aliases after IsRunning becomes false.
+    shutting_down: HashSet<u32>,
     /// The triggering payload lives through the shutdown fragments of this quest.
     pub(crate) story_events: HashMap<u32, HashMap<u16, StoryMember>>,
     pending_story: Vec<StoryEvent>,
@@ -216,6 +218,12 @@ impl WorldState {
         let change = self.actor_values.entry((actor, value)).or_default();
         change.base = base.or(change.base);
         change.modifier += added;
+    }
+
+    /// A completed stop invalidates implicit alias fills as well as explicit ones.
+    pub(crate) fn aliases_expired(&self, quest: u32) -> bool {
+        self.quests.get(&quest).is_some_and(|state| !state.running)
+            && !self.shutting_down.contains(&quest)
     }
 
     /// The location that a script or the start of a quest put into an alias. The inner `None` when a
@@ -901,6 +909,9 @@ impl PapyrusHost {
     /// Stop a quest: its shut-down stages run.
     fn stop_quest(&self, quest: u32) {
         let mut state = quest_now(&self.world(), &*self.forms, quest);
+        if !state.running && self.world().shutting_down.contains(&quest) {
+            return;
+        }
         let stages = match self.forms.quest_stages(quest) {
             Some(start) if state.running => start.shut_down_stages().clone(),
             _ => BTreeSet::new(),
@@ -909,26 +920,23 @@ impl PapyrusHost {
         state.stages_done.extend(&stages);
         self.world().quests.insert(quest, state);
         self.forget_updates(quest);
+        let outer_stop = self.world().shutting_down.insert(quest);
         for stage in stages {
             self.run_stage(quest, stage);
         }
+        if !outer_stop {
+            return;
+        }
+        self.world().shutting_down.remove(&quest);
         // The functions of the last stages can set timers too, or start the quest again.
         if !quest_now(&self.world(), &*self.forms, quest).running {
             self.forget_updates(quest);
             let mut world = self.world();
-            if world.story_events.remove(&quest).is_some() {
-                // Keep explicit empty slots so initial fills cannot reappear after stop.
-                for ((owner, _), slot) in &mut world.aliases {
-                    if *owner == quest {
-                        *slot = None;
-                    }
-                }
-                for ((owner, _), slot) in &mut world.locations {
-                    if *owner == quest {
-                        *slot = None;
-                    }
-                }
-            }
+            world.story_events.remove(&quest);
+            // Drop the old fills entirely. An explicit empty entry would block
+            // the next ordinary start from inserting its fresh fill.
+            world.aliases.retain(|(owner, _), _| *owner != quest);
+            world.locations.retain(|(owner, _), _| *owner != quest);
         }
     }
 
@@ -2890,6 +2898,9 @@ fn alias_reference(
     if let Some(reference) = world.aliases.get(&(quest, alias)) {
         return *reference;
     }
+    if world.aliases_expired(quest) {
+        return None;
+    }
     let start = forms.quest_start(quest)?;
     match start.new_game()?.running.then(|| start.alias(alias))?? {
         Fill::Reference(reference) => Some(reference),
@@ -2907,6 +2918,9 @@ fn alias_location(
 ) -> Option<u32> {
     if let Some(location) = world.location_in_alias(quest, alias) {
         return location;
+    }
+    if world.aliases_expired(quest) {
+        return None;
     }
     let start = forms.quest_start(quest)?;
     match start.new_game()?.running.then(|| start.alias(alias))?? {
@@ -6257,6 +6271,75 @@ return Script
     }
 
     #[test]
+    fn stopping_an_initial_quest_invalidates_its_implicit_alias() {
+        let dir = fixture_dir();
+        let mut forms = base_forms();
+        forms.quest_starts.insert(QUEST, quest_start(1));
+        let host = host_with(dir.path(), forms, true);
+        let filled = || alias_reference(&host.world(), &*host.forms, QUEST, 3);
+        assert_eq!(filled(), Some(MARKER));
+        assert!(!host.world().aliases.contains_key(&(QUEST, 3)));
+        host.stop_quest(QUEST);
+        assert!(!host.world().quests[&QUEST].running);
+        assert_eq!(filled(), None);
+    }
+
+    #[test]
+    fn shutdown_fragments_can_still_read_implicit_fills() {
+        let mut forms = base_forms();
+        forms.quest_starts.insert(QUEST, quest_start(1));
+        let mut world = WorldState::default();
+        world.quests.insert(QUEST, QuestState::default());
+        world.shutting_down.insert(QUEST);
+        assert_eq!(alias_reference(&world, &forms, QUEST, 3), Some(MARKER));
+        world.shutting_down.remove(&QUEST);
+        assert_eq!(alias_reference(&world, &forms, QUEST, 3), None);
+    }
+
+    #[test]
+    fn ordinary_start_stop_start_refills_only_the_stopped_quest() {
+        let dir = fixture_dir();
+        let mut forms = base_forms();
+        for id in [QUEST, CONTROL_QUEST] {
+            forms.quest_starts.insert(id, quest_start(0));
+        }
+        let host = host_with(dir.path(), forms, true);
+        let filled = |id| alias_reference(&host.world(), &*host.forms, id, 3);
+        host.start_quest(QUEST);
+        host.start_quest(CONTROL_QUEST);
+        assert_eq!(filled(QUEST), Some(MARKER));
+        assert!(!host.world().story_events.contains_key(&QUEST));
+        host.stop_quest(QUEST);
+        assert_eq!(filled(QUEST), None);
+        assert_eq!(filled(CONTROL_QUEST), Some(MARKER));
+        host.start_quest(QUEST);
+        assert_eq!(filled(QUEST), Some(MARKER));
+    }
+
+    #[test]
+    fn ordinary_stop_clears_a_location_even_without_a_story_snapshot() {
+        let dir = fixture_dir();
+        let mut forms = base_forms();
+        let fields = [
+            (*b"DNAM", vec![0; 12]),
+            (*b"ALLS", 4u32.to_le_bytes().to_vec()),
+            (*b"ALFL", 86u32.to_le_bytes().to_vec()),
+            (*b"ALED", vec![]),
+        ]
+        .map(|(tag, data)| shared::records::ArchivedSubRecord { tag, data });
+        let start = QuestStart::read(&fields, |_, _| None).unwrap();
+        forms.quest_starts.insert(QUEST, Rc::new(start));
+        let host = host_with(dir.path(), forms, true);
+        let filled = || alias_location(&host.world(), &*host.forms, QUEST, 4);
+        host.start_quest(QUEST);
+        assert_eq!(filled(), Some(86));
+        host.stop_quest(QUEST);
+        assert_eq!(filled(), None);
+        host.start_quest(QUEST);
+        assert_eq!(filled(), Some(86));
+    }
+
+    #[test]
     fn scripts_see_the_quests_of_a_new_game() {
         let dir = fixture_dir();
         let mut forms = base_forms();
@@ -6833,8 +6916,8 @@ return Script
             .aliases
             .insert((CONTROL_QUEST, 1), Some(MARKER));
         host.stop_quest(QUEST);
-        assert_eq!(host.world().aliases[&(QUEST, 1)], None);
-        assert_eq!(host.world().locations[&(QUEST, 2)], None);
+        assert_eq!(alias_reference(&host.world(), &*forms, QUEST, 1), None);
+        assert_eq!(alias_location(&host.world(), &*forms, QUEST, 2), None);
         assert_eq!(host.world().aliases[&(CONTROL_QUEST, 1)], Some(MARKER));
         request.members.insert(13, StoryMember::Number(4.0));
         assert!(host.dispatch_story(&request));
