@@ -9,6 +9,7 @@ publish = false
 # Keep this crate free of Bevy, so that it builds quickly and the converter can use it.
 [dependencies]
 color-eyre.workspace = true
+log = "0.4"
 
 [dev-dependencies]
 game-files = { path = "../game-files" }

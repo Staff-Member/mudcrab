@@ -2,12 +2,16 @@
 
 use animation_rules::{
     behavior::{Behavior, Part, Variable},
+    clip::decode_clip,
     formula::{Formula, Statement},
     graph::Graph,
     player::{Player, Playing, Rules},
 };
 use game_files::{bsa::iter_raw_entries, detection::find_skyrim_data_dir};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 #[test]
 #[ignore = "needs an installed Skyrim"]
@@ -218,4 +222,50 @@ fn a_person_stands_walks_and_stops() {
         "{clips:#?}"
     );
     println!("{feet} footsteps; not run yet: {:#?}", player.skipped);
+}
+
+/// Prints how long all clips take, which decides whether the game can read them itself.
+#[test]
+#[ignore = "needs an installed Skyrim"]
+fn every_clip_of_the_game_decodes() {
+    let folder = find_skyrim_data_dir().expect("Skyrim's data folder");
+    let archive = std::fs::read(folder.join("Skyrim - Animations.bsa")).unwrap();
+    let (mut unpacking, mut decoding) = (Duration::ZERO, Duration::ZERO);
+    let (mut clips, mut seconds, mut samples, mut slowest) = (0, 0.0, 0, Duration::ZERO);
+    let mut failed = BTreeMap::<String, Vec<String>>::new();
+    for entry in iter_raw_entries(&archive).unwrap() {
+        let start = Instant::now();
+        let file = entry.decompress().unwrap();
+        unpacking += start.elapsed();
+        let class = b"hkaSplineCompressedAnimation\0";
+        if !entry.name.to_lowercase().ends_with(".hkx")
+            || !file.windows(class.len()).any(|bytes| bytes == class)
+        {
+            continue;
+        }
+        let start = Instant::now();
+        let clip = decode_clip(&file);
+        let took = start.elapsed();
+        decoding += took;
+        slowest = slowest.max(took);
+        match clip {
+            Ok(clip) => {
+                clips += 1;
+                seconds += clip.duration_seconds;
+                let tracks = clip.tracks.iter();
+                samples += tracks.map(|track| track.samples.len()).sum::<usize>();
+            }
+            Err(error) => failed
+                .entry(format!("{error:#}"))
+                .or_default()
+                .push(entry.name.to_string()),
+        }
+    }
+    println!(
+        "{clips} clips of {seconds:.0} s, {samples} samples; unpacking {unpacking:?}, decoding {decoding:?}, slowest {slowest:?}"
+    );
+    for (error, files) in &failed {
+        println!("{} times: {error}, for example {}", files.len(), files[0]);
+    }
+    assert!(clips > 5_000);
 }
