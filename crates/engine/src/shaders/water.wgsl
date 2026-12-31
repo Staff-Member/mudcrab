@@ -71,6 +71,9 @@ struct WaterSettings {
     sky_brightness: vec4<f32>,
     // The `skyrim` sky pixel: x = 1 to draw it, y = `k`, z = `SkyScale`.
     sky_retail: vec4<f32>,
+    // x = 1 for retail `.btr` LOD water (RF-S9-A4), y = bUseWaterReflections,
+    // z = bUseCubeMapReflections, w = unused.
+    lod_params: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> water: WaterSettings;
@@ -544,7 +547,13 @@ fn vertex(in: Vertex) -> VertexOutput {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
-    let path = water_path_length(in.position, in.world_position.xyz);
+    let is_lod_water = water.lod_params.x > 0.5;
+    let lod_reflections = water.lod_params.y > 0.5;
+    let lod_cubemap = water.lod_params.z > 0.5;
+    var path = -1.0;
+    if !is_lod_water {
+        path = water_path_length(in.position, in.world_position.xyz);
+    }
     // The bed lies on the view ray, so the vertical depth is the path times the sine of the ray's
     // pitch.
     let to_surface = in.world_position.xyz - view.world_position.xyz;
@@ -615,10 +624,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let flat_reflection = water.reflection_color.rgb / FRAMEBUFFER_RANGE;
     let sky_ray = reflect(view_direction, reflected_normal);
     let sky_elevation = degrees(asin(clamp(sky_ray.y, -1.0, 1.0)));
-    let sky = select(flat_reflection, sky_dome_colour(sky_elevation), water.depth_params.w > 0.5);
+    let use_sky = water.depth_params.w > 0.5 && (!is_lod_water || lod_cubemap);
+    let sky = select(flat_reflection, sky_dome_colour(sky_elevation), use_sky);
     // Behind it all the sky, then the distant world of the reflection camera, then what is on the
-    // screen, weighted as retail weights its screen-space reflection (RF-WATER-009).
-    let distant = mix(sky, reflection_sample.rgb, reflection_sample.a);
+    // screen, weighted as retail weights its screen-space reflection (RF-WATER-009). LOD water
+    // without `bUseWaterReflections` has no local reflection at all.
+    let distant_weight = select(reflection_sample.a, 0.0, is_lod_water && !lod_reflections);
+    let distant = mix(sky, reflection_sample.rgb, distant_weight);
     var near = vec4<f32>(0.0);
     if !interior && path >= 0.0 {
         near = screen_reflection(in.world_position.xyz, reflected);
@@ -663,8 +675,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     let depth_known = !no_depth;
     // The scene the water is seen over: what the retail first lerp, lerp(refr, body, a), blends the
-    // body with. Refraction offsets only the programs that have depth.
-    let refracted = refracted_scene(in.position, in.world_position.xyz, normal_skyrim, body.x, depth_known);
+    // body with. Refraction offsets only the programs that have depth; LOD water has no refraction
+    // input (RF-S9-A4-8).
+    var refracted = vec3<f32>(0.0);
+    if !is_lod_water {
+        refracted = refracted_scene(in.position, in.world_position.xyz, normal_skyrim, body.x, depth_known);
+    }
     // The sun specular and sparkle (RF-WATER-010), added after the mix: spec =
     // sat(R.sunDir)^power * magnitude, sparkle = sat(N.(-0.099, -0.099, 0.99))^power * magnitude,
     // both times the sun colour S and the specular depth factor dS = lerp(1, sat(h / F),
@@ -685,7 +701,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var out: FragmentOutput;
     // color = lerp(lerp(refr, body, a), reflection, m) + sun, written opaque: the scene is already
     // in the colour, so the water replaces the pixel instead of blending over it.
+    // STAND-IN(#1236): LOD water renders opaque without blending until RF-S9-A4-11 is captured.
     out.color = vec4<f32>(refracted * (1.0 - a) * (1.0 - m) + water_colour * (1.0 - m) * a + reflection * m + sun, 1.0);
+    if is_lod_water {
+        let lod_m = select(m, 0.0, !lod_reflections && !lod_cubemap);
+        out.color = vec4<f32>(mix(water_colour, reflection, lod_m) + sun, 1.0);
+    }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }
