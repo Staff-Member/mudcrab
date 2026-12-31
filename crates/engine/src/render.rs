@@ -1920,24 +1920,29 @@ fn update_water_reflection_camera(
     } else {
         commands.entity(entity).insert(Exposure { ev100 });
     }
-    // The surface nearest the main camera fixes the mirror plane; a further surface would put the
-    // reflection at the wrong height when more than one water level is streamed in.
+    // The surface nearest the main camera fixes the mirror plane, one in view before any other. The
+    // distance is to the surface itself, not to its height: a river steps down from cell to cell,
+    // and a higher stretch upstream can be nearer in height than the water at the player's feet.
     let mut mirror_surface = None;
-    let mut mirror_distance = f32::INFINITY;
+    let mut mirror_rank = (true, f32::INFINITY);
     let mut surface_in_view = false;
     for (surface, bounds) in &water {
-        let distance = (surface.translation().y - main.translation().y).abs();
-        if distance < mirror_distance {
-            mirror_distance = distance;
-            mirror_surface = Some(surface);
-        }
-        surface_in_view |= water_plane_in_view(
+        let in_view = water_plane_in_view(
             main,
             frustum,
             projection.map(|projection| projection.far()),
             surface,
             bounds,
         );
+        surface_in_view |= in_view;
+        let rank = (
+            !in_view,
+            water_plane_distance_squared(main.translation(), surface, bounds),
+        );
+        if rank < mirror_rank {
+            mirror_rank = rank;
+            mirror_surface = Some(surface);
+        }
     }
     let Some(surface) = mirror_surface else {
         if camera.is_active {
@@ -1965,6 +1970,20 @@ fn update_water_reflection_camera(
         camera.is_active = active;
     }
     profiler.record_elapsed("render/water_reflection_camera", started);
+}
+
+/// The squared distance from `eye` to the nearest point of a water plane, or to its origin while its
+/// mesh has no bounds yet.
+fn water_plane_distance_squared(
+    eye: Vec3,
+    surface: &GlobalTransform,
+    bounds: Option<&Aabb>,
+) -> f32 {
+    let nearest = bounds.map_or(surface.translation(), |bounds| {
+        let local = surface.affine().inverse().transform_point3(eye);
+        surface.transform_point(local.clamp(bounds.min().into(), bounds.max().into()))
+    });
+    nearest.distance_squared(eye)
 }
 
 /// Whether a water plane's bounds reach the main camera's view, its bounds grown by
@@ -2443,6 +2462,23 @@ mod tests {
         assert!(frame.active);
         assert!((frame.transform.translation.y + 40.0).abs() < 1.0e-4);
         assert!(frame.transform.forward().z < 0.0);
+    }
+
+    #[test]
+    fn the_mirror_is_the_water_at_hand_not_the_one_nearest_in_height() {
+        // The river at Riverwood: -250 at the bridge, 30 one cell upstream.
+        let mut harness = ReflectionHarness::new(Transform::from_xyz(0.0, 60.0, 0.0));
+        harness.spawn_water(
+            Vec3::new(0.0, -250.0, -800.0),
+            Vec3::new(2048.0, 0.0, 2048.0),
+        );
+        harness.spawn_water(
+            Vec3::new(0.0, 30.0, -6000.0),
+            Vec3::new(2048.0, 0.0, 2048.0),
+        );
+        let frame = harness.frame();
+        assert!(frame.active);
+        assert!((frame.transform.translation.y - (-250.0 * 2.0 - 60.0)).abs() < 1.0e-3);
     }
 
     #[test]
