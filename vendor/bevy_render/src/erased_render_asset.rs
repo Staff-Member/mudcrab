@@ -219,6 +219,12 @@ impl<ERA> ErasedRenderAssets<ERA> {
         self.0.remove(&id.into())
     }
 
+    // mudcrab: added.
+    /// The number of prepared assets.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (UntypedAssetId, &ERA)> {
         self.0.iter().map(|(k, v)| (*k, v))
     }

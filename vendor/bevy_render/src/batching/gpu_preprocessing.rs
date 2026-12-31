@@ -2534,15 +2534,16 @@ pub fn write_binned_instance_buffers<BPI, GFBD>(
             };
 
             // Write the various buffers to the GPU.
+            // mudcrab: only those that changed. Most batch sets keep their instances for many frames.
 
             batch_set
                 .gpu_buffers
                 .render_binned_mesh_instance_buffer
-                .write_buffer(&render_device, &render_queue);
+                .write_buffer_if_changed(&render_device, &render_queue);
             batch_set
                 .gpu_buffers
                 .bin_index_to_indirect_parameters_offset_buffer
-                .write_buffer(&render_device, &render_queue);
+                .write_buffer_if_changed(&render_device, &render_queue);
 
             let (
                 Some(render_bin_entry_buffer),

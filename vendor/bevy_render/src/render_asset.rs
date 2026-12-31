@@ -229,6 +229,12 @@ impl<A: RenderAsset> RenderAssets<A> {
         self.0.remove(&id.into())
     }
 
+    // mudcrab: added.
+    /// The number of prepared assets.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (AssetId<A::SourceAsset>, &A)> {
         self.0.iter().map(|(k, v)| (*k, v))
     }
