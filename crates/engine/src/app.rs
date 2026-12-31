@@ -37,7 +37,7 @@ use bevy::{
     camera::primitives::MeshAabb,
     camera::visibility::RenderLayers,
     core_pipeline::prepass::DepthPrepass,
-    diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin},
+    diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin, SystemInfo},
     light::DirectionalLightShadowMap,
     log::{Level, LogPlugin},
     prelude::*,
@@ -477,6 +477,13 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
     } else {
         None
     };
+    // Neither of these needs the world, and each takes long enough to notice at the start. Windows
+    // sets its processor counters up for `SystemInfo`.
+    let system_info = std::thread::spawn(SystemInfo::default);
+    let streaming_costs = reads_asset_tree.then(|| {
+        let config = config.clone();
+        std::thread::spawn(move || crate::streaming::StreamingCosts::load(&config))
+    });
     // The terrain heights along a route are read here, before the window opens, so that following
     // the ground costs nothing while the run is measured.
     let mut route_ground = None;
@@ -727,6 +734,19 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
     });
     let origin = RenderOrigin(IVec2::new(config.start_grid.0, config.start_grid.1));
     let mut app = App::new();
+    let system_info = system_info
+        .join()
+        .map_err(|_| color_eyre::eyre::eyre!("system information worker panicked"))?;
+    // It was made before `LogPlugin`, so its own log line is lost.
+    let system_note = format!("{system_info:?}");
+    app.insert_resource(system_info);
+    if let Some(costs) = streaming_costs {
+        app.insert_resource(
+            costs
+                .join()
+                .map_err(|_| color_eyre::eyre::eyre!("streaming cost worker panicked"))?,
+        );
+    }
     // Capability state must exist before any renderer plugin builds.
     let runtime_data = runtime_data.map(|(runtime_data, extensions, notices)| {
         app.insert_resource(extensions).insert_resource(notices);
@@ -888,6 +908,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
         },
         "visual profile active; changing it requires a restart"
     );
+    info!("{system_note}");
     info!(weather = %weather_note, "exterior sky and fog source");
     if app
         .world()
@@ -4173,6 +4194,57 @@ mod tests {
             .as_ref()
             .unwrap()
             .clone()
+    }
+
+    /// The scene of a distant land file is the same as any other, without an asset for every node.
+    #[test]
+    fn a_distant_land_scene_loads_without_node_assets() {
+        use bevy::{
+            gltf::{GltfMesh, GltfNode},
+            world_serialization::WorldAsset,
+        };
+
+        let (directory, mut app) = world_normal_loader_fixture(10497, 10497);
+        app.init_asset::<WorldAsset>();
+        let model = serde_json::to_vec(&serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{
+                "byteLength": 36,
+                "uri": format!("data:application/octet-stream;base64,{}", "A".repeat(48))
+            }],
+            "bufferViews": [{"buffer": 0, "byteLength": 36}],
+            "accessors": [{
+                "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0, 0, 0], "max": [0, 0, 0]
+            }],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "nodes": [{"children": [1, 2]}, {"mesh": 0}, {"mesh": 0}],
+            "scenes": [{"nodes": [0]}]
+        }))
+        .unwrap();
+        fs::create_dir(directory.path().join("lod")).unwrap();
+        for name in ["lod/road.gltf", "road.gltf"] {
+            fs::write(directory.path().join(name), &model).unwrap();
+        }
+        let server = app.world().resource::<AssetServer>().clone();
+        let mut contents = |path: &str| {
+            let scene = crate::streaming::load_model_scene(&server, path.to_owned());
+            wait_for_world_asset(&mut app, &scene);
+            let world = app.world_mut();
+            let counts = (
+                world.resource::<Assets<GltfNode>>().len(),
+                world.resource::<Assets<GltfMesh>>().len(),
+            );
+            let mut scenes = world.resource_mut::<Assets<WorldAsset>>();
+            let scene = &mut scenes.get_mut(&scene).unwrap().world;
+            let meshes = scene.query::<&Mesh3d>().iter(scene).count();
+            (scene.query::<Entity>().iter(scene).count(), meshes, counts)
+        };
+        let (distant_entities, distant_meshes, distant) = contents("lod/road.gltf");
+        assert_eq!(distant, (0, 0));
+        let (entities, meshes, near) = contents("road.gltf");
+        assert_eq!((distant_entities, distant_meshes), (entities, meshes));
+        assert_eq!((near, meshes), ((3, 1), 2));
     }
 
     #[test]

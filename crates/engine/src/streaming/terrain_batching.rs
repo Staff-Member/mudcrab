@@ -4,7 +4,7 @@
 //! contains precisely the quadrants selected by the ordinary LOD handoff. The two-cell tile bounds
 //! limit the loss of culling granularity; batches never cross a chunk, material, or render state.
 
-use super::{TerrainCoverage, TerrainSurfaceReady};
+use super::{QuadrantMap, TerrainCoverage, TerrainSurfaceReady};
 use crate::streaming::runtime::MergedGroundCost;
 use crate::terrain_lod_noise::NoisyTerrainLodMaterial;
 use crate::terrain_upload::TerrainMeshUploadReadiness;
@@ -113,6 +113,9 @@ fn remove_generated_meshes(mut world: DeferredWorld, context: HookContext) {
 struct TerrainBatch {
     entity: Entity,
     mesh: Handle<Mesh>,
+    /// The coverage of each member, in the same order. Every selection reads all of them, and the
+    /// members themselves are ten times as large.
+    coverage: Vec<TerrainCoverage>,
     members: Vec<BatchMember>,
     selected: u16,
     state: RenderState,
@@ -668,6 +671,11 @@ pub(super) fn install(
             TerrainBatch {
                 entity,
                 mesh,
+                coverage: prepared
+                    .members
+                    .iter()
+                    .map(|member| member.coverage)
+                    .collect(),
                 members: prepared.members,
                 selected: prepared.selected,
                 state: prepared.state,
@@ -933,7 +941,7 @@ impl LodBatchVisibility<'_, '_> {
                 chunk
                     .batches
                     .iter()
-                    .flat_map(|batch| batch.members.iter().map(|member| member.coverage))
+                    .flat_map(|batch| batch.coverage.iter().copied())
             })
     }
 
@@ -976,9 +984,9 @@ impl LodBatchVisibility<'_, '_> {
         }
     }
 
-    pub(super) fn update<S: std::hash::BuildHasher>(
+    pub(super) fn update(
         &mut self,
-        selected_tiers: &HashMap<(IVec2, u8), Option<LodTier>, S>,
+        selected_tiers: &QuadrantMap<Option<LodTier>>,
     ) -> (usize, usize, usize) {
         let Some(meshes) = self.meshes.as_deref_mut() else {
             return (0, 0, 0);
@@ -994,14 +1002,13 @@ impl LodBatchVisibility<'_, '_> {
             for batch in &mut chunk.batches {
                 let selected =
                     batch
-                        .members
+                        .coverage
                         .iter()
                         .enumerate()
-                        .fold(0u16, |mask, (index, member)| {
+                        .fold(0u16, |mask, (index, coverage)| {
                             if ready.is_some()
-                                && selected_tiers
-                                    .get(&(member.coverage.grid, member.coverage.quadrant))
-                                    == Some(&member.coverage.tier)
+                                && selected_tiers.get(&(coverage.grid, coverage.quadrant))
+                                    == Some(&coverage.tier)
                             {
                                 mask | (1 << index)
                             } else {
@@ -2599,7 +2606,10 @@ mod tests {
         install_fixture(&mut app, &fixture, prepared);
         app.world_mut()
             .run_system_once(|mut batches: LodBatchVisibility| {
-                batches.update(&HashMap::from([((IVec2::ZERO, 0), Some(LodTier::Tier4))]));
+                batches.update(&QuadrantMap::from([(
+                    (IVec2::ZERO, 0),
+                    Some(LodTier::Tier4),
+                )]));
             })
             .unwrap();
         let (entity, handle) = {
