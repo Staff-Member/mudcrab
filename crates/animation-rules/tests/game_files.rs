@@ -258,7 +258,7 @@ fn every_clip_of_the_game_decodes() {
             Err(error) => failed
                 .entry(format!("{error:#}"))
                 .or_default()
-                .push(entry.name.to_string()),
+                .push(entry.name.clone()),
         }
     }
     println!(

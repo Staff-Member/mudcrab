@@ -8437,7 +8437,7 @@
       "evidence": [
         {
           "anchor": "blend_hint: reader.i32(64)? as u8,",
-          "path": "crates/converter/src/animation/classes.rs"
+          "path": "crates/animation-rules/src/clip/classes.rs"
         },
         {
           "anchor": "clip.blend_hint == 0,",
@@ -8457,11 +8457,11 @@
       "evidence": [
         {
           "anchor": "blend_hint: reader.i32(64)? as u8,",
-          "path": "crates/converter/src/animation/classes.rs"
+          "path": "crates/animation-rules/src/clip/classes.rs"
         },
         {
           "anchor": "blend_hint: binding.blend_hint,",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         },
         {
           "anchor": "clip.blend_hint == 0,",
@@ -8480,11 +8480,11 @@
       "evidence": [
         {
           "anchor": "//! Rotation compression is limited to THREECOMP40, the only type any retail Skyrim SE clip uses.",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "other => bail!(\"unsupported rotation compression {other:?}: no retail Skyrim clip uses it\"),",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "issue": "#1034",
@@ -8496,11 +8496,11 @@
       "evidence": [
         {
           "anchor": "//! Rotation compression is limited to THREECOMP40, the only type any retail Skyrim SE clip uses.",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "other => bail!(\"unsupported rotation compression {other:?}: no retail Skyrim clip uses it\"),",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "issue": "#1034",
@@ -8512,11 +8512,11 @@
       "evidence": [
         {
           "anchor": "//! Rotation compression is limited to THREECOMP40, the only type any retail Skyrim SE clip uses.",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "other => bail!(\"unsupported rotation compression {other:?}: no retail Skyrim clip uses it\"),",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "issue": "#1034",
@@ -8528,11 +8528,11 @@
       "evidence": [
         {
           "anchor": "fn read_quat(cursor: &mut Cursor<'_>, quantization: RotationQuantization) -> Result<[f32; 4]> {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "let bytes = cursor.take(5)?;",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -8543,11 +8543,11 @@
       "evidence": [
         {
           "anchor": "//! Rotation compression is limited to THREECOMP40, the only type any retail Skyrim SE clip uses.",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "other => bail!(\"unsupported rotation compression {other:?}: no retail Skyrim clip uses it\"),",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "issue": "#1034",
@@ -8559,11 +8559,11 @@
       "evidence": [
         {
           "anchor": "//! Rotation compression is limited to THREECOMP40, the only type any retail Skyrim SE clip uses.",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "other => bail!(\"unsupported rotation compression {other:?}: no retail Skyrim clip uses it\"),",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "issue": "#1034",
@@ -8575,19 +8575,19 @@
       "evidence": [
         {
           "anchor": "const STATIC: [u8; 4] = [0x01, 0x02, 0x04, 0x08];",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0x70 == 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0xF0 != 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "ensure!(",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -8598,19 +8598,19 @@
       "evidence": [
         {
           "anchor": "const STATIC: [u8; 4] = [0x01, 0x02, 0x04, 0x08];",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0x70 == 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0xF0 != 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "ensure!(",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -8621,19 +8621,19 @@
       "evidence": [
         {
           "anchor": "const STATIC: [u8; 4] = [0x01, 0x02, 0x04, 0x08];",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0x70 == 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0xF0 != 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "ensure!(",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -8644,19 +8644,19 @@
       "evidence": [
         {
           "anchor": "const STATIC: [u8; 4] = [0x01, 0x02, 0x04, 0x08];",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0x70 == 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0xF0 != 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "ensure!(",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -8667,19 +8667,19 @@
       "evidence": [
         {
           "anchor": "const STATIC: [u8; 4] = [0x01, 0x02, 0x04, 0x08];",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0x70 == 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0xF0 != 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "ensure!(",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -8690,19 +8690,19 @@
       "evidence": [
         {
           "anchor": "const STATIC: [u8; 4] = [0x01, 0x02, 0x04, 0x08];",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0x70 == 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0xF0 != 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "ensure!(",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -8713,19 +8713,19 @@
       "evidence": [
         {
           "anchor": "const STATIC: [u8; 4] = [0x01, 0x02, 0x04, 0x08];",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0x70 == 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0xF0 != 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "ensure!(",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -8736,19 +8736,19 @@
       "evidence": [
         {
           "anchor": "const STATIC: [u8; 4] = [0x01, 0x02, 0x04, 0x08];",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0x70 == 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "if flags & 0xF0 != 0 {",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         },
         {
           "anchor": "ensure!(",
-          "path": "crates/converter/src/animation/spline.rs"
+          "path": "crates/animation-rules/src/clip/spline.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -13852,7 +13852,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -13867,7 +13867,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -13882,7 +13882,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -13897,7 +13897,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -13912,7 +13912,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -13927,7 +13927,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -13942,7 +13942,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -13957,7 +13957,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -13972,7 +13972,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -13987,7 +13987,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -14361,7 +14361,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -14376,7 +14376,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -14391,7 +14391,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -16916,7 +16916,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -16931,7 +16931,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -16946,7 +16946,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -16961,7 +16961,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -16976,7 +16976,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -16991,7 +16991,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -17006,7 +17006,7 @@
         },
         {
           "anchor": "//! Decoding of Havok 2010.2 64-bit animation clips and skeletons.",
-          "path": "crates/converter/src/animation/mod.rs"
+          "path": "crates/animation-rules/src/clip/mod.rs"
         }
       ],
       "owner": "Mudcrab maintainers",

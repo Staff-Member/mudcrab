@@ -15,7 +15,7 @@ pub struct Layer<'a> {
 /// The bones by their number in the skeleton. A bone that no clip moves has no answer. The weights
 /// of each bone are brought to 1 on their own, because a mask can leave some clips out.
 ///
-/// Additive clips change a pose instead of making one. They are left out for now.
+/// An additive clip changes a pose instead of making one, and nothing here adds it yet.
 pub fn pose(layers: &[Layer], bones: usize) -> Vec<Option<TransformSample>> {
     let mut sums = vec![Sum::default(); bones];
     for layer in layers {

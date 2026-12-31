@@ -3543,7 +3543,7 @@ struct PendingModel {
 }
 
 #[derive(Component)]
-pub(crate) struct PendingAssetProfile {
+pub struct PendingAssetProfile {
     started: Instant,
     scene_spawned: bool,
     path: String,
