@@ -1098,7 +1098,8 @@ Assets and start position:
   --papyrus-scripts                     run the first slice of converted Papyrus scripts
 
 Streaming:
-  --ini <file>                        layer Skyrim INI settings; CLI options override files
+  --ini <file>                        layer Skyrim INI settings; CLI options override files.
+                                        Without it, interactive play reads the installed game's own
   --stream-radius <cells>               cells streamed around the camera (default: 2)
   --max-commit-ms <ms>                  cell commit time allowed per frame (default: 16.67)
   --max-unloads-per-frame <count>       cells despawned per frame; 0 despawns all at once (default: 0)
@@ -1646,7 +1647,13 @@ impl EngineConfig {
     }
 
     pub fn from_env() -> Result<ConfigAction, ConfigError> {
-        let mut action = Self::from_args(std::env::args().skip(1))?;
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let mut action = Self::from_args(args.iter().cloned())?;
+        if let ConfigAction::Run(config) = &action
+            && config.uses_player_ini(&args)
+        {
+            action = Self::parse(args, &crate::skyrim_ini::player_files())?;
+        }
         if let ConfigAction::Run(config) = &mut action
             && config.grass_tuning.is_none()
         {
@@ -1715,7 +1722,18 @@ impl EngineConfig {
     /// Parses a command line into a [`ConfigAction`], or names the argument it
     /// does not recognise.
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<ConfigAction, ConfigError> {
-        let args: Vec<String> = args.into_iter().collect();
+        Self::parse(args.into_iter().collect(), &[])
+    }
+
+    /// Whether this run takes the settings of the player's installed Skyrim. Automated runs do
+    /// not, so that their results do not depend on the computer, and neither does a run that names
+    /// its own files.
+    fn uses_player_ini(&self, args: &[String]) -> bool {
+        self.interactive_world_physics() && !args.iter().any(|argument| argument == "--ini")
+    }
+
+    /// Parses a command line over the values of `player_ini`, the player's own Skyrim files.
+    fn parse(args: Vec<String>, player_ini: &[PathBuf]) -> Result<ConfigAction, ConfigError> {
         // Help wins wherever it appears, so `--typo --help` prints the options
         // rather than failing on the earlier argument.
         if args
@@ -1755,6 +1773,11 @@ impl EngineConfig {
         // Defer generator values until CLI grass switches resolve the imported draw state.
         // Inactive grass must not inherit unsupported INI generator values.
         config.grass = false;
+        for path in player_ini {
+            if let Err(error) = ini.merge_file(path) {
+                eprintln!("warning: ignoring {}: {error}", path.display());
+            }
+        }
         ini.apply(&mut config);
         config.settings_overrides.extend(
             args.iter()
@@ -2400,6 +2423,12 @@ impl EngineConfig {
             }
         }
         ini.claim_active_fov(&mut config);
+        if !player_ini.is_empty() {
+            // The player's files are defaults: the values saved in the settings menu win over them.
+            config
+                .settings_overrides
+                .retain(|owner| !owner.starts_with("ini:"));
+        }
         if config.terrain_water_fixture_msaa != Msaa::Off && !config.terrain_water_fixture {
             return Err(ConfigError::MissingRequirement {
                 option: "--terrain-water-fixture-msaa",
@@ -4714,6 +4743,42 @@ mod tests {
             ]),
             ConfigError::InvalidValue { .. }
         ));
+    }
+
+    #[test]
+    fn the_players_own_files_are_defaults_of_interactive_play() {
+        let directory = tempfile::tempdir().unwrap();
+        let prefs = directory.path().join("SkyrimPrefs.ini");
+        std::fs::write(
+            &prefs,
+            "[General]\nuGridsToLoad=7\n[Display]\nfDefault1stPersonFOV=95\n\
+             [TerrainManager]\nfBlockLevel0Distance=20000\n",
+        )
+        .unwrap();
+        let parse = |args: &[&str]| {
+            let args = args.iter().map(|argument| (*argument).to_owned()).collect();
+            match EngineConfig::parse(args, std::slice::from_ref(&prefs)).unwrap() {
+                ConfigAction::Run(config) => *config,
+                other => panic!("expected a run, got {other:?}"),
+            }
+        };
+        let config = parse(&[]);
+        assert_eq!(config.stream_radius, 3);
+        assert_eq!(config.terrain_lod.block_level0_distance, 20_000.0);
+        assert_eq!(config.first_person_fov_degrees, 95.0);
+        // Nothing is owned by the launch, so the settings menu can change all of it.
+        assert!(config.settings_overrides.is_empty());
+        let explicit = parse(&["--stream-radius", "1"]);
+        assert_eq!(explicit.stream_radius, 1);
+        assert_eq!(explicit.settings_overrides, ["--stream-radius"]);
+
+        let uses = |args: &[&str]| {
+            let owned: Vec<String> = args.iter().map(|argument| (*argument).to_owned()).collect();
+            run_config(args).uses_player_ini(&owned)
+        };
+        assert!(uses(&[]) && uses(&["--stream-radius", "1"]));
+        assert!(!uses(&["--hidden-window"]) && !uses(&["--benchmark-frames", "10"]));
+        assert!(!uses(&["--ini", prefs.to_str().unwrap()]));
     }
 
     /// `--ini` files layer in order and every other option overrides them,
