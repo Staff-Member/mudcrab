@@ -4,20 +4,24 @@
 //! module adds what the actor wears: the default outfit's armor, each armor's armatures matched to
 //! the actor's race and sex, and the converted scene each armature draws. It reads the merged
 //! record map and the already-resolved actor models, so race and sex come from one place, and the
-//! race match is the same rule skin armor uses ([`crate::actor_models::partition_armatures`]).
+//! race match is the same rule skin armor uses ([`crate::actor_models::fitting_armatures`]).
 //!
-//! Skipped items never fail the catalog. They are counted by reason, so a leveled list or a model
+//! A leveled list in the outfit is drawn once per actor; see [`leveled`].
+//!
+//! Skipped items never fail the catalog. They are counted by reason, so an empty draw or a model
 //! that is not in the pack is visible without stopping the actor from spawning.
 
-use crate::actor_models::{ActorModelCatalog, partition_armatures};
+use crate::actor_models::{ActorModelCatalog, ActorModelRow, fitting_armatures};
 use crate::esm::{extractors::SubrecordView, records::RawRecord};
 use shared::actor_outfits::{ActorOutfit, ActorOutfitCatalog, OutfitPart, VERSION};
+use shared::leveled::{TemplatePick, USE_INVENTORY, USE_TRAITS};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// `NPC_/ACBS` template flag: the actor uses its template's inventory and outfit.
-const USE_INVENTORY: u16 = 0x0100;
+mod leveled;
 
-/// Resolves the default outfit of every resolved `NPC_` base.
+/// Resolves the default outfit of every `NPC_` base that has a race: its own, or the one of the
+/// actor its leveled template gives it. The engine picks the same actor for the body. An actor
+/// whose skin fits no armature still wears its outfit: the Soul Cairn Keepers are only armor.
 ///
 /// `scene_exists` receives a canonical `meshes/**.glb` key and says whether the converted pack
 /// holds it. A part whose scene is absent is skipped, so the engine is never told to draw a model
@@ -30,24 +34,49 @@ pub fn resolve_actor_outfits(
 ) -> ActorOutfitCatalog {
     let mut catalog = ActorOutfitCatalog {
         version: VERSION,
+        leveled_actors: true,
         ..Default::default()
     };
+    let with_race: HashMap<u32, &ActorModelRow> = models
+        .models
+        .iter()
+        // A row without a race cannot match armatures.
+        .filter(|model| model.race_id != 0)
+        .map(|model| (model.id, model))
+        .collect();
     for model in &models.models {
-        // An unresolved row never spawns, and a row without a race cannot match armatures.
-        if model.resolution == "unresolved" || model.race_id == 0 {
-            continue;
-        }
-        let Some(outfit_id) = effective_outfit(records, model.id) else {
+        let pick = leveled::template_pick(records, model.id);
+        let traits = pick.filter(|pick| model.race_id == 0 && pick.supplies(USE_TRAITS));
+        let Some(body) = with_race.get(&traits.map_or(model.id, |pick| pick.npc_id)) else {
             continue;
         };
-        let female = model.sex == "female";
+        let Some(outfit_id) = effective_outfit(records, model.id, pick) else {
+            continue;
+        };
+        let female = body.sex == "female";
         let mut parts = Vec::new();
         let mut skipped = BTreeMap::new();
+        let mut draw = leveled::outfit_draw(records, model.id, pick);
+        let mut items = Vec::new();
         for item in outfit_items(records, outfit_id) {
+            if !records
+                .get(&item)
+                .is_some_and(|record| &record.record_type == b"LVLI" && !record.is_deleted())
+            {
+                items.push(item);
+                continue;
+            }
+            let drawn = draw.items(item);
+            if drawn.is_empty() {
+                *skipped.entry("leveled_list_empty").or_default() += 1;
+            }
+            items.extend(drawn);
+        }
+        for item in items {
             resolve_item(
                 records,
                 item,
-                model.race_id,
+                body.race_id,
                 female,
                 scene_exists,
                 &mut parts,
@@ -69,9 +98,17 @@ pub fn resolve_actor_outfits(
     catalog
 }
 
-/// The `OTFT` an actor wears by default: its own `DOFT`, else the one its Use Inventory template
-/// chain supplies. A cycle or a non-`NPC_` template ends the chain.
-fn effective_outfit(records: &HashMap<u32, RawRecord>, npc_id: u32) -> Option<u32> {
+/// The `OTFT` an actor wears by default: the one its leveled `pick` supplies, else its own `DOFT`,
+/// else the one its Use Inventory template chain supplies. A cycle or a non-`NPC_` template ends the
+/// chain.
+fn effective_outfit(
+    records: &HashMap<u32, RawRecord>,
+    npc_id: u32,
+    pick: Option<TemplatePick>,
+) -> Option<u32> {
+    let npc_id = pick
+        .filter(|pick| pick.supplies(USE_INVENTORY))
+        .map_or(npc_id, |pick| pick.npc_id);
     let mut current = npc_id;
     let mut visited = HashSet::from([npc_id]);
     loop {
@@ -125,17 +162,15 @@ fn resolve_item(
     };
     match &record.record_type {
         b"ARMO" => {}
-        b"LVLI" => return skip("leveled_list"),
         _ => return skip("not_armor"),
     }
     let armatures = SubrecordView::new(&record.subrecords).get_form_ids(b"MODL");
     if armatures.is_empty() {
         return skip("armor_without_armature");
     }
-    let (compatible, default) = partition_armatures(records, &armatures, race_id);
     let mut covered = 0u32;
     let mut found = false;
-    for (armature_id, armature_race_id) in compatible.into_iter().chain(default) {
+    for (_, armature_id, armature_race_id) in fitting_armatures(records, &armatures, race_id) {
         found = true;
         let view = SubrecordView::new(&records[&armature_id].subrecords);
         let Some(mask) = view

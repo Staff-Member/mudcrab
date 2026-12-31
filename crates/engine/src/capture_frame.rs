@@ -710,7 +710,7 @@ mod tests {
 
     #[test]
     fn tuned_camera_and_capture_evidence_share_effective_resolution() {
-        let source = SceneGradeSource::default();
+        let source = SceneGradeSource::mudcrab();
         let tone = SceneToneMapSource::default();
         let mode = SceneGradeMode::SnapshotSrgb;
         let preset = SceneVisualPreset::CoolGray;
@@ -834,7 +834,7 @@ mod tests {
     #[test]
     fn render_receipt_is_immutable_across_callback_delay() {
         let ticket = CaptureTicket::default();
-        let source = SceneGradeSource::default();
+        let source = SceneGradeSource::mudcrab();
         let mode = SceneGradeMode::SnapshotSrgb;
         let preset = SceneVisualPreset::CoolGray;
         let resolved = source.resolve(mode, preset).unwrap();

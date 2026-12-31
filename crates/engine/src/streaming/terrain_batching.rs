@@ -4,7 +4,8 @@
 //! contains precisely the quadrants selected by the ordinary LOD handoff. The two-cell tile bounds
 //! limit the loss of culling granularity; batches never cross a chunk, material, or render state.
 
-use super::{TerrainCoverage, TerrainSurfaceReady};
+use super::{QuadrantMap, TerrainCoverage, TerrainSurfaceReady};
+use crate::streaming::runtime::MergedGroundCost;
 use crate::terrain_lod_noise::NoisyTerrainLodMaterial;
 use crate::terrain_upload::TerrainMeshUploadReadiness;
 use crate::visibility_optimization::StructuralHierarchyNode;
@@ -68,6 +69,23 @@ pub(crate) struct LodTerrainBatchTask {
     pub(super) task: Option<Task<Result<Vec<PreparedBatch>, String>>>,
 }
 
+/// A chunk root, whether it is ready, and whether it still waits to replace its sources.
+pub(super) type BatchMembership = (Entity, bool, bool);
+
+/// The batch tiles that hold a cell with a new selection.
+#[derive(Default)]
+pub(super) struct ChangedTiles(QuadrantMap<()>);
+
+impl ChangedTiles {
+    pub(super) fn insert(&mut self, cell: IVec2) {
+        self.0.insert((batch_tile(cell), 0), ());
+    }
+
+    fn contains(&self, tile: IVec2) -> bool {
+        self.0.get(&(tile, 0)).is_some()
+    }
+}
+
 #[derive(Component)]
 #[component(on_remove = remove_generated_meshes)]
 pub(crate) struct LodTerrainBatches {
@@ -111,7 +129,12 @@ fn remove_generated_meshes(mut world: DeferredWorld, context: HookContext) {
 
 struct TerrainBatch {
     entity: Entity,
+    /// The tile that holds every member.
+    tile: IVec2,
     mesh: Handle<Mesh>,
+    /// The coverage of each member, in the same order. Every selection reads all of them, and the
+    /// members themselves are ten times as large.
+    coverage: Vec<TerrainCoverage>,
     members: Vec<BatchMember>,
     selected: u16,
     state: RenderState,
@@ -436,6 +459,33 @@ impl LodBatchPreparation<'_, '_> {
         })
     }
 
+    /// What merging these patches will hold: the merged vertices and indices on the processor and
+    /// on the graphics card, and each member's own index list. The merge itself works on a copy of
+    /// the sources.
+    pub(super) fn merged_cost(
+        &self,
+        patches: &[(Entity, TerrainCoverage)],
+        children: &Query<&Children>,
+        mesh_handles: &Query<&Mesh3d>,
+        meshes: &Assets<Mesh>,
+    ) -> MergedGroundCost {
+        let mut vertices = 0u64;
+        let mut indices = 0u64;
+        for &(patch, _) in patches {
+            let entities = std::iter::once(patch).chain(children.iter_descendants(patch));
+            for handle in mesh_handles.iter_many(entities) {
+                if let Some(mesh) = meshes.get(handle.id()) {
+                    vertices += mesh.get_vertex_size() * mesh.count_vertices() as u64;
+                    indices += mesh.indices().map_or(0, Indices::len) as u64 * 4;
+                }
+            }
+        }
+        MergedGroundCost {
+            resident_bytes: 2 * vertices + 3 * indices,
+            transient_bytes: vertices + indices,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start_task(
         &self,
@@ -579,20 +629,35 @@ fn compatible_vertex_streams(left: &Mesh, right: &Mesh) -> bool {
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn install(
     root: Entity,
     source: Handle<WorldAsset>,
     prepared: Vec<PreparedBatch>,
     children: &Query<&Children>,
+    names: Option<&Query<&Name>>,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     readiness: Option<&TerrainMeshUploadReadiness>,
-) {
+) -> Vec<AssetId<Mesh>> {
     let source_children = children
         .get(root)
-        .map(|children| children.iter().collect())
+        .map(|children| {
+            children
+                .iter()
+                .filter(|child| {
+                    !names.is_some_and(|names| {
+                        names.get(*child).is_ok_and(|name| {
+                            let s = name.as_str();
+                            shared::lod::nodes::parse_water_cell(s).is_some()
+                                || s == shared::lod::nodes::water_block()
+                        })
+                    })
+                })
+                .collect()
+        })
         .unwrap_or_default();
-    let batches = prepared
+    let batches: Vec<_> = prepared
         .into_iter()
         .map(|prepared| {
             let mesh = meshes.add(prepared.mesh);
@@ -625,6 +690,12 @@ pub(super) fn install(
             TerrainBatch {
                 entity,
                 mesh,
+                tile: prepared.tile,
+                coverage: prepared
+                    .members
+                    .iter()
+                    .map(|member| member.coverage)
+                    .collect(),
                 members: prepared.members,
                 selected: prepared.selected,
                 state: prepared.state,
@@ -633,6 +704,7 @@ pub(super) fn install(
             }
         })
         .collect();
+    let merged = batches.iter().map(|batch| batch.mesh.id()).collect();
     commands.entity(root).insert((
         LodTerrainBatches {
             batches,
@@ -641,6 +713,7 @@ pub(super) fn install(
         },
         TerrainSurfaceReady,
     ));
+    merged
 }
 
 fn spawn_render_mesh(
@@ -717,6 +790,9 @@ pub(crate) struct LodBatchVisibility<'w, 's> {
     commands: Commands<'w, 's>,
     readiness: Option<Res<'w, TerrainMeshUploadReadiness>>,
     finalize_budget: Option<Res<'w, super::TerrainBatchFinalizeBudget>>,
+    /// The last chunk that activation looked at. The next frame goes on behind it, so that chunks
+    /// that still wait for the GPU cannot hold up the others.
+    last_checked: Local<'s, Option<Entity>>,
 }
 
 impl LodBatchVisibility<'_, '_> {
@@ -751,7 +827,8 @@ impl LodBatchVisibility<'_, '_> {
         self.finalize_within_budget(replaced_sources, Instant::now(), u64::MAX, u64::MAX, 1) > 0
     }
 
-    /// Finalizes uploaded batches within the frame's time and entity-despawn budget.
+    /// Finalizes uploaded batches within the frame's time and entity-despawn budget. It looks at one
+    /// chunk at least.
     pub(super) fn finalize_within_budget(
         &mut self,
         replaced_sources: &mut HashSet<Entity>,
@@ -760,65 +837,77 @@ impl LodBatchVisibility<'_, '_> {
         batch_budget_micros: u64,
         max_despawn_patches: usize,
     ) -> usize {
-        let candidates: Vec<(Entity, usize)> =
-            {
-                let Some(readiness) = self.readiness.as_deref() else {
-                    return 0;
-                };
-                if !readiness.has_render_backend() {
-                    return 0;
-                }
-                if frame_started.elapsed().as_micros() >= u128::from(max_commit_micros) {
-                    return 0;
-                }
-                self.chunks
-                    .iter()
-                    .filter_map(|(entity, chunk, ready)| {
-                        chunk.source_children.as_ref()?;
-                        ready?;
-                        // CPU source readiness does not prove GPU preparation. Keep the source scene until
-                        // the immutable source buffers are prepared as well: later index-mask transitions
-                        // use those retained buffers for their exact coverage fallback.
-                        let mut sources_ready = true;
-                        let mut patch_count = 0usize;
-                        for member in chunk.batches.iter().flat_map(|batch| &batch.members) {
-                            patch_count += 1;
-                            // An externally changed source keeps its hierarchy and readiness lifecycle.
-                            // Virtual coverage may replace only the exact validated ready source set.
-                            if !self.source_states.get(member.source_patch).is_ok_and(
-                                |(coverage, ready)| ready && *coverage == member.coverage,
-                            ) {
-                                return None;
-                            }
-                            if !readiness.is_ready(member.source.id()) {
-                                readiness.request(member.source.id());
-                                sources_ready = false;
-                            }
-                        }
-                        (sources_ready
-                            && chunk.batches.iter().all(|batch| {
-                                !batch.pending_upload || readiness.is_ready(batch.mesh.id())
-                            }))
-                        .then_some((entity, patch_count))
-                    })
-                    .collect()
-            };
+        if !self.has_render_backend()
+            || frame_started.elapsed().as_micros() >= u128::from(max_commit_micros)
+        {
+            return 0;
+        }
         let started = Instant::now();
+        let mut waiting: Vec<Entity> = self
+            .chunks
+            .iter()
+            .filter(|(_, chunk, ready)| chunk.source_children.is_some() && ready.is_some())
+            .map(|(entity, ..)| entity)
+            .collect();
+        waiting.sort_unstable();
+        if let Some(last) = *self.last_checked {
+            let next = waiting.partition_point(|&entity| entity <= last);
+            waiting.rotate_left(next);
+        }
         let mut activated = 0usize;
         let mut despawned_patches = 0usize;
-        for (entity, patch_count) in candidates {
-            if activated > 0
+        for (checked, entity) in waiting.into_iter().enumerate() {
+            // Checking a chunk costs time as well: it visits every patch. A frame that checked the
+            // whole backlog had no time left to activate more than one chunk of it.
+            if checked > 0
                 && (despawned_patches >= max_despawn_patches
                     || started.elapsed().as_micros() >= u128::from(batch_budget_micros)
                     || frame_started.elapsed().as_micros() >= u128::from(max_commit_micros))
             {
                 break;
             }
-            self.finalize_chunk(entity, replaced_sources);
-            activated += 1;
-            despawned_patches += patch_count;
+            *self.last_checked = Some(entity);
+            if let Some(patch_count) = self.uploaded_patches(entity) {
+                self.finalize_chunk(entity, replaced_sources);
+                activated += 1;
+                despawned_patches += patch_count;
+            }
         }
         activated
+    }
+
+    fn has_render_backend(&self) -> bool {
+        self.readiness
+            .as_deref()
+            .is_some_and(TerrainMeshUploadReadiness::has_render_backend)
+    }
+
+    /// The number of patches of a chunk that can replace its source scene now, or `None` while one
+    /// of its meshes is missing on the GPU.
+    fn uploaded_patches(&self, entity: Entity) -> Option<usize> {
+        let readiness = self.readiness.as_deref()?;
+        // silent-ok: an unloaded chunk has no uploaded patches.
+        let (_, chunk, _) = self.chunks.get(entity).ok()?;
+        let members = || chunk.batches.iter().flat_map(|batch| &batch.members);
+        // An externally changed source keeps its hierarchy and readiness lifecycle.
+        // Virtual coverage may replace only the exact validated ready source set.
+        if !members().all(|member| {
+            self.source_states
+                .get(member.source_patch)
+                .is_ok_and(|(coverage, ready)| ready && *coverage == member.coverage)
+        }) {
+            return None;
+        }
+        // CPU source readiness does not prove GPU preparation. Keep the source scene until
+        // the immutable source buffers are prepared as well: later index-mask transitions
+        // use those retained buffers for their exact coverage fallback.
+        let sources_ready = readiness.request_all(members().map(|member| member.source.id()));
+        (sources_ready
+            && chunk
+                .batches
+                .iter()
+                .all(|batch| !batch.pending_upload || readiness.is_ready(batch.mesh.id())))
+        .then(|| members().count())
     }
 
     fn finalize_chunk(&mut self, entity: Entity, replaced_sources: &mut HashSet<Entity>) {
@@ -848,6 +937,13 @@ impl LodBatchVisibility<'_, '_> {
         self.removed.read().count() != 0
     }
 
+    /// What decides which quadrants the batches answer for. The members of a chunk never change.
+    pub(super) fn membership(&self) -> impl Iterator<Item = BatchMembership> + '_ {
+        self.chunks
+            .iter()
+            .map(|(root, chunk, ready)| (root, ready.is_some(), chunk.source_children.is_some()))
+    }
+
     pub(super) fn upload_completed(&self) -> bool {
         let Some(readiness) = self.readiness.as_deref() else {
             return false;
@@ -872,7 +968,7 @@ impl LodBatchVisibility<'_, '_> {
                 chunk
                     .batches
                     .iter()
-                    .flat_map(|batch| batch.members.iter().map(|member| member.coverage))
+                    .flat_map(|batch| batch.coverage.iter().copied())
             })
     }
 
@@ -915,9 +1011,12 @@ impl LodBatchVisibility<'_, '_> {
         }
     }
 
-    pub(super) fn update<S: std::hash::BuildHasher>(
+    /// Draws the members whose tier is selected. With `changed`, only the batches of those tiles
+    /// can have a new selection, and the others are not compared.
+    pub(super) fn update(
         &mut self,
-        selected_tiers: &HashMap<(IVec2, u8), Option<LodTier>, S>,
+        selected_tiers: &QuadrantMap<Option<LodTier>>,
+        changed: Option<&ChangedTiles>,
     ) -> (usize, usize, usize) {
         let Some(meshes) = self.meshes.as_deref_mut() else {
             return (0, 0, 0);
@@ -931,22 +1030,29 @@ impl LodBatchVisibility<'_, '_> {
         for (root, mut chunk, ready) in &mut self.chunks {
             let initial_upload = chunk.source_children.is_some();
             for batch in &mut chunk.batches {
-                let selected =
+                let select = || {
                     batch
-                        .members
+                        .coverage
                         .iter()
                         .enumerate()
-                        .fold(0u16, |mask, (index, member)| {
+                        .fold(0u16, |mask, (index, coverage)| {
                             if ready.is_some()
-                                && selected_tiers
-                                    .get(&(member.coverage.grid, member.coverage.quadrant))
-                                    == Some(&member.coverage.tier)
+                                && selected_tiers.get(&(coverage.grid, coverage.quadrant))
+                                    == Some(&coverage.tier)
                             {
                                 mask | (1 << index)
                             } else {
                                 mask
                             }
-                        });
+                        })
+                };
+                let selected = if changed.is_none_or(|tiles| tiles.contains(batch.tile)) {
+                    select()
+                } else {
+                    #[cfg(test)]
+                    assert_eq!(select(), batch.selected, "an unchanged tile was reselected");
+                    batch.selected
+                };
                 if !initial_upload {
                     visible_quadrants += selected.count_ones() as usize;
                 }
@@ -1301,6 +1407,7 @@ mod tests {
                         source.clone(),
                         std::mem::take(&mut batches),
                         &children,
+                        None,
                         &mut commands,
                         &mut meshes,
                         Some(&readiness),
@@ -1841,6 +1948,73 @@ mod tests {
                 .resource::<StreamingMetrics>()
                 .visible_lod_terrain_patches,
             4
+        );
+    }
+
+    /// A camera move selects only the cells whose answer changed. After every step each merged
+    /// member must still be drawn exactly where the plain rule gives its tier.
+    #[test]
+    fn moves_select_what_the_rule_gives_for_every_merged_quadrant() {
+        let mut app = selection_app();
+        let cells: Vec<IVec2> = [0, 6, 10, 14, 20, 28, 40, 60, 92, 94]
+            .map(|x| IVec2::new(x, 0))
+            .to_vec();
+        let fixtures = [LodTier::Tier4, LodTier::Tier8, LodTier::Tier16]
+            .map(|tier| fixture(&mut app, &cells, tier));
+        for fixture in &fixtures {
+            ready_source(&mut app, fixture);
+            queue_source(&mut app, fixture);
+        }
+        let roots = fixtures.each_ref().map(|fixture| fixture.root);
+        drain_batching(&mut app, &roots);
+        for _ in 0..4 {
+            for root in roots {
+                acknowledge_uploads(&app, root);
+            }
+            app.update();
+        }
+        let distances = app
+            .world()
+            .resource::<EngineConfig>()
+            .lod_distances()
+            .without_level32();
+        let mut masks_seen = std::collections::HashSet::new();
+        for step in 0..120_i16 {
+            // Forth, and back over the same boundaries.
+            let step = f32::from(if step < 60 { step } else { 120 - step });
+            let x = (0.5 + step * 0.7) * CELL_SIZE;
+            {
+                let world = app.world_mut();
+                let mut cameras = world.query_filtered::<&mut Transform, With<StreamingCamera>>();
+                cameras.single_mut(world).unwrap().translation.x = x;
+            }
+            app.update();
+            let camera = bevy::math::DVec2::new(f64::from(x), f64::from(CELL_SIZE) * 0.5);
+            for root in roots {
+                let chunk = app.world().get::<LodTerrainBatches>(root).unwrap();
+                assert!(chunk.source_children.is_none());
+                for batch in &chunk.batches {
+                    for (index, member) in batch.coverage.iter().enumerate() {
+                        let wanted = distances.terrain_tier(camera, member.grid, IVec2::ZERO);
+                        assert_eq!(
+                            batch.selected & (1 << index) != 0,
+                            wanted == member.tier,
+                            "camera {x}, cell {}, tier {:?}",
+                            member.grid,
+                            member.tier
+                        );
+                    }
+                    masks_seen.insert((root, batch.tile, batch.selected));
+                }
+            }
+        }
+        assert!(masks_seen.len() > 30, "the walk crosses tier boundaries");
+        assert!(
+            app.world()
+                .resource::<ProfilingState>()
+                .counter("lod/selection_moves")
+                > 20,
+            "moves take the short route"
         );
     }
 
@@ -2537,7 +2711,10 @@ mod tests {
         install_fixture(&mut app, &fixture, prepared);
         app.world_mut()
             .run_system_once(|mut batches: LodBatchVisibility| {
-                batches.update(&HashMap::from([((IVec2::ZERO, 0), Some(LodTier::Tier4))]));
+                batches.update(
+                    &QuadrantMap::from([((IVec2::ZERO, 0), Some(LodTier::Tier4))]),
+                    None,
+                );
             })
             .unwrap();
         let (entity, handle) = {
@@ -2816,7 +2993,41 @@ mod tests {
     }
 
     #[test]
-    fn request_controls_keep_original_lod_sources_without_generated_batches() {
+    fn a_chunk_without_uploads_cannot_hold_up_the_next_one_when_time_is_short() {
+        let mut app = selection_app();
+        let items = [
+            fixture(&mut app, &[IVec2::ZERO], LodTier::Tier4),
+            fixture(&mut app, &[IVec2::new(4, 0)], LodTier::Tier4),
+        ];
+        for item in &items {
+            ready_source(&mut app, item);
+            queue_source(&mut app, item);
+        }
+        let mut roots = items.each_ref().map(|item| item.root);
+        drain_batching(&mut app, &roots);
+        roots.sort_unstable();
+        let [waits, uploaded] = roots;
+        acknowledge_uploads(&app, uploaded);
+        // No time at all: each update looks at one chunk.
+        app.insert_resource(super::super::TerrainBatchFinalizeBudget(0));
+        let merged = |app: &App, root: Entity| {
+            app.world()
+                .get::<LodTerrainBatches>(root)
+                .unwrap()
+                .source_children
+                .is_none()
+        };
+        app.update();
+        app.update();
+        assert!(merged(&app, uploaded));
+        assert!(!merged(&app, waits));
+        acknowledge_uploads(&app, waits);
+        app.update();
+        assert!(merged(&app, waits));
+    }
+
+    #[test]
+    fn ground_is_merged_under_request_controls() {
         use super::super::{LodChunkRoot, batch_ready_lod_chunks};
         use crate::streaming::StreamingCommitBudget;
         use shared::lod::{ChunkAnchor, ChunkKey, LodOrigin};
@@ -2853,31 +3064,23 @@ mod tests {
             budget.remaining = 1;
             budget.frame_started = std::time::Instant::now();
         }
-        app.world_mut()
-            .run_system_once(batch_ready_lod_chunks)
-            .unwrap();
-        assert!(
-            app.world().get::<LodTerrainBatches>(fixture.root).is_none(),
-            "request-controlled runs must not activate generated batches"
-        );
-        assert!(
-            !app.world()
-                .entity(fixture.root)
-                .contains::<PendingLodTerrainBatching>(),
-            "the pending conversion is dropped rather than retried under controls"
-        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.world().get::<LodTerrainBatches>(fixture.root).is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            app.world_mut()
+                .resource_mut::<StreamingCommitBudget>()
+                .frame_started = std::time::Instant::now();
+            app.world_mut()
+                .run_system_once(batch_ready_lod_chunks)
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert!(
             fixture
                 .primitives
                 .iter()
                 .all(|&entity| app.world().get_entity(entity).is_ok()),
-            "original LOD source hierarchy stays alive under request controls"
-        );
-        assert_eq!(app.world().resource::<StreamingCommitBudget>().commits, 0);
-        assert!(
-            app.world()
-                .resource::<LodStreaming>()
-                .terrain_batch_controls_warned
+            "the separate pieces stay until the merged meshes are uploaded"
         );
     }
 

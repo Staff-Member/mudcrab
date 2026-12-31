@@ -3,6 +3,7 @@ use engine::world::{
     cache::CellCache,
     components::{InstanceBounds, WorldPosition},
 };
+use game_files::textures::{GameTextures, TextureSources, source_key};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
@@ -412,9 +413,10 @@ fn inspect_world(options: &Options) -> Result<InspectionReport> {
             model_paths.insert(path);
         }
     }
+    let textures = game_textures(&assets)?;
     let mut inspected = BTreeMap::new();
     for path in model_paths {
-        inspected.insert(path.clone(), inspect_glb(&assets, &path));
+        inspected.insert(path.clone(), inspect_glb(&assets, textures.as_ref(), &path));
     }
 
     let references = rows
@@ -817,7 +819,31 @@ fn reference_report(
     }
 }
 
-fn inspect_glb(assets_root: &Path, runtime_model: &str) -> AssetReport {
+/// Whether the game holds the texture a pack path such as `meshes/a/../../textures/b.ktx2` names.
+fn in_game(assets_root: &Path, textures: Option<&GameTextures>, path: &Path) -> bool {
+    let mut clean = PathBuf::new();
+    for part in path.strip_prefix(assets_root).unwrap_or(path).components() {
+        if part == std::path::Component::ParentDir {
+            clean.pop();
+        } else {
+            clean.push(part);
+        }
+    }
+    textures.is_some_and(|textures| source_key(&clean).is_some_and(|key| textures.contains(&key)))
+}
+
+/// The game's own textures, when the pack lists where they are.
+fn game_textures(assets_root: &Path) -> Result<Option<GameTextures>> {
+    TextureSources::of_pack(assets_root)?
+        .map(|sources| GameTextures::open(&sources))
+        .transpose()
+}
+
+fn inspect_glb(
+    assets_root: &Path,
+    textures: Option<&GameTextures>,
+    runtime_model: &str,
+) -> AssetReport {
     let path = assets_root.join(runtime_model);
     if !path.is_file() {
         return failed_asset(
@@ -848,7 +874,9 @@ fn inspect_glb(assets_root: &Path, runtime_model: &str) -> AssetReport {
                 index,
                 uri,
                 resolved_path: resolved.as_ref().map(|path| path.display().to_string()),
-                exists: resolved.as_ref().map(|path| path.is_file()),
+                exists: resolved
+                    .as_ref()
+                    .map(|path| path.is_file() || in_game(assets_root, textures, path)),
             }
         })
         .collect::<Vec<_>>();
@@ -1149,7 +1177,7 @@ mod tests {
             })),
         )
         .unwrap();
-        let report = inspect_glb(directory.path(), model);
+        let report = inspect_glb(directory.path(), None, model);
         assert_eq!(report.status, "missing_textures");
         assert_eq!(report.materials[0].alpha_mode, "MASK");
         assert!(report.materials[0].double_sided);

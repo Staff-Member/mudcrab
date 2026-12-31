@@ -118,6 +118,17 @@ fn observe_at(app: &mut App, frame: u64) {
     observe_streaming_ownership(app.world_mut());
 }
 
+#[test]
+fn the_ownership_pass_is_thinned_out_only_while_nothing_is_wanted() {
+    let runs = |settled| {
+        (0..16)
+            .filter(|&frame| ownership_pass_runs(settled, frame))
+            .count()
+    };
+    assert_eq!(runs(false), 16);
+    assert_eq!(runs(true), 2);
+}
+
 fn cell_pipeline_fixture(
     capacity: usize,
 ) -> (
@@ -620,7 +631,7 @@ fn startup_usefulness_counts_unadmitted_scene_demand() {
     );
     app.world_mut()
         .resource_mut::<SceneAdmission>()
-        .reconcile_demands([]);
+        .reconcile_demands([] as [SceneDemand; 0]);
     app.world_mut()
         .resource_mut::<StreamingMetrics>()
         .pending_lod_chunks = 1;
@@ -702,7 +713,8 @@ fn orphan_watch_accounts_for_depth_and_skin_material_lifetimes() {
         root_entity: None,
         texture_path: None,
         orphaned_frame: Some(0),
-        unobserved_scenes: HashSet::new(),
+        unobserved_scenes: HashSet::default(),
+        claimable: false,
     };
     let depth_watch = watch(vec![depth.id().untyped()]);
     let skin_watch = watch(vec![skin.id().untyped()]);
@@ -754,7 +766,8 @@ fn orphan_watch_treats_missing_extended_material_resources_as_unknown() {
             root_entity: None,
             texture_path: None,
             orphaned_frame: Some(0),
-            unobserved_scenes: HashSet::new(),
+            unobserved_scenes: HashSet::default(),
+            claimable: false,
         };
         assert!(!cpu_absent(app.world(), &watch));
     }
@@ -816,7 +829,7 @@ fn orphaned_skin_depth_material_releases_budget_after_cpu_disposal() {
 
     app.world_mut()
         .resource_mut::<SceneAdmission>()
-        .reconcile_demands([]);
+        .reconcile_demands([] as [SceneDemand; 0]);
     drop(scene);
     app.update();
     observe_at(&mut app, 3);
@@ -1171,7 +1184,7 @@ fn headless_owner_loss_keeps_resident_bytes_until_cpu_assets_are_absent() {
     app.world_mut().despawn(subscriber);
     app.world_mut()
         .resource_mut::<SceneAdmission>()
-        .reconcile_demands([]);
+        .reconcile_demands([] as [SceneDemand; 0]);
     observe_at(&mut app, 2);
     observe_at(&mut app, 4);
     let retained = app.world().resource::<StreamingRuntime>().ledger.totals();
@@ -1543,6 +1556,58 @@ fn abandoning_one_preflighted_subscriber_preserves_shared_scene_resources() {
     assert_eq!(totals.resident_bytes, 64 + 512 + 100);
 }
 
+/// Distant terrain and other holders outside the ledger can keep a texture alive for the whole run.
+/// A cell that needs it must get it, not wait for a disposal that never comes.
+#[test]
+fn a_cell_reclaims_an_orphaned_texture_that_something_else_still_uses() {
+    let (mut app, _directory) = fixture(true);
+    let path = "textures/shared.ktx2";
+    let image: Handle<Image> = app.world().resource::<AssetServer>().load(path);
+    let claim = |app: &mut App, x| {
+        let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+        runtime.catalog = known_catalog();
+        assert!(runtime.reserve_cell(cell_key(x), false));
+        runtime.reserve_cell_textures(cell_key(x), vec![path.into()])
+    };
+    assert!(claim(&mut app, 0));
+    // The cell is neither wanted nor loading, so the next observation abandons its claim.
+    observe_at(&mut app, 1);
+    let resident = {
+        let runtime = app.world().resource::<StreamingRuntime>();
+        let texture = runtime.resource_key(path, None);
+        assert!(runtime.ledger.contains_resource(&texture));
+        assert!(!runtime.ledger.resource_has_owners(&texture));
+        runtime.ledger.totals().resident_bytes
+    };
+    assert!(
+        claim(&mut app, 1),
+        "the image in use is the one a load returns"
+    );
+    let runtime = app.world().resource::<StreamingRuntime>();
+    let texture = runtime.resource_key(path, None);
+    assert!(runtime.ledger.resource_has_owners(&texture));
+    let cells = runtime.ledger.totals().resident_bytes - resident;
+    assert!(cells < resident, "the texture is charged once");
+    drop(image);
+}
+
+/// Without a holder the old rule stands: a claim waits until the previous generation is gone.
+#[test]
+fn a_cell_waits_for_an_orphaned_texture_that_nothing_uses() {
+    let (mut app, _directory) = fixture(true);
+    let path = "textures/shared.ktx2";
+    {
+        let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+        runtime.catalog = known_catalog();
+        assert!(runtime.reserve_cell(cell_key(0), false));
+        assert!(runtime.reserve_cell_textures(cell_key(0), vec![path.into()]));
+    }
+    observe_at(&mut app, 1);
+    let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+    assert!(runtime.reserve_cell(cell_key(1), false));
+    assert!(!runtime.reserve_cell_textures(cell_key(1), vec![path.into()]));
+}
+
 #[test]
 fn abandoned_preflight_claim_waits_for_entity_absence_and_cleanup_frames() {
     let (mut app, _directory) = fixture(true);
@@ -1591,7 +1656,7 @@ fn coarse_chunk_retains_scene_and_placement_transient_until_instantiation_finish
         .add(Image::default());
     let pending = super::super::lod::pending_fixture(LodChunkMetadata {
         key: ChunkKey::new(0x3c, LodTier::Tier4, ChunkAnchor::new(0, 0)),
-        payload_path: key.canonical_path.clone(),
+        payload_path: key.canonical_path.to_string(),
         content_hash: "a".repeat(64),
         bounds: LodChunkBounds {
             min: [0.0; 3],
@@ -2166,7 +2231,7 @@ fn uninspected_material_binding_retains_preparation_and_disposal_reservations() 
     );
     app.world_mut()
         .resource_mut::<SceneAdmission>()
-        .reconcile_demands([]);
+        .reconcile_demands([] as [SceneDemand; 0]);
     app.world_mut()
         .resource_mut::<Assets<WorldAsset>>()
         .remove(scene_id);
@@ -2194,6 +2259,13 @@ fn uninspected_material_binding_retains_preparation_and_disposal_reservations() 
             .unobserved_scenes
             .contains(&scene_id)
     );
+    // That charge never goes away, so the next user of the scene takes it over instead of waiting
+    // forever, and nothing is charged twice.
+    assert!(!runtime.scenes.contains_key(&key));
+    let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+    assert!(runtime.reserve_scene(&key));
+    assert!(runtime.ledger.resource_has_owners(&texture));
+    assert_eq!(runtime.ledger.totals().peak_bytes(), Some(retained));
 }
 
 #[test]
@@ -2694,4 +2766,96 @@ fn a_failed_cell_load_is_land_free_only_without_a_cell_record() {
         assert!(streaming.is_failed(key));
         assert_eq!(streaming.has_no_unloaded_land(key), no_cell_record);
     }
+}
+
+fn ground_cost(resident_bytes: u64, transient_bytes: u64) -> MergedGroundCost {
+    MergedGroundCost {
+        resident_bytes,
+        transient_bytes,
+    }
+}
+
+#[test]
+fn merged_ground_waits_for_memory_without_counting_as_pressure() {
+    let (mut app, _directory) = fixture(true);
+    let root = app.world_mut().spawn_empty().id();
+    let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+    let limit = runtime.memory_limit.unwrap();
+    assert!(runtime.merged_ground_fits(ground_cost(limit - 8, 8)));
+    assert!(!runtime.merged_ground_fits(ground_cost(limit, 8)));
+    assert!(!runtime.merged_ground_fits(ground_cost(u64::MAX, 8)));
+    assert_eq!(runtime.ledger.totals().denied_total, 0);
+
+    assert!(runtime.reserve_merged_ground(root, ground_cost(limit - 8, 8)));
+    assert!(!runtime.merged_ground_fits(ground_cost(1, 0)));
+    assert!(
+        runtime.reserve_merged_ground(root, ground_cost(limit - 8, 8)),
+        "a chunk claims its memory once"
+    );
+    assert_eq!(runtime.ledger.totals().peak_bytes(), Some(limit));
+
+    runtime.pressure_blocked = true;
+    assert!(!runtime.merged_ground_fits(ground_cost(0, 0)));
+}
+
+#[test]
+fn merged_ground_is_charged_until_its_meshes_are_gone() {
+    let (mut app, _directory) = fixture(true);
+    let root = app.world_mut().spawn_empty().id();
+    let mesh = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Mesh::from(Cuboid::default()));
+    let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+    assert!(runtime.reserve_merged_ground(root, ground_cost(100, 20)));
+    let totals = |app: &App| app.world().resource::<StreamingRuntime>().ledger.totals();
+
+    observe_at(&mut app, 1);
+    assert_eq!(
+        totals(&app).transient_bytes,
+        20,
+        "the merge is still running"
+    );
+    app.world_mut()
+        .resource_mut::<StreamingRuntime>()
+        .install_merged_ground(root, vec![mesh.id()]);
+    observe_at(&mut app, 2);
+    assert_eq!(totals(&app).transient_bytes, 0);
+    assert_eq!(totals(&app).resident_bytes, 100);
+
+    app.world_mut().despawn(root);
+    for frame in 3..10 {
+        observe_at(&mut app, frame);
+    }
+    assert_eq!(
+        totals(&app).resident_bytes,
+        100,
+        "the merged mesh still exists"
+    );
+    drop(mesh);
+    app.update();
+    for frame in 10..14 {
+        observe_at(&mut app, frame);
+    }
+    assert_eq!(totals(&app).resident_bytes, 0);
+}
+
+#[test]
+fn a_failed_merge_gives_its_memory_back() {
+    let (mut app, _directory) = fixture(true);
+    let root = app.world_mut().spawn_empty().id();
+    let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+    assert!(runtime.reserve_merged_ground(root, ground_cost(100, 20)));
+    runtime.abandon_merged_ground(root);
+    for frame in 1..5 {
+        observe_at(&mut app, frame);
+    }
+    assert_eq!(
+        app.world()
+            .resource::<StreamingRuntime>()
+            .ledger
+            .totals()
+            .peak_bytes(),
+        Some(0)
+    );
 }

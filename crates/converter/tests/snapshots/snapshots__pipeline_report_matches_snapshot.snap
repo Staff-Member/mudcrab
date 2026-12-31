@@ -1,6 +1,5 @@
 ---
 source: crates/converter/tests/snapshots.rs
-assertion_line: 738
 expression: report
 ---
 {
@@ -64,6 +63,7 @@ expression: report
     }
   },
   "artifacts": [
+    "actor-outfits.json",
     "cell_cache.rkyv",
     "cell_cache_preserved.rkyv",
     "conversion-manifest.json",
@@ -86,27 +86,17 @@ expression: report
     "streaming-costs.json",
     "terrain/default-diffuse.ktx2",
     "terrain/default-normal.ktx2",
-    "textures/generated_color.ktx2",
-    "textures/generated_color.opensky-srgb.opensky-wrap0.ktx2",
-    "textures/generated_color.opensky-wrap0.ktx2",
-    "textures/generated_color_x8.ktx2",
-    "textures/generated_cube.ktx2",
-    "textures/generated_normal.ktx2",
-    "textures/generated_normal.opensky-wrap0.ktx2",
-    "textures/generated_volume.ktx2",
-    "textures/landscape/dirt02.ktx2",
-    "textures/landscape/dirt02_n.ktx2"
+    "texture-sources.json"
   ],
   "cache_hits": 0,
   "complete": true,
-  "converted": 20,
+  "converted": 13,
   "database_cache_files": 0,
   "database_cache_hit": false,
   "database_cache_key": "[database_cache_key]",
   "database_runtime_records_built": 36,
   "elapsed_ms": "[elapsed_ms]",
   "inputs_by_kind": {
-    "dds": 7,
     "nif": 1,
     "pex": 2
   },
@@ -179,14 +169,14 @@ expression: report
     "ingestion_cache_pruning": "[elapsed_ms]",
     "input_discovery_and_plugin_hashes": "[elapsed_ms]",
     "manifest_serialization": "[elapsed_ms]",
-    "meshes_and_texture_semantics": "[elapsed_ms]",
+    "meshes": "[elapsed_ms]",
     "published_manifest_reload": "[elapsed_ms]",
     "run_setup": "[elapsed_ms]",
     "runtime_publication": "[elapsed_ms]",
     "scripts": "[elapsed_ms]",
     "staging_cleanup": "[elapsed_ms]",
     "terrain_caches": "[elapsed_ms]",
-    "textures_aliases_and_reference_repair": "[elapsed_ms]"
+    "texture_reference_repair": "[elapsed_ms]"
   },
   "pruned_texture_references": 0,
   "publication_elapsed_ms": "[publication_elapsed_ms]",

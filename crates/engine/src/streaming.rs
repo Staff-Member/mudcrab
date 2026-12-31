@@ -48,7 +48,9 @@ use bevy::{
 use bevy_rapier3d::prelude::{
     Collider, ColliderDisabled, MassProperties, RigidBody, WriteRapierContext,
 };
+pub use requests::load_model_scene;
 use retail_rules::placement::placed_reference_rotation;
+pub use runtime::StreamingCosts;
 use serde::{Deserialize, Serialize};
 use shared::collision::{
     BodyKind, COLLISION_ASSET_VERSION, CollisionAsset, CollisionBody, CollisionShape,
@@ -276,13 +278,14 @@ impl Plugin for StreamingPlugin {
                             lod::track_lod_readiness,
                             lod::batch_ready_lod_chunks,
                             lod::update_terrain_lod_visibility,
+                            lod::update_lod_water_visibility,
                             near_terrain_blend::update_near_terrain_blend,
                         )
                             .chain(),
                         finish_streaming_commit_budget,
                         update_render_origin,
                         validate_streaming_lifecycle,
-                        runtime::observe_streaming_ownership,
+                        runtime::observe_streaming_ownership.run_if(runtime::ownership_pass_due),
                     )
                         .chain()
                         .after(PlayerControlsSystems),
@@ -445,6 +448,14 @@ impl StreamingWorld {
         (side * side, resident, failed)
     }
 
+    /// Whether the cell at `key` is loaded and in the world.
+    pub(crate) fn is_resident(&self, key: CellKey) -> bool {
+        matches!(
+            self.cells.get(&key),
+            Some(CellStatus::Resident { .. } | CellStatus::Retiring { .. })
+        )
+    }
+
     /// Residency of the space the planner currently wants, including a single active interior.
     pub(crate) fn active_residency(
         &self,
@@ -529,6 +540,9 @@ struct StreamingCommitBudget {
     lod_priority: bool,
     reserved_for_lod: bool,
     prefer_deferred_response: bool,
+    /// This frame's distant terrain selection. It follows the camera, not the budgets, so like
+    /// `StreamingRuntime::bookkeeping_ms` it is not work that the loader can shed.
+    selection_ms: f64,
 }
 
 impl Default for StreamingCommitBudget {
@@ -540,6 +554,7 @@ impl Default for StreamingCommitBudget {
             lod_priority: false,
             reserved_for_lod: false,
             prefer_deferred_response: true,
+            selection_ms: 0.0,
         }
     }
 }
@@ -880,6 +895,16 @@ pub struct StreamingMetrics {
 }
 
 impl StreamingMetrics {
+    /// Cells that are still on their way.
+    pub fn cells_loading(&self) -> usize {
+        self.loading_cells
+    }
+
+    /// Placed objects that still wait for their assets.
+    pub fn objects_pending(&self) -> usize {
+        self.pending_asset_instances
+    }
+
     /// Cells whose land fade still runs, so the LOD land lowering rectangle can still move.
     pub(crate) fn land_fades_pending(&self) -> usize {
         self.pending_land_fades
@@ -1893,14 +1918,16 @@ fn collect_cells(
 
 fn finish_streaming_commit_budget(
     config: Res<EngineConfig>,
-    budget: Res<StreamingCommitBudget>,
+    mut budget: ResMut<StreamingCommitBudget>,
     mut metrics: ResMut<StreamingMetrics>,
     mut profiler: ResMut<ProfilingState>,
     mut runtime: Option<ResMut<runtime::StreamingRuntime>>,
     loading_phase: Option<Res<LoadingPhase>>,
 ) {
+    let selection_ms = std::mem::take(&mut budget.selection_ms);
     if let Some(runtime) = runtime.as_mut() {
-        runtime.previous_commit_ms = budget.frame_started.elapsed().as_secs_f64() * 1000.0;
+        let window_ms = budget.frame_started.elapsed().as_secs_f64() * 1000.0;
+        runtime.previous_commit_ms = (window_ms - runtime.bookkeeping_ms - selection_ms).max(0.0);
     }
     if budget.commits == 0 {
         return;
@@ -2376,6 +2403,7 @@ fn spawn_cell(
                     flow_neighbours.clone(),
                     noise.map(|noise| (noise, noise_textures.clone())),
                     matches!(payload.key, CellKey::Interior(_)),
+                    crate::retail_lighting::LightUnits::of_colour_space(colour_srgb),
                 ));
                 let mut water = parent.spawn((
                     Name::new("Water"),
@@ -2488,6 +2516,9 @@ fn spawn_cell(
                 if let Some(tone) = plan.skin_tone {
                     entity.insert(tone);
                 }
+                if let Some(textures) = &plan.skin_textures {
+                    entity.insert(textures.clone());
+                }
                 if let Some(weight) = plan.weight {
                     entity.insert(crate::actor_body_weight::ActorBodyWeight(
                         (1.0 - weight / 100.0).clamp(0.0, 1.0),
@@ -2498,14 +2529,16 @@ fn spawn_cell(
                     // scale (`XSCL * race height * NAM6`), which `reference_placement` resolved.
                     entity.insert(speeds.scaled(transform.scale.x));
                 }
-                if plan.uses_composed_body() {
+                if plan.uses_composed_body()
+                    || (!reference.starts_dead && actor_catalog.uses_human_gait(plan))
+                {
                     entity.insert((
                         crate::actor_animation::ActorClips::load(asset_server, plan.actor.sex),
                         crate::actor_drive::ActorDrive::default(),
                     ));
                 } else if reference.starts_dead {
-                    // No death pose or ragdoll exists yet. A placed corpse keeps its bind
-                    // pose; a standing idle loop would make it look alive.
+                    // `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its
+                    // bind pose; a standing idle loop would make it look alive.
                     debug!(
                         reference_form_id = format_args!("{:08X}", reference.form_id),
                         base_form_id = format_args!("{:08X}", plan.actor.base_form_id),
@@ -2520,6 +2553,13 @@ fn spawn_cell(
                             body_scene: plan.scene_path.clone(),
                         },
                     ));
+                    // Stand-in for the retail behaviour graph's idle variety; see `IdleSequence`.
+                    if let Some(sequence) = crate::actor_animation::IdleSequence::new(
+                        actor_catalog.idle_sequence_pool(plan),
+                        reference.form_id,
+                    ) {
+                        entity.insert(sequence.preload(asset_server));
+                    }
                 } else if let Some(scene) = actor_catalog.legacy_creature_idle_scene(plan) {
                     entity.insert(crate::actor_animation::ActorClips::load_idle(
                         asset_server,
@@ -2996,7 +3036,7 @@ fn static_decision_from_asset(
                 let dynamic = body.kind == BodyKind::Dynamic;
                 for shape_index in &body.shapes {
                     let Some(index) = usize::try_from(*shape_index)
-                        .ok()
+                        .ok() // silent-ok: the else branch names the bad index as a skip reason.
                         .filter(|index| *index < asset.shapes.len())
                     else {
                         return StaticCollisionDecision::Skipped(
@@ -3916,7 +3956,7 @@ fn track_asset_readiness(
     scene_extras: Query<&GltfSceneExtras>,
     primitives: RenderPrimitiveQuery,
     transforms: Query<(&Transform, &GlobalTransform)>,
-    images: Res<Assets<Image>>,
+    mut images: ResMut<Assets<Image>>,
     world_assets: Res<Assets<WorldAsset>>,
     mut fallback_assets: ResMut<DiagnosticFallbackAssets>,
     mut static_cache: ResMut<StaticCollisionCache>,
@@ -4092,6 +4132,24 @@ fn track_asset_readiness(
                     .remove::<(PendingAssetProfile, ActorScaleFallback)>();
                 completed_this_scan += 1;
                 continue;
+            }
+            if !profile.decodes_colour_srgb()
+                && let Some(palette_materials) = palettes.1.as_deref()
+            {
+                for descendant in children.iter_descendants(entity) {
+                    if let Some(palette_handle) = palettes
+                        .0
+                        .get(descendant)
+                        .ok()
+                        .and_then(effect_palette_handle)
+                        && let Some(material) = palette_materials.get(palette_handle)
+                    {
+                        crate::nif_material::retag_effect_palette_to_raw_texels(
+                            material,
+                            &mut images,
+                        );
+                    }
+                }
             }
             let validation = validate_spawned_asset(
                 entity,
@@ -5423,11 +5481,8 @@ pub(crate) fn validate_standard_material(
     Ok(validated)
 }
 
-/// Validates the standard half of an effect palette material, then its palette. The standard half
-/// follows the profile's colour space; the palette does not, because the converter publishes it at
-/// a plain path rather than under a `.opensky-srgb` alias, and Bevy keys images by path. Both
-/// profiles therefore sample the palette through an sRGB view until a pack publishes an alias for
-/// it.
+/// Validates the standard half of an effect palette material, then its palette. Both follow the
+/// profile's colour space (`sRGB` under `mudcrab`, linear/UNORM under `skyrim`).
 pub(crate) fn validate_effect_palette_material(
     material: &EffectPaletteMaterial,
     images: &Assets<Image>,
@@ -5435,7 +5490,7 @@ pub(crate) fn validate_effect_palette_material(
 ) -> Result<usize, String> {
     let validated = validate_standard_material(&material.base, images, colour_srgb)?;
     if let Some(palette) = material.extension.palette() {
-        validate_material_image("palette", palette, true, images)?;
+        validate_material_image("palette", palette, colour_srgb, images)?;
         Ok(validated + 1)
     } else {
         Ok(validated)
@@ -6369,6 +6424,7 @@ fn flow_neighbour_paths(
 
 /// The material for a cell's water from its catalog row: the record's colours, reflectivity factors,
 /// opacity and above-water fog, with Skyrim's DefaultWater for whatever the database does not carry.
+#[allow(clippy::too_many_arguments)]
 fn water_material(
     colors: Option<WaterColors>,
     reflection: Handle<Image>,
@@ -6377,6 +6433,7 @@ fn water_material(
     flow_neighbours: [Option<Handle<Image>>; 3],
     noise: Option<(&WaterNoise, [Option<Handle<Image>>; 3])>,
     interior: bool,
+    units: crate::retail_lighting::LightUnits,
 ) -> WaterMaterial {
     // Skyrim's DefaultWater deep colour after Update.esm, used when this water has no
     // decoded colours yet (a database converted before the WATR colour export). The
@@ -6386,7 +6443,7 @@ fn water_material(
         colors.deep
     });
     let multiplier = crate::sky::SkyPalette::SKYRIM_CLEAR_DAY_WATER_MULTIPLIER;
-    let base_color = crate::render::water_deep_color([r, g, b], multiplier);
+    let base_color = crate::render::water_deep_color([r, g, b], multiplier, units);
     let (fresnel, reflectivity) = colors.map_or(
         (
             crate::render::DEFAULT_WATER_FRESNEL,
@@ -6394,15 +6451,19 @@ fn water_material(
         ),
         |colors| (colors.fresnel, colors.reflectivity),
     );
-    // The Water Multiplier is applied first: the colour setters that follow read it.
+    let initial_sky = (!interior).then(|| {
+        let mut sky = crate::sky::SkyUniform::new(&crate::sky::SkyPalette::default());
+        if units.is_retail() {
+            sky = sky.with_default_retail_sky_scale();
+        }
+        sky
+    });
+    // The Water Multiplier and light units are applied first: the colour setters that follow read them.
     let mut extension =
         WaterExtension::with_reflection_and_factors(reflection, flow_normal, fresnel, reflectivity)
+            .with_light_units(units)
             .with_water_multiplier(multiplier)
-            .with_sky(
-                (!interior)
-                    .then(|| crate::sky::SkyUniform::new(&crate::sky::SkyPalette::default()))
-                    .as_ref(),
-            )
+            .with_sky(initial_sky.as_ref())
             .with_interior(interior)
             .with_sun_color(crate::sky::WeatherLighting::SKYRIM_CLEAR_DAY.sunlight)
             .with_reflection_magnitude(
@@ -6599,6 +6660,7 @@ mod tests {
                 [None, None, None],
                 None,
                 false,
+                crate::retail_lighting::LightUnits::Mudcrab,
             )
             .extension
             .body()
@@ -6763,6 +6825,7 @@ mod tests {
             [None, None, None],
             None,
             false,
+            crate::retail_lighting::LightUnits::Mudcrab,
         );
         // The water is drawn in Bevy's transmissive phase so it can refract the scene copy
         // (RF-WATER-049): an opaque alpha mode and a material that reads the transmission texture.
@@ -6797,8 +6860,31 @@ mod tests {
             [None, None, None],
             None,
             true,
+            crate::retail_lighting::LightUnits::Mudcrab,
         );
         assert_eq!(indoors.extension.colours().3, 1.0);
+
+        let retail = water_material(
+            Some(colors),
+            Handle::default(),
+            None,
+            None,
+            [None, None, None],
+            None,
+            false,
+            crate::retail_lighting::LightUnits::Retail,
+        );
+        let raw_channel = |c: u8, m: u8| f32::from(c) / 255.0 * f32::from(m) / 255.0;
+        let (r_shallow, r_reflection, r_sun, _) = retail.extension.colours();
+        assert!((r_shallow.x - raw_channel(colors.shallow[0], multiplier[0])).abs() < 1.0e-6);
+        assert!((r_reflection.y - raw_channel(colors.reflection[1], multiplier[1])).abs() < 1.0e-6);
+        let r_deep = retail.base.base_color.to_linear();
+        assert!((r_deep.blue - raw_channel(colors.deep[2], multiplier[2])).abs() < 1.0e-6);
+        let r_sun_expected = crate::retail_lighting::raw_colour(
+            crate::sky::WeatherLighting::SKYRIM_CLEAR_DAY.sunlight,
+        )
+        .to_linear();
+        assert!((r_sun.x - r_sun_expected.red).abs() < 1.0e-6);
     }
 
     #[test]
@@ -10417,7 +10503,7 @@ mod tests {
         );
         assert_eq!(
             validate_effect_palette_material(
-                &material(srgb.clone(), linear.clone()),
+                &material(linear.clone(), linear.clone()),
                 &images,
                 false
             ),
@@ -10433,7 +10519,7 @@ mod tests {
             .contains("palette image color space mismatch")
         );
         assert!(
-            validate_effect_palette_material(&material(linear.clone(), linear), &images, false)
+            validate_effect_palette_material(&material(srgb.clone(), linear), &images, false)
                 .unwrap_err()
                 .contains("palette image color space mismatch")
         );
@@ -13853,6 +13939,7 @@ mod tests {
         std::fs::write(&composed, b"glTF").unwrap();
         let outfit = shared::actor_outfits::ActorOutfitCatalog {
             version: shared::actor_outfits::VERSION,
+            leveled_actors: true,
             outfits: vec![shared::actor_outfits::ActorOutfit {
                 npc_id: 0x13475,
                 outfit_id: 0x57c4c,
@@ -13882,8 +13969,11 @@ mod tests {
         let worn = entity
             .get::<crate::actors::ActorOutfit>()
             .expect("the worn outfit component");
-        assert_eq!(worn.0.len(), 1);
-        assert_eq!(worn.0[0].scene, "meshes/clothes/blacksmith/m/torso_1.glb");
+        assert_eq!(worn.worn.len(), 1);
+        assert_eq!(
+            worn.worn[0].scene,
+            "meshes/clothes/blacksmith/m/torso_1.glb"
+        );
     }
 
     #[test]
@@ -14146,6 +14236,65 @@ mod tests {
         let path = root.join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"clip").unwrap();
+    }
+
+    /// Children, Astrid and beast-race actors draw their own body part and play the human clips.
+    /// A corpse, a mannequin, a race with another project and a pack without the clip do not.
+    #[test]
+    fn a_human_character_body_of_its_own_plays_the_human_gait_clips() {
+        const HUMAN: &str = "meshes/actors/character/defaultmale.hkx";
+        const CHILD: &str = "Actors\\Character\\Character Assets\\ChildBody.nif";
+        let clip = crate::actor_animation::idle_clip_scene(crate::actors::ActorSex::Male);
+        for (body, project, starts_dead, has_clip, animated) in [
+            (CHILD, HUMAN, false, true, true),
+            (CHILD, HUMAN, true, true, false),
+            (CHILD, HUMAN, false, false, false),
+            (
+                CHILD,
+                "meshes/actors/custom/project.hkx",
+                false,
+                true,
+                false,
+            ),
+            ("Actors\\Manekin\\Manekin.nif", HUMAN, false, true, false),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            if has_clip {
+                write_asset(directory.path(), clip);
+            }
+            let connection = creature_catalog_connection(body);
+            connection
+                .execute_batch(
+                    "CREATE TABLE race_animation_sources(race_id INTEGER,sex TEXT,skeleton_nif TEXT,project_hkx TEXT);",
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO race_animation_sources VALUES (0x1000,'male','skeleton.nif',?1)",
+                    [project],
+                )
+                .unwrap();
+            let catalog =
+                ActorCatalog::from_connection_with_assets_root(&connection, directory.path());
+            let app = spawn_reference_cell_app_with_catalog(
+                vec![creature_reference(starts_dead)],
+                false,
+                catalog,
+            );
+            let entity = app.world().entity(reference_entity(&app, 0x2001));
+            let case = format!("{body} {project} dead={starts_dead} clip={has_clip}");
+            let clips = entity.get::<crate::actor_animation::ActorClips>();
+            assert_eq!(clips.is_some(), animated, "{case}");
+            assert_eq!(
+                entity.get::<crate::actor_drive::ActorDrive>().is_some(),
+                animated,
+                "{case}"
+            );
+            if let Some(clips) = clips {
+                assert_eq!(clips.idle.path().unwrap().path().to_str(), Some(clip));
+                assert_ne!(clips.idle, clips.walk);
+            }
+        }
     }
 
     /// Verified creature bodies select their own idle and retain their standalone geometry.
@@ -14660,6 +14809,55 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// The request bookkeeping costs the same at every budget. Counted as streaming work, it kept
+    /// the controller at its minimum budgets for as long as many placements waited.
+    #[test]
+    fn request_bookkeeping_is_not_streaming_work() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut app = App::new();
+        app.init_resource::<EngineConfig>()
+            .init_resource::<StreamingMetrics>()
+            .init_resource::<ProfilingState>()
+            .init_resource::<runtime::StreamingRuntime>()
+            .insert_resource(StreamingCommitBudget {
+                frame_started: Instant::now() - std::time::Duration::from_millis(20),
+                ..default()
+            });
+        let mut work = |bookkeeping_ms| {
+            app.world_mut()
+                .resource_mut::<runtime::StreamingRuntime>()
+                .bookkeeping_ms = bookkeeping_ms;
+            app.world_mut()
+                .run_system_once(finish_streaming_commit_budget)
+                .unwrap();
+            app.world()
+                .resource::<runtime::StreamingRuntime>()
+                .previous_commit_ms
+        };
+        assert!(work(0.0) >= 20.0);
+        // The clock runs on, so only a bookkeeping share beyond the whole window is exact.
+        assert_eq!(work(1_000_000.0), 0.0);
+
+        // Distant terrain selection is left out once, for the frame that ran it.
+        app.world_mut()
+            .resource_mut::<StreamingCommitBudget>()
+            .selection_ms = 1_000_000.0;
+        app.world_mut()
+            .resource_mut::<runtime::StreamingRuntime>()
+            .bookkeeping_ms = 0.0;
+        let mut finish = || {
+            app.world_mut()
+                .run_system_once(finish_streaming_commit_budget)
+                .unwrap();
+            app.world()
+                .resource::<runtime::StreamingRuntime>()
+                .previous_commit_ms
+        };
+        assert_eq!(finish(), 0.0);
+        assert!(finish() >= 20.0);
     }
 
     #[test]

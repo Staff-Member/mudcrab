@@ -1,14 +1,19 @@
 //! Focus is an independent pause reason. Menu policy remains with its owning UI.
 
-use crate::{config::EngineConfig, console::ConsoleState, settings_ui::SettingsMenuState};
+use crate::{
+    config::EngineConfig, console::ConsoleState, live_control::LiveControl,
+    settings_ui::SettingsMenuState,
+};
 use bevy::{prelude::*, time::TimeSystems, window::PrimaryWindow};
 
 /// Small focus-reason adapter for the existing menu pause owners.
 /// A future shared pause authority can consume `active` directly.
 #[derive(Resource, Default)]
-pub(crate) struct FocusPause {
+pub struct FocusPause {
     /// Whether primary-window focus currently owns an independent pause reason.
     pub(crate) active: bool,
+    /// True on the frame focus returns, whose real delta still spans unfocused wall time.
+    returning: bool,
     /// Pause that existed before focus was lost, restored on refocus.
     previous_pause: bool,
 }
@@ -22,10 +27,15 @@ impl FocusPause {
             time.is_paused()
         }
     }
+
+    /// True while unfocused or on the returning frame whose real delta spans unfocused time.
+    pub fn blocks_frame_clock(&self) -> bool {
+        self.active || self.returning
+    }
 }
 
 /// Pause on primary-window focus loss and consume background time before resuming.
-pub(crate) struct FocusPausePlugin;
+pub struct FocusPausePlugin;
 
 impl Plugin for FocusPausePlugin {
     fn build(&self, app: &mut App) {
@@ -39,7 +49,12 @@ impl Plugin for FocusPausePlugin {
 fn wants_pause(
     windows: &Query<&Window, With<PrimaryWindow>>,
     config: Option<&EngineConfig>,
+    control: Option<&LiveControl>,
 ) -> bool {
+    // A session that is controlled from outside runs without the focus.
+    if control.is_some_and(LiveControl::is_on) {
+        return false;
+    }
     // Collision measurement explicitly enables physics for its automated route.
     #[cfg(feature = "collision-measure")]
     if std::env::var_os("MUDCRAB_COLLISION_MEASURE").is_some() {
@@ -66,14 +81,16 @@ fn acquire_focus_pause(
     mut time: ResMut<Time<Virtual>>,
     mut capture: Option<ResMut<crate::physics::CursorCapture>>,
     mut motion: crate::physics::MotionReset,
+    control: Option<Res<LiveControl>>,
 ) {
-    if windows.single().is_ok_and(|window| !window.focused) {
+    let controlled = control.as_deref().is_some_and(LiveControl::is_on);
+    if !controlled && windows.single().is_ok_and(|window| !window.focused) {
         if let Some(capture) = capture.as_deref_mut() {
             *capture = crate::physics::CursorCapture::Released;
         }
         motion.clear_input();
     }
-    if wants_pause(&windows, config.as_deref()) && !reason.active {
+    if wants_pause(&windows, config.as_deref(), control.as_deref()) && !reason.active {
         reason.previous_pause =
             if let Some(console) = console.as_deref().filter(|console| console.open) {
                 console.was_paused
@@ -94,19 +111,23 @@ fn acquire_focus_pause(
 }
 
 /// Release only focus after the clock has consumed the returning frame with zero virtual delta.
-fn release_focus_pause(
+pub fn release_focus_pause(
     windows: Query<&Window, With<PrimaryWindow>>,
     config: Option<Res<EngineConfig>>,
     console: Option<Res<ConsoleState>>,
     menu: Option<Res<SettingsMenuState>>,
     mut reason: ResMut<FocusPause>,
     mut time: ResMut<Time<Virtual>>,
+    control: Option<Res<LiveControl>>,
 ) {
-    if reason.active && !wants_pause(&windows, config.as_deref()) {
+    if reason.active && !wants_pause(&windows, config.as_deref(), control.as_deref()) {
         reason.active = false;
+        reason.returning = true;
         if !reason.previous_pause && !menu_open(console.as_deref(), menu.as_deref()) {
             time.unpause();
         }
+    } else {
+        reason.returning = false;
     }
 }
 

@@ -2,6 +2,6 @@
   "classification": "deferred",
   "format_version": 1,
   "owner": "Mudcrab maintainers (#298; publication #269)",
-  "reason": "Declared projection; field-level semantics not yet traced. Query dependencies remain independent; no unused verdict.",
+  "reason": "The actor catalog reads the diffuse, normal and specular paths of skin sets named by actor_model_parts; a set with a missing file is not used. Other field-level semantics are not yet traced. Query dependencies remain independent; no unused verdict.",
   "table": "texture_sets"
 }

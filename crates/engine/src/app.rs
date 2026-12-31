@@ -37,7 +37,7 @@ use bevy::{
     camera::primitives::MeshAabb,
     camera::visibility::RenderLayers,
     core_pipeline::prepass::DepthPrepass,
-    diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin},
+    diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin, SystemInfo},
     light::DirectionalLightShadowMap,
     log::{Level, LogPlugin},
     prelude::*,
@@ -149,6 +149,15 @@ pub(crate) fn load_optional_grass_cache(
         crate::world::grass_cache::GrassCache::open(&config.assets_dir.join("grass_cache.rkyv"))
     });
     finish_optional_grass_cache(config, world_active, preferences, opened)
+}
+
+/// Apply pack `GameHour` / `TimeScale` globals unless `--game-hour` / `--timescale` was passed on
+/// the command line.
+fn apply_pack_clock_defaults(
+    config: &mut EngineConfig,
+    catalog: &crate::world::environment::EnvironmentCatalog,
+) {
+    config.apply_pack_clock_defaults(catalog.game_hour(), catalog.timescale());
 }
 
 fn finish_optional_grass_cache(
@@ -463,6 +472,18 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             )
         })?;
     }
+    let game_textures = if reads_asset_tree && streaming_fixture_dir.is_none() {
+        crate::game_textures::open(&config)?
+    } else {
+        None
+    };
+    // Neither of these needs the world, and each takes long enough to notice at the start. Windows
+    // sets its processor counters up for `SystemInfo`.
+    let system_info = std::thread::spawn(SystemInfo::default);
+    let streaming_costs = reads_asset_tree.then(|| {
+        let config = config.clone();
+        std::thread::spawn(move || crate::streaming::StreamingCosts::load(&config))
+    });
     // The terrain heights along a route are read here, before the window opens, so that following
     // the ground costs nothing while the run is measured.
     let mut route_ground = None;
@@ -589,6 +610,9 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             opened.carry_tuning,
         )
     };
+    if let Some(catalog) = environment.as_ref() {
+        apply_pack_clock_defaults(&mut config, catalog);
+    }
     // The sky and fog come from the active weather record (#891). A fixture run has no world
     // database and keeps the built-in `SkyrimClear` palette.
     let weather_note = match environment
@@ -681,8 +705,9 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
         // capture run never covers or interrupts whatever is on screen. On macOS
         // `background_window` also keeps the window on every Space and gives focus back to the
         // app that had it (`crate::background_window`).
-        focused: !config.background_window,
-        window_level: if config.background_window {
+        focused: !config.background_window && !config.starts_minimized(),
+        // A minimised start is behind the other windows for the moment before it is minimised.
+        window_level: if config.background_window || config.starts_minimized() {
             WindowLevel::AlwaysOnBottom
         } else {
             WindowLevel::Normal
@@ -709,6 +734,19 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
     });
     let origin = RenderOrigin(IVec2::new(config.start_grid.0, config.start_grid.1));
     let mut app = App::new();
+    let system_info = system_info
+        .join()
+        .map_err(|_| color_eyre::eyre::eyre!("system information worker panicked"))?;
+    // It was made before `LogPlugin`, so its own log line is lost.
+    let system_note = format!("{system_info:?}");
+    app.insert_resource(system_info);
+    if let Some(costs) = streaming_costs {
+        app.insert_resource(
+            costs
+                .join()
+                .map_err(|_| color_eyre::eyre::eyre!("streaming cost worker panicked"))?,
+        );
+    }
     // Capability state must exist before any renderer plugin builds.
     let runtime_data = runtime_data.map(|(runtime_data, extensions, notices)| {
         app.insert_resource(extensions).insert_resource(notices);
@@ -754,6 +792,9 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
     let records_measurements = crate::fingerprint::records_measurements(&config);
     app.insert_resource(crate::sun::GameClock::from_config(&config));
     let visual_profile = config.visual_profile;
+    if let Some(textures) = game_textures {
+        textures.register(&mut app);
+    }
     app.insert_resource(config.visual_profile)
         .insert_resource(config.color_grade)
         .insert_resource(config.visual_preset)
@@ -793,6 +834,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             },
             AcceptanceMetricsPlugin,
             ProfilingPlugin,
+            crate::undrawn_views::UndrawnViewsPlugin,
         ))
         .add_plugins((
             VercidiumRendererPlugin,
@@ -823,12 +865,20 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
         // and the lights setting (on unless `--no-lights`) is what `streaming::spawn_cell` reads to place anything for it to budget.
         .add_plugins(crate::lights::LightsPlugin)
         .add_plugins(crate::actor_animation::ActorAnimationPlugin)
+        .add_plugins(crate::actor_rest_pose::ActorRestPosePlugin)
+        .add_plugins(crate::billboard::BillboardPlugin)
         .add_plugins(crate::actor_drive::ActorDrivePlugin)
         .add_plugins(crate::actor_head::ActorHeadPlugin)
         .add_plugins(crate::actor_outfit::ActorOutfitPlugin)
         .add_plugins(room_culling)
-        .add_systems(PostUpdate, keep_windows_hidden)
+        .add_systems(PostUpdate, (keep_windows_hidden, start_minimized))
         .add_systems(Update, crate::sun::update_sun)
+        .add_systems(
+            PostUpdate,
+            crate::sun_shadow_grid::anchor_sun_shadow_grid
+                .after(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades)
+                .before(bevy::light::SimulationLightSystems::UpdateLightFrusta),
+        )
         .add_systems(Update, crate::background_window::hold_focus_with_the_user)
         .add_plugins(crate::terrain_merge::TerrainMergePlugin::new(
             terrain_merge.as_ref(),
@@ -858,6 +908,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
         },
         "visual profile active; changing it requires a restart"
     );
+    info!("{system_note}");
     info!(weather = %weather_note, "exterior sky and fog source");
     if app
         .world()
@@ -916,7 +967,9 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             app.add_plugins((
                 WorldPlayerPlugin,
                 crate::door_crossing::DoorCrossingPlugin,
+                crate::startup_cover::StartupCoverPlugin,
                 crate::hud::HudPlugin,
+                crate::coordinates::CoordinatesPlugin,
             ));
             if app.world().resource::<EngineConfig>().papyrus_scripts {
                 app.add_plugins(crate::papyrus_plugin::PapyrusScriptsPlugin);
@@ -1255,6 +1308,28 @@ fn keep_windows_hidden(config: Res<EngineConfig>, mut windows: Query<&mut Window
             if window.visible {
                 window.visible = false;
             }
+        }
+    }
+}
+
+/// Minimise the window once at the start of a `--start-minimized` run, and give it an ordinary place
+/// in the window stack when the user opens it.
+fn start_minimized(
+    config: Res<EngineConfig>,
+    mut windows: Query<&mut Window>,
+    mut minimized: Local<bool>,
+    mut opened: Local<bool>,
+) {
+    if !config.starts_minimized() || *opened {
+        return;
+    }
+    for mut window in &mut windows {
+        if !*minimized {
+            window.set_minimized(true);
+            *minimized = true;
+        } else if window.focused {
+            window.window_level = WindowLevel::Normal;
+            *opened = true;
         }
     }
 }
@@ -2126,9 +2201,14 @@ fn terrain_water_fixture_snapshot() -> TerrainSnapshot {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a Bevy system: each argument is a resource it reads"
+)]
 fn setup_terrain_water_fixture(
     mut commands: Commands,
     config: Res<EngineConfig>,
+    profile: Res<crate::visual_profile::VisualProfile>,
     reflection: Res<WaterReflectionTexture>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut terrain_materials: ResMut<Assets<TerrainMaterial>>,
@@ -2189,6 +2269,7 @@ fn setup_terrain_water_fixture(
         ));
     }
     let [deep_r, deep_g, deep_b] = DEFAULT_WATER_DEEP_COLOR;
+    let water_units = crate::retail_lighting::LightUnits::of(*profile);
     commands.spawn((
         Name::new("Terrain/water fixture water"),
         Mesh3d(meshes.add(Plane3d::default().mesh().size(2200.0, 2200.0))),
@@ -2198,6 +2279,7 @@ fn setup_terrain_water_fixture(
                     base_color: crate::render::water_deep_color(
                         [deep_r, deep_g, deep_b],
                         crate::sky::SkyPalette::SKYRIM_CLEAR_DAY_WATER_MULTIPLIER,
+                        water_units,
                     ),
                     metallic: 0.15,
                     perceptual_roughness: 0.06,
@@ -2207,6 +2289,7 @@ fn setup_terrain_water_fixture(
                     ..default()
                 },
                 extension: WaterExtension::with_reflection(reflection.0.clone(), Some(flow_normal))
+                    .with_light_units(water_units)
                     .with_water_multiplier(
                         crate::sky::SkyPalette::SKYRIM_CLEAR_DAY_WATER_MULTIPLIER,
                     )
@@ -4113,6 +4196,76 @@ mod tests {
             .clone()
     }
 
+    /// The scene of a distant land file is the same as any other, without an asset for every node.
+    #[test]
+    fn a_distant_land_scene_loads_without_node_assets() {
+        use bevy::{
+            gltf::{GltfMesh, GltfNode},
+            world_serialization::WorldAsset,
+        };
+
+        /// Node and mesh assets that arrived since the last look.
+        #[derive(Resource, Default)]
+        struct Made(usize, usize);
+
+        let (directory, mut app) = world_normal_loader_fixture(10497, 10497);
+        app.init_asset::<WorldAsset>();
+        let model = serde_json::to_vec(&serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{
+                "byteLength": 36,
+                "uri": format!("data:application/octet-stream;base64,{}", "A".repeat(48))
+            }],
+            "bufferViews": [{"buffer": 0, "byteLength": 36}],
+            "accessors": [{
+                "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0, 0, 0], "max": [0, 0, 0]
+            }],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "nodes": [{"children": [1, 2]}, {"mesh": 0}, {"mesh": 0}],
+            "scenes": [{"nodes": [0]}]
+        }))
+        .unwrap();
+        fs::create_dir(directory.path().join("lod")).unwrap();
+        for name in ["lod/road.gltf", "road.gltf"] {
+            fs::write(directory.path().join(name), &model).unwrap();
+        }
+        // Nothing keeps the node assets of a loaded scene, so count them when they arrive.
+        app.init_resource::<Made>().add_systems(
+            Last,
+            |mut nodes: MessageReader<AssetEvent<GltfNode>>,
+             mut meshes: MessageReader<AssetEvent<GltfMesh>>,
+             mut made: ResMut<Made>| {
+                let added = |count: &mut usize, is_added| *count += usize::from(is_added);
+                for event in nodes.read() {
+                    added(&mut made.0, matches!(event, AssetEvent::Added { .. }));
+                }
+                for event in meshes.read() {
+                    added(&mut made.1, matches!(event, AssetEvent::Added { .. }));
+                }
+            },
+        );
+        let server = app.world().resource::<AssetServer>().clone();
+        let mut contents = |path: &str| {
+            let scene = crate::streaming::load_model_scene(&server, path.to_owned());
+            wait_for_world_asset(&mut app, &scene);
+            // The events of the last assets are written one update later.
+            app.update();
+            let world = app.world_mut();
+            let Made(nodes, gltf_meshes) = std::mem::take(&mut *world.resource_mut::<Made>());
+            let counts = (nodes, gltf_meshes);
+            let mut scenes = world.resource_mut::<Assets<WorldAsset>>();
+            let scene = &mut scenes.get_mut(&scene).unwrap().world;
+            let meshes = scene.query::<&Mesh3d>().iter(scene).count();
+            (scene.query::<Entity>().iter(scene).count(), meshes, counts)
+        };
+        let (distant_entities, distant_meshes, distant) = contents("lod/road.gltf");
+        assert_eq!(distant, (0, 0));
+        let (entities, meshes, near) = contents("road.gltf");
+        assert_eq!((distant_entities, distant_meshes), (entities, meshes));
+        assert_eq!((near, meshes), ((3, 1), 2));
+    }
+
     #[test]
     fn shared_world_normal_sampler_is_independent_of_first_consumer() {
         use bevy::{
@@ -4261,6 +4414,44 @@ mod tests {
             assert_eq!(sampler.lod_min_clamp, default_sampler.lod_min_clamp);
             assert_eq!(sampler.lod_max_clamp, default_sampler.lod_max_clamp);
         }
+    }
+
+    #[test]
+    fn a_minimised_start_minimises_once_and_becomes_an_ordinary_window_when_opened() {
+        let mut app = App::new();
+        let crate::config::ConfigAction::Run(config) =
+            EngineConfig::from_args(["--start-minimized".to_owned()]).unwrap()
+        else {
+            panic!("the option starts the game");
+        };
+        app.insert_resource(*config)
+            .add_systems(PostUpdate, start_minimized);
+        let window = app
+            .world_mut()
+            .spawn(Window {
+                focused: false,
+                window_level: WindowLevel::AlwaysOnBottom,
+                ..default()
+            })
+            .id();
+        let request = |app: &mut App| {
+            app.world_mut()
+                .get_mut::<Window>(window)
+                .unwrap()
+                .internal
+                .take_minimize_request()
+        };
+        app.update();
+        assert_eq!(request(&mut app), Some(true));
+        app.update();
+        assert_eq!(request(&mut app), None, "asked for once");
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        app.update();
+        assert_eq!(
+            app.world().get::<Window>(window).unwrap().window_level,
+            WindowLevel::Normal
+        );
+        assert_eq!(request(&mut app), None);
     }
 
     #[test]
@@ -6515,6 +6706,270 @@ mod tests {
         assert_eq!(
             app.world().resource::<RecentLogs>().snapshot().len(),
             before_second.len()
+        );
+    }
+
+    #[test]
+    fn pack_clock_globals_apply_unless_cli_overrode_them() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        converter::esm::exporter::create_tables(&connection).unwrap();
+        for (form_id, name, value) in [
+            (0x38_u32, "GameHour", 13.5_f32),
+            (0x3A_u32, "TimeScale", 12.0_f32),
+        ] {
+            let bytes = converter::esm::extractors::serialize_subrecords(&[
+                (b"EDID".to_vec(), format!("{name}\0").into_bytes()),
+                (b"FLTV".to_vec(), value.to_le_bytes().to_vec()),
+            ]);
+            connection
+                .execute(
+                    "INSERT INTO records(form_id, record_type, load_order, data) VALUES(?1, 'GLOB', 0, ?2)",
+                    rusqlite::params![form_id, bytes],
+                )
+                .unwrap();
+        }
+        let catalog = crate::world::environment::EnvironmentCatalog::from_connection(&connection);
+
+        // No CLI flags: pack GLOBs override compiled defaults.
+        let mut config = EngineConfig::default();
+        apply_pack_clock_defaults(&mut config, &catalog);
+        assert_eq!(config.game_hour, 13.5);
+        assert_eq!(config.timescale, 12.0);
+
+        // CLI `--game-hour` keeps its value while `--timescale` still takes the pack value.
+        let mut cli_hour = EngineConfig {
+            game_hour: 6.0,
+            settings_overrides: vec!["--game-hour".into()],
+            ..EngineConfig::default()
+        };
+        apply_pack_clock_defaults(&mut cli_hour, &catalog);
+        assert_eq!(cli_hour.game_hour, 6.0);
+        assert_eq!(cli_hour.timescale, 12.0);
+
+        // CLI `--timescale` keeps its value while `--game-hour` still takes the pack value.
+        let mut cli_scale = EngineConfig {
+            timescale: 0.0,
+            settings_overrides: vec!["--timescale".into()],
+            ..EngineConfig::default()
+        };
+        apply_pack_clock_defaults(&mut cli_scale, &catalog);
+        assert_eq!(cli_scale.game_hour, 13.5);
+        assert_eq!(cli_scale.timescale, 0.0);
+
+        // Empty catalog leaves defaults untouched.
+        let mut unchanged = EngineConfig::default();
+        apply_pack_clock_defaults(
+            &mut unchanged,
+            &crate::world::environment::EnvironmentCatalog::default(),
+        );
+        assert_eq!(unchanged.game_hour, EngineConfig::default().game_hour);
+        assert_eq!(unchanged.timescale, EngineConfig::default().timescale);
+    }
+
+    /// RF-TIME-001 / RF-CAM-007: camera follow and HDR eye adaptation read one shared
+    /// `RetailFrameClock` updated once per frame in `First`, so running both does not
+    /// double-advance frame history and focus-loss pauses keep huge wall deltas out of it.
+    #[test]
+    fn camera_and_hdr_share_one_frame_timer() {
+        use crate::config::EngineConfig;
+        use crate::physics::{MoveMode, PHYSICS_TIMESTEP, PlayerBody, headless};
+        use crate::retail_hdr::{RetailHdr, add_headless_retail_hdr};
+        use crate::retail_hdr_chain::{RetailFrameClock, register_retail_frame_clock};
+        use crate::world::components::StreamingCamera;
+        use bevy::prelude::*;
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+
+        let mut shared_app = headless::fixture_app_with(|app| {
+            add_headless_retail_hdr(app);
+        });
+        shared_app.insert_resource(EngineConfig::default());
+        let (body, camera) = {
+            let mut bodies = shared_app
+                .world_mut()
+                .query_filtered::<Entity, With<PlayerBody>>();
+            let body = bodies.single(shared_app.world()).unwrap();
+            let mut cameras = shared_app
+                .world_mut()
+                .query_filtered::<Entity, With<StreamingCamera>>();
+            (body, cameras.single(shared_app.world()).unwrap())
+        };
+        shared_app
+            .world_mut()
+            .entity_mut(camera)
+            .insert(RetailHdr::default());
+        let feet = Vec3::new(1_000.0, 300.0, -500.0);
+        shared_app.insert_resource(MoveMode::Walk);
+        shared_app
+            .world_mut()
+            .get_mut::<Transform>(body)
+            .unwrap()
+            .translation = feet;
+
+        // Control app running only `RetailFrameClockPlugin` + `drive_retail_hdr` over the exact
+        // same frame sequence.
+        let mut solo_hdr_app = App::new();
+        solo_hdr_app.add_plugins(MinimalPlugins);
+        register_retail_frame_clock(&mut solo_hdr_app);
+        solo_hdr_app
+            .insert_resource(EngineConfig::default())
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                PHYSICS_TIMESTEP,
+            )));
+        add_headless_retail_hdr(&mut solo_hdr_app);
+        let solo_camera = solo_hdr_app.world_mut().spawn(RetailHdr::default()).id();
+        solo_hdr_app.update();
+
+        for _ in 0..8 {
+            shared_app.update();
+            solo_hdr_app.update();
+        }
+        let cam_before = shared_app
+            .world()
+            .get::<Transform>(camera)
+            .unwrap()
+            .translation;
+
+        // Move the body smoothly within snap range so the camera follow spring actively steps on
+        // the next spike frame, and check both the camera spring response and HDR adaptation.
+        let shifted = feet + Vec3::new(2.0, 0.0, 0.0);
+        shared_app
+            .world_mut()
+            .get_mut::<Transform>(body)
+            .unwrap()
+            .translation = shifted;
+        shared_app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )));
+        solo_hdr_app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )));
+        shared_app.update();
+        solo_hdr_app.update();
+
+        let shared_clock = shared_app.world().resource::<RetailFrameClock>();
+        let solo_clock = solo_hdr_app.world().resource::<RetailFrameClock>();
+        assert_eq!(
+            shared_clock, solo_clock,
+            "sharing RetailFrameClock across camera follow and HDR must record each frame once"
+        );
+        let shared_hdr = shared_app.world().get::<RetailHdr>(camera).unwrap().adapt;
+        let solo_hdr = solo_hdr_app
+            .world()
+            .get::<RetailHdr>(solo_camera)
+            .unwrap()
+            .adapt;
+        assert_eq!(
+            shared_hdr, solo_hdr,
+            "HDR adaptation must match a standalone clock when camera follow also reads it"
+        );
+        let cam_after = shared_app
+            .world()
+            .get::<Transform>(camera)
+            .unwrap()
+            .translation;
+        assert!(
+            cam_after.x > cam_before.x && cam_after.x < shifted.x,
+            "camera follow spring should step partway toward shifted body using shared clock: before={}, after={}, target={}",
+            cam_before.x,
+            cam_after.x,
+            shifted.x
+        );
+    }
+
+    /// Focus loss pauses simulation and refocus consumes one returning frame whose `Time<Real>`
+    /// delta covers unfocused wall time; `RetailFrameClock` must skip both so background time
+    /// neither shifts eye adaptation nor pollutes the trimmed-mean history.
+    #[test]
+    fn focus_loss_and_return_skip_retail_frame_clock() {
+        use crate::config::EngineConfig;
+        use crate::focus_pause::FocusPause;
+        use crate::physics::{MoveMode, PHYSICS_TIMESTEP, PlayerBody, headless};
+        use crate::retail_hdr::{RetailHdr, add_headless_retail_hdr};
+        use crate::retail_hdr_chain::RetailFrameClock;
+        use crate::world::components::StreamingCamera;
+        use bevy::prelude::*;
+        use bevy::time::TimeUpdateStrategy;
+        use bevy::window::PrimaryWindow;
+        use std::time::Duration;
+
+        let mut app = headless::fixture_app_with(|app| {
+            add_headless_retail_hdr(app);
+        });
+        app.insert_resource(EngineConfig::default());
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    focused: true,
+                    ..default()
+                },
+                PrimaryWindow,
+            ))
+            .id();
+        let (body, camera) = {
+            let mut bodies = app.world_mut().query_filtered::<Entity, With<PlayerBody>>();
+            let body = bodies.single(app.world()).unwrap();
+            let mut cameras = app
+                .world_mut()
+                .query_filtered::<Entity, With<StreamingCamera>>();
+            (body, cameras.single(app.world()).unwrap())
+        };
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(RetailHdr::default());
+        let feet = Vec3::new(1_000.0, 300.0, -500.0);
+        app.insert_resource(MoveMode::Walk);
+        app.world_mut()
+            .get_mut::<Transform>(body)
+            .unwrap()
+            .translation = feet;
+
+        for _ in 0..8 {
+            app.update();
+        }
+        let steady_clock = app.world().resource::<RetailFrameClock>().clone();
+        let shifted = feet + Vec3::new(2.0, 0.0, 0.0);
+        app.world_mut()
+            .get_mut::<Transform>(body)
+            .unwrap()
+            .translation = shifted;
+
+        // Lose focus with a large background delta: virtual time pauses and clock skips it.
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(5)));
+        app.update();
+        assert!(app.world().resource::<FocusPause>().blocks_frame_clock());
+        assert_eq!(app.world().resource::<RetailFrameClock>(), &steady_clock);
+        let cam_while_unfocused = app.world().get::<Transform>(camera).unwrap().translation;
+
+        // Refocus frame: its real delta still covers unfocused time, so returning frame skips too.
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(5)));
+        app.update();
+        assert!(app.world().resource::<FocusPause>().blocks_frame_clock());
+        assert_eq!(app.world().resource::<RetailFrameClock>(), &steady_clock);
+        assert_eq!(
+            app.world().get::<Transform>(camera).unwrap().translation,
+            cam_while_unfocused
+        );
+
+        // Next focused frame resumes normal simulation and records cleanly without the 5s spike.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            PHYSICS_TIMESTEP,
+        )));
+        app.update();
+        assert!(!app.world().resource::<FocusPause>().blocks_frame_clock());
+        let mut expected_clock = steady_clock;
+        expected_clock.advance(PHYSICS_TIMESTEP, &EngineConfig::default().retail_hdr);
+        assert_eq!(app.world().resource::<RetailFrameClock>(), &expected_clock);
+        let cam_resumed = app.world().get::<Transform>(camera).unwrap().translation;
+        assert!(
+            cam_resumed.x > cam_while_unfocused.x && cam_resumed.x < shifted.x,
+            "resumed camera should step partway toward target: unfocused={}, resumed={}, target={}",
+            cam_while_unfocused.x,
+            cam_resumed.x,
+            shifted.x
         );
     }
 }

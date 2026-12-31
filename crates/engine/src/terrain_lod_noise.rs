@@ -23,10 +23,30 @@ pub(crate) struct TerrainLodSettings {
     pub flags: Vec4,
 }
 
-/// The lowering rectangle: `xy` is the loaded-grid rectangle centre in render-origin Creation XY,
-/// and `zw` is the half extents minus 15.0, negative when nothing is lowered.
+/// Cells a side that [`LodOverlap::holes`] can mark.
+pub(crate) const LOD_OVERLAP_SIDE: i32 = 32;
+
+/// The cells under which LOD land is lowered, as `LodOverlap` in `terrain_blend.wgsl` reads them.
+#[derive(ShaderType, Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LodOverlap {
+    /// `xy` is the centre of the rectangle around the lowered cells in render-origin Creation XY,
+    /// and `zw` is its half extents minus 15.0, negative when nothing is lowered.
+    pub rect: Vec4,
+    /// The cells inside the rectangle that must not be lowered: bit `column` of row `row / 4`,
+    /// `row % 4`, counted from the south-west corner.
+    pub holes: [UVec4; 8],
+}
+
+impl LodOverlap {
+    pub const EMPTY: Self = Self {
+        rect: LodOverlapBuffer::EMPTY_RECT,
+        holes: [UVec4::ZERO; 8],
+    };
+}
+
+/// The buffer with the [`LodOverlap`].
 ///
-/// Every LOD land material binds this one buffer. The rectangle changes while near land fades in,
+/// Every LOD land material binds this one buffer. The cells change while near land fades in,
 /// and a copy in each material would prepare every material again on each change.
 #[derive(Resource, Clone)]
 pub(crate) struct LodOverlapBuffer(pub Handle<ShaderBuffer>);
@@ -43,21 +63,21 @@ pub(crate) struct LodOverlapUpload<'w> {
 }
 
 impl LodOverlapUpload<'_> {
-    /// Puts `rect` in the buffer. Returns false when there is no buffer yet.
-    pub fn write(&mut self, rect: Vec4) -> bool {
+    /// Puts `overlap` in the buffer. Returns false when there is no buffer yet.
+    pub fn write(&mut self, overlap: LodOverlap) -> bool {
         let (Some(handle), Some(buffers)) = (&self.handle, self.buffers.as_deref_mut()) else {
             return false;
         };
         let Some(mut buffer) = buffers.get_mut(&handle.0) else {
             return false;
         };
-        buffer.set_data(rect);
+        buffer.set_data(overlap);
         true
     }
 }
 
 fn create_overlap_buffer(mut commands: Commands, mut buffers: ResMut<Assets<ShaderBuffer>>) {
-    let buffer = ShaderBuffer::from(LodOverlapBuffer::EMPTY_RECT);
+    let buffer = ShaderBuffer::from(LodOverlap::EMPTY);
     commands.insert_resource(LodOverlapBuffer(buffers.add(buffer)));
 }
 
@@ -379,6 +399,32 @@ mod tests {
             "",
         );
         assert_eq!(empty, 0.0);
+    }
+
+    /// A point within 15 units of a border also counts for the cell across it, as at the rectangle's
+    /// own edge.
+    #[test]
+    fn lod_overlap_cell_finds_the_cells_that_a_vertex_touches() {
+        // Three cells around the origin cell: -4096 to 8192, so the half extent is 6144 - 15.
+        for (position, side, expected) in [
+            (-4000.0f32, 15.0f32, 0.0),
+            (-128.0, 15.0, 0.0),
+            (0.0, -15.0, 0.0),
+            (0.0, 15.0, 1.0),
+            (2048.0, 15.0, 1.0),
+            (4096.0, -15.0, 1.0),
+            (4096.0, 15.0, 2.0),
+        ] {
+            let cell = evaluate(
+                "lod_overlap_cell",
+                &format!(
+                    "const position: f32 = {position:.1}; const rect_centre: f32 = 2048.0; \
+                     const rect_half: f32 = 6129.0; const side: f32 = {side:.1};"
+                ),
+                "",
+            );
+            assert_eq!(cell, expected, "position={position} side={side}");
+        }
     }
 
     fn engine_shaders(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {

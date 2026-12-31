@@ -2,6 +2,6 @@
   "classification": "provenance",
   "format_version": 1,
   "owner": "Mudcrab maintainers (#298; publication #269)",
-  "reason": "Identity, preservation or diagnostic metadata; not a gameplay-consumption requirement.",
+  "reason": "Identity and preservation metadata. The engine reads the names in load order to find the archives of the game textures when a pack lists none; not a gameplay-consumption requirement.",
   "table": "plugins"
 }

@@ -123,4 +123,5 @@ Use Sky Lighting, the sky mode, and the applied values (`cell_render`).
   light travels straight up, so floors get no key light and ceilings get all of it. If the sign
   is wrong, those cells are lit from the wrong side. The look checks are in the PR: Alvor's
   house, one Z = 90 cell and the Bleak Falls Barrow room switch.
-- No headless interior start exists: shots skip interiors and `coc` refuses them (#727).
+- No headless interior start exists: shots skip interiors (#727). The console command
+  `coc` enters them in a running game.

@@ -33,12 +33,110 @@ impl Default for FrameTimer {
     }
 }
 
-impl FrameTimer {
+/// Shared retail frame clock (`RF-TIME-001`, `RF-CAM-007`). One producer updates it once per
+/// frame in `First` after [`bevy::time::TimeSystems`] and [`crate::focus_pause::release_focus_pause`];
+/// the camera clock, HDR eye adaptation, and flickering lights read the finished `step`.
+#[derive(bevy::prelude::Resource, Clone, Debug, PartialEq)]
+pub struct RetailFrameClock {
+    timer: FrameTimer,
+    step: f32,
+}
+
+impl Default for RetailFrameClock {
+    fn default() -> Self {
+        Self {
+            timer: FrameTimer::default(),
+            step: HISTORY_PREFILL,
+        }
+    }
+}
+
+impl RetailFrameClock {
+    /// Advances the shared frame clock once with `seconds` and stores the resulting unscaled step
+    /// `T` in seconds.
+    pub fn advance(&mut self, seconds: f32, config: &super::retail_hdr::RetailHdrConfig) -> f32 {
+        self.step = self.timer.unscaled_step(seconds, config);
+        self.step
+    }
+
+    /// Returns the unscaled frame step `T` in seconds computed for the current frame.
+    pub fn unscaled_step(&self) -> f32 {
+        self.step
+    }
+
+    /// Reads the shared timer for HDR / light adaptation, applying pause and slow-time scaling.
     pub fn adaptation_time(
-        &mut self,
-        seconds: f32,
+        &self,
         multiplier: f32,
         paused: bool,
+        config: &super::retail_hdr::RetailHdrConfig,
+    ) -> f32 {
+        if paused {
+            config.menu_adapt_timer
+        } else {
+            self.step * multiplier
+        }
+    }
+}
+
+/// Plugin that owns [`RetailFrameClock`] and its single `First` producer system.
+pub struct RetailFrameClockPlugin;
+
+impl bevy::prelude::Plugin for RetailFrameClockPlugin {
+    fn build(&self, app: &mut bevy::prelude::App) {
+        use bevy::prelude::IntoScheduleConfigs as _;
+        app.init_resource::<RetailFrameClock>().add_systems(
+            bevy::prelude::First,
+            advance_retail_frame_clock
+                .after(bevy::time::TimeSystems)
+                .after(crate::focus_pause::release_focus_pause),
+        );
+    }
+}
+
+/// Registers [`RetailFrameClockPlugin`] once when added by `PhysicsPlugin`, `LightsPlugin`, or
+/// `RetailHdrPlugin`.
+pub fn register_retail_frame_clock(app: &mut bevy::prelude::App) {
+    if !app.is_plugin_added::<RetailFrameClockPlugin>() {
+        app.add_plugins(RetailFrameClockPlugin);
+    }
+}
+
+/// Records the current frame's real delta into [`RetailFrameClock`], skipping unfocused frames and
+/// the returning frame whose real delta spans unfocused background time.
+pub fn advance_retail_frame_clock(
+    real: Option<bevy::prelude::Res<bevy::prelude::Time<bevy::time::Real>>>,
+    time: bevy::prelude::Res<bevy::prelude::Time>,
+    config: Option<bevy::prelude::Res<crate::config::EngineConfig>>,
+    focus_pause: Option<bevy::prelude::Res<crate::focus_pause::FocusPause>>,
+    mut clock: bevy::prelude::ResMut<RetailFrameClock>,
+) {
+    if focus_pause
+        .as_deref()
+        .is_some_and(crate::focus_pause::FocusPause::blocks_frame_clock)
+    {
+        return;
+    }
+    let raw_seconds = real
+        .as_deref()
+        .map(bevy::prelude::Time::delta_secs)
+        .filter(|&dt| dt > 0.0)
+        .unwrap_or_else(|| time.delta_secs());
+    let hdr_config = config
+        .as_deref()
+        .map_or_else(super::retail_hdr::RetailHdrConfig::default, |cfg| {
+            cfg.retail_hdr
+        });
+    clock.advance(raw_seconds, &hdr_config);
+}
+
+impl FrameTimer {
+    /// Records `seconds` into the history ring and returns the unscaled frame step `T` in seconds
+    /// (the trimmed mean when `bCompensateUnstableFrameTime` is set, else the sample). An active
+    /// `iFPSClamp` replaces the measured sample before it enters the ring.
+    pub fn unscaled_step(
+        &mut self,
+        seconds: f32,
         config: &super::retail_hdr::RetailHdrConfig,
     ) -> f32 {
         let capacity = config
@@ -49,15 +147,29 @@ impl FrameTimer {
             self.capacity = capacity;
             self.next = 0;
         }
-        self.record(seconds);
+        let step_seconds = match u16::try_from(config.fps_clamp) {
+            Ok(fps @ 1..=199) => 1.0 / f32::from(fps),
+            _ => frame_sample(seconds),
+        };
+        self.record(step_seconds);
+        if config.compensate_unstable_frame_time {
+            self.trimmed_mean()
+        } else {
+            step_seconds
+        }
+    }
+
+    pub fn adaptation_time(
+        &mut self,
+        seconds: f32,
+        multiplier: f32,
+        paused: bool,
+        config: &super::retail_hdr::RetailHdrConfig,
+    ) -> f32 {
+        let step = self.unscaled_step(seconds, config);
         if paused {
             return config.menu_adapt_timer;
         }
-        let step = match config.fps_clamp {
-            1..=199 => 1.0 / f32::from(config.fps_clamp),
-            _ if config.compensate_unstable_frame_time => self.trimmed_mean(),
-            _ => frame_sample(seconds),
-        };
         step * multiplier
     }
 
@@ -65,12 +177,11 @@ impl FrameTimer {
     /// or is negative counts as 0.
     #[cfg(test)]
     pub fn push(&mut self, seconds: f32) -> f32 {
-        self.record(seconds);
+        self.record(frame_sample(seconds));
         self.trimmed_mean()
     }
 
     fn record(&mut self, seconds: f32) {
-        let seconds = frame_sample(seconds);
         if self.next == self.history.len() {
             self.history.push(seconds);
         } else {
@@ -541,5 +652,75 @@ mod tests {
         let mut timer = FrameTimer::default();
         assert!(timer.push(f32::NAN) >= 0.0);
         assert!(timer.push(-1.0) >= 0.0);
+    }
+
+    #[test]
+    fn clamped_frame_time_blends_through_smoothing_when_enabled() {
+        let mut config = super::super::retail_hdr::RetailHdrConfig {
+            fps_clamp: 30,
+            compensate_unstable_frame_time: true,
+            ..Default::default()
+        };
+        let mut timer = FrameTimer::default();
+        let clamped = 1.0 / 30.0;
+        // Frame 1 removes the new 1/30 max and the 0.016 min, leaving 0.016 from prefill.
+        close(
+            timer.adaptation_time(0.2, 1.0, false, &config),
+            0.016,
+            "frame 1",
+        );
+        // Frame 2 keeps one 1/30 sample in the remaining 6 slots: blends toward 1/30.
+        let expected_frame_2 = (5.0 * HISTORY_PREFILL + clamped) / 6.0;
+        close(
+            timer.adaptation_time(0.2, 1.0, false, &config),
+            expected_frame_2,
+            "frame 2",
+        );
+        for _ in 0..8 {
+            timer.adaptation_time(0.2, 1.0, false, &config);
+        }
+        close(
+            timer.adaptation_time(0.2, 1.0, false, &config),
+            clamped,
+            "settled clamped step",
+        );
+
+        // With smoothing disabled, the clamped step applies immediately (even above MAX_FRAME_SECONDS for 1..=5 FPS).
+        config.compensate_unstable_frame_time = false;
+        let mut unsmoothed = FrameTimer::default();
+        close(
+            unsmoothed.adaptation_time(0.2, 1.0, false, &config),
+            clamped,
+            "unsmoothed clamped step",
+        );
+        config.fps_clamp = 2;
+        let mut low_fps_unsmoothed = FrameTimer::default();
+        close(
+            low_fps_unsmoothed.adaptation_time(0.016, 1.0, false, &config),
+            0.5,
+            "low fps clamp preserves 1 / 2 without 1/6s clamp",
+        );
+        config.compensate_unstable_frame_time = true;
+        let mut low_fps_smoothed = FrameTimer::default();
+        for _ in 0..8 {
+            low_fps_smoothed.adaptation_time(0.016, 1.0, false, &config);
+        }
+        close(
+            low_fps_smoothed.adaptation_time(0.016, 1.0, false, &config),
+            (6.0 * 0.5 + (0.5 - REMOVED_MAXIMUM_CAP)) / 6.0,
+            "low fps clamp preserves 0.5s samples in history",
+        );
+
+        // Negative and out-of-range clamp values leave clamping disabled.
+        config.compensate_unstable_frame_time = false;
+        for disabled in [-60, 0, 200] {
+            config.fps_clamp = disabled;
+            let mut raw = FrameTimer::default();
+            close(
+                raw.adaptation_time(0.05, 1.0, false, &config),
+                0.05,
+                "disabled clamp uses measured time",
+            );
+        }
     }
 }

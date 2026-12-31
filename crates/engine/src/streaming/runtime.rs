@@ -30,6 +30,7 @@ use bevy::{
     asset::{AssetId, LoadState},
     diagnostic::{DiagnosticsStore, SystemInfo, SystemInformationDiagnosticsPlugin},
     math::DVec3,
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     render::render_asset::RenderAssetBytesPerFrame,
     world_serialization::WorldAsset,
@@ -40,10 +41,7 @@ use shared::streaming_costs::{
     ByteEstimate, ResolvedSceneCost, ResourceKind, STREAMING_COST_FILE_NAME, StreamingCostCatalog,
     canonical_resource_key,
 };
-use std::{
-    any::TypeId,
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
-};
+use std::{any::TypeId, collections::VecDeque};
 
 const MIB: u64 = 1024 * 1024;
 const UNKNOWN_BYTES: u64 = 64 * MIB;
@@ -79,6 +77,8 @@ struct SceneReservation {
     id: Option<AssetId<WorldAsset>>,
     dependencies_cached: bool,
     prepared: bool,
+    /// The place in `resources` of one that was not ready at the last look.
+    waits_for: usize,
 }
 
 struct CellReservation {
@@ -86,6 +86,13 @@ struct CellReservation {
     resource: String,
     root: Option<Entity>,
     dependencies_cached: bool,
+}
+
+/// Memory of one chunk's merged distant ground.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct MergedGroundCost {
+    pub(super) resident_bytes: u64,
+    pub(super) transient_bytes: u64,
 }
 
 struct ResourceWatch {
@@ -97,6 +104,16 @@ struct ResourceWatch {
     /// A loaded source scene had dependencies that we could not inspect.
     /// Keep its charge even after the root disappears; empty IDs prove nothing.
     unobserved_scenes: HashSet<AssetId<WorldAsset>>,
+    /// An orphan that a new claim may take over, as of the last observation, because waiting for its
+    /// disposal could last forever. See [`StreamingRuntime::awaits_disposal`].
+    claimable: bool,
+}
+
+/// The claim of one distant ground chunk on the memory of its merged meshes.
+struct MergedGroundReservation {
+    owner: String,
+    /// The merged meshes exist, so the upload can be observed.
+    installed: bool,
 }
 
 #[derive(Resource)]
@@ -110,17 +127,26 @@ pub(crate) struct StreamingRuntime {
     catalog_loaded: bool,
     pack_identity: String,
     ledger: MemoryLedger,
-    scenes: BTreeMap<SceneKey, SceneReservation>,
+    // Bevy's maps, because their hasher is several times as fast as the standard one, and most of
+    // these are asked for every live placement in every pass.
+    scenes: HashMap<SceneKey, SceneReservation>,
     cells: HashMap<CellKey, CellReservation>,
     placements: HashMap<Entity, String>,
-    watches: BTreeMap<String, ResourceWatch>,
+    /// Merged distant ground by chunk root. See [`Self::reserve_merged_ground`].
+    merged_ground: HashMap<Entity, MergedGroundReservation>,
+    watches: HashMap<String, ResourceWatch>,
     prepared_resources: HashSet<String>,
     next_resource: u64,
     frame: u64,
     previous_camera: Option<(DVec3, DVec3, u32)>,
     /// Commit window from `collect_cells` through `finish_streaming_commit_budget`. It already
-    /// contains the readiness scan, so it must not be added to `previous_validation_ms`.
+    /// contains the readiness scan, so it must not be added to `previous_validation_ms`. It leaves
+    /// out `bookkeeping_ms`.
     pub previous_commit_ms: f64,
+    /// This frame's request reconciliation and ordering. Its cost follows the number of live
+    /// placements, not the budgets. Counting it as streaming work would hold the controller in
+    /// recovery until a queue drains that recovery itself keeps from draining.
+    pub bookkeeping_ms: f64,
     /// Scene spawn batch, measured outside the commit window.
     pub previous_spawn_ms: f64,
     /// Readiness scan diagnostic, a subset of `previous_commit_ms`. Not an additive input.
@@ -131,9 +157,17 @@ pub(crate) struct StreamingRuntime {
     pub deferred_responses: VecDeque<DatabaseResponse>,
 }
 
-impl FromWorld for StreamingRuntime {
-    fn from_world(world: &mut World) -> Self {
-        let config = world.resource::<EngineConfig>();
+/// The cost catalog of the converted data. It is a large file, so the app reads it on another thread
+/// while it opens the world, and the runtime takes it from here.
+#[derive(Resource)]
+pub struct StreamingCosts {
+    fingerprint: String,
+    path: std::path::PathBuf,
+    loaded: Option<color_eyre::Result<StreamingCostCatalog>>,
+}
+
+impl StreamingCosts {
+    pub fn load(config: &EngineConfig) -> Self {
         let enabled = config.streaming_controls_enabled();
         let manifest = enabled
             .then(|| std::fs::read(config.assets_dir.join("conversion-manifest.json")).ok())
@@ -146,6 +180,24 @@ impl FromWorld for StreamingRuntime {
             .clone()
             .unwrap_or_else(|| config.assets_dir.join(STREAMING_COST_FILE_NAME));
         let loaded = enabled.then(|| StreamingCostCatalog::load(&path, &fingerprint));
+        Self {
+            fingerprint,
+            path,
+            loaded,
+        }
+    }
+}
+
+impl FromWorld for StreamingRuntime {
+    fn from_world(world: &mut World) -> Self {
+        let prepared = world.remove_resource::<StreamingCosts>();
+        let config = world.resource::<EngineConfig>();
+        let enabled = config.streaming_controls_enabled();
+        let StreamingCosts {
+            fingerprint,
+            path,
+            loaded,
+        } = prepared.unwrap_or_else(|| StreamingCosts::load(config));
         let catalog_loaded = loaded.as_ref().is_some_and(|result| result.is_ok());
         let catalog = match loaded {
             Some(Ok(catalog)) => catalog,
@@ -192,12 +244,14 @@ impl FromWorld for StreamingRuntime {
             scenes: default(),
             cells: default(),
             placements: default(),
+            merged_ground: default(),
             watches: default(),
             prepared_resources: default(),
             next_resource: 0,
             frame: 0,
             previous_camera: None,
             previous_commit_ms: 0.0,
+            bookkeeping_ms: 0.0,
             previous_spawn_ms: 0.0,
             previous_validation_ms: 0.0,
             pressure_blocked: false,
@@ -262,6 +316,7 @@ impl StreamingRuntime {
     ) {
         if let Some(watch) = self.watches.get_mut(&resource) {
             watch.orphaned_frame = None;
+            watch.claimable = false;
             if root_scene.is_some() {
                 watch.root_scene = root_scene;
             }
@@ -281,9 +336,25 @@ impl StreamingRuntime {
                 root_entity,
                 texture_path,
                 orphaned_frame: None,
-                unobserved_scenes: HashSet::new(),
+                unobserved_scenes: HashSet::default(),
+                claimable: false,
             },
         );
+    }
+
+    /// Whether an earlier generation of `resource` is still on its way out, so a new claim must wait
+    /// for it. Two kinds of orphan may never be disposed of, so a new claim takes over their charge:
+    /// - A texture whose one image something outside the ledger still uses (distant terrain does).
+    ///   Loading its path returns that same image, and no second copy exists.
+    /// - A resource of a scene that unloaded before its materials could be inspected. Its charge is
+    ///   kept for the rest of the session, because its absence can never be proved.
+    fn awaits_disposal(&self, resource: &str) -> bool {
+        self.ledger.contains_resource(resource)
+            && !self.ledger.resource_has_owners(resource)
+            && !self
+                .watches
+                .get(resource)
+                .is_some_and(|watch| watch.claimable)
     }
 
     fn resource_key(&self, path: &str, content: Option<&str>) -> String {
@@ -329,9 +400,7 @@ impl StreamingRuntime {
             let resource = self.resource_key(path, content);
             // A disposed loader may create a new GPU generation while the old
             // one is still retiring. Wait rather than charging both copies once.
-            if self.ledger.contains_resource(&resource)
-                && !self.ledger.resource_has_owners(&resource)
-            {
+            if self.awaits_disposal(&resource) {
                 return false;
             }
             bundle.push(ResourceReservation {
@@ -410,6 +479,7 @@ impl StreamingRuntime {
                 id: None,
                 dependencies_cached: false,
                 prepared: false,
+                waits_for: 0,
             },
         );
         true
@@ -430,6 +500,10 @@ impl StreamingRuntime {
                     }
                     self.prepared_resources.remove(resource);
                 }
+            }
+            // Every pass binds every loaded scene again. Its watches know the scene already.
+            if scene.id == Some(id) {
+                return;
             }
             scene.id = Some(id);
             for resource in &scene.resources {
@@ -652,9 +726,7 @@ impl StreamingRuntime {
             {
                 return false;
             }
-            if self.ledger.contains_resource(&resource)
-                && !self.ledger.resource_has_owners(&resource)
-            {
+            if self.awaits_disposal(&resource) {
                 return false;
             }
             bundle.push(ResourceReservation {
@@ -681,6 +753,74 @@ impl StreamingRuntime {
             if let Some(watch) = self.watches.get_mut(&cell.resource) {
                 watch.root_entity = Some(root);
             }
+        }
+    }
+
+    /// Whether merged ground of this size fits now. A caller that is told no waits: unlike a denied
+    /// reservation this does not count as memory pressure, because the separate pieces are drawn
+    /// meanwhile and nothing is missing.
+    pub(super) fn merged_ground_fits(&self, cost: MergedGroundCost) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        if self.pressure_blocked {
+            return false;
+        }
+        let limit = self.memory_limit.unwrap_or(0);
+        limit == 0
+            || self
+                .ledger
+                .totals()
+                .peak_bytes()
+                .and_then(|bytes| bytes.checked_add(cost.resident_bytes))
+                .and_then(|bytes| bytes.checked_add(cost.transient_bytes))
+                .is_some_and(|bytes| bytes <= limit)
+    }
+
+    /// Claims the memory of a chunk's merged ground before the merge starts. The claim ends when
+    /// the chunk's root is gone and its meshes have left both worlds.
+    pub(super) fn reserve_merged_ground(&mut self, root: Entity, cost: MergedGroundCost) -> bool {
+        if !self.enabled || self.merged_ground.contains_key(&root) {
+            return true;
+        }
+        let owner = format!("merged-ground:{}", root.to_bits());
+        if !self.ledger.reserve(
+            owner.clone(),
+            vec![ResourceReservation {
+                key: owner.clone(),
+                resident_bytes: cost.resident_bytes,
+                transient_bytes: cost.transient_bytes,
+            }],
+            self.memory_limit.unwrap_or(0),
+        ) {
+            return false;
+        }
+        self.add_watch(owner.clone(), None, None, None);
+        self.merged_ground.insert(
+            root,
+            MergedGroundReservation {
+                owner,
+                installed: false,
+            },
+        );
+        true
+    }
+
+    /// Records the merged meshes, whose upload ends the claim on working memory and whose removal
+    /// ends the whole claim.
+    pub(super) fn install_merged_ground(&mut self, root: Entity, meshes: Vec<AssetId<Mesh>>) {
+        if let Some(merged) = self.merged_ground.get_mut(&root)
+            && let Some(watch) = self.watches.get_mut(&merged.owner)
+        {
+            watch.demand.meshes = meshes;
+            merged.installed = true;
+        }
+    }
+
+    /// Gives up the claim of a merge that failed.
+    pub(super) fn abandon_merged_ground(&mut self, root: Entity) {
+        if let Some(merged) = self.merged_ground.remove(&root) {
+            self.abandon(&merged.owner);
         }
     }
 
@@ -922,6 +1062,7 @@ pub(super) fn update_streaming_control(world: &mut World) {
     });
     runtime.decision = Some(decision);
     runtime.previous_commit_ms = 0.0;
+    runtime.bookkeeping_ms = 0.0;
     runtime.previous_validation_ms = 0.0;
     let mut profiler = world.resource_mut::<ProfilingState>();
     profiler.set_gauge(
@@ -1078,6 +1219,27 @@ fn colliders_installed(world: &World, root: Entity) -> bool {
     true
 }
 
+/// Frames between ownership passes while no streaming demand is outstanding.
+const SETTLED_OWNERSHIP_INTERVAL: u64 = 8;
+
+/// Whether [`observe_streaming_ownership`] runs this frame.
+///
+/// The pass visits every scene, placement and texture claim. With demand outstanding it runs every
+/// frame, because admission waits for the reservations it releases. Once demand has settled it only
+/// reclaims what left the world, which can wait a few frames.
+pub(super) fn ownership_pass_due(runtime: Option<Res<StreamingRuntime>>) -> bool {
+    runtime.is_some_and(|runtime| {
+        let settled = runtime
+            .decision
+            .is_some_and(|decision| decision.reasons.demand_settled);
+        ownership_pass_runs(settled, runtime.frame)
+    })
+}
+
+const fn ownership_pass_runs(demand_settled: bool, frame: u64) -> bool {
+    !demand_settled || frame.is_multiple_of(SETTLED_OWNERSHIP_INTERVAL)
+}
+
 pub(super) fn observe_streaming_ownership(world: &mut World) {
     let Some(mut runtime) = world.remove_resource::<StreamingRuntime>() else {
         return;
@@ -1086,11 +1248,6 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
         world.insert_resource(runtime);
         return;
     }
-    let jobs: BTreeMap<_, _> = world
-        .resource::<SceneAdmission>()
-        .tracked_jobs()
-        .into_iter()
-        .collect();
     let mut profiles = world.query::<(Entity, &SceneRequestKey, &SceneRequest)>();
     let pending_keys: HashSet<_> = profiles
         .iter(world)
@@ -1107,7 +1264,7 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
         .filter(|snapshot| runtime.frame.saturating_sub(snapshot.source_main_frame) <= 8);
     let mut orphan_owners = vec![];
     for (key, scene) in &mut runtime.scenes {
-        if !jobs.contains_key(key) {
+        if !world.resource::<SceneAdmission>().is_tracked(key) {
             orphan_owners.push(scene.owner.clone());
             continue;
         }
@@ -1159,7 +1316,7 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
             // before catalog entries can be proved unused. Embedded images
             // stay with scene geometry; unknown identities retain all claims.
             let dependency_paths = (|| {
-                let mut paths = HashMap::<String, Vec<AssetId<Image>>>::new();
+                let mut paths = HashMap::<String, Vec<AssetId<Image>>>::default();
                 for image in &demand.images {
                     let path = world.resource::<AssetServer>().get_path(*image)?;
                     if path.label().is_some() {
@@ -1224,11 +1381,24 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
             scene.dependencies_cached = true;
         }
         if !scene.prepared && scene.dependencies_cached && !pending_keys.contains(key) {
-            let prepared = scene.resources.iter().all(|resource| {
+            let ready = |resource: &String| {
                 runtime.prepared_resources.contains(resource)
                     || watch_prepared(world, &bridge, gpu.as_ref(), &runtime.watches[resource])
-            });
-            if prepared {
+            };
+            // A scene waits for many frames, mostly for the same resource. Only once that one is
+            // ready are the others worth a look.
+            let waiting = scene
+                .resources
+                .get(scene.waits_for)
+                .is_some_and(|resource| !ready(resource));
+            let missing = if waiting {
+                Some(scene.waits_for)
+            } else {
+                scene.resources.iter().position(|resource| !ready(resource))
+            };
+            if let Some(missing) = missing {
+                scene.waits_for = missing;
+            } else {
                 runtime.ledger.mark_prepared(&scene.owner);
                 runtime
                     .prepared_resources
@@ -1245,7 +1415,8 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
             .0
             .retain(|(_, path), _| live_paths.contains(path));
     }
-    runtime.scenes.retain(|key, _| jobs.contains_key(key));
+    let admission = world.resource::<SceneAdmission>();
+    runtime.scenes.retain(|key, _| admission.is_tracked(key));
     for owner in orphan_owners {
         runtime.abandon(&owner);
     }
@@ -1261,7 +1432,7 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
         .filter(|key| {
             let streaming = world.resource::<StreamingWorld>();
             !streaming.outstanding_cells.contains_key(key)
-                && (!cells.contains(key)
+                && (!cells.contains(*key)
                     || matches!(streaming.cells.get(key), Some(CellStatus::Failed { .. })))
         })
         .copied()
@@ -1325,11 +1496,43 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
             runtime.prepared_resources.insert(owner.clone());
         }
     }
+    let absent_ground: Vec<_> = runtime
+        .merged_ground
+        .keys()
+        .filter(|root| world.get_entity(**root).is_err())
+        .copied()
+        .collect();
+    for root in absent_ground {
+        runtime.abandon_merged_ground(root);
+    }
+    for merged in runtime.merged_ground.values() {
+        if merged.installed
+            && !runtime.prepared_resources.contains(&merged.owner)
+            && watch_prepared(
+                world,
+                &bridge,
+                gpu.as_ref(),
+                &runtime.watches[&merged.owner],
+            )
+        {
+            runtime.ledger.mark_prepared(&merged.owner);
+            runtime.prepared_resources.insert(merged.owner.clone());
+        }
+    }
+    let scene_ids: HashSet<_> = runtime
+        .scenes
+        .values()
+        .filter_map(|scene| scene.id)
+        .collect();
     // Discover image loader IDs without taking a strong handle or triggering I/O.
     for (resource, watch) in &mut runtime.watches {
         if runtime.prepared_resources.contains(resource) && watch.orphaned_frame.is_none() {
             continue;
         }
+        watch.claimable = watch.orphaned_frame.is_some()
+            && watch.unobserved_scenes.iter().any(|id| {
+                !scene_ids.contains(id) && !world.resource::<Assets<WorldAsset>>().contains(*id)
+            });
         if let Some(path) = &watch.texture_path {
             let mut current: Vec<_> = world
                 .resource::<AssetServer>()
@@ -1340,6 +1543,12 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
                 .collect();
             current.sort_unstable();
             current.dedup();
+            // Exactly one live image: with several, a load may not return the one that is charged.
+            watch.claimable |= watch.orphaned_frame.is_some()
+                && watch.unobserved_scenes.is_empty()
+                && matches!(current.as_slice(), [id]
+                    if watch.demand.images.iter().all(|charged| charged == id)
+                        && world.resource::<AssetServer>().get_id_handle(*id).is_some());
             if !current.is_empty() {
                 if watch.orphaned_frame.is_some() {
                     // A detached catalog image may still finish loading. Keep

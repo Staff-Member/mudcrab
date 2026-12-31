@@ -257,7 +257,15 @@ impl Plugin for PbrPlugin {
                 SyncComponentPlugin::<SpotLight, Self>::default(),
                 SyncComponentPlugin::<RectLight, Self>::default(),
                 SyncComponentPlugin::<AmbientLight, Self>::default(),
+                // mudcrab: see `DirectionalShadowMapsFrom`.
+                bevy_render::extract_component::ExtractComponentPlugin::<DirectionalShadowMapsFrom>::default(),
             ))
+            .add_systems(
+                PostUpdate,
+                remove_borrowed_cascades
+                    .after(bevy_light::SimulationLightSystems::UpdateDirectionalLightCascades)
+                    .before(bevy_light::SimulationLightSystems::UpdateLightFrusta),
+            )
             .add_plugins((
                 ScatteringMediumPlugin,
                 AtmospherePlugin,

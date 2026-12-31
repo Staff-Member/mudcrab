@@ -2,6 +2,6 @@
   "classification": "deferred",
   "format_version": 1,
   "owner": "Mudcrab maintainers (#298; publication #269)",
-  "reason": "A runtime placement requires a DATA prefix with all six transform floats. Missing or short DATA omits the runtime row while retaining the canonical record in a full export. Field-level semantics remain deferred.",
+  "reason": "A runtime placement requires a DATA prefix with all six transform floats. Missing or short DATA omits the runtime row while retaining the canonical record in a full export. The engine reads the payload of actors that start dead for their XRGD pose (#1028). Field-level semantics remain deferred.",
   "table": "references"
 }

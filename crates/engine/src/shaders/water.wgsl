@@ -58,7 +58,9 @@ struct WaterSettings {
     // rgb = the sun colour the terms are multiplied by (linear), w unused. The sun intensity
     // `SunDir.w` is not traced and is 1 (#698).
     sun_color: vec4<f32>,
-    // x = the refraction magnitude in world units (WATR DNAM +0x98; RF-WATER-049); yzw unused.
+    // x = the refraction magnitude in world units (WATR DNAM +0x98; RF-WATER-049); y = flow clock
+    // start in game seconds (`GameHour * 3600`, RF-WATER-038); z = flow clock speed (`TimeScale`,
+    // game seconds per real second); w unused.
     refraction: vec4<f32>,
     // xy = the cell's grid coordinates, z = 1 when the flow-map program runs, w unused.
     flow: vec4<f32>,
@@ -67,6 +69,11 @@ struct WaterSettings {
     sky_elevations: array<vec4<f32>, 4>,
     sky_colours: array<vec4<f32>, 16>,
     sky_brightness: vec4<f32>,
+    // The `skyrim` sky pixel: x = 1 to draw it, y = `k`, z = `SkyScale`.
+    sky_retail: vec4<f32>,
+    // x = 1 for retail `.btr` LOD water (RF-S9-A4), y = bUseWaterReflections,
+    // z = bUseCubeMapReflections, w = unused.
+    lod_params: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> water: WaterSettings;
@@ -102,10 +109,9 @@ const BOTTOMLESS_PATH: f32 = 1.0e7;
 const FRAMEBUFFER_RANGE: f32 = 1.2;
 // The retail literal of the near-camera distance ratio (RF-SHADER-008, RF-WATER-009).
 const WATER_DISTANCE_LITERAL: f32 = 8192.0;
-// fWaterSSRIntensity:Display, weighting the reflection image the way the retail pixel shader weights
-// its screen-space reflection (RF-WATER-009). 0.5 is this install's Skyrim.ini value; the
-// executable's own default is 1.3. The install value is followed.
-const WATER_SSR_INTENSITY: f32 = 0.5;
+// fWaterSSRIntensity:Display, weighting the screen-space reflection (RF-WATER-009). 1.3 is the
+// executable's own default; one player's Skyrim.ini had 0.5, which is not Skyrim's default (#964).
+const WATER_SSR_INTENSITY: f32 = 1.3;
 // The main pass's frame flag `w` in `distT = sat(lerp(w, 1, ratio))`. UNVERIFIED (#698); 1 makes
 // `distT` 1 at every distance, as the arithmetic does for any flag up to 4007 units.
 const WATER_FRAME_FLAG: f32 = 1.0;
@@ -122,11 +128,8 @@ const FLOW_DEPTH_FLOOR: f32 = 0.4;
 // Each tap's scroll rate and UV offset, in the order A, B, C, D (RF-WATER-044).
 const FLOW_RATES: vec4<f32> = vec4<f32>(10.64, 9.92, 8.0, 8.48);
 const FLOW_OFFSETS: vec4<f32> = vec4<f32>(0.27, 0.0, 0.0, 0.62);
-// The flow clock is the game hour in seconds (RF-WATER-038: GameHour x 3600, wrapping at midnight,
-// fallback hour 12). The engine has no game clock (#698), so it starts at the fallback hour 12 and
-// runs at the retail default time scale of 20 game seconds per real second (RF-WATER-038).
-const FLOW_CLOCK_START: f32 = 43200.0;
-const FLOW_CLOCK_SPEED: f32 = 20.0;
+// The flow clock is the game hour in seconds (RF-WATER-038: GameHour x 3600 + elapsed *
+// TimeScale, wrapping at midnight).
 const FLOW_CLOCK_DAY: f32 = 86400.0;
 // The smallest reverse-Z depth taken as a real point, so a pixel of sky (depth 0, infinitely far) still
 // gives a finite scene point for the plane test (an engineering guard; retail reads the depth as is).
@@ -210,6 +213,14 @@ fn sky_dome_colour(elevation: f32) -> vec3<f32> {
                 break;
             }
         }
+    }
+    if water.sky_retail.x > 0.5 {
+        return clamp(
+            water.sky_retail.y * (colour * water.sky_brightness.x)
+                + vec3<f32>(water.sky_retail.y * water.sky_retail.z),
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
     }
     return sky_srgb_to_linear(colour) * water.sky_brightness.x;
 }
@@ -337,7 +348,7 @@ fn flow_normal_xy(cell_uv: vec2<f32>, seconds: f32, normals_depth: f32) -> vec2<
     let wave_strength = water.wave_scale_speed_strength.z;
     // The ripple coordinate is continuous across cells: the cell's mesh coordinate plus (cellX, -cellY).
     let ripple = (cell_uv + vec2<f32>(water.flow.x, -water.flow.y)) * wave_scale;
-    let clock = (FLOW_CLOCK_START + seconds * wave_speed * FLOW_CLOCK_SPEED) % FLOW_CLOCK_DAY;
+    let clock = (water.refraction.y + seconds * wave_speed * water.refraction.z) % FLOW_CLOCK_DAY;
     let n_a = flow_tap(flow_a, ripple, clock, FLOW_RATES.x, FLOW_OFFSETS.x);
     let n_b = flow_tap(flow_b, ripple, clock, FLOW_RATES.y, FLOW_OFFSETS.y);
     let n_c = flow_tap(flow_c, ripple, clock, FLOW_RATES.z, FLOW_OFFSETS.z);
@@ -398,6 +409,108 @@ fn reflection_image_uv(world_direction: vec3<f32>) -> vec2<f32> {
 // with LOD land: near and far water get it, and water has no lowering (SPEC-9 rows RF-S9-A2-4 and
 // RF-S9-A2-1, unreviewed transfer). The world position stays unbiased, so shading and fog do not
 // move. Water is drawn in the transmissive phase only, so no prepass has to agree with this depth.
+// The screen-space reflection's own numbers. Retail's march (`ISWaterSSR`) is not traced, so these
+// are engineering guards: how far a ray looks in world units, its steps across the screen, the
+// halvings that place a hit, how thick a surface may be, the share of the screen that fades out at
+// each edge, and how far apart the rays of one pixel point. One ray either hits or misses, which
+// cuts reflections off in hard, speckled edges on ripples, so each pixel averages a few.
+const SSR_REACH: f32 = 16384.0;
+const SSR_STEPS: u32 = 40u;
+const SSR_REFINE_STEPS: u32 = 5u;
+const SSR_THICKNESS: f32 = 96.0;
+const SSR_THICKNESS_PER_UNIT: f32 = 0.02;
+const SSR_EDGE: f32 = 0.15;
+const SSR_RAYS: u32 = 4u;
+const SSR_SPREAD: f32 = 0.03;
+
+// How far the opaque scene lies in front of a ray point, in view units: positive when the point is
+// hidden behind something. The point is in NDC. Empty sky and an unwritten snapshot hide nothing.
+fn scene_in_front(point: vec3<f32>) -> f32 {
+    let uv = vec2<f32>(0.5 + 0.5 * point.x, 0.5 - 0.5 * point.y);
+    let size = vec2<i32>(textureDimensions(bed_depth));
+    let texel = clamp(vec2<i32>(uv * view.viewport.zw + view.viewport.xy), vec2<i32>(0), size - vec2<i32>(1));
+    let scene = textureLoad(bed_depth, texel, 0).x;
+    if scene <= 0.0 {
+        return -1.0;
+    }
+    return depth_ndc_to_view_z(scene) - depth_ndc_to_view_z(max(point.z, WATER_DEPTH_FLOOR));
+}
+
+// What one reflected ray meets among the things already on the screen: rgb from the scene copy, a
+// its coverage. `stagger` (0 to 1) moves its steps, so rays side by side probe different points.
+fn screen_ray(origin: vec3<f32>, direction: vec3<f32>, stagger: f32) -> vec4<f32> {
+    let miss = vec4<f32>(0.0);
+    let origin_view = position_world_to_view(origin);
+    let toward_camera = (view.view_from_world * vec4<f32>(direction, 0.0)).z;
+    if view.world_position.y <= origin.y {
+        return miss;
+    }
+    var reach = SSR_REACH;
+    if toward_camera > 0.0 {
+        // Stop short of the camera plane, where the projection turns over.
+        reach = min(reach, 0.9 * max(-origin_view.z, 0.0) / toward_camera);
+    }
+    let start_clip = position_world_to_clip(origin);
+    let end_clip = position_world_to_clip(origin + direction * reach);
+    let start = start_clip.xyz / start_clip.w;
+    // Depth is linear across the screen in NDC, so the whole ray is one straight line there.
+    let along = end_clip.xyz / end_clip.w - start;
+    let to_edge = (sign(along.xy) - start.xy) / select(along.xy, vec2<f32>(1.0e-6), abs(along.xy) < vec2<f32>(1.0e-6));
+    let span = min(1.0, min(select(1.0, to_edge.x, abs(along.x) >= 1.0e-6), select(1.0, to_edge.y, abs(along.y) >= 1.0e-6)));
+    var before = 0.0;
+    for (var step = 1u; step <= SSR_STEPS; step += 1u) {
+        let at = span * (f32(step) - stagger) / f32(SSR_STEPS);
+        if scene_in_front(start + along * at) > 0.0 {
+            var near = before;
+            var far = at;
+            for (var halving = 0u; halving < SSR_REFINE_STEPS; halving += 1u) {
+                let middle = 0.5 * (near + far);
+                if scene_in_front(start + along * middle) > 0.0 {
+                    far = middle;
+                } else {
+                    near = middle;
+                }
+            }
+            let hit = start + along * far;
+            let distance = -depth_ndc_to_view_z(max(hit.z, WATER_DEPTH_FLOOR));
+            if scene_in_front(hit) < SSR_THICKNESS + SSR_THICKNESS_PER_UNIT * distance {
+                let uv = vec2<f32>(0.5 + 0.5 * hit.x, 0.5 - 0.5 * hit.y);
+                let border = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+                let colour = textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv, 0.0).rgb;
+                return vec4<f32>(colour, smoothstep(0.0, SSR_EDGE, border));
+            }
+        }
+        before = at;
+    }
+    return miss;
+}
+
+// One ray of the bundle a pixel averages: spread evenly up and down, alternating sides.
+fn reflection_ray(direction: vec3<f32>, ray: u32) -> vec3<f32> {
+    let side = normalize(cross(direction, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1.0e-5, 0.0, 0.0));
+    let lift = cross(side, direction);
+    let up = SSR_SPREAD * ((2.0 * f32(ray) + 1.0) / f32(SSR_RAYS) - 1.0);
+    let across = 0.5 * SSR_SPREAD * select(-1.0, 1.0, (ray & 1u) == 1u);
+    var spread = direction + lift * up + side * across;
+    // A ray that leaves the water, or runs along it, never turns into it. Seen from below it points
+    // down.
+    spread.y = select(spread.y, max(spread.y, 1.0e-3), direction.y >= 0.0);
+    return normalize(spread);
+}
+
+// What the surface reflects of the things already on the screen, averaged over a narrow bundle of
+// rays: rgb their colour, a their coverage. Special Edition reflects near geometry from the screen;
+// the reflection camera draws the distant world only.
+fn screen_reflection(origin: vec3<f32>, direction: vec3<f32>) -> vec4<f32> {
+    var sum = vec4<f32>(0.0);
+    for (var ray = 0u; ray < SSR_RAYS; ray += 1u) {
+        let stagger = 1.0 - (f32(ray) + 0.5) / f32(SSR_RAYS);
+        let found = screen_ray(origin, reflection_ray(direction, ray), stagger);
+        sum += vec4<f32>(found.rgb * found.a, found.a);
+    }
+    return vec4<f32>(sum.rgb / max(sum.a, 1.0e-4), sum.a / f32(SSR_RAYS));
+}
+
 @vertex
 fn vertex(in: Vertex) -> VertexOutput {
     var out: VertexOutput;
@@ -435,7 +548,13 @@ fn vertex(in: Vertex) -> VertexOutput {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
-    let path = water_path_length(in.position, in.world_position.xyz);
+    let is_lod_water = water.lod_params.x > 0.5;
+    let lod_reflections = water.lod_params.y > 0.5;
+    let lod_cubemap = water.lod_params.z > 0.5;
+    var path = -1.0;
+    if !is_lod_water {
+        path = water_path_length(in.position, in.world_position.xyz);
+    }
     // The bed lies on the view ray, so the vertical depth is the path times the sine of the ray's
     // pitch.
     let to_surface = in.world_position.xyz - view.world_position.xyz;
@@ -485,12 +604,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     reflected.y = max(reflected.y, 0.0);
     let flat_reflected = reflect(view_direction, up);
     let viewport_uv = (in.position.xy - view.viewport.xy) / view.viewport.zw;
-    let reflection_uv = clamp(
-        vec2<f32>(viewport_uv.x, 1.0 - viewport_uv.y) + reflection_image_uv(reflected) - reflection_image_uv(flat_reflected),
-        vec2<f32>(0.0),
-        vec2<f32>(1.0),
-    );
-    let reflection_sample = textureSample(water_reflection, water_reflection_sampler, reflection_uv);
+    let mirror_uv = vec2<f32>(viewport_uv.x, 1.0 - viewport_uv.y) - reflection_image_uv(flat_reflected);
+    // The same narrow bundle of rays as the screen reflection, so outlines against the sky are as
+    // soft in both.
+    var reflection_sum = vec4<f32>(0.0);
+    for (var ray = 0u; ray < SSR_RAYS; ray += 1u) {
+        let uv = clamp(mirror_uv + reflection_image_uv(reflection_ray(reflected, ray)), vec2<f32>(0.0), vec2<f32>(1.0));
+        let found = textureSampleLevel(water_reflection, water_reflection_sampler, uv, 0.0);
+        reflection_sum += vec4<f32>(found.rgb * found.a, found.a);
+    }
+    let reflection_sample = vec4<f32>(reflection_sum.rgb / max(reflection_sum.a, 1.0e-4), reflection_sum.a / f32(SSR_RAYS));
     // refl = lerp(ReflectionColor, env, DNAM 0x14) with env = lerp(sky * FBR, ssr, s),
     // s = sat(distT * fWaterSSRIntensity * ssr.a) (RF-WATER-050). Retail multiplies env by
     // FramebufferRange and the result by its inverse, so env passes unchanged and the flat colour is
@@ -502,11 +625,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let flat_reflection = water.reflection_color.rgb / FRAMEBUFFER_RANGE;
     let sky_ray = reflect(view_direction, reflected_normal);
     let sky_elevation = degrees(asin(clamp(sky_ray.y, -1.0, 1.0)));
-    let sky = select(flat_reflection, sky_dome_colour(sky_elevation), water.depth_params.w > 0.5);
+    let use_sky = water.depth_params.w > 0.5 && (!is_lod_water || lod_cubemap);
+    let sky = select(flat_reflection, sky_dome_colour(sky_elevation), use_sky);
+    // Behind it all the sky, then the distant world of the reflection camera, then what is on the
+    // screen, weighted as retail weights its screen-space reflection (RF-WATER-009). LOD water
+    // without `bUseWaterReflections` has no local reflection at all.
+    let distant_weight = select(reflection_sample.a, 0.0, is_lod_water && !lod_reflections);
+    let distant = mix(sky, reflection_sample.rgb, distant_weight);
+    var near = vec4<f32>(0.0);
+    if !interior && path >= 0.0 {
+        near = screen_reflection(in.world_position.xyz, reflected);
+    }
     let environment = mix(
-        sky,
-        reflection_sample.rgb,
-        clamp(dist_t * WATER_SSR_INTENSITY * reflection_sample.a, 0.0, 1.0),
+        distant,
+        near.rgb,
+        clamp(dist_t * WATER_SSR_INTENSITY * near.a, 0.0, 1.0),
     );
     let reflection_planar = mix(flat_reflection, environment, water.fresnel_reflectivity.y);
 
@@ -543,8 +676,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     let depth_known = !no_depth;
     // The scene the water is seen over: what the retail first lerp, lerp(refr, body, a), blends the
-    // body with. Refraction offsets only the programs that have depth.
-    let refracted = refracted_scene(in.position, in.world_position.xyz, normal_skyrim, body.x, depth_known);
+    // body with. Refraction offsets only the programs that have depth; LOD water has no refraction
+    // input (RF-S9-A4-8).
+    var refracted = vec3<f32>(0.0);
+    if !is_lod_water {
+        refracted = refracted_scene(in.position, in.world_position.xyz, normal_skyrim, body.x, depth_known);
+    }
     // The sun specular and sparkle (RF-WATER-010), added after the mix: spec =
     // sat(R.sunDir)^power * magnitude, sparkle = sat(N.(-0.099, -0.099, 0.99))^power * magnitude,
     // both times the sun colour S and the specular depth factor dS = lerp(1, sat(h / F),
@@ -565,7 +702,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var out: FragmentOutput;
     // color = lerp(lerp(refr, body, a), reflection, m) + sun, written opaque: the scene is already
     // in the colour, so the water replaces the pixel instead of blending over it.
+    // STAND-IN(#1236): LOD water renders opaque without blending until RF-S9-A4-11 is captured.
     out.color = vec4<f32>(refracted * (1.0 - a) * (1.0 - m) + water_colour * (1.0 - m) * a + reflection * m + sun, 1.0);
+    if is_lod_water {
+        let lod_m = select(m, 0.0, !lod_reflections && !lod_cubemap);
+        out.color = vec4<f32>(mix(water_colour, reflection, lod_m) + sun, 1.0);
+    }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

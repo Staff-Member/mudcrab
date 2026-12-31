@@ -490,13 +490,13 @@
       "status": "exhaustive"
     },
     {
-      "file": "crates/converter/src/archive/bsa.rs",
+      "file": "crates/game-files/src/bsa.rs",
       "anchor": "matches!(version, 104 | 105),",
       "enum_id": "unnamed",
       "status": "exhaustive"
     },
     {
-      "file": "crates/converter/src/archive/bsa.rs",
+      "file": "crates/game-files/src/bsa.rs",
       "anchor": "let block_size = match (descriptor >> 4) & 7 {",
       "enum_id": "unnamed",
       "status": "catch-all-allowed",

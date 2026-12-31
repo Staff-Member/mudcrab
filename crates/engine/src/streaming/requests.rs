@@ -13,8 +13,9 @@ use crate::{
 };
 use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState},
-    gltf::GltfAssetLabel,
+    gltf::{GltfAssetLabel, GltfLoaderSettings},
     math::DVec3,
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     world_serialization::WorldAsset,
 };
@@ -23,6 +24,22 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
+
+/// Requests the scene of a converted model. Only its scene is read from a distant land file, which
+/// holds hundreds of nodes, so the loader does not make an asset of each of them. Characters and
+/// grass read the nodes of the other models.
+pub fn load_model_scene(server: &AssetServer, path: String) -> Handle<WorldAsset> {
+    let distant = path.starts_with("lod/");
+    let scene = GltfAssetLabel::Scene(0).from_asset(path);
+    if distant {
+        server
+            .load_builder()
+            .with_settings(|settings: &mut GltfLoaderSettings| settings.load_nodes = false)
+            .load(scene)
+    } else {
+        server.load(scene)
+    }
+}
 
 pub(super) fn enabled(config: &EngineConfig) -> bool {
     config.prioritize_streaming
@@ -92,12 +109,12 @@ impl StalledLoads {
 
 #[derive(Resource)]
 pub(super) struct SceneSchedulingState {
-    pack_identity: String,
-    reconciled_subscribers: std::collections::HashSet<Entity>,
+    pack_identity: std::sync::Arc<str>,
+    reconciled_subscribers: HashSet<Entity>,
     stalled: StalledLoads,
     pub dispatch_choices: u64,
     pub activation_choices: u64,
-    reservation_retries: BTreeMap<SceneKey, u64>,
+    reservation_retries: HashMap<SceneKey, u64>,
     reservation_attempts: u64,
 }
 
@@ -121,7 +138,8 @@ impl FromWorld for SceneSchedulingState {
                 "{}#{}",
                 root.display(),
                 fingerprint.as_deref().unwrap_or("unmanifested")
-            ),
+            )
+            .into(),
             dispatch_choices: 0,
             activation_choices: 0,
             reservation_retries: default(),
@@ -236,16 +254,16 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
                 entity,
                 request.allow_retry,
                 SceneKey {
-                    canonical_path: request.path.clone(),
+                    canonical_path: request.path.as_str().into(),
                     build_identity: Some(pack_identity.clone()),
-                    content_identity: request.content_identity.clone(),
+                    content_identity: request.content_identity.as_deref().map(Into::into),
                 },
             )
         })
         .collect();
     let mut live_requests = world.query::<(Entity, &SceneRequest)>();
     let mut all_assigned = true;
-    let live: std::collections::HashSet<_> = live_requests
+    let live: HashSet<_> = live_requests
         .iter(world)
         .map(|(entity, request)| {
             all_assigned &= request.handle.is_some();
@@ -319,8 +337,8 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
             priority: request.sequence,
         })
         .collect();
-    let mut priorities: BTreeMap<SceneKey, Vec<DemandPriority>> = BTreeMap::new();
-    let mut placement_costs: BTreeMap<SceneKey, Vec<(Entity, bool)>> = BTreeMap::new();
+    let mut priorities: HashMap<SceneKey, Vec<DemandPriority>> = HashMap::default();
+    let mut placement_costs: HashMap<SceneKey, Vec<(Entity, bool)>> = HashMap::default();
     for demand in &demands {
         if !select_new_jobs {
             break;
@@ -348,7 +366,7 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
     }
     world
         .resource_mut::<SceneAdmission>()
-        .reconcile_demands(demands.iter().cloned());
+        .reconcile_demands(&demands);
     // These handles are already owned by the loader. Adoption accounts for them
     // even when a newly enabled reservation cannot fit the ordinary allowance.
     let tracked = world.resource::<SceneAdmission>().tracked_jobs();
@@ -380,7 +398,7 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
             "scene load has no terminal loader state; its admission slot stays held until it completes or is cancelled"
         );
     }
-    let cleanup_waiting: std::collections::HashSet<_> = requests
+    let cleanup_waiting: HashSet<_> = requests
         .iter(world)
         .filter(|(_, _, request)| {
             request.retry_cleanup.is_some_and(|id| {
@@ -437,7 +455,7 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
             .resource_mut::<SceneSchedulingState>()
             .reservation_retries,
     );
-    let queued_keys: std::collections::HashSet<_> = queued.iter().map(|(key, _)| key).collect();
+    let queued_keys: HashSet<_> = queued.iter().map(|(key, _)| key).collect();
     if select_new_jobs {
         retries.retain(|key, _| queued_keys.contains(key));
     }
@@ -475,7 +493,12 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
     let mut retry_sequence = world
         .resource::<SceneSchedulingState>()
         .reservation_attempts;
-    // Reconciliation and ordering are accounted for in the full frame span.
+    // Reconciliation and ordering cost the same whatever the budgets are, so the controller must
+    // not count them as work it can shed.
+    if let Some(mut runtime) = world.get_resource_mut::<StreamingRuntime>() {
+        runtime.bookkeeping_ms = started.elapsed().as_secs_f64() * 1000.0;
+    }
+    // They stay in the full frame span.
     // Give dispatch its own allowance so a large owner set cannot consume it
     // before the first candidate, reducing every burst to one load per frame.
     let dispatch_started = Instant::now();
@@ -507,8 +530,7 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
             retry_sequence = retry_sequence.saturating_add(1);
             retries.insert(key.clone(), retry_sequence);
         } else {
-            let handle =
-                server.load(GltfAssetLabel::Scene(0).from_asset(key.canonical_path.clone()));
+            let handle = load_model_scene(&server, key.canonical_path.to_string());
             if let Some(mut runtime) = world.get_resource_mut::<StreamingRuntime>() {
                 runtime.bind_scene(key, handle.id());
             }
@@ -521,7 +543,7 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
                 choices = choices.saturating_add(1);
                 let mut profiler = world.resource_mut::<ProfilingState>();
                 profiler.observe_scene(handle.id(), &server);
-                profiler.event(&key.canonical_path, "scene_dispatched", None);
+                profiler.event(key.canonical_path.as_ref(), "scene_dispatched", None);
             }
         }
         if control.is_some()
@@ -1373,7 +1395,7 @@ mod tests {
     #[test]
     fn stalled_loads_report_once_per_interval_and_restart_after_leaving() {
         let key = |path: &str| SceneKey {
-            canonical_path: path.to_owned(),
+            canonical_path: path.into(),
             build_identity: None,
             content_identity: None,
         };

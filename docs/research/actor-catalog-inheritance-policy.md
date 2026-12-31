@@ -24,7 +24,7 @@ QNAM inheritance through Traits remains unproved. Future tone support must suppr
 
 ## Armor race selection
 
-An ARMA matches the effective race when its primary `RNAM` or a resolvable, nonzero additional-race `MODL` names that race. Compatible entries retain authored ARMO/MODL order; the existing `DefaultRace` tier follows them. This does not model same-slot `DNAM` priority or RACE `armorParentRace`.
+An ARMA matches the effective race when its primary `RNAM` or a resolvable, nonzero additional-race `MODL` names that race. Compatible entries retain authored ARMO/MODL order; the existing `DefaultRace` tier follows them. Between the two comes the race that RACE `RNAM` ("Armor race" in xEdit) names: a placed actor whose skin or armor fits only that race wears it (`shared::armature`). This does not model same-slot `DNAM` priority.
 
 ## Pinned evidence
 

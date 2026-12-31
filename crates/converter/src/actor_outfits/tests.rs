@@ -5,7 +5,11 @@ use shared::actor_outfits::{BIPED_BODY, BIPED_FEET, BIPED_HANDS};
 const NORD: u32 = 0x200;
 const ARGONIAN: u32 = 0x201;
 
-fn record(kind: &[u8; 4], id: u32, subrecords: Vec<(&[u8; 4], Vec<u8>)>) -> (u32, RawRecord) {
+pub(super) fn record(
+    kind: &[u8; 4],
+    id: u32,
+    subrecords: Vec<(&[u8; 4], Vec<u8>)>,
+) -> (u32, RawRecord) {
     (
         id,
         RawRecord {
@@ -29,7 +33,7 @@ fn text(value: &str) -> Vec<u8> {
     bytes
 }
 
-fn ids(ids: &[u32]) -> Vec<u8> {
+pub(super) fn ids(ids: &[u32]) -> Vec<u8> {
     ids.iter().flat_map(|id| id.to_le_bytes()).collect()
 }
 
@@ -301,7 +305,7 @@ fn skipped_items_are_counted_and_never_fatal() {
     assert_eq!(result.find(0x100).unwrap().parts.len(), 1);
     let expected: BTreeMap<String, usize> = [
         ("converted_model_missing", 1),
-        ("leveled_list", 1),
+        ("leveled_list_empty", 1),
         ("not_armor", 1),
         ("armor_without_armature", 1),
         ("item_missing", 1),
@@ -313,7 +317,7 @@ fn skipped_items_are_counted_and_never_fatal() {
 }
 
 #[test]
-fn unresolved_and_raceless_actors_get_no_outfit() {
+fn an_actor_without_a_body_is_dressed_and_one_without_a_race_is_not() {
     let result = resolve(
         vec![
             npc(0x100, Some(0x300), None),
@@ -334,7 +338,8 @@ fn unresolved_and_raceless_actors_get_no_outfit() {
         ],
         &["meshes/a/b.glb"],
     );
-    assert!(result.outfits.is_empty());
+    let dressed: Vec<_> = result.outfits.iter().map(|row| row.npc_id).collect();
+    assert_eq!(dressed, [0x100]);
 }
 
 #[test]
@@ -392,4 +397,85 @@ fn a_deleted_outfit_record_is_ignored() {
         &["meshes/a/b.glb"],
     );
     assert!(result.outfits.is_empty());
+}
+
+#[test]
+fn a_leveled_list_in_the_outfit_dresses_the_actor() {
+    let body = |id| armature(id, DEFAULT_RACE_FORM_ID, BIPED_BODY, Some("a\\b.nif"), None);
+    let entry = |item: u32| [1u32, item, 1].map(u32::to_le_bytes).concat();
+    let result = resolve(
+        vec![
+            npc(0x100, Some(0x300), None),
+            outfit(0x300, &[0x600]),
+            record(b"LVLI", 0x600, vec![(b"LVLO", entry(0x400))]),
+            armor(0x400, &[0x500]),
+            body(0x500),
+        ],
+        vec![model(0x100, NORD, "male", "body")],
+        &["meshes/a/b.glb"],
+    );
+    assert_eq!(result.find(0x100).unwrap().parts[0].armo_id, 0x400);
+    assert!(result.skipped.is_empty());
+}
+
+#[test]
+fn a_leveled_actor_wears_its_own_or_its_picks_outfit_on_the_picked_body() {
+    const LIST: u32 = 0x700;
+    let leveled = |id, flags: u16, outfit| {
+        let (id, mut record) = npc(id, outfit, Some(LIST));
+        record.subrecords[1].1[18..20].copy_from_slice(&flags.to_le_bytes());
+        (id, record)
+    };
+    let entry = |level: u32, item: u32| [level, item, 1].map(u32::to_le_bytes).concat();
+    let result = resolve(
+        vec![
+            leveled(0x100, USE_TRAITS, Some(0x300)),
+            leveled(0x101, USE_TRAITS | USE_INVENTORY, Some(0x300)),
+            // Only the inventory comes from the list: the body is the actor's own.
+            leveled(0x102, USE_INVENTORY, None),
+            record(
+                b"LVLN",
+                LIST,
+                vec![(b"LVLO", entry(1, 0x110)), (b"LVLO", entry(2, 0x111))],
+            ),
+            npc(0x110, Some(0x301), None),
+            npc(0x111, None, None),
+            outfit(0x300, &[0x400]),
+            outfit(0x301, &[0x401]),
+            armor(0x400, &[0x500]),
+            armor(0x401, &[0x501, 0x502]),
+            armature(
+                0x500,
+                ARGONIAN,
+                BIPED_BODY,
+                Some("m\\own.nif"),
+                Some("f\\own.nif"),
+            ),
+            armature(
+                0x501,
+                ARGONIAN,
+                BIPED_BODY,
+                Some("m\\pick.nif"),
+                Some("f\\pick.nif"),
+            ),
+            armature(0x502, NORD, BIPED_BODY, Some("m\\nord.nif"), None),
+        ],
+        vec![
+            model(0x100, 0, "male", "unresolved"),
+            model(0x101, 0, "male", "unresolved"),
+            model(0x102, NORD, "male", "body"),
+            model(0x110, ARGONIAN, "female", "body"),
+        ],
+        &[
+            "meshes/m/own.glb",
+            "meshes/f/own.glb",
+            "meshes/m/pick.glb",
+            "meshes/f/pick.glb",
+            "meshes/m/nord.glb",
+        ],
+    );
+    let scene = |id| result.find(id).unwrap().parts[0].scene.as_str();
+    assert_eq!(scene(0x100), "meshes/f/own.glb");
+    assert_eq!(scene(0x101), "meshes/f/pick.glb");
+    assert_eq!(scene(0x102), "meshes/m/nord.glb");
 }

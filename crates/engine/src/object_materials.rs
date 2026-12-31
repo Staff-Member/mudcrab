@@ -36,6 +36,7 @@ use bevy::{
     gltf::DefaultGltfImageSampler,
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     prelude::*,
+    render::render_resource::TextureFormat,
 };
 use rusqlite::Connection;
 use std::{
@@ -322,6 +323,61 @@ impl<M: Asset> Default for DiffuseMaterials<M> {
     }
 }
 
+/// The copies of swap images that differ from the loaded image, by what they were made from. A copy is
+/// a whole texture, up to 22 MB, so equal ones are made once.
+#[derive(Resource, Default)]
+struct SwapCopies(HashMap<AssetId<Image>, Vec<SwapCopy>>);
+
+struct SwapCopy {
+    format: TextureFormat,
+    sampler: ImageSampler,
+    copy: AssetId<Image>,
+}
+
+impl SwapCopies {
+    /// `source` seen through `format` and `sampler`: itself, an earlier copy, or a new one.
+    fn view(
+        &mut self,
+        images: &mut Assets<Image>,
+        source: &Handle<Image>,
+        format: TextureFormat,
+        sampler: ImageSampler,
+    ) -> Option<Handle<Image>> {
+        let image = images.get(source)?;
+        let view = image.texture_view_descriptor.as_ref();
+        // A linear image keeps its format for good. One that decodes may be made linear for another
+        // slot, so it is never shared.
+        if !format.is_srgb()
+            && image.texture_descriptor.format == format
+            && view.is_none_or(|view| view.format.is_none_or(|seen| seen == format))
+            && image.sampler == sampler
+        {
+            return Some(source.clone());
+        }
+        let copies = self.0.entry(source.id()).or_default();
+        copies.retain(|known| images.contains(known.copy));
+        if let Some(known) = copies
+            .iter()
+            .find(|known| known.format == format && known.sampler == sampler)
+        {
+            return images.get_strong_handle(known.copy);
+        }
+        let mut replacement = image.clone();
+        replacement.sampler = sampler.clone();
+        replacement.texture_descriptor.format = format;
+        if let Some(view) = &mut replacement.texture_view_descriptor {
+            view.format = Some(format);
+        }
+        let copy = images.add(replacement);
+        copies.push(SwapCopy {
+            format,
+            sampler,
+            copy: copy.id(),
+        });
+        Some(copy)
+    }
+}
+
 /// A material whose texture set a MODS entry replaces.
 trait SwappedMaterial: bevy::pbr::Material + Clone {
     fn standard(&mut self) -> &mut StandardMaterial;
@@ -359,6 +415,7 @@ impl Plugin for ObjectMaterialPlugin {
         app.init_asset::<NifDepthMaterial>()
             .init_resource::<DiffuseMaterials>()
             .init_resource::<DiffuseMaterials<NifDepthMaterial>>()
+            .init_resource::<SwapCopies>()
             .init_resource::<ReportedSwapRefusals>()
             .add_systems(
                 SpawnScene,
@@ -407,7 +464,7 @@ type SwapSurfaces<'w, 's, M = StandardMaterial> = Query<
 /// sampler. That is the glTF default sampler with the glTF default wrap, which repeats. Models,
 /// terrain and swaps share images by path, and the first request fixes the sampler for all of
 /// them, so a swap that asks first must ask the way the model loader would have.
-fn swap_image_sampler(default: Option<&DefaultGltfImageSampler>) -> ImageSamplerDescriptor {
+pub fn swap_image_sampler(default: Option<&DefaultGltfImageSampler>) -> ImageSamplerDescriptor {
     let mut sampler = default.map_or_else(crate::render::terrain_layer_sampler, |default| {
         default.get()
     });
@@ -509,6 +566,7 @@ fn bind_swapped<M: SwappedMaterial>(
     colour_srgb: bool,
     materials: &mut Assets<M>,
     cache: &mut DiffuseMaterials<M>,
+    copies: &mut SwapCopies,
     images: &mut Assets<Image>,
 ) -> Option<Result<(), String>> {
     let original = source.map_or_else(|| binding.0.clone(), |source| source.0.clone());
@@ -549,6 +607,7 @@ fn bind_swapped<M: SwappedMaterial>(
                 paths,
                 handles,
                 colour_srgb,
+                copies,
                 images,
             ) {
                 Ok(textures) => textures,
@@ -599,9 +658,9 @@ fn bind_swapped<M: SwappedMaterial>(
                                 })
                                 .is_ok()
                         }) {
-                            let mut replacement = replacement.clone();
-                            replacement.sampler = images.get(model_height)?.sampler.clone();
-                            standard.depth_map = Some(images.add(replacement));
+                            let format = replacement.texture_descriptor.format;
+                            let sampler = images.get(model_height)?.sampler.clone();
+                            standard.depth_map = copies.view(images, &height, format, sampler);
                         }
                     }
                 }
@@ -624,7 +683,7 @@ fn bind_swapped<M: SwappedMaterial>(
     Some(Ok(()))
 }
 
-/// Copies of the loaded images in the colour space and sampler of the slots they take. TX00 is
+/// The loaded images in the colour space and sampler of the slots they take, copied where they differ. TX00 is
 /// colour, which only a profile that decodes sRGB views as sRGB; TX01 is direction data.
 fn swap_textures(
     model: &StandardMaterial,
@@ -636,6 +695,7 @@ fn swap_textures(
     }: SwapPaths<'_>,
     handles: &HashMap<String, Handle<Image>>,
     colour_srgb: bool,
+    copies: &mut SwapCopies,
     images: &mut Assets<Image>,
 ) -> Result<SwapTextures, String> {
     let sampler_of = |texture: &Option<Handle<Image>>| {
@@ -657,10 +717,9 @@ fn swap_textures(
         let Some(path) = path else {
             return Ok(None);
         };
-        let image = images
-            .get(&handles[path])
-            .expect("every requested image is loaded");
-        let validate = |image, expectation| {
+        let shared = &handles[path];
+        let image = images.get(shared).expect("every requested image is loaded");
+        let validate = |image: &Image, expectation| {
             check_image(image, expectation).map_err(|mismatch| {
                 report_mismatch(&model_label, slot, path, &mismatch);
                 format!("{path}: {mismatch}")
@@ -674,16 +733,14 @@ fn swap_textures(
         } else {
             image.texture_descriptor.format.remove_srgb_suffix()
         };
-        let mut replacement = image.clone();
-        if let Some(sampler) = sampler {
-            replacement.sampler = sampler;
+        let sampler = sampler.unwrap_or_else(|| image.sampler.clone());
+        let view = copies
+            .view(images, shared, format, sampler)
+            .ok_or_else(|| format!("{path}: the image is gone"))?;
+        if let Some(image) = images.get(&view) {
+            validate(image, TextureSlotExpectation::flat_2d_colour(srgb))?;
         }
-        replacement.texture_descriptor.format = format;
-        if let Some(view) = &mut replacement.texture_view_descriptor {
-            view.format = Some(format);
-        }
-        validate(&replacement, TextureSlotExpectation::flat_2d_colour(srgb))?;
-        Ok(Some(images.add(replacement)))
+        Ok(Some(view))
     };
     Ok(SwapTextures {
         diffuse: build("swap.base_color", diffuse, colour_srgb, diffuse_sampler)?,
@@ -711,6 +768,7 @@ fn apply_swaps(
     mut depth_materials: ResMut<Assets<NifDepthMaterial>>,
     mut cache: ResMut<DiffuseMaterials>,
     mut depth_cache: ResMut<DiffuseMaterials<NifDepthMaterial>>,
+    mut copies: ResMut<SwapCopies>,
     mut reported: ResMut<ReportedSwapRefusals>,
 ) {
     let colour_srgb = profile
@@ -857,6 +915,7 @@ fn apply_swaps(
                                 colour_srgb,
                                 &mut materials,
                                 &mut cache,
+                                &mut copies,
                                 &mut images,
                             )
                         } else if let Ok((_, mut binding, source)) = depth_surfaces.get_mut(entity)
@@ -873,6 +932,7 @@ fn apply_swaps(
                                 colour_srgb,
                                 &mut depth_materials,
                                 &mut depth_cache,
+                                &mut copies,
                                 &mut images,
                             )
                         } else {

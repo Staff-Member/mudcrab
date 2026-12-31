@@ -1235,11 +1235,11 @@
       "disposition": "partial",
       "evidence": [
         {
-          "anchor": "let creature_head = creature_head_body",
+          "anchor": "let mut creature_candidates = if head_candidates.is_empty() {",
           "path": "crates/converter/src/actor_models.rs"
         },
         {
-          "anchor": "if standard_slot.is_none() && creature_head {",
+          "anchor": "let candidates = if head_slot {",
           "path": "crates/converter/src/actor_models.rs"
         },
         {
@@ -1279,7 +1279,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1401,7 +1401,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1429,7 +1429,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1457,7 +1457,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1532,7 +1532,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1560,7 +1560,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1588,7 +1588,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1616,7 +1616,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1644,7 +1644,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1672,7 +1672,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -1895,7 +1895,7 @@
           "path": "crates/engine/src/actor_outfit.rs"
         },
         {
-          "anchor": "let requests = outfit",
+          "anchor": "let worn = outfit.worn.iter().cloned().map(Piece::Worn);",
           "path": "crates/engine/src/actor_outfit.rs"
         }
       ],
@@ -2220,11 +2220,11 @@
       "evidence": [
         {
           "anchor": "const FILE_COMPRESSION_TOGGLE: u32 = 0x4000_0000;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "^ (record.size_flags & FILE_COMPRESSION_TOGGLE != 0);",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2235,15 +2235,15 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "stored_size,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "issue": "#1034",
@@ -2255,11 +2255,11 @@
       "evidence": [
         {
           "anchor": "const ARCHIVE_COMPRESSED: u32 = 0x0004;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "let is_compressed = (archive_flags & ARCHIVE_COMPRESSED != 0)",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2270,11 +2270,11 @@
       "evidence": [
         {
           "anchor": "const ARCHIVE_EMBED_FILE_NAMES: u32 = 0x0100;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "if archive_flags & ARCHIVE_EMBED_FILE_NAMES != 0 {",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2285,15 +2285,15 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "ensure!(",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "issue": "#1034",
@@ -2305,15 +2305,15 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "ensure!(",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "issue": "#1034",
@@ -2325,11 +2325,11 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2340,11 +2340,11 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2355,11 +2355,11 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2370,11 +2370,11 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -2385,15 +2385,15 @@
       "evidence": [
         {
           "anchor": "const KNOWN_ARCHIVE_FLAGS: u32 = 0x03ff;",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "archive_flags & !KNOWN_ARCHIVE_FLAGS == 0,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         },
         {
           "anchor": "stored_size,",
-          "path": "crates/converter/src/archive/bsa.rs"
+          "path": "crates/game-files/src/bsa.rs"
         }
       ],
       "issue": "#1034",
@@ -2722,7 +2722,7 @@
       ],
       "issue": "#1037",
       "owner": "Mudcrab maintainers",
-      "reason": "Exterior flat water spawns whenever exported XCLW (clamped to -2^31, NULL when >= +2^31) or WRLD default water height passes FlatWater::from_terrain (< 1e7) without checking data_flags & 0x2 (has_water), and interior water pools are not spawned."
+      "reason": "Exterior flat water spawns whenever exported XCLW (clamped to -2^31, NULL when >= +2^31) or WRLD default water height passes FlatWater::from_terrain ([-2^31, 2^31), dropped heights logged) without checking data_flags & 0x2 (has_water), and interior water pools are not spawned."
     },
     "CELL.DATA.hastempdata": {
       "disposition": "not-applicable",
@@ -11462,7 +11462,7 @@
         }
       ],
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled item list resolution is not implemented in Mudcrab (actor_outfits skips LVLI as leveled_list)."
+      "reason": "Leveled items are not resolved into inventories, containers or merchants. Only the converter reads LVLI, to draw the armor of an NPC_ default outfit (actor_outfits/leveled.rs), without the special loot curve."
     },
     "LVLI.LVLF.calculate_from_all_levels_player_s_level": {
       "disposition": "system-not-implemented",
@@ -11473,7 +11473,7 @@
         }
       ],
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled item list resolution is not implemented in Mudcrab (actor_outfits skips LVLI as leveled_list)."
+      "reason": "Leveled items are not resolved into inventories, containers or merchants. Only the converter reads LVLI, to draw the armor of an NPC_ default outfit (actor_outfits/leveled.rs), without the special loot curve."
     },
     "LVLI.LVLF.special_loot": {
       "disposition": "system-not-implemented",
@@ -11484,7 +11484,7 @@
         }
       ],
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled item list resolution is not implemented in Mudcrab (actor_outfits skips LVLI as leveled_list)."
+      "reason": "Leveled items are not resolved into inventories, containers or merchants. Only the converter reads LVLI, to draw the armor of an NPC_ default outfit (actor_outfits/leveled.rs), without the special loot curve."
     },
     "LVLI.LVLF.use_all": {
       "disposition": "system-not-implemented",
@@ -11495,7 +11495,7 @@
         }
       ],
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled item list resolution is not implemented in Mudcrab (actor_outfits skips LVLI as leveled_list)."
+      "reason": "Leveled items are not resolved into inventories, containers or merchants. Only the converter reads LVLI, to draw the armor of an NPC_ default outfit (actor_outfits/leveled.rs), without the special loot curve."
     },
     "LVLN.LVLF.calculate_for_each_item_in_count": {
       "disposition": "system-not-implemented",
@@ -11506,7 +11506,7 @@
         }
       ],
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled actor list resolution is not implemented in Mudcrab (actor_models skips LVLN TPLT as LeveledTraitsTemplate)."
+      "reason": "No leveled actors are spawned. The one pick that gives a templated NPC_ its body and outfit (shared/leveled.rs, #661) needs one entry only."
     },
     "LVLN.LVLF.calculate_from_all_levels_player_s_level": {
       "disposition": "system-not-implemented",
@@ -11517,7 +11517,7 @@
         }
       ],
       "owner": "Mudcrab maintainers",
-      "reason": "Leveled actor list resolution is not implemented in Mudcrab (actor_models skips LVLN TPLT as LeveledTraitsTemplate)."
+      "reason": "No leveled actors are spawned. The one pick that gives a templated NPC_ its body and outfit (shared/leveled.rs, #661) reads this flag at a fixed level."
     },
     "LVSP.LVLF.calculate_for_each_item_in_count": {
       "disposition": "system-not-implemented",
@@ -15703,7 +15703,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15722,7 +15722,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15741,7 +15741,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15760,7 +15760,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15779,7 +15779,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15798,7 +15798,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15817,7 +15817,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15836,7 +15836,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15855,7 +15855,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15874,7 +15874,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15893,7 +15893,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15912,7 +15912,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15931,7 +15931,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15950,7 +15950,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15969,7 +15969,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -15988,7 +15988,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16007,7 +16007,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16026,7 +16026,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16045,7 +16045,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16064,7 +16064,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16083,7 +16083,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16102,7 +16102,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16121,7 +16121,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16140,7 +16140,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16159,7 +16159,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16178,7 +16178,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16197,7 +16197,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16216,7 +16216,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16235,7 +16235,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -16396,7 +16396,7 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "// No death pose or ragdoll exists yet. A placed corpse keeps its bind",
+          "anchor": "// `actor_rest_pose` lays a corpse with a stored pose down. Any other keeps its",
           "path": "crates/engine/src/streaming.rs"
         }
       ],
@@ -25430,7 +25430,7 @@
           "path": "crates/converter/src/actor_models.rs"
         },
         {
-          "anchor": "let female = model.sex == \"female\";",
+          "anchor": "let female = body.sex == \"female\";",
           "path": "crates/converter/src/actor_outfits.rs"
         },
         {
@@ -25699,11 +25699,11 @@
       "disposition": "partial",
       "evidence": [
         {
-          "anchor": "const USE_INVENTORY: u16 = 0x0100;",
-          "path": "crates/converter/src/actor_outfits.rs"
+          "anchor": "pub const USE_INVENTORY: u16 = 0x0100;",
+          "path": "crates/shared/src/leveled.rs"
         },
         {
-          "anchor": "fn effective_outfit(records: &HashMap<u32, RawRecord>, npc_id: u32) -> Option<u32> {",
+          "anchor": "fn effective_outfit(",
           "path": "crates/converter/src/actor_outfits.rs"
         },
         {
@@ -25805,7 +25805,7 @@
       ],
       "issue": "#1044",
       "owner": "Mudcrab maintainers",
-      "reason": "actor_models reads ACBS bytes 18..20 bit 0 (0x0001) and follows NPC_ TPLT chains for sex, RNAM race, WNAM skin, and FaceGen head, and physics.rs checks USE_TRAITS on player NPC_; missing QNAM skin tone and NAM7 body weight inheritance (suppressed/own-record in actor_models.rs:266-270) and LVLN leveled-template resolution (skipped as LeveledTraitsTemplate)."
+      "reason": "actor_models reads ACBS bytes 18..20 bit 0 (0x0001) and follows NPC_ TPLT chains for sex, RNAM race, WNAM skin, and FaceGen head, and physics.rs checks USE_TRAITS on player NPC_; missing QNAM skin tone and NAM7 body weight inheritance (suppressed/own-record in actor_models.rs:266-270). A leveled (LVLN) template gives one pick per base record (shared/leveled.rs, #661)."
     },
     "NPC_.ACBS.unique": {
       "disposition": "system-not-implemented",
@@ -30644,7 +30644,7 @@
           "path": "crates/converter/src/actor_models.rs"
         },
         {
-          "anchor": "let creature_head_body = race_view.find(b\"DATA\").is_some_and(|data| data.len() >= 36)",
+          "anchor": "let creature_body = race_view.find(b\"DATA\").is_some_and(|data| data.len() >= 36)",
           "path": "crates/converter/src/actor_models.rs"
         },
         {

@@ -245,6 +245,22 @@ impl Conversation {
         self.talk.as_ref().map(|talk| talk.speaker)
     }
 
+    /// What the screen shows of the conversation. `None` without one.
+    pub(crate) fn report(&self) -> Option<serde_json::Value> {
+        let talk = self.talk.as_ref()?;
+        let choices = talk.choices.as_ref().map(|choices| {
+            let texts = choices.iter().map(|(_, text)| text);
+            texts.collect::<Vec<_>>()
+        });
+        Some(serde_json::json!({
+            "speaker": format!("{:08X}", talk.speaker),
+            "name": talk.name,
+            "said": talk.said,
+            "choices": choices,
+            "marked": talk.marked,
+        }))
+    }
+
     /// Whether the conversation takes the input of the player.
     pub fn blocks_gameplay(&self) -> bool {
         self.talk.is_some() || self.closing

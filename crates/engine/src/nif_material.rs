@@ -12,11 +12,11 @@ use ::gltf::material::AlphaMode as GltfAlphaMode;
 use bevy::{
     asset::{AssetPath, LoadContext, embedded_asset},
     gltf::{
-        DefaultGltfImageSampler, GltfMaterial,
+        DefaultGltfImageSampler, GltfAssetLabel, GltfLoaderSettings, GltfMaterial,
         extensions::{ErasedGltfExtensionHandler, GltfExtensionHandler, GltfExtensionHandlers},
         gltf,
     },
-    image::ImageSamplerDescriptor,
+    image::{ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
@@ -25,6 +25,7 @@ use bevy::{
 };
 use shared::material_values::{MATERIAL_VALUES_FILE, MaterialValuesFile};
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     convert::Infallible,
     path::Path,
@@ -279,6 +280,53 @@ struct PaletteLookup {
     alpha: bool,
 }
 
+/// The glTF texture indices of every `"semantic": "greyscale"` slot in
+/// `OPEN_SKYRIM_material.textureSlots`.
+fn greyscale_texture_indices<'a>(
+    material: &'a gltf::Material<'_>,
+) -> impl Iterator<Item = usize> + 'a {
+    material
+        .extensions()
+        .and_then(|extensions| extensions.get("OPEN_SKYRIM_material"))
+        .and_then(|extension| extension.get("textureSlots"))
+        .and_then(|slots| slots.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|slot| slot.get("semantic").and_then(|value| value.as_str()) == Some("greyscale"))
+        .filter_map(|slot| {
+            let Ok(index) = usize::try_from(slot.get("texture")?.as_u64()?) else {
+                return None;
+            };
+            Some(index)
+        })
+}
+
+fn percent_decode(input: &str) -> Option<Cow<'_, str>> {
+    if !input.contains('%') {
+        return Some(Cow::Borrowed(input));
+    }
+    let bytes = input.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && let Some(hex) = bytes.get(index + 1..index + 3)
+            && let Ok(hex) = std::str::from_utf8(hex)
+            && let Ok(value) = u8::from_str_radix(hex, 16)
+        {
+            output.push(value);
+            index += 3;
+        } else {
+            output.push(bytes[index]);
+            index += 1;
+        }
+    }
+    let Ok(decoded) = String::from_utf8(output) else {
+        return None;
+    };
+    Some(Cow::Owned(decoded))
+}
+
 /// The palette lookup of a converted effect material, if its flags enable one and the converter
 /// published the palette as the `greyscale` slot of `OPEN_SKYRIM_material`.
 fn palette_lookup(material: &gltf::Material<'_>) -> Option<PaletteLookup> {
@@ -292,15 +340,9 @@ fn palette_lookup(material: &gltf::Material<'_>) -> Option<PaletteLookup> {
     if !color && !alpha {
         return None;
     }
-    let texture = extension
-        .get("textureSlots")?
-        .as_array()?
-        .iter()
-        .find(|slot| slot.get("semantic").and_then(|value| value.as_str()) == Some("greyscale"))?
-        .get("texture")?
-        .as_u64()?;
+    let texture = greyscale_texture_indices(material).next()?;
     Some(PaletteLookup {
-        texture: usize::try_from(texture).ok()?,
+        texture,
         color,
         alpha,
     })
@@ -339,6 +381,18 @@ fn effect_palette_material(
             raw_colour_texels,
         ),
     }
+}
+
+/// Retags a still-sRGB palette texture on `material` to its raw-texel UNORM twin, returning
+/// whether it changed.
+pub fn retag_effect_palette_to_raw_texels(
+    material: &EffectPaletteMaterial,
+    images: &mut Assets<Image>,
+) -> bool {
+    material
+        .extension
+        .palette()
+        .is_some_and(|palette| crate::raw_texel::retag_to_raw_texels(images, palette))
 }
 
 /// The stand-ins a primitive may render with, as (kind, slot) pairs. They are candidates: a
@@ -451,6 +505,9 @@ struct NativeMaterialHandler {
     empty_slots: HashMap<[u8; 4], Handle<Image>>,
     /// Whether this load has logged a surface that the material values file does not cover.
     reported_missing_values: bool,
+    /// Preloaded raw-texel handles for external palette/greyscale textures under `skyrim`, kept
+    /// alive until bevy_gltf reuses them while loading the glTF textures.
+    raw_palette_handles: Vec<Handle<Image>>,
 }
 
 /// What to log for a lit surface without NIF material values.
@@ -557,6 +614,13 @@ impl NativeMaterialHandler {
     fn palette(&self, material: &gltf::Material<'_>) -> Option<(PaletteLookup, Handle<Image>)> {
         let lookup = palette_lookup(material)?;
         Some((lookup, self.textures.get(lookup.texture)?.clone()))
+    }
+
+    fn default_sampler(&self) -> ImageSamplerDescriptor {
+        self.default_sampler
+            .as_ref()
+            .and_then(|sampler| sampler.lock().ok().map(|sampler| sampler.clone()))
+            .unwrap_or_else(ImageSamplerDescriptor::linear)
     }
 
     /// Adds `"{label}/skin"`, a [`SkyrimSkinMaterial`] over `base`, and `"{label}/skin_images"`,
@@ -835,6 +899,31 @@ fn is_additive_emittance_decal(source: &gltf::Material<'_>, state: NifDepthState
         && has_external_emittance(source)
 }
 
+/// The glow card of a fire: an additive effect surface without a palette, whose warm colour is in
+/// its vertices. As a lit surface it would draw its emission in plain white, because glTF emission
+/// takes neither the source texture nor the vertex colour.
+fn is_fire_glow(path: &std::path::Path, source: &gltf::Material<'_>) -> bool {
+    shared::world_assets::is_fire_model(&path.to_string_lossy().replace('\\', "/"))
+        && native_tag(source, "shaderFamily", "effect")
+        && authored_blend_factors(source) == Some(crate::nif_depth::SOURCE_ALPHA_ADDITIVE)
+        && source
+            .pbr_metallic_roughness()
+            .base_color_texture()
+            .is_some()
+        && palette_lookup(source).is_none()
+}
+
+/// Multiplies the source texture and the vertex colour by the packed emission, without lighting.
+fn emit_through_texture(material: &mut StandardMaterial) {
+    let alpha = material.base_color.to_linear().alpha;
+    material.base_color = Color::LinearRgba(LinearRgba {
+        alpha,
+        ..material.emissive
+    });
+    material.unlit = true;
+    material.fog_enabled = false;
+}
+
 fn native_depth_state(
     material: &gltf::Material<'_>,
     alpha_mode: AlphaMode,
@@ -894,17 +983,78 @@ impl GltfExtensionHandler for NativeMaterialHandler {
         Box::new(self.clone())
     }
 
+    fn on_root(
+        &mut self,
+        context: &mut LoadContext<'_>,
+        gltf: &gltf::Gltf,
+        settings: &GltfLoaderSettings,
+    ) {
+        if !self.raw_colour_texels {
+            return;
+        }
+        let mut seen = HashSet::new();
+        let mut indices = Vec::new();
+        for material in gltf.materials() {
+            if let Some(lookup) = palette_lookup(&material)
+                && seen.insert(lookup.texture)
+            {
+                indices.push(lookup.texture);
+            }
+            for index in greyscale_texture_indices(&material) {
+                if seen.insert(index) {
+                    indices.push(index);
+                }
+            }
+        }
+        if indices.is_empty() {
+            return;
+        }
+        let textures: Vec<gltf::Texture<'_>> = gltf.textures().collect();
+        let default_sampler = settings
+            .default_sampler
+            .clone()
+            .unwrap_or_else(|| self.default_sampler());
+        let render_asset_usages = settings.load_materials;
+        for index in indices {
+            let Some(texture) = textures.get(index) else {
+                continue;
+            };
+            let ::gltf::image::Source::Uri { uri, .. } = texture.source().source() else {
+                continue;
+            };
+            let Some(decoded) = percent_decode(uri) else {
+                continue;
+            };
+            if decoded.starts_with("data:") {
+                continue;
+            }
+            let Ok(path) = context.path().resolve_embed_str(&decoded) else {
+                continue;
+            };
+            let sampler_descriptor = if settings.override_sampler {
+                default_sampler.clone()
+            } else {
+                gltf_sampler(texture, &default_sampler)
+            };
+            let handle = context
+                .load_builder()
+                .with_settings(move |image_settings: &mut ImageLoaderSettings| {
+                    image_settings.is_srgb = false;
+                    image_settings.sampler = ImageSampler::Descriptor(sampler_descriptor.clone());
+                    image_settings.asset_usage = render_asset_usages;
+                })
+                .load::<Image>(path);
+            self.raw_palette_handles.push(handle);
+        }
+    }
+
     fn on_texture(&mut self, texture: &gltf::Texture<'_>, handle: Handle<Image>) {
         let index = texture.index();
         if self.textures.len() <= index {
             self.textures.resize(index + 1, Handle::default());
         }
         self.textures[index] = handle;
-        let default_sampler = self
-            .default_sampler
-            .as_ref()
-            .and_then(|sampler| sampler.lock().ok().map(|sampler| sampler.clone()))
-            .unwrap_or_else(ImageSamplerDescriptor::linear);
+        let default_sampler = self.default_sampler();
         self.samplers
             .insert(index, gltf_sampler(texture, &default_sampler));
     }
@@ -918,7 +1068,8 @@ impl GltfExtensionHandler for NativeMaterialHandler {
         label: &str,
     ) {
         let palette = self.palette(source);
-        if !self.needs_native(source) && palette.is_none() {
+        let fire_glow = is_fire_glow(context.path().path(), source);
+        if !self.needs_native(source) && palette.is_none() && !fire_glow {
             return;
         }
         // Reuse Bevy's fully constructed standard material instead of duplicating
@@ -986,13 +1137,11 @@ impl GltfExtensionHandler for NativeMaterialHandler {
             // Sample the source colour and alpha without lighting the overlay as a solid wall.
             // STAND-IN(#984): Use the packed emission as the source multiplier and skip
             // surface fog until the retail effect's tint and fog evaluation are traced.
-            let alpha = material.base_color.to_linear().alpha;
-            material.base_color = Color::LinearRgba(LinearRgba {
-                alpha,
-                ..material.emissive
-            });
-            material.unlit = true;
-            material.fog_enabled = false;
+            emit_through_texture(&mut material);
+        } else if fire_glow {
+            // STAND-IN(#984): The tint and fog of the same decals, for the glow of a fire. Other
+            // additive effects without a palette still draw their emission in plain white.
+            emit_through_texture(&mut material);
         }
         if let Some(state) = depth {
             self.depth_states.insert(label.to_owned(), state);
@@ -1016,6 +1165,19 @@ impl GltfExtensionHandler for NativeMaterialHandler {
         }
         match palette {
             Some((lookup, image)) => {
+                if self.raw_colour_texels {
+                    let texture_label = GltfAssetLabel::Texture(lookup.texture).to_string();
+                    if let Some(labeled) = context
+                        .get_labeled(&texture_label)
+                        .and_then(|asset| asset.get::<Image>())
+                        && let Some(twin) =
+                            crate::raw_texel::unorm_twin(labeled.texture_descriptor.format)
+                    {
+                        let mut raw = labeled.clone();
+                        raw.texture_descriptor.format = twin;
+                        context.add_labeled_asset(texture_label, raw);
+                    }
+                }
                 let holder = format!("{label}/nif_palette_image");
                 let image_holder = context.add_labeled_asset(
                     holder.clone(),
@@ -1125,7 +1287,7 @@ impl GltfExtensionHandler for NativeMaterialHandler {
         if self.raw_colour_texels && retail::refracts(material) {
             entity.insert(Visibility::Hidden);
         }
-        if palette || self.needs_native(material) {
+        if palette || self.needs_native(material) || is_fire_glow(context.path().path(), material) {
             let source = entity
                 .get::<MeshMaterial3d<StandardMaterial>>()
                 .expect("NifMaterialPlugin requires the stock PBR glTF handler before it")

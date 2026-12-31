@@ -20,8 +20,8 @@ fn notices_are_printed_on_complete_and_incomplete_runs() {
         fs::create_dir_all(data.join("Optional")).unwrap();
         fs::write(data.join("Optional/Unused.esp"), b"ignored plugin").unwrap();
         if incomplete {
-            fs::create_dir(data.join("textures")).unwrap();
-            fs::write(data.join("textures/bad.dds"), b"not a DDS").unwrap();
+            fs::create_dir(data.join("scripts")).unwrap();
+            fs::write(data.join("scripts/bad.pex"), b"not a PEX").unwrap();
         }
         let output = directory.path().join("modern");
         let report_path = directory.path().join("report.json");
@@ -259,8 +259,8 @@ fn the_converter_binary_prints_a_few_status_lines_and_a_summary() {
 fn a_failed_run_prints_what_went_wrong_and_the_command_that_resumes_it() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("Data");
-    fs::create_dir_all(data.join("textures")).unwrap();
-    fs::write(data.join("textures/bad.dds"), b"not a DDS").unwrap();
+    fs::create_dir_all(data.join("scripts")).unwrap();
+    fs::write(data.join("scripts/bad.pex"), b"not a PEX").unwrap();
     let output = directory.path().join("modern");
 
     let run = Command::new(env!("CARGO_BIN_EXE_converter"))
@@ -274,7 +274,7 @@ fn a_failed_run_prints_what_went_wrong_and_the_command_that_resumes_it() {
     assert!(!run.status.success());
     assert!(stderr.contains("Conversion failed after"), "{stderr}");
     // The path is printed in the platform's own separators.
-    assert!(stderr.contains("bad.dds"), "{stderr}");
+    assert!(stderr.contains("bad.pex"), "{stderr}");
     assert!(stderr.contains("The staging folder was kept"), "{stderr}");
     assert!(stderr.contains("Resume where it stopped with:"), "{stderr}");
     assert!(stderr.contains("--resume-staging"), "{stderr}");
@@ -304,8 +304,8 @@ fn a_failed_run_prints_what_went_wrong_and_the_command_that_resumes_it() {
 fn an_incomplete_run_does_not_call_itself_complete() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("Data");
-    fs::create_dir_all(data.join("textures")).unwrap();
-    fs::write(data.join("textures/bad.dds"), b"not a DDS").unwrap();
+    fs::create_dir_all(data.join("scripts")).unwrap();
+    fs::write(data.join("scripts/bad.pex"), b"not a PEX").unwrap();
     let output = directory.path().join("modern");
 
     let run = Command::new(env!("CARGO_BIN_EXE_converter"))

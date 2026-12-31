@@ -11,6 +11,7 @@ pub mod collision;
 pub mod compose;
 pub mod config;
 mod controls;
+pub mod derive_grass;
 pub mod derive_material_values;
 pub mod derive_object_lod;
 pub mod derive_outfits;
@@ -20,6 +21,7 @@ pub mod esm;
 pub mod extensions;
 mod input_inventory;
 pub mod integration;
+mod interface_font;
 pub mod lip;
 pub mod lod;
 pub mod material;
@@ -49,7 +51,10 @@ pub use check::{
     CheckCancelled, CheckMode, CheckProblem, CheckReport, check_output, check_output_with_cancel,
 };
 pub use config::{
-    OutputDirError, PipelineConfig, TextureEncoder, check_output_dir, find_resumable_staging,
+    OutputDirError, PipelineConfig, STAGING_OWNER_FILE, StagingDirError, StagingDiscovery,
+    TextureEncoder, check_output_dir, default_ingestion_cache_dir, delete_staging_dir,
+    discover_staging, find_resumable_staging, verify_owned_staging_dir, verify_resumable_staging,
+    write_staging_owner_marker,
 };
 pub use esm::EsmParser;
 pub use integration::IntegrationReport;

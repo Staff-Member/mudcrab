@@ -80,10 +80,13 @@ class WorkspaceTests(unittest.TestCase):
     def cargo_env(self, args, label, extra_env=None, sccache="/fake/sccache", server_ok=True,
                   normal_priority=False):
         """The environment the cargo child process receives."""
-        # A developer's own wrapper or opt-out must not leak into these tests.
+        # A developer's own wrapper, job caps, devenv profile, or Cargo home must not leak into tests.
         clean = {key: value for key, value in os.environ.items()
                  if key not in ("RUSTC_WRAPPER", "MUDCRAB_NO_SCCACHE", "SCCACHE_CACHE_SIZE",
-                                "SCCACHE_DIR", "SCCACHE_BASEDIRS")}
+                                "SCCACHE_DIR", "SCCACHE_BASEDIRS", "CARGO_BUILD_JOBS",
+                                "MUDCRAB_CARGO_BUILD_JOBS", "MUDCRAB_NO_JOB_CAP",
+                                "DEVENV_PROFILE")}
+        clean["CARGO_HOME"] = str(self.base / "cargo-home")
         seen = []
         original_run = subprocess.run
         def run(command, **run_kwargs):
@@ -168,6 +171,68 @@ class WorkspaceTests(unittest.TestCase):
                                   normal_priority=True)
         self.assertEqual(kept["RUSTC_WRAPPER"], "/caller/wrapper")
         self.assertIn("RUSTC_WRAPPER=/caller/wrapper", stderr.getvalue())
+
+    def test_low_priority_and_sccache_discover_linux_and_nixos_fixed_paths(self):
+        with patch.object(workspace.sys, "platform", "linux"), \
+                patch.object(workspace.Path, "is_file",
+                             autospec=True,
+                             side_effect=lambda p: p.as_posix() == "/run/current-system/sw/bin/nice"):
+            self.assertEqual(workspace.Workspace.low_priority_prefix(),
+                             ["/run/current-system/sw/bin/nice", "-n", "19"])
+        clean_env = {k: v for k, v in os.environ.items() if k != "DEVENV_PROFILE"}
+        for candidate in ("/usr/bin/sccache", "/run/current-system/sw/bin/sccache"):
+            with patch.dict(os.environ, clean_env, clear=True), \
+                    patch.object(workspace.Path, "is_file",
+                                 autospec=True,
+                                 side_effect=lambda p, target=candidate: p.as_posix() == target):
+                self.assertEqual(workspace.Workspace.sccache_path(), candidate)
+        devenv_bin = "/nix/store/fake-devenv-profile/bin/sccache"
+        with patch.dict(os.environ, {**clean_env, "DEVENV_PROFILE": "/nix/store/fake-devenv-profile"}, clear=True), \
+                patch.object(workspace.Path, "is_file",
+                             autospec=True,
+                             side_effect=lambda p: p.as_posix() == devenv_bin):
+            self.assertEqual(Path(workspace.Workspace.sccache_path()).as_posix(), devenv_bin)
+
+    def test_concurrent_cargo_builds_cap_jobs_and_respect_overrides(self):
+        # Single build leaves CARGO_BUILD_JOBS unset.
+        single = self.cargo_env(["check", "--locked"], None)
+        self.assertNotIn("CARGO_BUILD_JOBS", single)
+
+        # Holding a second build lease divides available cores across active builds.
+        other_lock = self.ws.root / "locks" / "slot-1.lock"
+        with workspace.lease(other_lock), patch.object(workspace.os, "cpu_count", return_value=12):
+            capped = self.cargo_env(["check", "--locked"], None)
+            self.assertEqual(capped["CARGO_BUILD_JOBS"], "6")
+            # Explicit opt-out, caller env, explicit -j/--jobs, and explicit override are respected.
+            opted_out = self.cargo_env(["check", "--locked"], None, {"MUDCRAB_NO_JOB_CAP": "1"})
+            self.assertNotIn("CARGO_BUILD_JOBS", opted_out)
+            caller_env = self.cargo_env(["check", "--locked"], None, {"CARGO_BUILD_JOBS": "3"})
+            self.assertEqual(caller_env["CARGO_BUILD_JOBS"], "3")
+            explicit_flag = self.cargo_env(["check", "-j", "4", "--locked"], None)
+            self.assertNotIn("CARGO_BUILD_JOBS", explicit_flag)
+            custom = self.cargo_env(["check", "--locked"], None, {"MUDCRAB_CARGO_BUILD_JOBS": "5"})
+            self.assertEqual(custom["CARGO_BUILD_JOBS"], "5")
+
+            # Lower [build] jobs in Cargo config is preserved (never raised by the cap).
+            cargo_home = self.base / "cargo-home-low"
+            cargo_home.mkdir(exist_ok=True)
+            (cargo_home / "config.toml").write_text("[build]\njobs = 2\n", encoding="utf-8")
+            low_cfg = self.cargo_env(["check", "--locked"], None, {"CARGO_HOME": str(cargo_home)})
+            self.assertNotIn("CARGO_BUILD_JOBS", low_cfg)
+
+            # Negative [build] jobs (-11 on 12 CPUs -> 1) is also preserved.
+            cargo_home_neg = self.base / "cargo-home-neg"
+            cargo_home_neg.mkdir(exist_ok=True)
+            (cargo_home_neg / "config.toml").write_text("[build]\njobs = -11\n", encoding="utf-8")
+            neg_cfg = self.cargo_env(["check", "--locked"], None, {"CARGO_HOME": str(cargo_home_neg)})
+            self.assertNotIn("CARGO_BUILD_JOBS", neg_cfg)
+
+            # Higher [build] jobs (10 > 6) is still capped down to 6.
+            cargo_home_high = self.base / "cargo-home-high"
+            cargo_home_high.mkdir(exist_ok=True)
+            (cargo_home_high / "config.toml").write_text("[build]\njobs = 10\n", encoding="utf-8")
+            high_cfg = self.cargo_env(["check", "--locked"], None, {"CARGO_HOME": str(cargo_home_high)})
+            self.assertEqual(high_cfg["CARGO_BUILD_JOBS"], "6")
 
     def run_build(self, label=None, returncode=0):
         observed = []
@@ -422,12 +487,83 @@ with module.lease(pathlib.Path(sys.argv[2])):
         with self.assertRaises(ValueError):
             self.ws.register_pack("baseline", pack)
 
+    def test_a_pack_being_written_cannot_be_registered(self):
+        pack = self.base / "written-pack"
+        pack.mkdir()
+        (pack / "conversion-manifest.json").write_text('{"complete": true}')
+        (pack / "integration-report.json").write_text('{"passed": true}')
+        with workspace.lease(pack.with_name("written-pack.lock")):
+            with self.assertRaises(OSError):
+                self.ws.register_pack("written", pack)
+        self.ws.register_pack("written", pack)
+
+    def test_a_reader_and_a_read_only_lock_do_not_block_registration(self):
+        pack = self.base / "read-pack"
+        pack.mkdir()
+        (pack / "conversion-manifest.json").write_text('{"complete": true}')
+        (pack / "integration-report.json").write_text('{"passed": true}')
+        lock = pack.with_name("read-pack.lock")
+        lock.touch()
+        lock.chmod(0o444)
+        self.addCleanup(lock.chmod, 0o644)
+        with workspace.lease(lock, shared=True):
+            self.ws.register_pack("read", pack)
+
     def test_incomplete_packs_are_not_registered(self):
         pack = self.base / "incomplete"
         pack.mkdir()
         workspace.write_json(pack / "conversion-manifest.json", {"complete": False})
         with self.assertRaises(ValueError):
             self.ws.register_pack("incomplete", pack)
+
+    def test_pack_registration_copies_the_converter_identity_when_present(self):
+        pack = self.base / "identified pack"
+        pack.mkdir()
+        workspace.write_json(pack / "conversion-manifest.json", {
+            "complete": True,
+            "converter_revision": "abc123",
+            "converter_program_sha256": "deadbeef",
+            "source_converter_revision": "source123",
+            "source_converter_program_sha256": "sourceef",
+        })
+        workspace.write_json(pack / "integration-report.json", {"passed": True})
+        self.ws.register_pack("identified", pack)
+        entry = workspace.read_json(self.store / "packs.json")["identified"]
+        self.assertEqual(entry["converter_revision"], "abc123")
+        self.assertEqual(entry["converter_program_sha256"], "deadbeef")
+        self.assertEqual(entry["source_converter_revision"], "source123")
+        self.assertEqual(entry["source_converter_program_sha256"], "sourceef")
+        self.assertEqual(self.ws.pack_path("identified"), pack.resolve())
+        # Re-registering the same pack is idempotent, identity included.
+        self.ws.register_pack("identified", pack)
+        # A re-saved manifest whose current identity was cleared registers no current
+        # producer, while the preserved source producer still registers.
+        cleared = self.base / "cleared pack"
+        cleared.mkdir()
+        workspace.write_json(cleared / "conversion-manifest.json", {
+            "complete": True,
+            "source_converter_revision": "source123",
+            "source_converter_program_sha256": "sourceef",
+        })
+        workspace.write_json(cleared / "integration-report.json", {"passed": True})
+        self.ws.register_pack("cleared", cleared)
+        entry = workspace.read_json(self.store / "packs.json")["cleared"]
+        self.assertNotIn("converter_revision", entry)
+        self.assertNotIn("converter_program_sha256", entry)
+        self.assertEqual(entry["source_converter_revision"], "source123")
+        self.assertEqual(entry["source_converter_program_sha256"], "sourceef")
+        # A manifest without the identity fields registers exactly as before.
+        legacy = self.base / "legacy pack"
+        legacy.mkdir()
+        workspace.write_json(legacy / "conversion-manifest.json", {"complete": True})
+        workspace.write_json(legacy / "integration-report.json", {"passed": True})
+        self.ws.register_pack("legacy", legacy)
+        entry = workspace.read_json(self.store / "packs.json")["legacy"]
+        self.assertNotIn("converter_revision", entry)
+        self.assertNotIn("converter_program_sha256", entry)
+        self.assertNotIn("source_converter_revision", entry)
+        self.assertNotIn("source_converter_program_sha256", entry)
+        self.assertEqual(self.ws.pack_path("legacy"), legacy.resolve())
 
     def test_bootstrap_never_overwrites_existing_agent_instructions(self):
         (self.store / "bin/AGENTS.md").write_text("storage policy")

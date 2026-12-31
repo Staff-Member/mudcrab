@@ -749,6 +749,32 @@ fn grass_tuning_final_color_controls() {
 }
 
 #[test]
+/// The shader grows a tuft from nothing to full size, never past the instances the CPU submits.
+fn tufts_grow_over_the_band_and_stay_within_the_submitted_prefix() {
+    let size = |fraction: f32, rank: u32| {
+        tuning_helper(
+            "tuft_size",
+            &[vec![fraction], vec![rank as f32], vec![64.0]],
+        )[0]
+    };
+    for rank in [0, 20, 63] {
+        assert_eq!(size(0.0, rank), 0.0, "rank {rank} at the far end");
+        assert_eq!(size(1.0, rank), 1.0, "rank {rank} at the near end");
+    }
+    // Halfway, rank 20 has its full size, rank 35 grows and rank 45 does not stand yet.
+    assert_eq!(size(0.5, 20), 1.0);
+    assert!((0.1..0.9).contains(&size(0.5, 35)));
+    assert_eq!(size(0.5, 45), 0.0);
+    for step in 0..=16u8 {
+        let fraction = f32::from(step) / 16.0;
+        let submitted = crate::grass::drawn_slots(fraction, 64).ceil() as u32;
+        for rank in submitted..64 {
+            assert_eq!(size(fraction, rank), 0.0, "fraction {fraction} rank {rank}");
+        }
+    }
+}
+
+#[test]
 /// At normal incidence GGX has a closed-form reference; grazing/back sun stays finite.
 fn grass_tuning_ggx_roughness() {
     let run = |roughness, ndl| {

@@ -229,6 +229,7 @@
         "actor_drive",
         "actor_head",
         "actor_outfit",
+        "actor_rest_pose",
         "actor_skin_tone"
       ],
       "paths": [
@@ -248,10 +249,11 @@
     "doors": {
       "layer": 2,
       "owner": "doors",
-      "modules": ["doors", "door_crossing"],
+      "modules": ["doors", "door_crossing", "startup_cover"],
       "paths": [
         "crates/engine/src/doors.rs",
-        "crates/engine/src/door_crossing.rs"
+        "crates/engine/src/door_crossing.rs",
+        "crates/engine/src/startup_cover.rs"
       ],
       "api": [],
       "enforce_api": false,
@@ -292,6 +294,7 @@
       "layer": 2,
       "owner": "render",
       "modules": [
+        "billboard",
         "render",
         "renderer_init",
         "render_teardown",
@@ -299,6 +302,7 @@
         "retail_hdr_chain",
         "retail_hdr_render",
         "retail_hdr_gpu_tests",
+        "texture_init_gpu_tests",
         "retail_image_space",
         "retail_lighting",
         "retail_lighting_gpu_tests",
@@ -308,6 +312,7 @@
         "post_process_order",
         "output_scale",
         "visual_profile",
+        "undrawn_views",
         "underwater",
         "underwater_pass",
         "water_depth",
@@ -317,7 +322,8 @@
         "lights",
         "light_dynamics",
         "emittance",
-        "sun_shadow_fade"
+        "sun_shadow_fade",
+        "sun_shadow_grid"
       ],
       "paths": [
         "crates/engine/src/render.rs",
@@ -327,6 +333,7 @@
         "crates/engine/src/retail_hdr_chain.rs",
         "crates/engine/src/retail_hdr_render.rs",
         "crates/engine/src/retail_hdr_gpu_tests.rs",
+        "crates/engine/src/texture_init_gpu_tests.rs",
         "crates/engine/src/retail_image_space.rs",
         "crates/engine/src/retail_lighting.rs",
         "crates/engine/src/retail_lighting_examples.rs",
@@ -368,6 +375,7 @@
         "terrain_normal",
         "texture_binding",
         "texture_fallback",
+        "game_textures",
         "raw_texel",
         "shader_validation",
         "ambient_pixel_tests"
@@ -387,6 +395,7 @@
         "crates/engine/src/texture_binding.rs",
         "crates/engine/src/texture_binding",
         "crates/engine/src/texture_fallback.rs",
+        "crates/engine/src/game_textures.rs",
         "crates/engine/src/raw_texel.rs",
         "crates/engine/src/shader_validation.rs",
         "crates/engine/src/ambient_pixel_tests.rs"
@@ -425,7 +434,7 @@
     "hud": {
       "layer": 3,
       "owner": "engine",
-      "modules": ["hud"],
+      "modules": ["hud", "coordinates"],
       "paths": [
         "crates/engine/src/hud.rs"
       ],
@@ -436,11 +445,12 @@
     "console": {
       "layer": 3,
       "owner": "engine",
-      "modules": ["console", "console_selection", "live_console"],
+      "modules": ["console", "console_selection", "live_console", "live_control"],
       "paths": [
         "crates/engine/src/console.rs",
         "crates/engine/src/console_selection.rs",
-        "crates/engine/src/live_console.rs"
+        "crates/engine/src/live_console.rs",
+        "crates/engine/src/live_control.rs"
       ],
       "api": [],
       "enforce_api": false,

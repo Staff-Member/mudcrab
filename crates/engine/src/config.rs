@@ -11,7 +11,11 @@ use bevy::{
     prelude::{IVec2, Msaa, Resource},
 };
 use shared::lod::LodTier;
-use std::{fmt, path::PathBuf, sync::Arc};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// Most IO threads `--io-threads` accepts; `0` still asks for the automatic size. Each thread
 /// reserves 128 MiB of address space (`app::IO_TASK_STACK_BYTES`), so an unbounded count could
@@ -535,6 +539,8 @@ pub struct EngineConfig {
     /// Launch setting ownership, including accepted INI values and automatic grass coverage.
     pub settings_overrides: Vec<String>,
     pub assets_dir: PathBuf,
+    /// Skyrim's own `Data` folder, where textures are read from. `None` looks for it.
+    pub data_dir: Option<PathBuf>,
     /// Explicit local report destination. `None` uses the per-user application-data directory.
     pub bug_report_dir: Option<PathBuf>,
     pub worldspace_id: u32,
@@ -634,6 +640,9 @@ pub struct EngineConfig {
     /// Minimum painted texture contribution, in 0..=1.
     pub grass_texture_threshold: f32,
     pub grass_enable_fade: bool,
+    /// Multiplier on the grass wind shader constant (`[Display] fWindGrassMultiplier`,
+    /// RF-GRASS-002; retail default `1.0`).
+    pub grass_wind_multiplier: f32,
     /// Imported INI values and provenance, before explicit numeric CLI overrides.
     pub grass_settings_report: Option<Arc<shared::grass_settings::Report>>,
     /// Runtime support and streaming clamp diagnostics for imported grass settings.
@@ -646,7 +655,10 @@ pub struct EngineConfig {
     pub hidden_window: bool,
     /// Open the window below other windows and leave focus where it was.
     pub background_window: bool,
-    /// Whole color pipeline; fixed for the run because stages never mix across profiles.
+    /// Open the window minimised to the taskbar, without covering or taking focus from anything.
+    pub start_minimized: bool,
+    /// Whole color pipeline; defaults to `skyrim` and is fixed for the run because stages never
+    /// mix across profiles.
     pub visual_profile: VisualProfile,
     /// Select the cinematic A/B experiment without changing scene lighting.
     pub color_grade: SceneGradeMode,
@@ -765,6 +777,13 @@ pub struct EngineConfig {
     /// placed `LIGH` reference and no INI key turns them off (#955, `RF-LIGHT-GPU-007`).
     /// `--no-lights` turns them off, for example for profiling; `--lights` is the explicit default.
     pub lights: bool,
+    /// `[Water] bUseWater`: compiled default 1 (RF-S9-A4-4, unreviewed transfer).
+    /// `false` skips LOD water drawing.
+    pub use_water: bool,
+    /// `[Water] bUseWaterReflections`: compiled default 1 (RF-S9-A4-2, unreviewed transfer).
+    pub use_water_reflections: bool,
+    /// `[Water] bUseCubeMapReflections`: compiled default 1 (RF-S9-A4-2, unreviewed transfer).
+    pub use_cube_map_reflections: bool,
     /// The horizontal field of view of every camera that is not the first-person camera, in
     /// degrees: `[Display] fDefaultWorldFOV` (#904, #949). Retail default
     /// [`RETAIL_DEFAULT_WORLD_FOV_DEGREES`]; source:
@@ -905,6 +924,7 @@ impl Default for EngineConfig {
             grass_tuning_info: false,
             settings_overrides: Vec::new(),
             assets_dir: PathBuf::from("modern_assets"),
+            data_dir: None,
             bug_report_dir: None,
             worldspace_id: 0x3c,
             start_grid: (0, 0),
@@ -944,7 +964,7 @@ impl Default for EngineConfig {
             grass: true,
             grass_disabled_by_terrain: false,
             grass_radius: grass.cell_radius,
-            grass_uploads_per_frame: 2,
+            grass_uploads_per_frame: 64,
             grass_density_multiplier: 1.0,
             grass_min_spacing: grass.min_grass_size as f32,
             grass_fade_start: grass.start_fade_distance as f32,
@@ -953,13 +973,15 @@ impl Default for EngineConfig {
             grass_max_types_per_texture: grass.max_grass_types_per_texture as usize,
             grass_texture_threshold: grass.texture_pct_threshold as f32,
             grass_enable_fade: grass.enable_grass_fade,
+            grass_wind_multiplier: crate::grass::wind::WIND_GRASS_MULTIPLIER,
             grass_settings_report: None,
             grass_settings_diagnostics: Vec::new(),
             grass_settings_error: None,
             headless: false,
             hidden_window: false,
             background_window: false,
-            visual_profile: VisualProfile::Mudcrab,
+            start_minimized: false,
+            visual_profile: VisualProfile::Skyrim,
             color_grade: SceneGradeMode::SnapshotSrgb,
             visual_preset: SceneVisualPreset::CoolGray,
             grade_preset: None,
@@ -1025,6 +1047,9 @@ impl Default for EngineConfig {
             renderer_fixture: false,
             streaming_fixture: false,
             lights: true,
+            use_water: true,
+            use_water_reflections: true,
+            use_cube_map_reflections: true,
             world_fov_degrees: RETAIL_DEFAULT_WORLD_FOV_DEGREES,
             first_person_fov_degrees: RETAIL_DEFAULT_FIRST_PERSON_FOV_DEGREES,
             near_distance: RETAIL_NEAR_DISTANCE,
@@ -1053,6 +1078,7 @@ Streams converted cells from a world database. With no options it reads
 
 Assets and start position:
   --assets <dir>                        converted asset directory to stream (default: modern_assets)
+  --data <dir>                          Skyrim's Data directory, read for textures (default: found)
   --worldspace <id>                     worldspace form id, decimal or 0x-hex (default: 0x3c)
   --grid-x <cell>                       starting cell x (default: 0)
   --grid-y <cell>                       starting cell y (default: 0)
@@ -1066,6 +1092,7 @@ Assets and start position:
   --headless                            run without opening a window
   --hidden-window                       render screenshots without showing a window
   --background-window                   open the window behind other windows without taking focus
+  --start-minimized                     open the window minimised, without taking focus; it draws nothing until restored
   --lights                              place a point light for each streamed LIGH reference (the default)
   --no-lights                           place no point lights, for example for profiling
   --papyrus-scripts                     run the first slice of converted Papyrus scripts
@@ -1097,7 +1124,7 @@ Grass (enabled by default with a valid cache):
   --grass-tuning <path>                hot-reload appearance TOML (or MUDCRAB_GRASS_TUNING)
   --grass-tuning-info <path>           print appearance provenance JSON; no window or GPU
   --grass-radius <cells>               generated cell radius (default: 2)
-  --grass-uploads-per-frame <count>     species upload budget; 0 is unlimited (default: 2)
+  --grass-uploads-per-frame <count>     species upload budget; 0 is unlimited (default: 64)
   --grass-density <scale>              density multiplier (default: 1)
   --grass-min-spacing <units>          candidate spacing (default: 20)
   --grass-fade-start <units>           fade start distance (default: 7000)
@@ -1133,15 +1160,15 @@ Benchmark and profiling:
   --acceptance-screenshot <file>        write a screenshot when the run ends
   --screenshot-camera-offset <x,y,z>    camera offset for the acceptance screenshot
   --matched-route <file>                execute exact route steps with transition and settled checkpoints
-  --visual-profile <mudcrab|skyrim>    color pipeline (default: mudcrab); changing it requires a restart
-  --color-grade <mode>                 off|saturation|full|snapshot-srgb|snapshot-linear|record-srgb (default: snapshot-srgb)
-  --grade-preset <json>                approved-look JSON override (snapshot-srgb and Cool Gray sky)
-  --tone-map <tony|retail-curve>       display transform (default: tony); retail curve is experimental
-  --tone-map-params <json>             explicit curve/scales and fixed luminance samples; requires selected IMGS
+  --visual-profile <mudcrab|skyrim>    color pipeline (default: skyrim); changing it requires a restart
+  --color-grade <mode>                 off|saturation|full|snapshot-srgb|snapshot-linear|record-srgb (default: snapshot-srgb; mudcrab only)
+  --grade-preset <json>                approved-look JSON override (snapshot-srgb and Cool Gray sky; mudcrab only)
+  --tone-map <tony|retail-curve>       display transform (default: tony; mudcrab only); retail curve is experimental
+  --tone-map-params <json>             explicit curve/scales and fixed luminance samples; requires selected IMGS (mudcrab only)
   --image-space <FormID>               load an authored IMGS record for record-srgb experiments
   --image-space-weather <FormID>       select an authored WTHR image-space slot, not live weather
   --image-space-slot <slot>            sunrise|day|sunset|night; requires --image-space-weather
-  --visual-preset <vivid|cool-gray>      select sky and grading look (default: cool-gray)
+  --visual-preset <vivid|cool-gray>      select sky and grading look (default: cool-gray; mudcrab only)
   --game-hour <hour>                   initial hour, 0 <= hour < 24 (default 8; captures freeze)
   --timescale <scale>                  game seconds per real second (default 20; 0 freezes)
   --sun-position <azimuth,elevation>     sun bearing clockwise from north and elevation above horizon, degrees
@@ -1325,6 +1352,37 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl EngineConfig {
+    /// Initial game hour (`[0, 24)`).
+    pub fn game_hour(&self) -> f64 {
+        self.game_hour
+    }
+
+    /// Game seconds per real second (`0` freezes the clock).
+    pub fn timescale(&self) -> f64 {
+        self.timescale
+    }
+
+    /// Apply pack `GameHour` / `TimeScale` defaults unless `--game-hour` or `--timescale` was
+    /// passed on the command line.
+    pub fn apply_pack_clock_defaults(&mut self, game_hour: Option<f64>, timescale: Option<f64>) {
+        if let Some(hour) = game_hour
+            && !self
+                .settings_overrides
+                .iter()
+                .any(|flag| flag == "--game-hour")
+        {
+            self.game_hour = hour;
+        }
+        if let Some(scale) = timescale
+            && !self
+                .settings_overrides
+                .iter()
+                .any(|flag| flag == "--timescale")
+        {
+            self.timescale = scale;
+        }
+    }
+
     /// The terrain and object LOD distances in force.
     pub fn lod_distances(&self) -> TerrainLodDistances {
         TerrainLodDistances {
@@ -1522,11 +1580,22 @@ impl EngineConfig {
         (self.grass_fade_start * (end / self.grass_fade_end), end)
     }
 
+    /// Whether the window opens minimised and behind the others (`--start-minimized`).
+    pub fn starts_minimized(&self) -> bool {
+        self.start_minimized
+    }
+
     /// The per-frame render-asset upload budget in bytes, or `None` when
     /// uploads are unlimited (`--max-upload-mib-per-frame 0`).
     pub fn max_upload_bytes_per_frame(&self) -> Option<usize> {
         (self.max_upload_mib_per_frame != 0)
             .then(|| self.max_upload_mib_per_frame.saturating_mul(1024 * 1024))
+    }
+
+    /// Where textures are looked for: the converted pack, and the game's data folder when
+    /// `--data` names one.
+    pub fn texture_folders(&self) -> (&Path, Option<&Path>) {
+        (&self.assets_dir, self.data_dir.as_deref())
     }
 
     /// Interactive exterior play owns the mouse/controller; automated camera paths keep their
@@ -1539,7 +1608,8 @@ impl EngineConfig {
             return true;
         }
         !self.headless
-            && !self.hidden_window
+            // Nobody can play a hidden window by hand, but the console can drive its player.
+            && (!self.hidden_window || self.stdin_console)
             && self.benchmark_jump.is_none()
             && !self.benchmark_only
             && self.benchmark_frames.is_none()
@@ -1715,6 +1785,13 @@ impl EngineConfig {
                         args.next(),
                     )?;
                 }
+                "--data" => {
+                    config.data_dir = Some(take_value(
+                        "--data",
+                        "Skyrim's Data directory",
+                        args.next(),
+                    )?);
+                }
                 "--bug-report-dir" => {
                     let path = take_raw(
                         "--bug-report-dir",
@@ -1799,6 +1876,7 @@ impl EngineConfig {
                     grass_options.add_numeric(argument, value);
                 }
                 "--background-window" => config.background_window = true,
+                "--start-minimized" => config.start_minimized = true,
                 "--max-unloads-per-frame" => {
                     config.max_cell_unloads_per_frame = take_value(
                         "--max-unloads-per-frame",
@@ -2869,6 +2947,13 @@ mod tests {
         "--short",               // git rev-parse
         "--output", // world-inspect, profiling, startup runner, repeat-terrain-startup.py
         "--pairs-output", // correlate_drawables.py
+        "--pre-vl-out", // extract_retail_stages.py
+        "--gates-out", // extract_retail_stages.py
+        "--dalc-faces", // extract_retail_stages.py
+        "--ref-height", // extract_retail_stages.py
+        "--renderdoc-mcp", // extract_retail_stages.py
+        "--tail-draws", // extract_retail_stages.py
+        "--exe-sha256", // extract_retail_stages.py
         "--cell",   // world-inspect
         "--radius", // world-inspect
         "--library-path", // ld-linux
@@ -2921,6 +3006,13 @@ mod tests {
         "--comparison", // analyze-streaming-comparison.py
         "--output", // world inspection, profiling, startup runner
         "--pairs-output", // correlate_drawables.py
+        "--pre-vl-out", // extract_retail_stages.py
+        "--gates-out", // extract_retail_stages.py
+        "--dalc-faces", // extract_retail_stages.py
+        "--ref-height", // extract_retail_stages.py
+        "--renderdoc-mcp", // extract_retail_stages.py
+        "--tail-draws", // extract_retail_stages.py
+        "--exe-sha256", // extract_retail_stages.py
         "--native-preset", // prepare_skyrim_comparison.py
         "--calibration", // prepare_skyrim_comparison.py
         "--timeout", // run_skyrim_comparison.py
@@ -3672,7 +3764,14 @@ mod tests {
             ("vivid", SceneVisualPreset::Vivid),
             ("COOL-GRAY", SceneVisualPreset::CoolGray),
         ] {
-            let config = run_config(&["--visual-preset", value, "--color-grade", "saturation"]);
+            let config = run_config(&[
+                "--visual-profile",
+                "mudcrab",
+                "--visual-preset",
+                value,
+                "--color-grade",
+                "saturation",
+            ]);
             assert_eq!(config.visual_preset, expected);
             assert_eq!(config.color_grade, SceneGradeMode::Saturation);
         }
@@ -3687,6 +3786,8 @@ mod tests {
     #[test]
     fn parses_explicit_image_space_sources_and_rejects_ambiguous_selections() {
         let direct = run_config(&[
+            "--visual-profile",
+            "mudcrab",
             "--color-grade",
             "record-srgb",
             "--image-space",
@@ -3708,7 +3809,12 @@ mod tests {
             })
         );
         for args in [
-            &["--color-grade", "record-srgb"][..],
+            &[
+                "--visual-profile",
+                "mudcrab",
+                "--color-grade",
+                "record-srgb",
+            ][..],
             &[
                 "--image-space",
                 "100",
@@ -3732,10 +3838,10 @@ mod tests {
     }
 
     #[test]
-    fn visual_profile_defaults_to_mudcrab_and_parses_both_profiles() {
+    fn visual_profile_defaults_to_skyrim_and_parses_both_profiles() {
         assert_eq!(
             EngineConfig::default().visual_profile,
-            VisualProfile::Mudcrab
+            VisualProfile::Skyrim
         );
         for (value, expected) in [
             ("mudcrab", VisualProfile::Mudcrab),
@@ -3789,6 +3895,8 @@ mod tests {
         assert!(default.tone_map_params.is_none());
         assert_eq!(default.color_grade, SceneGradeMode::SnapshotSrgb);
         let experiment = run_config(&[
+            "--visual-profile",
+            "mudcrab",
             "--tone-map",
             "retail-curve",
             "--tone-map-params",
@@ -3803,7 +3911,7 @@ mod tests {
         );
         assert!(experiment.image_space_selection().unwrap().is_some());
         assert!(
-            run_config(&["--tone-map", "retail-curve"])
+            run_config(&["--visual-profile", "mudcrab", "--tone-map", "retail-curve"])
                 .image_space_selection()
                 .is_err()
         );
@@ -3819,7 +3927,10 @@ mod tests {
             ("SNAPSHOT-SRGB", SceneGradeMode::SnapshotSrgb),
             ("snapshot-linear", SceneGradeMode::SnapshotLinear),
         ] {
-            assert_eq!(run_config(&["--color-grade", value]).color_grade, wanted);
+            assert_eq!(
+                run_config(&["--visual-profile", "mudcrab", "--color-grade", value]).color_grade,
+                wanted
+            );
         }
         assert_eq!(
             EngineConfig::default().color_grade,
@@ -3849,6 +3960,30 @@ mod tests {
         assert!(config.background_window);
         assert!(!config.hidden_window);
         assert!(!config.headless);
+    }
+
+    /// The console can drive the player of a window nobody sees; captures keep their own camera.
+    #[test]
+    fn a_hidden_window_has_a_player_only_with_the_console() {
+        assert!(!run_config(&["--hidden-window"]).interactive_world_physics());
+        assert!(run_config(&["--hidden-window", "--stdin-console"]).interactive_world_physics());
+        assert!(
+            !run_config(&[
+                "--hidden-window",
+                "--stdin-console",
+                "--acceptance-screenshot",
+                "capture.png",
+            ])
+            .interactive_world_physics()
+        );
+    }
+
+    #[test]
+    fn parses_start_minimized() {
+        assert!(!EngineConfig::default().start_minimized);
+        let config = run_config(&["--start-minimized"]);
+        assert!(config.start_minimized);
+        assert!(!config.hidden_window && !config.background_window);
     }
 
     /// Hidden capture selects rendering without enabling interactive mouse ownership.

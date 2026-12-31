@@ -7,6 +7,8 @@ use converter::{
     repair::repair_failed,
 };
 use dummy_content::{Entry, bsa, dds, layout, rng::Rng};
+mod common;
+use common::{dds_size, engine_texture};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -140,22 +142,6 @@ impl Fixture {
     fn manifest(&self) -> serde_json::Value {
         read_manifest(&self.output)
     }
-
-    /// Produce expected texture bytes through loose input, independent of archive matching.
-    async fn byte_control(&self, source: &[u8]) -> Vec<u8> {
-        let data = self.directory.path().join("ControlData");
-        let output = self.directory.path().join("control");
-        fs::create_dir_all(data.join("textures")).unwrap();
-        fs::write(data.join("Skyrim.esm"), plugin_bytes(None, None)).unwrap();
-        fs::write(
-            data.join("Good.esp"),
-            plugin_bytes(Some("Skyrim.esm"), Some(222.0)),
-        )
-        .unwrap();
-        fs::write(data.join("textures/shared.dds"), source).unwrap();
-        publish(cpu_config(&data, &output)).await;
-        fs::read(output.join("textures/shared.ktx2")).unwrap()
-    }
 }
 
 /// Build a native record header without importing game bytes or third-party plugin readers.
@@ -248,29 +234,15 @@ fn read_manifest(output: &Path) -> serde_json::Value {
     serde_json::from_slice(&fs::read(output.join("conversion-manifest.json")).unwrap()).unwrap()
 }
 
-/// Check actual texture dimensions, exact control bytes and independent raw-source provenance.
-fn assert_shared(output: &Path, expected: &[u8], raw: &[u8], width: u32) {
-    let bytes = fs::read(output.join("textures/shared.ktx2")).unwrap();
-    let header = ktx2::Reader::new(bytes.as_slice()).unwrap().header();
+/// Check which source file the engine reads for the shared texture.
+fn assert_shared(output: &Path, raw: &[u8], width: u32) {
+    let bytes = engine_texture(output, "textures/shared.ktx2").unwrap();
     assert_eq!(
-        header.pixel_width, width,
+        dds_size(&bytes),
+        (width, 4),
         "wrong archive supplied shared DDS"
     );
-    assert_eq!(header.pixel_height, 4);
-    assert_eq!(
-        hash_bytes(&bytes),
-        hash_bytes(expected),
-        "texture bytes differ from loose control"
-    );
-    let manifest = read_manifest(output);
-    let recorded = manifest["entries"]["textures/shared.dds"]["source_hash"]
-        .as_str()
-        .unwrap();
-    let raw_hash = hash_bytes(raw);
-    assert!(
-        recorded == raw_hash || recorded.starts_with(&format!("{raw_hash}:texture-encoding:")),
-        "unexpected raw shared DDS source: {recorded}"
-    );
+    assert_eq!(hash_bytes(&bytes), hash_bytes(raw));
 }
 
 /// Validate usable neighboring records and return recorded plugin provenance with handles closed.
@@ -325,9 +297,8 @@ async fn skipped_dash_and_underscore_archives_preserve_good_texture_bytes() {
                 "Standalone.bsa",
                 &[Entry::new("textures/standalone.dds", &standalone)],
             );
-            let expected = fixture.byte_control(&good).await;
             publish(fixture.config()).await;
-            assert_shared(&fixture.output, &expected, &good, 4);
+            assert_shared(&fixture.output, &good, 4);
             let names = database_provenance(&fixture.output);
             assert_eq!(
                 names.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
@@ -338,9 +309,9 @@ async fn skipped_dash_and_underscore_archives_preserve_good_texture_bytes() {
                     .get(rejected_archive.to_ascii_lowercase())
                     .is_none()
             );
-            assert!(!fixture.output.join("textures/rejected_only.ktx2").exists());
-            assert!(fixture.output.join("textures/neighbor.ktx2").is_file());
-            assert!(fixture.output.join("textures/standalone.ktx2").is_file());
+            assert!(engine_texture(&fixture.output, "textures/rejected_only.ktx2").is_none());
+            assert!(engine_texture(&fixture.output, "textures/neighbor.ktx2").is_some());
+            assert!(engine_texture(&fixture.output, "textures/standalone.ktx2").is_some());
         }
     }
 }
@@ -362,9 +333,8 @@ async fn active_mo2_dash_and_underscore_companions_publish_control_bytes() {
             "Standalone.bsa",
             &[Entry::new("textures/standalone.dds", &texture(12, 71))],
         );
-        let expected = fixture.byte_control(&companion).await;
         publish(fixture.config()).await;
-        assert_shared(&fixture.output, &expected, &companion, 16);
+        assert_shared(&fixture.output, &companion, 16);
         assert!(
             fixture.manifest()["archives"]
                 .get(active_archive.to_ascii_lowercase())
@@ -375,7 +345,7 @@ async fn active_mo2_dash_and_underscore_companions_publish_control_bytes() {
                 .get("standalone.bsa")
                 .is_none()
         );
-        assert!(!fixture.output.join("textures/standalone.ktx2").exists());
+        assert!(engine_texture(&fixture.output, "textures/standalone.ktx2").is_none());
         assert_eq!(database_provenance(&fixture.output).len(), 2);
     }
 }
@@ -400,9 +370,8 @@ async fn recovered_longer_owner_cannot_be_claimed_by_an_active_shorter_name() {
                 &rejected_archive,
                 &[Entry::new("textures/shared.dds", &bad)],
             );
-            let expected = fixture.byte_control(&good).await;
             publish(fixture.config()).await;
-            assert_shared(&fixture.output, &expected, &good, 4);
+            assert_shared(&fixture.output, &good, 4);
             assert!(
                 fixture.manifest()["archives"]
                     .get(rejected_archive.to_ascii_lowercase())
@@ -442,19 +411,12 @@ async fn warm_repair_rejects_cached_dash_and_underscore_companions() {
                     Entry::new("textures/rejected_only.dds", &bad),
                 ],
             );
-            let expected = fixture.byte_control(&good).await;
             let config = fixture.config();
             publish(config.clone()).await;
             let original_plugins = database_provenance(&fixture.output);
             assert_eq!(original_plugins.len(), 3);
-            let original_texture = fs::read(fixture.output.join("textures/shared.ktx2")).unwrap();
-            assert_eq!(
-                ktx2::Reader::new(original_texture.as_slice())
-                    .unwrap()
-                    .header()
-                    .pixel_width,
-                16
-            );
+            let original_texture = engine_texture(&fixture.output, "textures/shared.ktx2").unwrap();
+            assert_eq!(dds_size(&original_texture).0, 16);
             let manifest_path = fixture.output.join("conversion-manifest.json");
             let mut manifest: ConversionManifest =
                 serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
@@ -480,15 +442,14 @@ async fn warm_repair_rejects_cached_dash_and_underscore_companions() {
             manifest.save(&manifest_path).unwrap();
             let original_manifest = fs::read(&manifest_path).unwrap();
             let original_database = fs::read(fixture.output.join("skyrim_world.db")).unwrap();
-            let neighbor = hash_file(&fixture.output.join("textures/neighbor.ktx2")).unwrap();
-            let unrelated = hash_file(&fixture.output.join("textures/rejected_only.ktx2")).unwrap();
+            let neighbor = engine_texture(&fixture.output, "textures/neighbor.ktx2").unwrap();
             let preview = repair_failed(&config, false).unwrap();
             assert!(!preview.published && preview.failures.is_empty());
-            assert_eq!(preview.converted, 1);
-            assert_shared(&preview.directory.join("assets"), &expected, &good, 4);
+            assert_eq!(preview.converted, 0);
+            assert_shared(&preview.directory.join("assets"), &good, 4);
             assert_eq!(fs::read(&manifest_path).unwrap(), original_manifest);
             assert_eq!(
-                fs::read(fixture.output.join("textures/shared.ktx2")).unwrap(),
+                engine_texture(&fixture.output, "textures/shared.ktx2").unwrap(),
                 original_texture
             );
             assert_eq!(
@@ -497,17 +458,14 @@ async fn warm_repair_rejects_cached_dash_and_underscore_companions() {
             );
             let applied = repair_failed(&config, true).unwrap();
             assert!(applied.published && applied.failures.is_empty());
-            assert_eq!(applied.converted, 1);
-            assert_shared(&fixture.output, &expected, &good, 4);
+            assert_eq!(applied.converted, 0);
+            assert_shared(&fixture.output, &good, 4);
             assert_eq!(database_provenance(&fixture.output), original_plugins);
             assert_eq!(
-                hash_file(&fixture.output.join("textures/neighbor.ktx2")).unwrap(),
+                engine_texture(&fixture.output, "textures/neighbor.ktx2").unwrap(),
                 neighbor
             );
-            assert_eq!(
-                hash_file(&fixture.output.join("textures/rejected_only.ktx2")).unwrap(),
-                unrelated
-            );
+            assert!(engine_texture(&fixture.output, "textures/rejected_only.ktx2").is_none());
         }
     }
 }
@@ -643,7 +601,7 @@ async fn ignored_input_extensions_publish_counts_and_one_notice_across_resume() 
         fs::write(&loose_path, loose_bytes).unwrap();
         for pass in 0..2 {
             let report = publish(fixture.config()).await;
-            assert!(fixture.output.join("textures/shared.ktx2").is_file());
+            assert!(engine_texture(&fixture.output, "textures/shared.ktx2").is_some());
             assert_eq!(database_provenance(&fixture.output).len(), 2);
             assert_eq!(
                 fs::read(fixture.output.join(loose_control)).unwrap(),

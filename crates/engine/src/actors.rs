@@ -192,10 +192,24 @@ impl ActorHead {
     }
 }
 
-/// The armor and clothing the actor's default outfit puts on it: converted scenes that share the
-/// humanoid skeleton, each with the biped slots it covers.
-#[derive(Debug, Clone, PartialEq, Eq, Component)]
-pub struct ActorOutfit(pub Vec<shared::actor_outfits::OutfitPart>);
+/// The converted scenes an actor wears over its body scene. Each is skinned to the actor's own
+/// skeleton.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Component)]
+pub struct ActorOutfit {
+    /// The default outfit's armor and clothing, each with the biped slots it covers.
+    pub worn: Vec<shared::actor_outfits::OutfitPart>,
+    /// The skin's own hands and feet, for a body scene that holds only the torso.
+    pub skin: Vec<(ActorSlot, String)>,
+}
+
+impl ActorOutfit {
+    pub fn new(
+        worn: Vec<shared::actor_outfits::OutfitPart>,
+        skin: Vec<(ActorSlot, String)>,
+    ) -> Self {
+        Self { worn, skin }
+    }
+}
 
 /// A referenced `NPC_` placed in the world.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Component)]

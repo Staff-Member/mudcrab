@@ -24,6 +24,24 @@ pub(crate) const EXTERIOR_CELL_ID_SQL: &str = "SELECT c.id FROM cells c
      ORDER BY (l.cell_id IS NOT NULL) DESC, c.id DESC
      LIMIT 1";
 
+/// Resolves the winning exterior `CELL` FormID for `(worldspace_id, grid_x, grid_y)` on an open
+/// read-only connection, preferring rows with terrain when multiple `CELL` records share a grid.
+pub fn exterior_cell_id_at(
+    connection: &Connection,
+    worldspace_id: u32,
+    grid_x: i32,
+    grid_y: i32,
+) -> rusqlite::Result<Option<u32>> {
+    use rusqlite::OptionalExtension as _;
+    connection
+        .query_row(
+            EXTERIOR_CELL_ID_SQL,
+            params![worldspace_id, grid_x, grid_y],
+            |row| row.get::<_, u32>(0),
+        )
+        .optional()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CellKey {
     Exterior {
@@ -48,8 +66,8 @@ pub struct ReferenceRow {
     /// A versioned interior room rule initially attaches this reference to a named room.
     pub named_room_target: bool,
     /// The winning `ACHR` header's `Starts Dead` flag (`0x200`). Only actor references read it;
-    /// other record types assign that bit another meaning. The engine has no death pose or
-    /// ragdoll, so a corpse keeps its bind pose instead of playing a standing idle.
+    /// other record types assign that bit another meaning. `actor_rest_pose` lays a
+    /// human-shaped corpse down; another corpse keeps its bind pose or its idle clip.
     pub starts_dead: bool,
     pub cell_id: u32,
     pub base_form_id: u32,
@@ -2187,7 +2205,7 @@ const REFERENCE_ENABLE_START: usize = 37;
 /// distance (`RF-LIGHT-CPU-007`).
 const REFERENCE_NEVER_FADES: u32 = 0x0001_0000;
 /// `ACHR` record header flag: the actor is placed as a corpse.
-const ACTOR_STARTS_DEAD: u32 = 0x200;
+pub const ACTOR_STARTS_DEAD: u32 = 0x200;
 
 /// The `lights` row of the reference's base record: one `LIGH` record can be placed many times,
 /// each reference lighting the space at its own radius.

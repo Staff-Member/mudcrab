@@ -11,6 +11,7 @@ tracy = ["bevy/trace_tracy", "dep:tracy-client"]
 
 [dependencies]
 shared = { path = "../shared" }
+game-files = { path = "../game-files" }
 retail-rules = { path = "../retail-rules" }
 condition-rules = { path = "../condition-rules" }
 bevy = { workspace = true, features = ["mesh_picking"] }
@@ -48,6 +49,7 @@ objc2-app-kit = { version = "0.2.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.2.2", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
+mimalloc = { version = "0.1.52", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]

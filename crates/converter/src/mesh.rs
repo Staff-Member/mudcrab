@@ -388,7 +388,7 @@ impl MeshConverter {
             retain_bodies_with_nodes(&mut collision, &[], false);
             return write_glb_atomic(
                 output,
-                &embed_scene_metadata(empty_scene_glb(&name), &collision, None, None, None)?,
+                &embed_scene_metadata(empty_scene_glb(&name), &collision, None, None, None, &[])?,
             );
         }
         let output = glb_output_path;
@@ -476,6 +476,11 @@ impl MeshConverter {
             .map(|node| node.name.clone().unwrap_or_default())
             .collect();
         retain_bodies_for_written_glb(&mut collision, &glb, Some(&source_order))?;
+        let billboards = if glb_node_names(&glb)?.starts_with(&source_order) {
+            billboard_nodes(&nif, &model.static_nodes)
+        } else {
+            Vec::new()
+        };
         let switch_geometry = nif
             .blocks
             .iter()
@@ -492,6 +497,7 @@ impl MeshConverter {
             room_sphere,
             switch_geometry,
             drawable_sources,
+            &billboards,
         )?;
         if !model.skeletal_meshes.is_empty() {
             validate_declared_skin_glb(&glb, nif_path)?;
@@ -512,7 +518,7 @@ impl MeshConverter {
         retain_bodies_for_written_glb(&mut collision, &glb, None)?;
         write_glb_atomic(
             glb_path,
-            &embed_scene_metadata(glb, &collision, None, None, None)?,
+            &embed_scene_metadata(glb, &collision, None, None, None, &[])?,
         )?;
         Ok(collision)
     }
@@ -629,9 +635,8 @@ impl MeshConverter {
     /// [`Self::prune_dangling_texture_uris`], with the canonical source texture keys under
     /// `root/vfs` supplied.
     ///
-    /// A missing converted artifact whose source key is in `source_textures` is not pruned: the
-    /// game data contains the texture and only its publication failed, so dropping the reference
-    /// would misrecord a conversion failure as absent source data. `source_textures` holds keys
+    /// A reference whose source key is in `source_textures` is not pruned: the game data holds the
+    /// texture, and the engine reads it from there. `source_textures` holds keys
     /// as [`crate::asset_path::canonical_asset_path`] produces them, for example
     /// `textures/rock01.dds`.
     pub fn prune_dangling_texture_uris_with_sources(
@@ -672,8 +677,8 @@ impl MeshConverter {
         prune_dangling_uris_in_glb(root, glb, sources, false)
     }
 
-    /// Repairs the two shipped volcanic grass normals after DDS conversion, before publishing
-    /// sampler aliases. A source at the original path always wins, even if its conversion failed.
+    /// Repairs the two shipped volcanic grass normals, retaining sampler suffixes. A source at the
+    /// original path always wins.
     pub(crate) fn repair_volcanic_grass_normals(
         root: &Path,
         source_textures: &BTreeSet<String>,
@@ -696,7 +701,6 @@ const VOLCANIC_GRASS_MODELS: [&str; 2] = [
     "meshes/landscape/grass/dlc02volcanicashgrass02",
 ];
 const VOLCANIC_NORMAL: &str = "textures/landscape/grass/volcanicashgrass02_n.ktx2";
-const VOLCANIC_NORMAL_TARGET: &str = "textures/dlc02/landscape/grass/volcanicashgrass02_n.ktx2";
 const VOLCANIC_NORMAL_SOURCE: &str = "textures/landscape/grass/volcanicashgrass02_n.dds";
 const VOLCANIC_NORMAL_TARGET_SOURCE: &str =
     "textures/dlc02/landscape/grass/volcanicashgrass02_n.dds";
@@ -789,7 +793,7 @@ fn prune_dangling_uris_in_glb(
     let pruned = if repair_only {
         None
     } else {
-        prune_glb_texture_bytes_with_sources(root, glb_path, &repaired, source_textures)?
+        prune_glb_texture_bytes(root, glb_path, &repaired, source_textures)?
     };
     let (rewritten, removed_uris) = match pruned {
         Some(pruned) => pruned,
@@ -804,15 +808,8 @@ fn prune_dangling_uris_in_glb(
     }))
 }
 
+/// Removes the images whose texture is neither in the pack nor in `source_textures`.
 pub(crate) fn prune_glb_texture_bytes(
-    root: &Path,
-    glb_path: &Path,
-    bytes: &[u8],
-) -> Result<Option<(Vec<u8>, Vec<String>)>> {
-    prune_glb_texture_bytes_with_sources(root, glb_path, bytes, &BTreeSet::new())
-}
-
-fn prune_glb_texture_bytes_with_sources(
     root: &Path,
     glb_path: &Path,
     bytes: &[u8],
@@ -850,7 +847,7 @@ fn prune_glb_texture_bytes_with_sources(
     )))
 }
 
-/// Repairs normal images only when the authored source is absent and the target published.
+/// Repairs normal images only when the authored source is absent and the target is not.
 fn repair_volcanic_grass_normal(
     root: &Path,
     glb: &Path,
@@ -864,8 +861,7 @@ fn repair_volcanic_grass_normal(
     let model = relative.to_string_lossy().replace('\\', "/");
     if !volcanic_grass_model(&model)
         || sources.contains(VOLCANIC_NORMAL_SOURCE)
-        || root.join(VOLCANIC_NORMAL).is_file()
-        || !root.join(VOLCANIC_NORMAL_TARGET).is_file()
+        || !sources.contains(VOLCANIC_NORMAL_TARGET_SOURCE)
     {
         return repairs;
     }
@@ -1192,6 +1188,24 @@ fn retain_bodies_with_nodes(
     }
 }
 
+/// The scene nodes that turn towards the camera, by index in the static scene's node order, with
+/// their authored mode.
+fn billboard_nodes(
+    nif: &NifFile,
+    nodes: &[project_wormhole_nif::model::all::StaticSceneNode],
+) -> Vec<(usize, u16)> {
+    nodes
+        .iter()
+        .enumerate()
+        .filter_map(
+            |(index, node)| match nif.blocks.get(node.block_index as usize)? {
+                NifBlock::NiBillboardNode(billboard) => Some((index, billboard.billboard_mode)),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
 fn embed_scene_metadata(
     glb: Vec<u8>,
     collision: &CollisionAsset,
@@ -1202,8 +1216,13 @@ fn embed_scene_metadata(
         &[project_wormhole_nif::model::all::StaticMesh],
         &[u32],
     )>,
+    billboards: &[(usize, u16)],
 ) -> Result<Vec<u8>> {
     let mut document = glb_json_from_bytes(&glb)?;
+    for (node, mode) in billboards {
+        document["nodes"][*node]["extras"][shared::billboard::BILLBOARD_EXTRA] =
+            serde_json::json!(mode);
+    }
     let scene = document
         .get_mut("scenes")
         .and_then(serde_json::Value::as_array_mut)
@@ -5093,9 +5112,6 @@ mod tests {
         let root = temp.path();
         let glb = root.join("meshes/landscape/grass/dlc02volcanicashgrass01.glb");
         fs::create_dir_all(glb.parent().unwrap()).unwrap();
-        let target = root.join(VOLCANIC_NORMAL_TARGET);
-        fs::create_dir_all(target.parent().unwrap()).unwrap();
-        fs::write(target, b"published target").unwrap();
         let original = "../../../textures/landscape/grass/volcanicashgrass02_n.ktx2";
         let missing = "../../../textures/unrelated-missing.ktx2";
         let document = serde_json::json!({
@@ -5110,7 +5126,7 @@ mod tests {
             }]
         });
         let bytes = glb_bytes(&document, b"geometry survives both paths");
-        let (legacy, removed) = prune_glb_texture_bytes(root, &glb, &bytes)
+        let (legacy, removed) = prune_glb_texture_bytes(root, &glb, &bytes, &BTreeSet::new())
             .unwrap()
             .unwrap();
         assert_eq!(removed, [original, missing]);
@@ -5119,7 +5135,11 @@ mod tests {
         assert!(legacy_document.get("extras").is_none());
 
         fs::write(&glb, &bytes).unwrap();
-        let reports = MeshConverter::repair_volcanic_grass_normals(root, &BTreeSet::new()).unwrap();
+        let reports = MeshConverter::repair_volcanic_grass_normals(
+            root,
+            &BTreeSet::from([VOLCANIC_NORMAL_TARGET_SOURCE.to_owned()]),
+        )
+        .unwrap();
         assert_eq!(reports.len(), 1);
         assert!(reports[0].removed_uris.is_empty());
         let replacement = "../../../textures/dlc02/landscape/grass/volcanicashgrass02_n.ktx2";
@@ -5182,13 +5202,14 @@ mod tests {
                     "materials":[{"normalTexture":{"index":1},"extensions":{"KHR_materials_specular":{"specularTexture":{"index":1}}}}]});
                     let before = glb_bytes(&document, b"distinct geometry bytes");
                     fs::write(&glb, &before).unwrap();
-                    let sources = if original_source {
-                        BTreeSet::from([
-                            "textures/landscape/grass/volcanicashgrass02_n.dds".to_owned()
-                        ])
-                    } else {
-                        BTreeSet::new()
-                    };
+                    let sources: BTreeSet<String> = [
+                        (original_source, VOLCANIC_NORMAL_SOURCE),
+                        (target, VOLCANIC_NORMAL_TARGET_SOURCE),
+                    ]
+                    .into_iter()
+                    .filter(|(present, _)| *present)
+                    .map(|(_, source)| source.to_owned())
+                    .collect();
                     MeshConverter::prune_dangling_texture_uris_with_sources(root, &sources)
                         .unwrap();
                     let after = fs::read(&glb).unwrap();
@@ -6024,6 +6045,52 @@ mod tests {
             assert!((leaf.translation.x - 3.0).abs() < f32::EPSILON);
             assert_eq!(leaf.children, vec![1]);
         }
+    }
+
+    #[test]
+    fn a_billboard_node_exports_its_mode_and_no_other_node_does() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join("flame.nif");
+        fs::write(&input, static_nif()).unwrap();
+        let (mut nif, _, _) = open_nif_resilient(&input).unwrap();
+        let index = u32::try_from(nif.blocks.len()).unwrap();
+        let node = nif.blocks[0].as_node().unwrap().clone();
+        match &mut nif.blocks[0] {
+            NifBlock::BSFadeNode(root) => root.children = vec![index],
+            _ => unreachable!(),
+        }
+        nif.blocks.push(NifBlock::NiBillboardNode(
+            project_wormhole_nif::nif_block::NiBillboardNode {
+                node,
+                billboard_mode: 3,
+            },
+        ));
+        let model = nif_to_static_model(&nif).unwrap();
+        let billboards = billboard_nodes(&nif, &model.static_nodes);
+        let glb = model.to_glb("flame".to_owned()).unwrap();
+        let glb = embed_scene_metadata(
+            glb,
+            &CollisionAsset {
+                version: shared::collision::COLLISION_ASSET_VERSION,
+                authored: false,
+                shapes: Vec::new(),
+                skipped: Vec::new(),
+                bodies: Vec::new(),
+            },
+            None,
+            None,
+            None,
+            &billboards,
+        )
+        .unwrap();
+        let document = glb_json_from_bytes(&glb).unwrap();
+        let modes: Vec<_> = document["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|node| node["extras"].get(shared::billboard::BILLBOARD_EXTRA))
+            .collect();
+        assert_eq!(modes, [&serde_json::json!(3)]);
     }
 
     #[test]

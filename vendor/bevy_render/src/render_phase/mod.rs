@@ -308,8 +308,19 @@ impl RenderMultidrawableBatchSetGpuBuffers {
 
         // Place the entry in the instance buffer at the proper spot. Also, save
         // the entity and bin index in the CPU-side array.
-        self.render_binned_mesh_instance_buffer.values_mut()
-            [render_binned_mesh_instance_buffer_index.0 as usize] = gpu_render_bin_entry;
+        // mudcrab: writing the same entry again must not make the buffer count as changed.
+        let index = render_binned_mesh_instance_buffer_index.0;
+        if self
+            .render_binned_mesh_instance_buffer
+            .get(index)
+            .is_none_or(|entry| {
+                entry.input_uniform_index != gpu_render_bin_entry.input_uniform_index
+                    || entry.bin_index != gpu_render_bin_entry.bin_index
+            })
+        {
+            self.render_binned_mesh_instance_buffer
+                .set(index, gpu_render_bin_entry);
+        }
         cpu_binned_mesh_instance_buffer[render_binned_mesh_instance_buffer_index.0 as usize] =
             CpuRenderBinnedMeshInstance {
                 main_entity,

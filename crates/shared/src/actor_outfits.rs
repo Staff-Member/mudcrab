@@ -24,6 +24,10 @@ pub struct ActorOutfitCatalog {
     pub version: u32,
     /// One row per `NPC_` base with at least one worn part, sorted by `npc_id`.
     pub outfits: Vec<ActorOutfit>,
+    /// Whether actors that take their clothes from a leveled list have rows of their own. Then a
+    /// missing row means that the actor wears nothing. Catalogs from before that lack the field.
+    #[serde(default)]
+    pub leveled_actors: bool,
     /// Why items did not become parts, as `reason -> item count`. Never fatal.
     #[serde(default)]
     pub skipped: BTreeMap<String, usize>,
@@ -117,6 +121,7 @@ mod tests {
     fn catalog(parts: Vec<OutfitPart>) -> ActorOutfitCatalog {
         ActorOutfitCatalog {
             version: VERSION,
+            leveled_actors: true,
             outfits: vec![ActorOutfit {
                 npc_id: 7,
                 outfit_id: 9,

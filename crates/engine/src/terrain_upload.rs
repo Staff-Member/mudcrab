@@ -61,6 +61,20 @@ impl TerrainMeshUploadReadiness {
         }
     }
 
+    /// Request every mesh that is not ready yet, and tell whether all of them are ready. It takes the
+    /// lock, which the render world shares, only once.
+    pub(crate) fn request_all(&self, ids: impl Iterator<Item = AssetId<Mesh>>) -> bool {
+        let mut state = self.state();
+        let mut all_ready = true;
+        for id in ids {
+            if !state.ready.contains(&id) {
+                state.pending.insert(id);
+                all_ready = false;
+            }
+        }
+        all_ready
+    }
+
     pub(crate) fn outstanding(&self) -> usize {
         let state = self.state();
         state.pending.len() + state.ready.len()

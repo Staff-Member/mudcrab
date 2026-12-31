@@ -212,7 +212,11 @@ including equality, and smoothing applies at alpha edges. This retains the same
 sample prefix as a dynamic coverage mask,
 while avoiding a reproduced pipeline-compilation crash in the tested AMD Vulkan
 driver when exporting a dynamic `sample_mask`. Distance fades retain a deterministic
-prefix of candidate slots.
+prefix of candidate slots. A tuft does not appear at full size: `tuft_size` grows it from its root
+over a quarter of the fade range, and every tuft has its full size inside the fade start. The grass
+of a cell that arrives comes up over `fGrassFadeInTime` (1.8 s, at most 0.1 per frame). Growing the
+tuft, where retail fades it, is an engine choice: masked grass has no partial transparency.
+Pictures for comparison skip the growth on arrival.
 
 The runtime keeps resident and recently generated cells in a byte-budgeted LRU
 pool, accounting for generated arrays, batch metadata and retained source height
@@ -232,7 +236,7 @@ preparation applies its own admission limit when meshes become ready.
 | `--grass` | on with a valid cache | Force grass on for this session |
 | `--no-grass` | not set | Force grass off for this session |
 | `--grass-radius` | 2 | Cell radius, clamped below terrain stream radius |
-| `--grass-uploads-per-frame` | 2 | Species uploads per frame; zero is unlimited |
+| `--grass-uploads-per-frame` | 64 | Species uploads per frame, applied separately to spawned batches, attached model parts and instance buffers; zero is unlimited |
 | `--grass-density` | 1 | Density multiplier, finite 0..16 |
 | `--grass-min-spacing` | 20 | Creation-unit spacing/candidate budget, at least 8 |
 | `--grass-fade-start` | 7000 | Distance where prefix thinning starts |

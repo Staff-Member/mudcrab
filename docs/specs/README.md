@@ -13,7 +13,7 @@ docs/specs/
 │   ├── pipeline.md                    # Asset & Modernization Pipeline Overview
 │   ├── esm-to-sqlite.md               # Master Database (SQLite 3, R-Tree, rkyv cache)
 │   ├── nif-to-gltf.md                 # 3D Mesh Exporter (BSTriShape, skinning, PBR)
-│   ├── dds-to-ktx2.md                 # Texture Transcoder (Basis Universal KTX2)
+│   ├── textures.md                    # Reading the game's own textures
 │   ├── pex-to-lua.md                  # Papyrus Bytecode to Luau Transpiler
 │   └── data-formats.md                # Legacy Skyrim vs Modern Format Matrix
 ├── engine/                            # Bevy Engine Core & Rendering Specs
@@ -44,7 +44,7 @@ Offline asset transpilation specs handled by the `converter` crate:
 - 📄 **[`esm-to-sqlite.md`](converters/esm-to-sqlite.md)** — `Skyrim.esm` parsing strategy, SQLite export, and `rkyv` zero-copy terrain cache.
 - 📄 **[`db-schema.md`](converters/db-schema.md)** — Complete SQLite 3 database DDL schema (`skyrim_world.db`), table constraints, and indices.
 - 📄 **[`nif-to-gltf.md`](converters/nif-to-gltf.md)** — Converting `.nif` geometry, material shaders, and skin weights to `glTF 2.0`.
-- 📄 **[`dds-to-ktx2.md`](converters/dds-to-ktx2.md)** — DirectDraw surface transcoding to Basis Universal `KTX2`.
+- 📄 **[`textures.md`](converters/textures.md)** — How the engine reads the game's own textures.
 - 📄 **[`pex-to-lua.md`](converters/pex-to-lua.md)** — Papyrus `.pex` bytecode decompilation to sandboxed `Luau`.
 - 📄 **[`data-formats.md`](converters/data-formats.md)** — Binary comparison matrix between legacy and modern asset formats.
 

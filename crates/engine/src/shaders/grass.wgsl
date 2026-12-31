@@ -34,6 +34,8 @@ struct Grass {
     tuning_surface: vec4<f32>,
     tuning_color: vec4<f32>,
     tuning_specular: vec4<f32>,
+    // x: how far the batch has grown since it arrived, 0 to 1.
+    growth: vec4<f32>,
 }
 @group(#{GRASS_GROUP}) @binding(0) var<uniform> grass: Grass;
 @group(#{GRASS_GROUP}) @binding(1) var albedo: texture_2d<f32>;
@@ -75,6 +77,12 @@ fn rotate_y(p: vec3<f32>, angle: f32) -> vec3<f32> {
     return vec3(c*p.x+s*p.z, p.y, -s*p.x+c*p.z);
 }
 // Keep these pure helpers executable by the CPU production-formula fixtures.
+// Size of the tuft with fade rank `rank` of `slots` where the share `fraction` of the grass stands.
+// Each tuft grows from its root over GROW_BAND of the fade range, instead of appearing at full size.
+// Where the whole share stands, every tuft has its full size. `GRASS_GROW_BAND` in grass.rs.
+fn tuft_size(fraction:f32, rank:f32, slots:f32) -> f32 {
+    return clamp((fraction*1.25 - rank/max(slots,1.0))/0.25,0.0,1.0);
+}
 fn tuning_brightness(original:f32, land:f32, range:f32, tint_strength:f32, range_strength:f32) -> f32 {
     if tint_strength == 1.0 && range_strength == 1.0 { return original; }
     return clamp(mix(1.0,land,tint_strength) * mix(1.0,range,range_strength),0.0,1.0);
@@ -144,6 +152,11 @@ fn vertex(input: Vertex) -> Varyings {
     t = (grass.model * vec4(input.tangent.xyz,0.0)).xyz;
     handedness = input.tangent.w * sign(determinant(mat3x3(grass.model[0].xyz,grass.model[1].xyz,grass.model[2].xyz)));
 #endif
+    let origin = grass.world_from_cell * vec4(xy.x,height,-xy.y,1.0);
+    let distance = length((origin.xyz-view.world_position).xz);
+    let fraction = select(clamp((grass.fade.y-distance)/max(grass.fade.y-grass.fade.x,1.0),0.0,1.0),1.0,grass.fade.w != 0.0);
+    let size = grass.growth.x * tuft_size(fraction,f32(input.packed.w & 262143u),grass.absolute_grid.w);
+    p *= size;
     // xEdit GRAS.DATA flags: vertex lighting=1, uniform scaling=2, fit slope=4.
     if (flags & 2u) != 0u { p *= scale; } else { p.y *= scale; n.y /= max(scale,0.001); t.y *= scale; }
     p = rotate_y(p, rotation); n = rotate_y(n, rotation); t = rotate_y(t, rotation);
@@ -170,13 +183,10 @@ fn vertex(input: Vertex) -> Varyings {
     }
     // No wind displacement: retail wind needs the blended WTHR wind speed and wind direction,
     // which the engine does not have yet (see grass/wind.rs for the sourced amplitude and phase).
-    let root = (grass.world_from_cell * vec4(xy.x,height,-xy.y,1.0)).xyz;
     let world = grass.world_from_cell * vec4(p + vec3(xy.x,height,-xy.y),1.0);
     out.position = view.clip_from_world * world;
     out.world_position = world;
-    let distance = length((root-view.world_position).xz);
-    let fraction = select(clamp((grass.fade.y-distance)/max(grass.fade.y-grass.fade.x,1.0),0.0,1.0),1.0,grass.fade.w != 0.0);
-    if f32(input.packed.w & 262143u) >= fraction * grass.absolute_grid.w { out.position = vec4(2.0,2.0,2.0,1.0); }
+    if size <= 0.0 { out.position = vec4(2.0,2.0,2.0,1.0); }
     out.root_fraction = 0.0;
     out.uv = vec2(0.0);
 #ifdef UV

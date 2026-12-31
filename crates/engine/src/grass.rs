@@ -159,6 +159,16 @@ impl GrassInstance {
     }
 }
 
+/// Share of the fade range over which one tuft grows from its root (`tuft_size` in grass.wgsl).
+/// Grass that appears at full size flickers into view while the player walks.
+pub(crate) const GRASS_GROW_BAND: f32 = 0.25;
+
+/// Tufts with a rank below this many slots are drawn, at whatever size, where the share `fraction`
+/// of the grass stands.
+pub(crate) fn drawn_slots(fraction: f32, slots: u32) -> f32 {
+    (fraction * (1.0 + GRASS_GROW_BAND)).min(1.0) * slots as f32
+}
+
 /// Production draw-prefix count, shared with shot evidence; shader root clipping happens later.
 pub(crate) fn submitted_instance_count(
     instances: &[GrassInstance],
@@ -178,7 +188,7 @@ pub(crate) fn submitted_instance_count(
     );
     let distance = eye_in_cell.distance(closest);
     let fraction = ((fade_end - distance) / (fade_end - fade_start).max(1.0)).clamp(0.0, 1.0);
-    let limit = (fraction * slots as f32).ceil() as u32;
+    let limit = drawn_slots(fraction, slots).ceil() as u32;
     instances.partition_point(|instance| instance.candidate_slot() < limit)
 }
 
@@ -195,6 +205,13 @@ pub struct GrassBatch {
     pub slot_count: u32,
     pub wave_period: f32,
     pub flags: u8,
+}
+
+impl GrassBatch {
+    /// Whether this tuft is drawn, at whatever size, where the share `fraction` of the grass stands.
+    pub fn draws_at(&self, instance: &GrassInstance, fraction: f32) -> bool {
+        (instance.candidate_slot() as f32) < drawn_slots(fraction, self.slot_count)
+    }
 }
 
 #[derive(Resource, Clone, Copy)]
@@ -334,6 +351,11 @@ impl GrassState {
 }
 
 /// Isolate bounded placement work from Bevy's pipeline/readback task pool.
+/// Cells whose blades are generated or queued at once. A cell takes about a millisecond on the
+/// pool, and finished cells are collected once per frame, so a short queue leaves the pool idle
+/// for most of a frame.
+const MAX_PENDING_GRASS_CELLS: usize = 32;
+
 fn grass_task_pool() -> &'static bevy::tasks::TaskPool {
     static POOL: std::sync::OnceLock<bevy::tasks::TaskPool> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
@@ -590,7 +612,7 @@ fn stream_grass(
         }
     }
     for id in wanted.iter().map(|(id, _, _, _)| *id).chain(prefetch) {
-        if state.pending.len() >= 4 {
+        if state.pending.len() >= MAX_PENDING_GRASS_CELLS {
             break;
         }
         if state.pool.contains_key(&id)

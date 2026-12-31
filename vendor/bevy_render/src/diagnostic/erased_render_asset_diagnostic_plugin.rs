@@ -77,5 +77,6 @@ fn measure_erased_render_asset<A: ErasedRenderAsset>(
 ) {
     measurements
         .assets
-        .store(assets.iter().count(), Ordering::Relaxed);
+        // mudcrab: `count` walks every asset, every frame. The map knows its length.
+        .store(assets.len(), Ordering::Relaxed);
 }

@@ -15,7 +15,7 @@ use crate::{
     color_pipeline::{SceneGradeSource, SceneGradeTarget},
     config::EngineConfig,
     console::{AppConsoleExt, ConsoleCommand},
-    retail_hdr_chain::{FrameTimer, bloom_radius, bloom_taps},
+    retail_hdr_chain::{FrameTimer, RetailFrameClock, bloom_radius, bloom_taps},
     retail_image_space::{
         ImageSpaceEffects, RetailImageSpaceInputs, RoomImageSpace, process_frame,
     },
@@ -83,7 +83,7 @@ pub struct RetailHdrConfig {
     pub map_contrast_boost: f32,
     pub map_bloom_threshold_boost: f32,
     pub menu_adapt_timer: f32,
-    pub fps_clamp: u16,
+    pub fps_clamp: i32,
     pub compensate_unstable_frame_time: bool,
     pub frame_time_history_size: usize,
     pub use_64_bit_hdr_targets: bool,
@@ -802,7 +802,10 @@ pub(crate) fn select_retail_image_space(
     scene: Option<Res<interior::SceneEnvironment>>,
     space: Option<Res<crate::streaming::ActiveSpace>>,
     origin: Option<Res<crate::streaming::RenderOrigin>>,
-    eye: Query<&Transform, With<StreamingCamera>>,
+    (eye, blend): (
+        Query<&Transform, With<StreamingCamera>>,
+        Option<Res<interior::RoomBlend>>,
+    ),
     mut last: Local<Option<ImageSpaceReport>>,
     selected: Option<ResMut<RetailImageSpace>>,
     inputs: Option<Res<RetailImageSpaceInputs>>,
@@ -843,17 +846,26 @@ pub(crate) fn select_retail_image_space(
             .as_ref()
             .map(|lookup| lookup as &dyn Fn(u32) -> Option<ImageSpace>),
     );
-    let cell = space.as_deref().and_then(|space| space.interior);
-    let room_form =
-        cell.zip(catalog.as_deref())
-            .zip(position)
-            .and_then(|((cell, catalog), position)| {
-                catalog
-                    .room_bounds(cell)
-                    .iter()
-                    .find(|room| room.contains(position.translation))
-                    .and_then(|room| room.image_space)
-            });
+    // The room lighting's room, so the image space never follows another one near a portal.
+    let camera_room = blend.as_deref().map_or(
+        interior::CameraRoom::Boxes,
+        interior::RoomBlend::camera_room,
+    );
+    // An unread graph counts as no cell, so its first answer applies without a transition.
+    let cell = space
+        .as_deref()
+        .and_then(|space| space.interior)
+        .filter(|_| camera_room != interior::CameraRoom::Unread);
+    let room_form = cell.zip(catalog.as_deref()).and_then(|(cell, catalog)| {
+        catalog
+            .room_bounds(cell)
+            .iter()
+            .find(|room| match camera_room {
+                interior::CameraRoom::Graph(id) => id == Some(room.ref_id),
+                _ => position.is_some_and(|eye| room.contains(eye.translation)),
+            })
+            .and_then(|room| room.image_space)
+    });
     if let Some(lookup) = lookup.as_ref() {
         (block, report) = room.resolve(
             cell,
@@ -905,19 +917,19 @@ pub(crate) fn drive_retail_hdr(
     virtual_time: Option<Res<Time<Virtual>>>,
     rendering: Option<Res<crate::settings::RenderingSettings>>,
     inputs: Option<Res<RetailImageSpaceInputs>>,
-    mut timer: Local<FrameTimer>,
+    clock: Option<Res<RetailFrameClock>>,
+    mut fallback_timer: Local<FrameTimer>,
     mut cameras: Query<&mut RetailHdr>,
 ) {
     // A world without the engine's configuration (a test) takes the compiled retail values.
     let mut config = config_resource
         .as_deref()
         .map_or_else(RetailHdrConfig::default, |config| config.retail_hdr);
-    let seconds = timer.adaptation_time(
-        time.delta_secs(),
-        // STAND-IN(#362): fixtures without virtual time run at normal speed.
-        virtual_time.as_deref().map_or(1.0, Time::relative_speed),
-        virtual_time.as_deref().is_some_and(Time::is_paused),
-        &config,
+    let multiplier = virtual_time.as_deref().map_or(1.0, Time::relative_speed);
+    let paused = virtual_time.as_deref().is_some_and(Time::is_paused);
+    let seconds = clock.as_deref().map_or_else(
+        || fallback_timer.adaptation_time(time.delta_secs(), multiplier, paused, &config),
+        |clock| clock.adaptation_time(multiplier, paused, &config),
     );
     if cameras.is_empty() {
         return;
@@ -1022,6 +1034,7 @@ impl Plugin for RetailHdrPlugin {
         embedded_asset!(app, "shaders/retail_hdr_tonemap.wgsl");
         embedded_asset!(app, "shaders/retail_hdr_saturate.wgsl");
         bevy::shader::load_shader_library!(app, "shaders/retail_hdr.wgsl");
+        crate::retail_hdr_chain::register_retail_frame_clock(app);
         app.add_plugins((
             ExtractComponentPlugin::<RetailHdr>::default(),
             UniformComponentPlugin::<RetailHdr>::default(),
@@ -1039,6 +1052,12 @@ impl Plugin for RetailHdrPlugin {
         );
         crate::retail_hdr_render::build(app);
     }
+}
+
+/// Registers `drive_retail_hdr` in `PostUpdate` for headless tests without a render device.
+#[cfg(test)]
+pub fn add_headless_retail_hdr(app: &mut App) {
+    app.add_systems(PostUpdate, drive_retail_hdr);
 }
 
 #[cfg(test)]

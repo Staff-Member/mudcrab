@@ -2,6 +2,7 @@ use crate::streaming::near_terrain_blend::{NearTerrainBlend, NearTerrainBlendSet
 use crate::{
     color_pipeline::{DEFAULT_SCENE_EV100, SceneColorPipeline},
     profiling::ProfilingState,
+    retail_lighting::LightUnits,
     world::{
         cache::TerrainSnapshot,
         database::{AssetCatalog, WaterFog},
@@ -87,10 +88,10 @@ pub(crate) const WATER_FRAME_FLAG: f32 = 1.0;
 #[cfg(test)]
 pub(crate) const WATER_DISTANCE_LITERAL: f32 = 8192.0;
 
-/// `fWaterSSRIntensity:Display`: 0.5 in this install's `Skyrim.ini`; the executable's own default
-/// is 1.3. The install value is followed (RF-WATER-009, `verify-report.md` apply item 1).
+/// `fWaterSSRIntensity:Display`: 1.3 is the executable's own default (RF-WATER-009). One player's
+/// `Skyrim.ini` had 0.5, which is not Skyrim's default (#964).
 #[cfg(test)]
-pub(crate) const WATER_SSR_INTENSITY: f32 = 0.5;
+pub(crate) const WATER_SSR_INTENSITY: f32 = 1.3;
 
 /// The retail distance term of the reflection mix (RF-SHADER-008).
 #[cfg(test)]
@@ -100,7 +101,7 @@ pub(crate) fn water_dist_t(eye_distance: f32, noise_falloff: f32, flag: f32) -> 
     (flag + (1.0 - flag) * ratio).clamp(0.0, 1.0)
 }
 
-/// The share of the sampled reflection image in the environment, as the retail pixel shader weights
+/// The share of the screen-space reflection in the environment, as the retail pixel shader weights
 /// its screen-space reflection (RF-WATER-009): `sat(distT * fWaterSSRIntensity * ssr.a)`.
 #[cfg(test)]
 pub(crate) fn water_reflection_share(dist_t: f32, coverage: f32) -> f32 {
@@ -205,12 +206,17 @@ pub(crate) fn water_flow_divisor(weight_x: f32, weight_y: f32) -> f32 {
 }
 
 /// The flow clock in game seconds after `seconds` of real time: the retail clock is the game hour
-/// times 3600 and wraps at midnight (RF-WATER-038); the engine starts it at hour 12 and runs it at
-/// the retail time scale of 20. `speed` is the player's wave-speed multiplier, 1 at its default and
-/// 0 for a frozen phase.
+/// times 3600 and wraps at midnight (RF-WATER-038), starting at `start_seconds` (`GameHour * 3600`)
+/// and advancing at `timescale` (`TimeScale`) game seconds per real second. `speed` is the
+/// player's wave-speed multiplier, 1 at its default and 0 for a frozen phase.
 #[cfg(test)]
-pub(crate) fn water_flow_clock(seconds: f32, speed: f32) -> f32 {
-    (43200.0 + seconds * speed * 20.0) % 86400.0
+pub(crate) fn water_flow_clock(
+    start_seconds: f32,
+    seconds: f32,
+    speed: f32,
+    timescale: f32,
+) -> f32 {
+    (start_seconds + seconds * speed * timescale) % 86400.0
 }
 
 /// The flow program's normal xy after the player's wave settings: the retail value times the
@@ -340,15 +346,35 @@ fn water_srgb(rgb: [u8; 3], multiplier: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-fn linear_rgb(rgb: [f32; 3]) -> Vec4 {
-    let linear = Color::srgb(rgb[0], rgb[1], rgb[2]).to_linear();
-    Vec4::new(linear.red, linear.green, linear.blue, 0.0)
+fn water_rgb(rgb: [f32; 3], units: LightUnits) -> Vec4 {
+    match units {
+        LightUnits::Mudcrab => {
+            let linear = Color::srgb(rgb[0], rgb[1], rgb[2]).to_linear();
+            Vec4::new(linear.red, linear.green, linear.blue, 0.0)
+        }
+        LightUnits::Retail => Vec4::new(rgb[0], rgb[1], rgb[2], 0.0),
+    }
+}
+
+fn default_water_colours(multiplier: [f32; 3], units: LightUnits) -> (Vec4, Vec4) {
+    // retail-default: DefaultWater (0x00000018) WATR record colours
+    let reflection_rgb = water_srgb(DEFAULT_WATER_REFLECTION_COLOR, multiplier);
+    // retail-default: DefaultWater (0x00000018) WATR record colours
+    let shallow_rgb = water_srgb(DEFAULT_WATER_SHALLOW_COLOR, multiplier);
+    (
+        water_rgb(reflection_rgb, units),
+        water_rgb(shallow_rgb, units),
+    )
 }
 
 /// A water's Deep Color times the weather's Water Multiplier, as the material base colour.
-pub fn water_deep_color(deep: [u8; 3], multiplier: [u8; 3]) -> Color {
+pub fn water_deep_color(deep: [u8; 3], multiplier: [u8; 3], units: LightUnits) -> Color {
     let [r, g, b] = water_srgb(deep, multiplier.map(|byte| f32::from(byte) / 255.0));
-    Color::srgb(r, g, b)
+    match units {
+        // colour-space: mudcrab-only because Mudcrab decodes colour bytes as sRGB
+        LightUnits::Mudcrab => Color::srgb(r, g, b),
+        LightUnits::Retail => Color::linear_rgb(r, g, b),
+    }
 }
 
 /// The above-water fog terms as the retail material copy writes them (RF-SHADER-006,
@@ -389,10 +415,9 @@ pub const MAIN_VIEW_LAYERS: &[Layer] = &[WORLD_LAYER, WATER_LAYER, PLACED_OBJECT
 /// Vanilla Skyrim builds its water reflection from the LOD world - LOD land, LOD objects and LOD
 /// trees - plus the sky, selected by the `[Water]` settings `bReflectLODLand`, `bReflectLODObjects`,
 /// `bReflectLODTrees` and `bReflectSky`; full-detail placed objects, actors and grass are not in it
-/// (SE adds screen-space reflections for near geometry, which this engine does not have). This
-/// engine has no LOD and no sky yet, so what vanilla reflects is the terrain: the world layer only.
-/// LOD and the sky join [`WORLD_LAYER`] when they land, and a full-detail object stays out of the
-/// reflection because it is on [`PLACED_OBJECT_LAYER`].
+/// (SE adds screen-space reflections for near geometry; `screen_reflection` in `water.wgsl` does
+/// that here). A full-detail object stays out of the reflection camera because it is on
+/// [`PLACED_OBJECT_LAYER`].
 pub const REFLECTION_VIEW_LAYERS: &[Layer] = &[WORLD_LAYER];
 
 /// What every scene light belongs to: the sun today, and any point light a cell adds later.
@@ -459,7 +484,11 @@ impl Plugin for VercidiumRendererPlugin {
         .add_systems(PostUpdate, animate_water_materials)
         .add_systems(
             Update,
-            (update_water_reflection_camera, sync_renderer_metrics)
+            (
+                update_water_reflection_camera,
+                share_sun_shadows_with_reflection,
+                sync_renderer_metrics,
+            )
                 .after(crate::settings_ui::SettingsUiSet),
         );
 
@@ -1244,6 +1273,9 @@ pub struct WaterExtension {
     flow_map_south_east: Option<Handle<Image>>,
     /// The weather's Water Multiplier as 0..1 values, applied to the colours set after it.
     multiplier: [f32; 3],
+    /// Colour encoding applied to water colours: sRGB-decoded (`Mudcrab`) or raw (`Retail` / `skyrim`).
+    #[reflect(ignore)]
+    units: LightUnits,
 }
 
 #[derive(ShaderType, Reflect, Debug, Clone, PartialEq)]
@@ -1293,7 +1325,9 @@ struct WaterSettings {
     /// rgb = the sun colour `S` the terms are multiplied by (linear); the weather's sunlight
     /// colour. The sun intensity `SunDir.w` is not traced and taken as 1 (#698). w unused.
     sun_color: Vec4,
-    /// x = the refraction magnitude in world units (WATR DNAM +0x98; RF-WATER-049); yzw unused.
+    /// x = the refraction magnitude in world units (WATR DNAM +0x98; RF-WATER-049); y = flow
+    /// clock start in game seconds (`GameHour * 3600`, RF-WATER-038); z = flow clock speed
+    /// (`TimeScale`, game seconds per real second); w unused.
     refraction: Vec4,
     /// xy = the cell's grid coordinates, z = 1 when the water runs retail's flow-map program
     /// (FNAM bit 3 with a flow map and a flow normal texture bound), w = the bound neighbour flow
@@ -1306,10 +1340,18 @@ struct WaterSettings {
     sky_colours: [Vec4; 16],
     /// x = the dome's linear brightness scale.
     sky_brightness: Vec4,
+    /// The `skyrim` profile's sky pixel (SPEC-1 section 2.4): `x` is 1 to draw it, `y` is `k` and
+    /// `z` is `SkyScale`. All zero for the `mudcrab` dome.
+    sky_retail: Vec4,
+    /// x = 1 for retail `.btr` LOD water (RF-S9-A4), y = `bUseWaterReflections`,
+    /// z = `bUseCubeMapReflections`, w = unused.
+    lod_params: Vec4,
 }
 
 impl Default for WaterExtension {
     fn default() -> Self {
+        let (reflection_color, shallow_color) =
+            default_water_colours([1.0; 3], LightUnits::Mudcrab);
         Self {
             settings: WaterSettings {
                 wave_scale_speed_strength: Vec4::new(1.0, 1.0, 1.0, ANIMATED_WAVE_PHASE),
@@ -1321,8 +1363,8 @@ impl Default for WaterExtension {
                     1.0,
                     crate::world::database::DEFAULT_WATER_REFLECTION_MAGNITUDE,
                 ),
-                reflection_color: linear_rgb(water_srgb(DEFAULT_WATER_REFLECTION_COLOR, [1.0; 3])),
-                shallow_color: linear_rgb(water_srgb(DEFAULT_WATER_SHALLOW_COLOR, [1.0; 3])),
+                reflection_color,
+                shallow_color,
                 body: default_water_body(),
                 depth_params: Vec4::new(0.0, DEFAULT_WATER_NOISE_FALLOFF, 0.0, 0.0),
                 noise_uv_scale: Vec4::ZERO,
@@ -1330,11 +1372,14 @@ impl Default for WaterExtension {
                 depth_control: Vec4::ZERO,
                 sun_terms: Vec4::ZERO,
                 sun_color: Vec4::ZERO,
-                refraction: Vec4::new(DEFAULT_WATER_REFRACTION_MAGNITUDE, 0.0, 0.0, 0.0),
+                // retail-default: RF-WATER-038 (GameHour 12.0 = 43200s, TimeScale 20.0); overwritten by wanted_water_settings.
+                refraction: Vec4::new(DEFAULT_WATER_REFRACTION_MAGNITUDE, 43200.0, 20.0, 0.0),
                 flow: Vec4::ZERO,
                 sky_elevations: [Vec4::ZERO; 4],
                 sky_colours: [Vec4::ZERO; 16],
                 sky_brightness: Vec4::ZERO,
+                sky_retail: Vec4::ZERO,
+                lod_params: Vec4::ZERO,
             },
             reflection: None,
             flow_normal: None,
@@ -1347,6 +1392,7 @@ impl Default for WaterExtension {
             flow_map_south: None,
             flow_map_south_east: None,
             multiplier: [1.0; 3],
+            units: LightUnits::Mudcrab,
         }
     }
 }
@@ -1385,6 +1431,8 @@ impl WaterExtension {
         fresnel: f32,
         reflectivity: f32,
     ) -> Self {
+        let (reflection_color, shallow_color) =
+            default_water_colours([1.0; 3], LightUnits::Mudcrab);
         Self {
             reflection: Some(reflection),
             flow_normal,
@@ -1399,8 +1447,8 @@ impl WaterExtension {
                     1.0,
                     crate::world::database::DEFAULT_WATER_REFLECTION_MAGNITUDE,
                 ),
-                reflection_color: linear_rgb(water_srgb(DEFAULT_WATER_REFLECTION_COLOR, [1.0; 3])),
-                shallow_color: linear_rgb(water_srgb(DEFAULT_WATER_SHALLOW_COLOR, [1.0; 3])),
+                reflection_color,
+                shallow_color,
                 body: default_water_body(),
                 depth_params: Vec4::new(0.0, DEFAULT_WATER_NOISE_FALLOFF, 0.0, 0.0),
                 noise_uv_scale: Vec4::ZERO,
@@ -1408,11 +1456,14 @@ impl WaterExtension {
                 depth_control: Vec4::ZERO,
                 sun_terms: Vec4::ZERO,
                 sun_color: Vec4::ZERO,
-                refraction: Vec4::new(DEFAULT_WATER_REFRACTION_MAGNITUDE, 0.0, 0.0, 0.0),
+                // retail-default: RF-WATER-038 (GameHour 12.0 = 43200s, TimeScale 20.0); overwritten by wanted_water_settings.
+                refraction: Vec4::new(DEFAULT_WATER_REFRACTION_MAGNITUDE, 43200.0, 20.0, 0.0),
                 flow: Vec4::ZERO,
                 sky_elevations: [Vec4::ZERO; 4],
                 sky_colours: [Vec4::ZERO; 16],
                 sky_brightness: Vec4::ZERO,
+                sky_retail: Vec4::ZERO,
+                lod_params: Vec4::ZERO,
             },
             bed_depth: None,
             noise_normal_0: None,
@@ -1423,7 +1474,66 @@ impl WaterExtension {
             flow_map_south: None,
             flow_map_south_east: None,
             multiplier: [1.0; 3],
+            units: LightUnits::Mudcrab,
         }
+    }
+
+    /// Sets the light-unit colour encoding and updates default water colours to match. Call before
+    /// setting sun, reflection or shallow body colours.
+    pub fn with_light_units(mut self, units: LightUnits) -> Self {
+        self.units = units;
+        let (reflection_color, shallow_color) = default_water_colours(self.multiplier, units);
+        self.settings.reflection_color = reflection_color;
+        self.settings.shallow_color = shallow_color;
+        self
+    }
+
+    /// Marks this material as LOD water (RF-S9-A4-1, RF-S9-A4-2, RF-S9-A4-5).
+    pub fn with_lod_mode(mut self, reflections: bool, cubemap: bool) -> Self {
+        self.settings.lod_params = Vec4::new(
+            1.0,
+            f32::from(u8::from(reflections)),
+            f32::from(u8::from(cubemap)),
+            0.0,
+        );
+        if !reflections && !cubemap {
+            self.settings.fresnel_reflectivity.z = 0.0;
+        }
+        self
+    }
+
+    /// Builds the LOD water material from `[Water]` INI flags (`bUseWaterReflections`,
+    /// `bUseCubeMapReflections`).
+    ///
+    /// STAND-IN(#1236): uses near-water default colours and factors until the LOD water constants
+    /// are captured.
+    pub fn for_lod(
+        reflection: Option<Handle<Image>>,
+        reflections: bool,
+        cubemap: bool,
+        units: LightUnits,
+    ) -> Self {
+        let mut ext = Self {
+            reflection: if reflections { reflection } else { None },
+            ..Self::default()
+        };
+        ext.settings.fresnel_reflectivity = Vec4::new(
+            DEFAULT_WATER_FRESNEL,
+            DEFAULT_WATER_REFLECTIVITY,
+            if reflections || cubemap { 1.0 } else { 0.0 },
+            crate::world::database::DEFAULT_WATER_REFLECTION_MAGNITUDE,
+        );
+        let sky = cubemap.then(|| {
+            let sky = crate::sky::SkyUniform::new(&crate::sky::SkyPalette::default());
+            if units.is_retail() {
+                sky.with_default_retail_sky_scale()
+            } else {
+                sky
+            }
+        });
+        ext.with_light_units(units)
+            .with_sky(sky.as_ref())
+            .with_lod_mode(reflections, cubemap)
     }
 
     /// x = opacity 0..1, y/z = above-water fog near and far, w = fog amount, as the shader reads them.
@@ -1494,6 +1604,9 @@ impl WaterExtension {
             self.settings.sky_elevations = sky.elevations;
             self.settings.sky_colours = sky.colours;
             self.settings.sky_brightness = sky.brightness;
+            self.settings.sky_retail = sky.retail;
+        } else {
+            self.settings.sky_retail = Vec4::ZERO;
         }
         self
     }
@@ -1509,6 +1622,7 @@ impl WaterExtension {
             && self.settings.sky_elevations == sky.elevations
             && self.settings.sky_colours == sky.colours
             && self.settings.sky_brightness == sky.brightness
+            && self.settings.sky_retail == sky.retail
     }
 
     /// Gives the water its three noise normal maps and the DNAM values that shape and move them.
@@ -1567,7 +1681,13 @@ impl WaterExtension {
     /// Sets the sun colour the sun terms are multiplied by: the weather's sunlight colour
     /// (RF-WATER-010, `S = SunDir.w * SunColor`, with `SunDir.w` taken as 1).
     pub fn with_sun_color(mut self, color: Color) -> Self {
-        let linear = color.to_linear();
+        let linear = if self.units.is_retail() {
+            // colour-space: SPEC-1 section 1, raw bytes already in LinearRgba
+            crate::retail_lighting::raw_colour(color).to_linear()
+        } else {
+            // colour-space: mudcrab-only because Mudcrab decodes colour bytes as sRGB
+            color.to_linear()
+        };
         self.settings.sun_color = Vec4::new(linear.red, linear.green, linear.blue, 0.0);
         self
     }
@@ -1594,13 +1714,13 @@ impl WaterExtension {
 
     /// Sets the water's own Reflection Color (WATR DNAM, as stored bytes).
     pub fn with_reflection_color(mut self, rgb: [u8; 3]) -> Self {
-        self.settings.reflection_color = linear_rgb(water_srgb(rgb, self.multiplier));
+        self.settings.reflection_color = water_rgb(water_srgb(rgb, self.multiplier), self.units);
         self
     }
 
-    /// Sets the water's Shallow Color (stored sRGB bytes), opacity (0-100) and above-water fog.
+    /// Sets the water's Shallow Color (stored bytes), opacity (0-100) and above-water fog.
     pub fn with_body(mut self, shallow: [u8; 3], opacity: u8, fog: WaterFog) -> Self {
-        self.settings.shallow_color = linear_rgb(water_srgb(shallow, self.multiplier));
+        self.settings.shallow_color = water_rgb(water_srgb(shallow, self.multiplier), self.units);
         self.settings.body = water_body(opacity, fog);
         self
     }
@@ -1713,6 +1833,10 @@ impl MaterialExtension for WaterExtension {
     fn fragment_shader() -> ShaderRef {
         "embedded://engine/shaders/water.wgsl".into()
     }
+
+    fn enable_prepass() -> bool {
+        false
+    }
 }
 
 /// The wave phase a capture pins, in seconds: `--water-time` when the run sets it, and the capture
@@ -1726,15 +1850,34 @@ fn water_phase(config: Option<&crate::config::EngineConfig>) -> Option<f32> {
     })
 }
 
-/// The settings a water material should carry: the resolved phase and the live rendering settings,
-/// with every other field left as the material set it.
+/// The settings a water material should carry: the resolved phase, the flow clock start/speed
+/// from the engine clock/config, and the live rendering settings, with every other field left as
+/// the material set it.
 fn wanted_water_settings(
     current: &WaterExtension,
     phase: f32,
     settings: Option<&crate::settings::RenderingSettings>,
+    config: Option<&crate::config::EngineConfig>,
+    clock: Option<&crate::sun::GameClock>,
 ) -> WaterSettings {
     let mut wanted = current.settings.clone();
     wanted.wave_scale_speed_strength.w = phase;
+    // Pinned phases (e.g. `--shots` / `--water-time`) use the configured timescale so `--shots`
+    // freezing `GameClock.timescale` to 0 does not collapse distinct pinned `--water-time` phases.
+    let pinned = phase >= 0.0;
+    if let Some(config) = config {
+        wanted.refraction.y = (config.game_hour() * 3600.0) as f32;
+        wanted.refraction.z = if pinned {
+            config.timescale() as f32
+        } else {
+            match clock {
+                Some(clock) => clock.timescale as f32,
+                None => config.timescale() as f32,
+            }
+        };
+    } else if !pinned && let Some(clock) = clock {
+        wanted.refraction.z = clock.timescale as f32;
+    }
     if let Some(settings) = settings {
         // The user's wave scale and strength are multipliers on the water's own values, neutral at
         // their defaults.
@@ -1745,7 +1888,12 @@ fn wanted_water_settings(
         } else {
             0.0
         };
-        wanted.fresnel_reflectivity.z = if settings.water_reflections {
+        wanted.fresnel_reflectivity.z = if current.settings.lod_params.x > 0.5
+            && current.settings.lod_params.y < 0.5
+            && current.settings.lod_params.z < 0.5
+        {
+            0.0
+        } else if settings.water_reflections {
             settings.water_reflection_strength
         } else {
             0.0
@@ -1759,6 +1907,7 @@ fn wanted_water_settings(
 /// interactive frame keeps the phase at the sentinel the shader runs on its own clock.
 fn animate_water_materials(
     config: Option<Res<crate::config::EngineConfig>>,
+    clock: Option<Res<crate::sun::GameClock>>,
     mut materials: ResMut<Assets<WaterMaterial>>,
     mut profiler: ResMut<ProfilingState>,
     settings: Option<Res<crate::settings::RenderingSettings>>,
@@ -1774,7 +1923,13 @@ fn animate_water_materials(
         let Some(current) = materials.get(id) else {
             continue;
         };
-        let wanted = wanted_water_settings(&current.extension, phase, settings.as_deref());
+        let wanted = wanted_water_settings(
+            &current.extension,
+            phase,
+            settings.as_deref(),
+            config.as_deref(),
+            clock.as_deref(),
+        );
         if wanted == current.extension.settings {
             continue;
         }
@@ -1868,6 +2023,28 @@ type WaterReflectionObserverView = (
     Option<&'static Exposure>,
 );
 
+/// Makes the reflection camera read the main camera's sun shadow maps instead of drawing its own.
+///
+/// The mirrored view shows the same places as the main one, so its own maps would nearly repeat
+/// them, at the cost of culling and drawing every shadow caster a second time.
+fn share_sun_shadows_with_reflection(
+    mut commands: Commands,
+    main_camera: Query<Entity, WaterReflectionObserver>,
+    reflection_camera: Query<
+        (Entity, Option<&bevy::pbr::DirectionalShadowMapsFrom>),
+        With<WaterReflectionCamera>,
+    >,
+) {
+    let (Ok(main), Ok((reflection, current))) = (main_camera.single(), reflection_camera.single())
+    else {
+        return;
+    };
+    let from = bevy::pbr::DirectionalShadowMapsFrom(main);
+    if current != Some(&from) {
+        commands.entity(reflection).insert(from);
+    }
+}
+
 fn update_water_reflection_camera(
     mut commands: Commands,
     main_camera: Query<WaterReflectionObserverView, WaterReflectionObserver>,
@@ -1895,24 +2072,29 @@ fn update_water_reflection_camera(
     } else {
         commands.entity(entity).insert(Exposure { ev100 });
     }
-    // The surface nearest the main camera fixes the mirror plane; a further surface would put the
-    // reflection at the wrong height when more than one water level is streamed in.
+    // The surface nearest the main camera fixes the mirror plane, one in view before any other. The
+    // distance is to the surface itself, not to its height: a river steps down from cell to cell,
+    // and a higher stretch upstream can be nearer in height than the water at the player's feet.
     let mut mirror_surface = None;
-    let mut mirror_distance = f32::INFINITY;
+    let mut mirror_rank = (true, f32::INFINITY);
     let mut surface_in_view = false;
     for (surface, bounds) in &water {
-        let distance = (surface.translation().y - main.translation().y).abs();
-        if distance < mirror_distance {
-            mirror_distance = distance;
-            mirror_surface = Some(surface);
-        }
-        surface_in_view |= water_plane_in_view(
+        let in_view = water_plane_in_view(
             main,
             frustum,
             projection.map(|projection| projection.far()),
             surface,
             bounds,
         );
+        surface_in_view |= in_view;
+        let rank = (
+            !in_view,
+            water_plane_distance_squared(main.translation(), surface, bounds),
+        );
+        if rank < mirror_rank {
+            mirror_rank = rank;
+            mirror_surface = Some(surface);
+        }
     }
     let Some(surface) = mirror_surface else {
         if camera.is_active {
@@ -1940,6 +2122,20 @@ fn update_water_reflection_camera(
         camera.is_active = active;
     }
     profiler.record_elapsed("render/water_reflection_camera", started);
+}
+
+/// The squared distance from `eye` to the nearest point of a water plane, or to its origin while its
+/// mesh has no bounds yet.
+fn water_plane_distance_squared(
+    eye: Vec3,
+    surface: &GlobalTransform,
+    bounds: Option<&Aabb>,
+) -> f32 {
+    let nearest = bounds.map_or(surface.translation(), |bounds| {
+        let local = surface.affine().inverse().transform_point3(eye);
+        surface.transform_point(local.clamp(bounds.min().into(), bounds.max().into()))
+    });
+    nearest.distance_squared(eye)
 }
 
 /// Whether a water plane's bounds reach the main camera's view, its bounds grown by
@@ -2320,6 +2516,34 @@ mod tests {
     }
 
     #[test]
+    fn the_reflection_reads_the_sun_shadows_of_the_main_camera() {
+        use bevy::pbr::DirectionalShadowMapsFrom;
+        let mut app = App::new();
+        app.add_systems(Update, share_sun_shadows_with_reflection);
+        let reflection = app.world_mut().spawn(WaterReflectionCamera).id();
+        app.update();
+        // Without a main camera there is nothing to share, and the reflection keeps its own maps.
+        assert!(
+            app.world()
+                .get::<DirectionalShadowMapsFrom>(reflection)
+                .is_none()
+        );
+        for _ in 0..2 {
+            // The second round replaces the main camera, and the reflection follows it.
+            let main = app
+                .world_mut()
+                .spawn(crate::world::components::StreamingCamera)
+                .id();
+            app.update();
+            assert_eq!(
+                app.world().get::<DirectionalShadowMapsFrom>(reflection),
+                Some(&DirectionalShadowMapsFrom(main))
+            );
+            app.world_mut().despawn(main);
+        }
+    }
+
+    #[test]
     fn reflection_camera_renders_while_a_water_plane_is_in_view() {
         let mut harness = ReflectionHarness::new(Transform::from_xyz(0.0, 120.0, 0.0));
         harness.spawn_water(Vec3::new(0.0, 40.0, -800.0), CELL_WATER_HALF_EXTENTS);
@@ -2390,6 +2614,23 @@ mod tests {
         assert!(frame.active);
         assert!((frame.transform.translation.y + 40.0).abs() < 1.0e-4);
         assert!(frame.transform.forward().z < 0.0);
+    }
+
+    #[test]
+    fn the_mirror_is_the_water_at_hand_not_the_one_nearest_in_height() {
+        // The river at Riverwood: -250 at the bridge, 30 one cell upstream.
+        let mut harness = ReflectionHarness::new(Transform::from_xyz(0.0, 60.0, 0.0));
+        harness.spawn_water(
+            Vec3::new(0.0, -250.0, -800.0),
+            Vec3::new(2048.0, 0.0, 2048.0),
+        );
+        harness.spawn_water(
+            Vec3::new(0.0, 30.0, -6000.0),
+            Vec3::new(2048.0, 0.0, 2048.0),
+        );
+        let frame = harness.frame();
+        assert!(frame.active);
+        assert!((frame.transform.translation.y - (-250.0 * 2.0 - 60.0)).abs() < 1.0e-3);
     }
 
     #[test]
@@ -2982,7 +3223,7 @@ mod tests {
             .extension
             .clone();
         assert_eq!(
-            wanted_water_settings(&current, ANIMATED_WAVE_PHASE, None),
+            wanted_water_settings(&current, ANIMATED_WAVE_PHASE, None, None, None),
             current.settings,
             "a steady interactive frame must not rewrite the material"
         );
@@ -3156,7 +3397,7 @@ mod tests {
         assert!((linear.y - expected.green).abs() < 1.0e-6);
         assert!((linear.z - expected.blue).abs() < 1.0e-6);
         // The deep colour takes the same product as the material base colour.
-        let deep = water_deep_color([5, 14, 18], multiplier).to_linear();
+        let deep = water_deep_color([5, 14, 18], multiplier, LightUnits::Mudcrab).to_linear();
         let expected = Color::srgb(
             5.0 / 255.0 * 175.0 / 255.0,
             14.0 / 255.0 * 237.0 / 255.0,
@@ -3171,6 +3412,41 @@ mod tests {
                 .abs()
                 < 1.0e-6
         );
+    }
+
+    #[test]
+    fn retail_water_colours_preserve_raw_bytes_without_srgb_decode() {
+        let deep = water_deep_color(
+            DEFAULT_WATER_DEEP_COLOR,
+            [255, 255, 255],
+            LightUnits::Retail,
+        )
+        .to_linear();
+        assert!((deep.red - 5.0 / 255.0).abs() < 1.0e-6);
+        assert!((deep.green - 14.0 / 255.0).abs() < 1.0e-6);
+        assert!((deep.blue - 18.0 / 255.0).abs() < 1.0e-6);
+
+        let retail = WaterExtension::default()
+            .with_light_units(LightUnits::Retail)
+            .with_sun_color(Color::srgb_u8(190, 181, 171))
+            .with_reflection_color([200, 100, 50])
+            .with_body(DEFAULT_WATER_SHALLOW_COLOR, 50, WaterFog::default());
+        let (shallow, reflection, sun, _) = retail.colours();
+        assert!((shallow.x - 38.0 / 255.0).abs() < 1.0e-6);
+        assert!((shallow.y - 39.0 / 255.0).abs() < 1.0e-6);
+        assert!((shallow.z - 24.0 / 255.0).abs() < 1.0e-6);
+        assert!((reflection.x - 200.0 / 255.0).abs() < 1.0e-6);
+        assert!((reflection.y - 100.0 / 255.0).abs() < 1.0e-6);
+        assert!((reflection.z - 50.0 / 255.0).abs() < 1.0e-6);
+        assert!((sun.x - 190.0 / 255.0).abs() < 1.0e-6);
+        assert!((sun.y - 181.0 / 255.0).abs() < 1.0e-6);
+        assert!((sun.z - 171.0 / 255.0).abs() < 1.0e-6);
+
+        let mudcrab_sky = crate::sky::SkyUniform::new(&crate::sky::SkyPalette::default());
+        let retail_sky = mudcrab_sky.clone().with_retail_sky_scale(0.5);
+        let synced = retail.with_sky(Some(&retail_sky));
+        assert!(synced.sky_matches(&retail_sky));
+        assert!(!synced.sky_matches(&mudcrab_sky));
     }
 
     #[test]
@@ -3320,24 +3596,24 @@ mod tests {
 
     #[test]
     fn the_reflection_weight_follows_the_retail_ssr_weighting() {
-        // RF-WATER-009: sat(distT * fWaterSSRIntensity * coverage), 0.5 in this install.
-        assert_eq!(WATER_SSR_INTENSITY, 0.5);
-        assert_eq!(water_reflection_share(1.0, 1.0), 0.5);
+        // RF-WATER-009: sat(distT * fWaterSSRIntensity * coverage), 1.3 in the executable.
+        assert_eq!(WATER_SSR_INTENSITY, 1.3);
+        assert_eq!(water_reflection_share(1.0, 1.0), 1.0);
         assert_eq!(water_reflection_share(1.0, 0.0), 0.0);
-        assert_eq!(water_reflection_share(0.5, 1.0), 0.25);
-        // The share never exceeds one, even with the executable's own intensity of 1.3 scaled up.
+        assert!((water_reflection_share(0.5, 1.0) - 0.65).abs() < 1.0e-6);
+        // The share never exceeds one.
         assert_eq!(water_reflection_share(10.0, 1.0), 1.0);
         // Coverage below one, as at the edge of a mirrored mountain, lowers it in proportion.
-        assert!((water_reflection_share(1.0, 0.4) - 0.2).abs() < 1.0e-6);
+        assert!((water_reflection_share(1.0, 0.4) - 0.52).abs() < 1.0e-6);
     }
 
     #[test]
     fn the_flat_colour_is_only_the_part_the_reflection_amount_leaves() {
         // RF-WATER-050: refl = lerp(ReflectionColor, env, DNAM 0x14); env = lerp(sky, ssr, share).
-        // A river (DNAM 0x14 = 0.8) at distT 1 with full image coverage: share = 0.5. The flat
+        // A river (DNAM 0x14 = 0.8) at distT 1 with half the reflection covered: share = 0.5. The flat
         // colour's weight is 1 - 0.8 = 0.2 and nothing else; before the sky it was
         // 0.2 + 0.8 * 0.5 = 0.6 (RF-WATER-050 correction, WATER5 section 1).
-        let share = water_reflection_share(1.0, 1.0);
+        let share = 0.5;
         let only_flat = water_reflection_colour(1.0, 0.0, 0.0, share, 0.8);
         assert!((only_flat - 0.2).abs() < 1.0e-6);
         let only_sky = water_reflection_colour(0.0, 1.0, 0.0, share, 0.8);
@@ -3402,14 +3678,17 @@ mod tests {
         assert!((water_flow_weight(0.25 / 64.0) - 0.5).abs() < 1.0e-6);
         assert!((water_flow_divisor(1.0, 1.0) - 1.0).abs() < 1.0e-6);
         assert!((water_flow_divisor(0.5, 0.5) - 0.5).abs() < 1.0e-6);
-        // RF-WATER-038: hour 12 at the start, 20 game seconds per real second, wrapping at midnight.
-        assert_eq!(water_flow_clock(0.0, 1.0), 43200.0);
-        assert_eq!(water_flow_clock(10.0, 1.0), 43400.0);
-        assert_eq!(water_flow_clock(2160.0, 1.0), 0.0);
+        // RF-WATER-038: hour 12 at the start, 20 game seconds per real second, wrapping at midnight,
+        // and custom GameHour / TimeScale values.
+        assert_eq!(water_flow_clock(43200.0, 0.0, 1.0, 20.0), 43200.0);
+        assert_eq!(water_flow_clock(43200.0, 10.0, 1.0, 20.0), 43400.0);
+        assert_eq!(water_flow_clock(43200.0, 2160.0, 1.0, 20.0), 0.0);
+        assert_eq!(water_flow_clock(28800.0, 10.0, 1.0, 15.0), 28950.0);
+        assert_eq!(water_flow_clock(28800.0, 10.0, 1.0, 0.0), 28800.0);
         // The player's wave settings apply to the flow path and are neutral at their defaults:
         // speed 0 freezes the phase, waves off (strength 0) leaves no ripple tilt, strength scales it.
-        assert_eq!(water_flow_clock(10.0, 0.0), 43200.0);
-        assert_eq!(water_flow_clock(10.0, 2.0), 43600.0);
+        assert_eq!(water_flow_clock(43200.0, 10.0, 0.0, 20.0), 43200.0);
+        assert_eq!(water_flow_clock(43200.0, 10.0, 2.0, 20.0), 43600.0);
         assert_eq!(water_flow_strength([0.2, -0.1], 1.0), [0.2, -0.1]);
         assert_eq!(water_flow_strength([0.2, -0.1], 0.0), [0.0, 0.0]);
         assert_eq!(water_flow_strength([0.2, -0.1], 2.0), [0.4, -0.2]);
@@ -3434,7 +3713,7 @@ mod tests {
             "w.y * (w.x * n_c + (1.0 - w.x) * n_d) + (1.0 - w.y) * (w.x * n_a + (1.0 - w.x) * n_b)",
             "normal_skyrim = normalize(mix(flow_tiled_normal(position, time), flow, dist_t));",
             "let ripple = (cell_uv + vec2<f32>(water.flow.x, -water.flow.y)) * wave_scale;",
-            "let clock = (FLOW_CLOCK_START + seconds * wave_speed * FLOW_CLOCK_SPEED) % FLOW_CLOCK_DAY;",
+            "let clock = (water.refraction.y + seconds * wave_speed * water.refraction.z) % FLOW_CLOCK_DAY;",
             "return renormalised * max(normals_depth, FLOW_DEPTH_FLOOR) * wave_strength;",
             "let wave_strength = water.wave_scale_speed_strength.z;",
         ] {
@@ -3450,7 +3729,7 @@ mod tests {
         let flowing = WaterExtension::with_reflection(Handle::default(), handle())
             .with_flow(IVec2::new(-3, 12), handle());
         let defaults = crate::settings::RenderingSettings::default();
-        let neutral = wanted_water_settings(&flowing, 0.0, Some(&defaults));
+        let neutral = wanted_water_settings(&flowing, 0.0, Some(&defaults), None, None);
         assert_eq!(neutral.wave_scale_speed_strength.xyz(), Vec3::ONE);
         assert_eq!(neutral.flow.z, 1.0);
         let still = crate::settings::RenderingSettings {
@@ -3458,7 +3737,7 @@ mod tests {
             wave_speed: 0.0,
             ..defaults
         };
-        let wanted = wanted_water_settings(&flowing, 0.0, Some(&still));
+        let wanted = wanted_water_settings(&flowing, 0.0, Some(&still), None, None);
         assert_eq!(wanted.wave_scale_speed_strength.y, 0.0);
         assert_eq!(wanted.wave_scale_speed_strength.z, 0.0);
         assert_eq!(wanted.flow.z, 1.0);
@@ -3689,11 +3968,9 @@ mod tests {
         // The shader holds the same terms.
         let source = include_str!("shaders/water.wgsl");
         assert!(source.contains("const WATER_DISTANCE_LITERAL: f32 = 8192.0;"));
-        assert!(source.contains("const WATER_SSR_INTENSITY: f32 = 0.5;"));
+        assert!(source.contains("const WATER_SSR_INTENSITY: f32 = 1.3;"));
         assert!(source.contains("const WATER_FRAME_FLAG: f32 = 1.0;"));
-        assert!(
-            source.contains("clamp(dist_t * WATER_SSR_INTENSITY * reflection_sample.a, 0.0, 1.0)")
-        );
+        assert!(source.contains("clamp(dist_t * WATER_SSR_INTENSITY * near.a, 0.0, 1.0)"));
         assert!(source.contains(
             "let m = mix(1.0, fresnel * depth_reflections * water.fresnel_reflectivity.z, dist_t);"
         ));
@@ -3745,7 +4022,7 @@ mod tests {
     fn the_users_wave_settings_are_multipliers_that_are_neutral_at_their_defaults() {
         let water = WaterExtension::default();
         let defaults = crate::settings::RenderingSettings::default();
-        let wanted = wanted_water_settings(&water, 0.0, Some(&defaults));
+        let wanted = wanted_water_settings(&water, 0.0, Some(&defaults), None, None);
         assert_eq!(wanted.wave_scale_speed_strength.x, 1.0);
         assert_eq!(wanted.wave_scale_speed_strength.y, 1.0);
         assert_eq!(wanted.wave_scale_speed_strength.z, 1.0);
@@ -3755,7 +4032,7 @@ mod tests {
             wave_strength: defaults.wave_strength * 2.0,
             ..defaults
         };
-        let wanted = wanted_water_settings(&water, 0.0, Some(&doubled));
+        let wanted = wanted_water_settings(&water, 0.0, Some(&doubled), None, None);
         assert_eq!(wanted.wave_scale_speed_strength.x, 2.0);
         assert_eq!(wanted.wave_scale_speed_strength.y, 2.0);
         assert_eq!(wanted.wave_scale_speed_strength.z, 2.0);
@@ -3764,10 +4041,85 @@ mod tests {
             ..defaults
         };
         assert_eq!(
-            wanted_water_settings(&water, 0.0, Some(&off))
+            wanted_water_settings(&water, 0.0, Some(&off), None, None)
                 .wave_scale_speed_strength
                 .z,
             0.0
+        );
+    }
+
+    #[test]
+    fn wanted_water_settings_propagates_flow_clock_from_config_and_clock() {
+        let water = WaterExtension::default();
+        assert_eq!(water.settings.refraction.y, 43200.0);
+        assert_eq!(water.settings.refraction.z, 20.0);
+
+        let config = crate::config::EngineConfig {
+            game_hour: 9.5,
+            timescale: 15.0,
+            ..Default::default()
+        };
+        let from_config = wanted_water_settings(&water, 0.0, None, Some(&config), None);
+        assert_eq!(from_config.refraction.y, 9.5 * 3600.0);
+        assert_eq!(from_config.refraction.z, 15.0);
+
+        // Live GameClock timescale (including 0.0 freeze) takes precedence over config.timescale,
+        // while start hour stays pinned to config.game_hour * 3600.0 so steady frames don't
+        // re-upload the material when GameClock.hour advances.
+        let frozen_clock = crate::sun::GameClock {
+            hour: 12.25,
+            days: 0.0,
+            timescale: 0.0,
+        };
+        let frozen = wanted_water_settings(
+            &water,
+            ANIMATED_WAVE_PHASE,
+            None,
+            Some(&config),
+            Some(&frozen_clock),
+        );
+        assert_eq!(frozen.refraction.y, 9.5 * 3600.0);
+        assert_eq!(frozen.refraction.z, 0.0);
+
+        // Pinned phases (e.g. `--shots` + `--water-time 10`) keep config.timescale even when
+        // `--shots` freezes GameClock.timescale to 0.0, so distinct `--water-time` values stay
+        // distinct.
+        let pinned_under_frozen_clock =
+            wanted_water_settings(&water, 10.0, None, Some(&config), Some(&frozen_clock));
+        assert_eq!(pinned_under_frozen_clock.refraction.y, 9.5 * 3600.0);
+        assert_eq!(pinned_under_frozen_clock.refraction.z, 15.0);
+
+        // Steady frames in animate_water_materials settle on the first update and do not mark
+        // Assets<WaterMaterial> changed when GameClock.hour ticks forward.
+        let mut app = water_app(Some(config));
+        app.insert_resource(frozen_clock);
+        let handle = add_water(&mut app);
+        app.update();
+        let settled_tick = app
+            .world()
+            .get_resource_change_ticks::<Assets<WaterMaterial>>()
+            .unwrap()
+            .changed;
+        let settings = app
+            .world()
+            .resource::<Assets<WaterMaterial>>()
+            .get(&handle)
+            .unwrap()
+            .extension
+            .settings
+            .clone();
+        assert_eq!(settings.refraction.y, 9.5 * 3600.0);
+        assert_eq!(settings.refraction.z, 0.0);
+
+        app.world_mut().resource_mut::<crate::sun::GameClock>().hour = 14.0;
+        app.update();
+        assert_eq!(
+            app.world()
+                .get_resource_change_ticks::<Assets<WaterMaterial>>()
+                .unwrap()
+                .changed,
+            settled_tick,
+            "advancing GameClock.hour must not rewrite water materials on steady frames"
         );
     }
 
@@ -3805,7 +4157,10 @@ mod tests {
         assert_eq!(water.settings.body.yzw(), Vec3::new(160.0, 150.0, 2.8));
         assert_eq!(
             water.settings.shallow_color,
-            linear_rgb(water_srgb(DEFAULT_WATER_SHALLOW_COLOR, [1.0; 3]))
+            water_rgb(
+                water_srgb(DEFAULT_WATER_SHALLOW_COLOR, [1.0; 3]),
+                LightUnits::Mudcrab
+            )
         );
         // A WATR ANAM above 100 must not push the body past fully opaque.
         let clamped = WaterExtension::default().with_body(
@@ -4900,5 +5255,11 @@ mod water_body_tests {
         let open = shade(&extension, 0.0);
         assert_eq!(open, shade(&extension, texel_for_bed(-1.0e6)));
         assert!(open.1 > 0.99);
+    }
+
+    #[test]
+    fn for_lod_initializes_sky_participation_only_when_cubemap_enabled() {
+        assert!(WaterExtension::for_lod(None, true, true, LightUnits::Mudcrab).reflects_sky());
+        assert!(!WaterExtension::for_lod(None, true, false, LightUnits::Mudcrab).reflects_sky());
     }
 }

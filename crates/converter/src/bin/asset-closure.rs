@@ -3,7 +3,7 @@ use color_eyre::{
     eyre::{WrapErr, bail},
 };
 use converter::asset_path::{AssetKind, canonical_asset_path, resolve_asset_uri};
-use converter::{mesh::MeshConverter, texture::TextureSemantic};
+use converter::{mesh::MeshConverter, texture::TextureSemantic, texture_audit::PackTextures};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::{
@@ -134,6 +134,7 @@ fn main() -> Result<()> {
     models.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
 
     let files = file_index(&assets_root)?;
+    let textures = PackTextures::scan(&assets_root)?;
     let mut summary = ClosureSummary {
         unique_models: models.len(),
         ..Default::default()
@@ -186,7 +187,12 @@ fn main() -> Result<()> {
             continue;
         };
         let relative_glb = normalize(glb_path.strip_prefix(&assets_root).unwrap_or(glb_path));
-        match inspect_asset(&assets_root, glb_path, source_texture_root.as_deref()) {
+        match inspect_asset(
+            &assets_root,
+            glb_path,
+            source_texture_root.as_deref(),
+            &textures,
+        ) {
             Ok(AssetInspection {
                 bounds,
                 texture_uris,
@@ -291,6 +297,7 @@ fn inspect_asset(
     assets_root: &Path,
     glb_path: &Path,
     source_texture_root: Option<&Path>,
+    textures: &PackTextures,
 ) -> Result<AssetInspection> {
     let bounds = match MeshConverter::drawable_bounds(glb_path) {
         Ok(bounds) => bounds,
@@ -320,7 +327,10 @@ fn inspect_asset(
         }
         match resolve_asset_uri(assets_root, glb_path, &dependency.uri) {
             Ok(candidate) => {
-                let exists = candidate.is_file();
+                let exists = candidate.is_file()
+                    || candidate.strip_prefix(assets_root).is_ok_and(|relative| {
+                        textures.has_file(&relative.to_string_lossy().replace('\\', "/"))
+                    });
                 if !exists {
                     missing.push(dependency.uri.clone());
                 }

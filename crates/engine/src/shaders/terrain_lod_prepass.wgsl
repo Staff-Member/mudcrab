@@ -1,4 +1,4 @@
-#import engine::terrain_blend::{TerrainLodSettings, lod_clip_z_bias, lod_land_drop}
+#import engine::terrain_blend::{LodOverlap, TerrainLodSettings, lod_clip_z_bias, lod_land_drop, lod_overlap_cell}
 
 #import bevy_pbr::{
     mesh_bindings::mesh,
@@ -11,22 +11,37 @@
 #endif
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> lod_settings: TerrainLodSettings;
-// The loaded-grid rectangle that all LOD land shares: centre XY, then half extents minus 15.
-@group(#{MATERIAL_BIND_GROUP}) @binding(103) var<storage, read> lod_overlap_rect: vec4<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(103) var<storage, read> lod_overlap: LodOverlap;
+
+// Whether the point, with the 15 units around it, touches a cell whose near land is not drawn yet.
+fn over_undrawn_land(creation_xy: vec2<f32>) -> bool {
+    let rect = lod_overlap.rect;
+    for (var corner = 0u; corner < 4u; corner += 1u) {
+        let column = u32(lod_overlap_cell(creation_xy.x, rect.x, rect.z, select(-15.0, 15.0, (corner & 1u) != 0u)));
+        let row = u32(lod_overlap_cell(creation_xy.y, rect.y, rect.w, select(-15.0, 15.0, (corner & 2u) != 0u)));
+        if ((lod_overlap.holes[row / 4u][row % 4u] >> column) & 1u) != 0u {
+            return true;
+        }
+    }
+    return false;
+}
 
 @vertex
 fn vertex(in: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let world_from_local = mesh_functions::get_world_from_local(in.instance_index);
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(in.position, 1.0));
+    let creation_xy = vec2<f32>(out.world_position.x, -out.world_position.z);
     let drop = lod_land_drop(
-        vec2<f32>(out.world_position.x, -out.world_position.z),
+        creation_xy,
         out.world_position.y,
-        lod_overlap_rect,
+        lod_overlap.rect,
         lod_settings.flags.y,
         lod_settings.flags.z,
     );
-    out.world_position.y -= drop;
+    if drop > 0.0 && !over_undrawn_land(creation_xy) {
+        out.world_position.y -= drop;
+    }
     var clip = position_world_to_clip(out.world_position.xyz);
 #ifdef UNCLIPPED_DEPTH_ORTHO_EMULATION
     out.unclipped_depth = clip.z;

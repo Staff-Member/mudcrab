@@ -1,6 +1,9 @@
 use bevy_app::{Plugin, PreUpdate};
 use bevy_diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, RegisterDiagnostic};
-use bevy_ecs::{resource::Resource, system::Res};
+use bevy_ecs::{
+    resource::Resource,
+    system::{Local, Res},
+};
 use bevy_platform::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::{mesh::allocator::MeshAllocator, Extract, ExtractSchedule, RenderApp};
@@ -75,7 +78,14 @@ fn add_mesh_allocator_measurement(
     });
 }
 
+/// Frames between two counts of the allocations.
+const ALLOCATION_COUNT_INTERVAL_FRAMES: u32 = 30;
+
+// mudcrab: counting the allocations walks every key of the allocator. Upstream does that in
+// every extraction, while both worlds wait; with about 190,000 meshes that distorts the frame
+// times the measurement belongs to. The first extraction still counts.
 fn measure_allocator(
+    mut frame: Local<u32>,
     measurements: Extract<Res<MeshAllocatorMeasurements>>,
     allocator: Res<MeshAllocator>,
 ) {
@@ -85,7 +95,10 @@ fn measure_allocator(
     measurements
         .slabs_size
         .store(allocator.slabs_size(), Ordering::Relaxed);
-    measurements
-        .allocations
-        .store(allocator.index_allocation_count(), Ordering::Relaxed);
+    if frame.is_multiple_of(ALLOCATION_COUNT_INTERVAL_FRAMES) {
+        measurements
+            .allocations
+            .store(allocator.index_allocation_count(), Ordering::Relaxed);
+    }
+    *frame = frame.wrapping_add(1);
 }

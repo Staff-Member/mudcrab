@@ -22,7 +22,7 @@ use crate::{
 use bevy::ecs::system::SystemParam;
 use bevy::{
     diagnostic::{
-        DiagnosticsStore, EntityCountDiagnosticsPlugin, SystemInfo,
+        Diagnostic, DiagnosticsStore, EntityCountDiagnosticsPlugin, RegisterDiagnostic, SystemInfo,
         SystemInformationDiagnosticsPlugin,
     },
     prelude::*,
@@ -96,11 +96,7 @@ impl Plugin for AcceptanceMetricsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BenchmarkSamples>()
             .init_resource::<AcceptanceCapture>()
-            .add_plugins((
-                EntityCountDiagnosticsPlugin::default(),
-                SystemInformationDiagnosticsPlugin,
-                RenderTimingPlugin,
-            ))
+            .add_plugins((SystemInformationDiagnosticsPlugin, RenderTimingPlugin))
             .add_systems(
                 Last,
                 (record_frame_ledger, collect_and_finish)
@@ -123,8 +119,36 @@ impl Plugin for AcceptanceMetricsPlugin {
             .world()
             .get_resource::<EngineConfig>()
             .map(records_measurements);
+        install_entity_count(app, records_measurements);
         install_gpu_memory_diagnostics(app, records_measurements);
     }
+}
+
+/// Frames between two entity counts of a measuring run.
+const ENTITY_COUNT_INTERVAL_FRAMES: u32 = 30;
+
+/// Counts the live entities, only in a run that records measurements and only every
+/// [`ENTITY_COUNT_INTERVAL_FRAMES`] frames.
+///
+/// Bevy's plugin walks the whole entity table every frame, which is hundreds of thousands of
+/// entries here. Only the report reads the count, so ordinary play must not pay for it and a
+/// measurement must not distort the frame times it records.
+fn install_entity_count(app: &mut App, records_measurements: Option<bool>) {
+    if records_measurements != Some(true) {
+        return;
+    }
+    app.register_diagnostic(Diagnostic::new(EntityCountDiagnosticsPlugin::ENTITY_COUNT))
+        .add_systems(
+            Update,
+            EntityCountDiagnosticsPlugin::diagnostic_system.run_if(entity_count_due),
+        );
+}
+
+/// True on the first frame and then once per [`ENTITY_COUNT_INTERVAL_FRAMES`] frames.
+fn entity_count_due(mut frame: Local<u32>) -> bool {
+    let due = frame.is_multiple_of(ENTITY_COUNT_INTERVAL_FRAMES);
+    *frame = frame.wrapping_add(1);
+    due
 }
 
 /// Adds Bevy's GPU-memory diagnostics — the mesh allocator's counters and the live GPU-asset

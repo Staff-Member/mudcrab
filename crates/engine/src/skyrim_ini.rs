@@ -25,6 +25,9 @@
 //! | `[Display]` | `fLightLODRange` | length added to the start fade for the end distance (retail compiled default 500; 0 or more) |
 //! | `[General]` | `fFlickeringLightDistance` | distance from the player within which flickering and pulsing lights update (retail compiled default 1024; above 0) |
 //! | `[Display]` | `bDrawLandShadows` | 1 makes terrain cast sun shadows; the default 0 matches [Skyrim](https://github.com/Mudcrab-Team/skyrim_decomp/blob/main/findings/sun-shadows-retail-facts.md#4-object-and-terrain-lod). In retail it affects near land only; here it also affects LOD land until a later change limits it |
+//! | `[Water]` | `bUseWater` | `1` (compiled default) draws LOD water; `0` disables it (RF-S9-A4-4) |
+//! | `[Water]` | `bUseWaterReflections` | `1` (compiled default) enables planar reflections on LOD water (RF-S9-A4-2) |
+//! | `[Water]` | `bUseCubeMapReflections` | `1` (compiled default) enables sky/cube-map reflections on LOD water (RF-S9-A4-2) |
 //! | `[TerrainManager]` | `fSplitDistanceMult` | terrain LOD split rule: a block of `level` cells splits into its four children under `fSplitDistanceMult` x `level` x 2,048 x sqrt(2) units (34,756 / 69,512 at levels 8 / 16 with 1.5) |
 //! | `[TerrainManager]` | `fBlockMaximumDistance` | object LOD drops beyond it. For terrain it drops resident patches via [`crate::config::TerrainLodDistances::terrain_within_view_reach`] and bounds the chunk queries of tier 16, times `fSplitDistanceMult` (not a retail terrain cut) |
 //! | `[TerrainManager]` | `fBlockLevel0Distance` | object LOD rule: level 8 hands over to level 4 (default 60,000, `Ultra.ini`); does not affect terrain |
@@ -50,6 +53,7 @@
 //! | `[Grass]` | `bAllowCreateGrass` | reported legacy cache setting |
 //! | `[Grass]` | `bAllowLoadGrass` | reported legacy cache setting |
 //! | `[Grass]` | `bGenerateGrassDataFiles` | reported legacy cache setting |
+//! | `[Display]` | `fWindGrassMultiplier` | multiplier on the grass wind shader constant (retail default 1.0, RF-GRASS-002; 0 or more) |
 
 use crate::config::{EngineConfig, MAX_STREAM_RADIUS};
 use serde_json::{Value, json};
@@ -148,6 +152,7 @@ fn expected_range(section: &str, key: &str) -> Option<String> {
         ("display", "flightlodstartfade") | ("display", "flightlodrange") => {
             Some("a distance of 0 or more".into())
         }
+        ("display", "fwindgrassmultiplier") => Some("a number of 0 or more".into()),
         ("general", "fflickeringlightdistance") => Some("a distance above 0".into()),
         ("display", "busefilmiccurve")
         | ("display", "buse64bitshdrrendertarget")
@@ -155,7 +160,7 @@ fn expected_range(section: &str, key: &str) -> Option<String> {
         | ("display", "bsaoenable")
         | ("display", "bsaoapplyfog")
         | ("display", "bcompensateunstableframetime") => Some("0 or 1".into()),
-        ("general", "ifpsclamp") => Some("a whole number from 0 to 65535".into()),
+        ("general", "ifpsclamp") => Some("a whole number".into()),
         ("display", "iunstableframetimehistorysize") => Some("a whole number of at least 3".into()),
         ("display", "freinhardwhitescale")
         | ("display", "ffilmicwhitescale")
@@ -195,9 +200,11 @@ fn parse_non_negative(raw: &str) -> Option<f32> {
 /// that `apply` uses decide it, so the two cannot disagree.
 fn is_usable(section: &str, key: &str, raw: &str) -> Option<bool> {
     match (section, key) {
-        ("general", "balwaysactive") | ("display", "bdrawlandshadows") => {
-            Some(parse_flag(raw).is_some())
-        }
+        ("general", "balwaysactive")
+        | ("display", "bdrawlandshadows")
+        | ("water", "busewater")
+        | ("water", "busewaterreflections")
+        | ("water", "busecubemapreflections") => Some(parse_flag(raw).is_some()),
         ("general", "ugridstoload") => Some(parse_grids(raw).is_some()),
         ("display", "fshadowdistance") => Some(parse_shadow_distance(raw).is_some()),
         ("display", "ishadowmapresolution") => Some(parse_shadow_map_size(raw).is_some()),
@@ -213,7 +220,7 @@ fn is_usable(section: &str, key: &str, raw: &str) -> Option<bool> {
         | ("display", "bsaoenable")
         | ("display", "bsaoapplyfog")
         | ("display", "bcompensateunstableframetime") => Some(parse_flag(raw).is_some()),
-        ("general", "ifpsclamp") => Some(raw.parse::<u16>().is_ok()),
+        ("general", "ifpsclamp") => Some(raw.parse::<i32>().is_ok()),
         ("display", "iunstableframetimehistorysize") => {
             Some(raw.parse::<usize>().is_ok_and(|value| value >= 3))
         }
@@ -234,9 +241,9 @@ fn is_usable(section: &str, key: &str, raw: &str) -> Option<bool> {
         | ("display", "fglobalbloomthresholdboost") => {
             Some(raw.parse::<f32>().is_ok_and(f32::is_finite))
         }
-        ("display", "flightlodstartfade") | ("display", "flightlodrange") => {
-            Some(parse_non_negative(raw).is_some())
-        }
+        ("display", "flightlodstartfade")
+        | ("display", "flightlodrange")
+        | ("display", "fwindgrassmultiplier") => Some(parse_non_negative(raw).is_some()),
         ("general", "fflickeringlightdistance") => Some(parse_positive(raw).is_some()),
         ("terrainmanager", "fblocklevel0distance")
         | ("terrainmanager", "fblocklevel1distance")
@@ -405,7 +412,7 @@ impl SkyrimIni {
             }
         }
         if let Some(raw) = self.get("General", "iFPSClamp") {
-            match raw.parse::<u16>() {
+            match raw.parse::<i32>() {
                 Ok(value @ 1..=199) => hdr.fps_clamp = value,
                 Ok(_) => hdr.fps_clamp = 0,
                 Err(_) => eprintln!("warning: ignoring iFPSClamp={raw:?}; expected a whole number"),
@@ -580,6 +587,14 @@ impl SkyrimIni {
                 None => eprintln!("warning: ignoring {key}={raw:?}; expected 0 or more"),
             }
         }
+        if let Some(raw) = self.get("Display", "fWindGrassMultiplier") {
+            match parse_non_negative(raw) {
+                Some(value) => config.grass_wind_multiplier = value,
+                None => {
+                    eprintln!("warning: ignoring fWindGrassMultiplier={raw:?}; expected 0 or more")
+                }
+            }
+        }
         self.apply_retail_hdr(config);
         if let Some(raw) = self.get("General", "fFlickeringLightDistance") {
             match parse_positive(raw) {
@@ -593,6 +608,22 @@ impl SkyrimIni {
             match parse_flag(raw) {
                 Some(value) => config.land_shadows = value,
                 None => eprintln!("warning: ignoring bDrawLandShadows={raw:?}; expected 0 or 1"),
+            }
+        }
+        for (key, setting) in [
+            ("bUseWater", &mut config.use_water),
+            ("bUseWaterReflections", &mut config.use_water_reflections),
+            (
+                "bUseCubeMapReflections",
+                &mut config.use_cube_map_reflections,
+            ),
+        ] {
+            let Some(raw) = self.get("Water", key) else {
+                continue;
+            };
+            match parse_flag(raw) {
+                Some(value) => *setting = value,
+                None => eprintln!("warning: ignoring {key}={raw:?}; expected 0 or 1"),
             }
         }
         for (index, key) in crate::sun::SUN_KEYS.into_iter().enumerate() {
@@ -1144,6 +1175,25 @@ Display bUseMultipleLuminanceReferences 1 - -
         ini.apply_retail_hdr(&mut layered);
         assert!(!layered.retail_hdr.compensate_unstable_frame_time);
         assert_eq!(layered.retail_hdr.frame_time_history_size, 5);
+        for raw in ["-60", "-1", "0", "200", "70000"] {
+            let clamped = apply(&format!("[General]\niFPSClamp={raw}\n")).retail_hdr;
+            assert_eq!(clamped.fps_clamp, 0, "iFPSClamp={raw}");
+        }
+        for valid in [1, 60, 199] {
+            let clamped = apply(&format!("[General]\niFPSClamp={valid}\n")).retail_hdr;
+            assert_eq!(clamped.fps_clamp, valid);
+        }
+        for override_raw in ["-1", "-60", "70000"] {
+            let mut merged = SkyrimIni::default();
+            merged.merge_str("[General]\niFPSClamp=60\n");
+            merged.merge_str(&format!("[General]\niFPSClamp={override_raw}\n"));
+            let mut config = EngineConfig::default();
+            merged.apply_retail_hdr(&mut config);
+            assert_eq!(
+                config.retail_hdr.fps_clamp, 0,
+                "later iFPSClamp={override_raw} must override earlier 60 cleanly"
+            );
+        }
     }
 
     #[test]
@@ -1540,5 +1590,69 @@ Display bUseMultipleLuminanceReferences 1 - -
                 "{key}={bad}"
             );
         }
+    }
+
+    #[test]
+    fn wind_grass_multiplier_defaults_and_takes_non_negative_ini() {
+        assert_eq!(EngineConfig::default().grass_wind_multiplier, 1.0);
+        assert_eq!(apply("").grass_wind_multiplier, 1.0);
+        assert_eq!(
+            apply("[Display]\nfWindGrassMultiplier=0\n").grass_wind_multiplier,
+            0.0
+        );
+        assert_eq!(
+            apply("[Display]\nfWindGrassMultiplier=2.5\n").grass_wind_multiplier,
+            2.5
+        );
+
+        for bad in ["-1", "-0.01", "NaN", "inf", "abc"] {
+            let config = apply(&format!("[Display]\nfWindGrassMultiplier={bad}\n"));
+            assert_eq!(
+                config.grass_wind_multiplier, 1.0,
+                "invalid value {bad:?} should keep default"
+            );
+        }
+
+        let mut ini = SkyrimIni::default();
+        ini.merge_str("[Display]\nfWindGrassMultiplier=2.5\n");
+        ini.merge_str("[Display]\nfWindGrassMultiplier=-1\n");
+        ini.merge_str("[Display]\nfWindGrassMultiplier=NaN\n");
+        let mut config = EngineConfig::default();
+        ini.apply(&mut config);
+        assert_eq!(
+            config.grass_wind_multiplier, 2.5,
+            "invalid later values must retain earlier usable value"
+        );
+    }
+
+    #[test]
+    fn water_ini_flags_parse_zero_and_one_and_ignore_invalid_values() {
+        let off = apply("[Water]\nbUseWater=0\nbUseWaterReflections=0\nbUseCubeMapReflections=0\n");
+        assert!(!off.use_water);
+        assert!(!off.use_water_reflections);
+        assert!(!off.use_cube_map_reflections);
+
+        let bad = apply("[Water]\nbUseWater=2\nbUseWaterReflections=nope\n");
+        let defaults = EngineConfig::default();
+        assert_eq!(bad.use_water, defaults.use_water);
+        assert_eq!(bad.use_water_reflections, defaults.use_water_reflections);
+        assert_eq!(
+            bad.use_cube_map_reflections,
+            defaults.use_cube_map_reflections
+        );
+    }
+
+    #[test]
+    fn water_ini_merge_preserves_earlier_usable_value_when_later_is_invalid() {
+        let mut ini = SkyrimIni::default();
+        ini.merge_str("[Water]\nbUseWater=0\nbUseWaterReflections=0\nbUseCubeMapReflections=0\n");
+        ini.merge_str(
+            "[Water]\nbUseWater=2\nbUseWaterReflections=nope\nbUseCubeMapReflections=9\n",
+        );
+        let mut config = EngineConfig::default();
+        ini.apply(&mut config);
+        assert!(!config.use_water);
+        assert!(!config.use_water_reflections);
+        assert!(!config.use_cube_map_reflections);
     }
 }

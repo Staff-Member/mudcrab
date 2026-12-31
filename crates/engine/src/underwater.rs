@@ -15,11 +15,14 @@
 //!
 //! What Mudcrab does now, and differently from retail: the fog and the blur are one post-pass
 //! (`underwater_pass.rs`) over the view-space depth, and the atmospheric distance fog is switched
-//! off while it runs. The pass applies only when the camera is fully below the surface (mode 2),
-//! because the crossing mode (mode 1) needs retail's underwater plane mask, which the engine has not
-//! got yet (#698).
+//! off while the camera is fully below (mode 2). In the crossing mode (mode 1) the pass draws only
+//! the pixels whose point on the near plane is below the surface.
+//!
+//! STAND-IN(#698): retail masks the crossing with an underwater plane mask, which is not traced. The
+//! height of each pixel's near-plane point takes its place.
 
 use crate::{
+    retail_lighting::LightUnits,
     sky::SkyPalette,
     underwater_pass::UnderwaterPass,
     world::{
@@ -94,10 +97,13 @@ impl UnderwaterFog {
 pub(crate) struct UnderwaterState {
     mode: UnderwaterMode,
     fog: Option<UnderwaterFog>,
+    /// The near plane's height above the surface: at its middle, and what its right and top edges
+    /// add.
+    waterline: Vec3,
 }
 
 impl UnderwaterState {
-    /// The fog to draw, only while the camera is fully below the surface.
+    /// The fog that takes the place of the air's, only while the camera is fully below the surface.
     pub(crate) fn fog(&self) -> Option<UnderwaterFog> {
         (self.mode == UnderwaterMode::Below)
             .then_some(self.fog)
@@ -110,7 +116,14 @@ impl UnderwaterState {
         Self {
             mode: UnderwaterMode::Below,
             fog: Some(fog),
+            waterline: Vec3::NEG_X,
         }
+    }
+
+    /// The post-pass settings while any of the picture is below the surface.
+    fn pass(&self, camera_near: f32) -> Option<UnderwaterPass> {
+        let fog = self.fog.filter(|_| self.mode != UnderwaterMode::Above)?;
+        Some(fog.pass(camera_near).with_waterline(self.waterline))
     }
 
     #[cfg(test)]
@@ -144,6 +157,23 @@ pub(crate) fn near_plane_heights(
         highest = highest.max(height);
     }
     (lowest, highest)
+}
+
+/// The near plane's height above `surface_height`: at its middle, and what its right and top edges
+/// add.
+fn near_plane_waterline(
+    camera: &GlobalTransform,
+    near: f32,
+    vertical_fov: f32,
+    aspect_ratio: f32,
+    surface_height: f32,
+) -> Vec3 {
+    let half_height = near * (vertical_fov * 0.5).tan();
+    Vec3::new(
+        camera.translation().y + camera.forward().y * near - surface_height,
+        camera.right().y * half_height * aspect_ratio,
+        camera.up().y * half_height,
+    )
 }
 
 /// The share of the near plane under the surface: `clamp((H - zmin) / (zmax - zmin), 0, 1)`
@@ -182,11 +212,20 @@ pub(crate) fn underwater_mode(
 }
 
 /// The fog colour `C`: the Shallow Color bytes over 255 times the Water Multiplier bytes over 255,
-/// read as an sRGB colour (RF-WATER-031, RF-SHADER-007).
-pub(crate) fn underwater_fog_color(shallow: [u8; 3], multiplier: [u8; 3]) -> Color {
+/// read as sRGB under `mudcrab` or raw linear floats under `skyrim` (SPEC-1 §1, §8.1; RF-WATER-031,
+/// RF-SHADER-007).
+pub(crate) fn underwater_fog_color(
+    shallow: [u8; 3],
+    multiplier: [u8; 3],
+    units: LightUnits,
+) -> Color {
     let channel =
         |index: usize| f32::from(shallow[index]) / 255.0 * f32::from(multiplier[index]) / 255.0;
-    Color::srgb(channel(0), channel(1), channel(2))
+    match units {
+        // colour-space: mudcrab-only because Mudcrab decodes colour bytes as sRGB
+        LightUnits::Mudcrab => Color::srgb(channel(0), channel(1), channel(2)),
+        LightUnits::Retail => Color::linear_rgb(channel(0), channel(1), channel(2)),
+    }
 }
 
 impl std::fmt::Display for UnderwaterFogSource {
@@ -211,13 +250,14 @@ pub(crate) fn underwater_fog_for(
     form_id: Option<u32>,
     colors: Option<crate::world::database::WaterColors>,
     multiplier: [u8; 3],
+    units: LightUnits,
 ) -> UnderwaterFog {
     let shallow = colors.map_or(crate::render::DEFAULT_WATER_SHALLOW_COLOR, |c| c.shallow);
     let [near, far] = colors
         .and_then(|colors| colors.underwater_fog)
         .unwrap_or(DEFAULT_UNDERWATER_FOG);
     UnderwaterFog {
-        color: underwater_fog_color(shallow, multiplier),
+        color: underwater_fog_color(shallow, multiplier, units),
         near,
         far,
         source: match (form_id, colors) {
@@ -239,7 +279,11 @@ pub(crate) fn update_underwater_state(
     waters: Query<(&GlobalTransform, &FlatWaterBody), With<WaterSurface>>,
     catalog: Option<Res<AssetCatalog>>,
     settings: Option<Res<crate::settings::RenderingSettings>>,
+    profile: Option<Res<crate::visual_profile::VisualProfile>>,
 ) {
+    let units = profile
+        .as_deref()
+        .map_or(LightUnits::Mudcrab, |p| LightUnits::of(*p));
     let found = camera
         .single()
         .ok()
@@ -260,9 +304,12 @@ pub(crate) fn update_underwater_state(
                 .max_by(|a, b| a.0.total_cmp(&b.0))?;
             let (lowest, highest) =
                 near_plane_heights(transform, lens.near, lens.fov, lens.aspect_ratio);
-            // The camera is "in water" when the eye is under the surface: the engine's stand-in for the
-            // physics water callback that sets retail's flag (RF-WATER-034).
-            let mode = underwater_mode(eye.y < surface, surface, lowest, highest);
+            // The camera is "in water" when any of its near plane is under the surface: the engine's
+            // stand-in for the physics water callback that sets retail's flag (RF-WATER-034). The eye
+            // may still be above it then, but the near plane already cuts the water away.
+            let mode = underwater_mode(surface > lowest, surface, lowest, highest);
+            let waterline =
+                near_plane_waterline(transform, lens.near, lens.fov, lens.aspect_ratio, surface);
             let form_id = body.surface().water_type_form_id;
             let colors = catalog
                 .as_deref()
@@ -270,23 +317,28 @@ pub(crate) fn update_underwater_state(
                 .and_then(|(catalog, id)| catalog.water_colors(id));
             Some((
                 mode,
+                waterline,
                 underwater_fog_for(
                     form_id,
                     colors,
                     SkyPalette::SKYRIM_CLEAR_DAY_WATER_MULTIPLIER,
+                    units,
                 ),
             ))
         });
     let wanted = match found {
-        Some((mode, fog)) => UnderwaterState {
+        Some((mode, waterline, fog)) => UnderwaterState {
             mode,
             fog: Some(fog),
+            waterline,
         },
         None => UnderwaterState::default(),
     };
     if *state != wanted {
         // Which record and which colour the pass will use, for judging underwater looks from a log.
-        if let Some(fog) = wanted.fog.filter(|_| wanted.mode == UnderwaterMode::Below) {
+        if wanted.fog() != state.fog()
+            && let Some(fog) = wanted.fog()
+        {
             let colour = fog.color.to_srgba();
             info!(
                 source = %fog.source,
@@ -298,8 +350,8 @@ pub(crate) fn update_underwater_state(
         }
         *state = wanted;
     }
-    // The post-pass rides on the camera while it is fully below the surface (and the player has
-    // not turned fog off); above it the component is gone and the pass costs nothing.
+    // The post-pass rides on the camera while any of its near plane is below the surface (and the
+    // player has not turned fog off); above it the component is gone and the pass costs nothing.
     let fog_on = settings.as_deref().is_none_or(|settings| settings.fog);
     let Ok((entity, _, projection, has_pass)) = camera.single() else {
         return;
@@ -308,9 +360,9 @@ pub(crate) fn update_underwater_state(
         Projection::Perspective(lens) => lens.near,
         _ => return,
     };
-    match state.fog().filter(|_| fog_on) {
-        Some(fog) => {
-            commands.entity(entity).insert(fog.pass(near));
+    match state.pass(near).filter(|_| fog_on) {
+        Some(pass) => {
+            commands.entity(entity).insert(pass);
         }
         None if has_pass => {
             commands.entity(entity).remove::<UnderwaterPass>();
@@ -376,7 +428,24 @@ mod tests {
     }
 
     #[test]
-    fn only_the_fully_below_mode_draws_the_fog() {
+    fn the_waterline_follows_the_height_and_the_pitch() {
+        let fov = 90.0_f32.to_radians();
+        // Looking level just above the water: the middle is above it, the bottom edge below.
+        let line = near_plane_waterline(&camera_at(101.0, 0.0), 15.0, fov, 2.0, 100.0);
+        assert!((line - Vec3::new(1.0, 0.0, 15.0)).length() < 1.0e-4);
+        // Looking straight down from there, all of the near plane is below the water.
+        let down = near_plane_waterline(
+            &camera_at(101.0, -90.0_f32.to_radians()),
+            15.0,
+            fov,
+            2.0,
+            100.0,
+        );
+        assert!((down - Vec3::new(-14.0, 0.0, 0.0)).length() < 1.0e-3);
+    }
+
+    #[test]
+    fn only_the_fully_below_mode_replaces_the_air_fog() {
         let fog = UnderwaterFog {
             color: Color::WHITE,
             near: -500.0,
@@ -386,7 +455,11 @@ mod tests {
         let state = |mode| UnderwaterState {
             mode,
             fog: Some(fog),
+            waterline: Vec3::ZERO,
         };
+        assert!(state(UnderwaterMode::Below).pass(15.0).is_some());
+        assert!(state(UnderwaterMode::Crossing).pass(15.0).is_some());
+        assert!(state(UnderwaterMode::Above).pass(15.0).is_none());
         assert_eq!(state(UnderwaterMode::Below).fog(), Some(fog));
         assert_eq!(state(UnderwaterMode::Crossing).fog(), None);
         assert_eq!(state(UnderwaterMode::Above).fog(), None);
@@ -401,6 +474,7 @@ mod tests {
             color: underwater_fog_color(
                 [38, 39, 24],
                 SkyPalette::SKYRIM_CLEAR_DAY_WATER_MULTIPLIER,
+                LightUnits::Mudcrab,
             ),
             near: DEFAULT_UNDERWATER_FOG[0],
             far: DEFAULT_UNDERWATER_FOG[1],
@@ -451,18 +525,21 @@ mod tests {
             Some(0x0100_1232),
             Some(record([38, 39, 24], Some([-1400.0, 2000.0]))),
             day,
+            LightUnits::Mudcrab,
         );
         // DefaultVolcanicWater 0x000713C4: shallow #827422, fog -40 / 140.
         let volcanic = underwater_fog_for(
             Some(0x0007_13C4),
             Some(record([130, 116, 34], Some([-40.0, 140.0]))),
             day,
+            LightUnits::Mudcrab,
         );
         // DefaultWaterFlowBlend 0x01001235: the river's shallow colour with -500 / 1600.
         let blend = underwater_fog_for(
             Some(0x0100_1235),
             Some(record([38, 39, 24], Some([-500.0, 1600.0]))),
             day,
+            LightUnits::Mudcrab,
         );
         assert_eq!(river.source, UnderwaterFogSource::Record(0x0100_1232));
         assert_eq!(river.source.to_string(), "record 01001232");
@@ -497,22 +574,34 @@ mod tests {
     #[test]
     fn a_missing_record_is_reported_not_silently_defaulted() {
         let day = SkyPalette::SKYRIM_CLEAR_DAY_WATER_MULTIPLIER;
-        let missing = underwater_fog_for(Some(77), None, day);
+        let missing = underwater_fog_for(Some(77), None, day, LightUnits::Mudcrab);
         assert_eq!(missing.source, UnderwaterFogSource::RecordMissing(77));
-        let none = underwater_fog_for(None, None, day);
+        let none = underwater_fog_for(None, None, day, LightUnits::Mudcrab);
         assert_eq!(none.source, UnderwaterFogSource::NoRecord);
         for fallback in [missing, none] {
             assert_eq!(
                 fallback.color,
-                underwater_fog_color(crate::render::DEFAULT_WATER_SHALLOW_COLOR, day)
+                underwater_fog_color(
+                    crate::render::DEFAULT_WATER_SHALLOW_COLOR,
+                    day,
+                    LightUnits::Mudcrab
+                )
             );
             assert_eq!([fallback.near, fallback.far], DEFAULT_UNDERWATER_FOG);
         }
         // A record whose DNAM has no readable fog keeps its own colour with DefaultWater's distances.
-        let no_fog = underwater_fog_for(Some(5), Some(record([10, 20, 30], None)), day);
+        let no_fog = underwater_fog_for(
+            Some(5),
+            Some(record([10, 20, 30], None)),
+            day,
+            LightUnits::Mudcrab,
+        );
         assert_eq!(no_fog.source, UnderwaterFogSource::Record(5));
         assert_eq!([no_fog.near, no_fog.far], DEFAULT_UNDERWATER_FOG);
-        assert_eq!(no_fog.color, underwater_fog_color([10, 20, 30], day));
+        assert_eq!(
+            no_fog.color,
+            underwater_fog_color([10, 20, 30], day, LightUnits::Mudcrab)
+        );
     }
 
     #[test]
@@ -716,13 +805,23 @@ mod tests {
                 UnderwaterFog {
                     color: underwater_fog_color(
                         crate::render::DEFAULT_WATER_SHALLOW_COLOR,
-                        SkyPalette::SKYRIM_CLEAR_DAY_WATER_MULTIPLIER
+                        SkyPalette::SKYRIM_CLEAR_DAY_WATER_MULTIPLIER,
+                        LightUnits::Mudcrab,
                     ),
                     near: DEFAULT_UNDERWATER_FOG[0],
                     far: DEFAULT_UNDERWATER_FOG[1],
                     source: UnderwaterFogSource::NoRecord,
                 }
                 .pass(lens.near)
+                .with_waterline(near_plane_waterline(
+                    app.world()
+                        .get::<GlobalTransform>(camera)
+                        .expect("a camera"),
+                    lens.near,
+                    lens.fov,
+                    lens.aspect_ratio,
+                    100.0,
+                ))
             )
         );
         // Above the surface the component is gone.
@@ -733,5 +832,32 @@ mod tests {
             ));
         app.update();
         assert!(app.world().get::<UnderwaterPass>(camera).is_none());
+    }
+
+    #[test]
+    fn underwater_fog_preserves_raw_bytes_under_skyrim_without_srgb_decode() {
+        let day = SkyPalette::SKYRIM_CLEAR_DAY_WATER_MULTIPLIER;
+        let shallow = crate::render::DEFAULT_WATER_SHALLOW_COLOR;
+        let raw = underwater_fog_color(shallow, day, LightUnits::Retail);
+        let expected = LinearRgba::rgb(
+            f32::from(shallow[0]) / 255.0 * f32::from(day[0]) / 255.0,
+            f32::from(shallow[1]) / 255.0 * f32::from(day[1]) / 255.0,
+            f32::from(shallow[2]) / 255.0 * f32::from(day[2]) / 255.0,
+        );
+        let actual = raw.to_linear();
+        assert!((actual.red - expected.red).abs() < 1e-6);
+        assert!((actual.green - expected.green).abs() < 1e-6);
+        assert!((actual.blue - expected.blue).abs() < 1e-6);
+
+        let fog = UnderwaterFog {
+            color: raw,
+            near: DEFAULT_UNDERWATER_FOG[0],
+            far: DEFAULT_UNDERWATER_FOG[1],
+            source: UnderwaterFogSource::NoRecord,
+        };
+        assert_eq!(
+            format!("{:?}", fog.pass(0.1)),
+            format!("{:?}", UnderwaterPass::new(expected, -500.0, 1600.0, 0.1))
+        );
     }
 }

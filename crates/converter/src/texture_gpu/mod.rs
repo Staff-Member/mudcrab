@@ -1,17 +1,11 @@
-//! GPU texture encoder: DDS or authored RGBA mips -> UASTC KTX2 with a wgpu compute shader
-//! (`uastc_encode.wgsl`), producing the same container and format as the CPU
-//! Basis Universal path in `texture.rs`. The converter uses it for the
-//! textures it neither preserves as native blocks nor has to encode on the
-//! CPU (`takes`); levels get the same Zstandard supercompression afterwards.
+//! GPU texture encoder: authored RGBA mips -> UASTC KTX2 with a wgpu compute shader
+//! (`uastc_encode.wgsl`), producing the same container and format as the CPU Basis Universal path
+//! in `texture.rs`. The converter uses it for the ground pictures it builds for distant land.
 //!
 //! The pipeline is built so that the GPU, not the CPU, is the limit:
-//! - Reader threads only read files and parse DDS headers
-//!   (`PreparedTexture::from_dds`). 8-bit BGR(A/X) data is uploaded as stored;
-//!   other formats are decoded to RGBA on the reader thread. Queued textures
-//!   are bounded by their bytes (`job_channel`), not their count.
 //! - One batcher thread streams each texture into a free, reusable GPU slot as
 //!   it arrives; a full slot is encoded in a few dispatches over every 4x4
-//!   block of every mip and face of many unrelated textures (one GPU thread
+//!   block of every mip of many unrelated textures (one GPU thread
 //!   per block), each small enough to stay clear of GPU watchdogs.
 //! - A readback thread waits for finished slots and builds the KTX2 files on
 //!   its own thread pool, then hands the slot back; writer threads validate
@@ -38,22 +32,17 @@
 mod astc_tables;
 use crate::texture_ktx2 as ktx2;
 
-use crate::texture::{
-    TextureEncoding, decode_packed_rgba8_mips, has_tight_packed_rows, inspect_ktx2, max_mip_levels,
-    preserves_native_blocks, supercompress_ktx2_levels,
-};
+use crate::texture::{TextureEncoding, inspect_ktx2, max_mip_levels, supercompress_ktx2_levels};
 use color_eyre::{
     Report, Result,
     eyre::{ensure, eyre},
 };
-use crossbeam_channel::{Receiver, Sender};
-use ddsfile::{Caps2, D3DFormat, Dds, Header, Header10, MiscFlag};
+use crossbeam_channel::Receiver;
+use ddsfile::{Dds, Header, Header10};
 use rayon::prelude::*;
 use std::{
-    fs::File,
     future::Future,
-    io::{Cursor, Read},
-    path::Path,
+    io::Cursor,
     pin::pin,
     sync::{
         Arc, Condvar, Mutex,
@@ -79,8 +68,6 @@ const DENSEST_BLOCK_BYTES: u64 = 48;
 /// Blocks a default slot has room for beyond its densest source: small mips
 /// round up to whole blocks.
 const SLOT_SPARE_BLOCKS: u64 = 1024;
-/// Batches' worth of source bytes allowed to wait for the batcher.
-const QUEUED_BATCHES: u64 = 2;
 /// Built KTX2 bytes allowed to wait for the writer threads.
 const PENDING_WRITE_BYTES: u64 = 2 << 30;
 /// Bytes per UASTC 4x4 block.
@@ -105,20 +92,6 @@ pub(crate) fn cache_label(quality: u32) -> String {
 #[repr(u32)]
 pub(crate) enum SourceFormat {
     Rgba8 = 0,
-    Bgra8 = 1,
-    /// X8R8G8B8: alpha is forced to 255.
-    Bgrx8 = 2,
-    Bgr8 = 3,
-}
-
-impl SourceFormat {
-    /// Bytes per texel.
-    fn texel_bytes(self) -> u32 {
-        match self {
-            Self::Bgr8 => 3,
-            _ => 4,
-        }
-    }
 }
 
 /// One mip level of one face, as stored in `PreparedTexture::upload`.
@@ -138,45 +111,6 @@ impl SourceImage {
     fn block_count(&self) -> usize {
         self.width.div_ceil(4) as usize * self.height.div_ceil(4) as usize
     }
-
-    /// Bytes the image occupies in the source data, or `None` when the size
-    /// does not fit (dimensions come straight from an untrusted header).
-    fn byte_len(&self) -> Option<usize> {
-        (self.pitch as usize).checked_mul(self.height as usize)
-    }
-}
-
-/// Where each face's mip chain sits in DDS data of a format the shader
-/// decodes: the images in DDS order (face after face) and the total size.
-/// `None` when the header's dimensions make any size overflow; such a file
-/// cannot be valid and is left to the CPU path to report.
-fn stored_layout(
-    format: SourceFormat,
-    width: u32,
-    height: u32,
-    faces: u32,
-    mips: usize,
-) -> Option<(Vec<SourceImage>, usize)> {
-    let mut images = Vec::with_capacity(faces as usize * mips);
-    let mut offset = 0usize;
-    for _ in 0..faces {
-        for mip in 0..mips {
-            let (w, h) = (
-                width.checked_shr(mip as u32).unwrap_or(0).max(1),
-                height.checked_shr(mip as u32).unwrap_or(0).max(1),
-            );
-            let image = SourceImage {
-                width: w,
-                height: h,
-                format,
-                offset,
-                pitch: w.checked_mul(format.texel_bytes())?,
-            };
-            offset = offset.checked_add(image.byte_len()?)?;
-            images.push(image);
-        }
-    }
-    Some((images, offset))
 }
 
 /// A texture ready for the GPU: its bytes as uploaded plus where each image
@@ -263,124 +197,6 @@ impl PreparedTexture {
     fn block_count(&self) -> usize {
         self.images.iter().map(SourceImage::block_count).sum()
     }
-
-    /// Takes ownership of a whole DDS file. Formats the shader decodes are
-    /// referenced in place; anything else `image_dds` can read is decoded to
-    /// RGBA on the CPU. Volumes and arrays return an error (callers use the
-    /// CPU converter for them).
-    pub(crate) fn from_dds(mut bytes: Vec<u8>, encoding: TextureEncoding) -> Result<Self> {
-        let dds = read_header(&bytes)?;
-        let faces = gpu_faces(&dds, encoding)?;
-        let data_start = 4 + 124 + if dds.header10.is_some() { 20 } else { 0 };
-        ensure!(bytes.len() >= data_start, "truncated DDS header");
-        let (width, height) = (dds.get_width(), dds.get_height());
-        let mips = dds.get_num_mipmap_levels().max(1) as usize;
-        if let Some(format) = gpu_format(&dds)
-            && let Some((face_major, len)) = stored_layout(format, width, height, faces, mips)
-            // A truncated payload is left to the CPU decoder, which decides what is usable.
-            && let Some(data_end) = data_start.checked_add(len)
-            && data_end <= bytes.len()
-            // 24-bit rows may be DWORD-aligned and a 32-bit mip 0 may be padded
-            // to a larger header pitch, neither of which `stored_layout` models:
-            // a chain is read in place only when the CPU decoder would read it
-            // with tight rows; the rest is decoded on the CPU. Cubemaps of the
-            // 32-bit formats are always read in place (the CPU packed path does
-            // not take them).
-            && ((faces > 1 && format != SourceFormat::Bgr8)
-                || has_tight_packed_rows(&dds, bytes.len() - data_start))
-        {
-            // KTX2 wants mip-major order: every face of mip 0 first.
-            let images = (0..mips)
-                .flat_map(|mip| {
-                    let face_major = &face_major;
-                    (0..faces as usize).map(move |face| face_major[face * mips + mip].clone())
-                })
-                .collect();
-            // Keep only the payload: the header is not uploaded, and data
-            // after the payload would otherwise sit in the queue unbudgeted.
-            bytes.truncate(data_end);
-            bytes.drain(..data_start);
-            bytes.shrink_to_fit();
-            return Ok(Self {
-                width,
-                height,
-                faces,
-                images,
-                bytes,
-            });
-        }
-        let decoded = decode_dds_rgba(&bytes)?;
-        let mut rgba = Vec::with_capacity(decoded.pixels.iter().map(|p| p.2.len()).sum());
-        let mut images = Vec::with_capacity(decoded.pixels.len());
-        for (width, height, pixels) in &decoded.pixels {
-            images.push(SourceImage {
-                width: *width,
-                height: *height,
-                format: SourceFormat::Rgba8,
-                offset: rgba.len(),
-                pitch: width * 4,
-            });
-            rgba.extend_from_slice(pixels);
-        }
-        Ok(Self {
-            width: decoded.width,
-            height: decoded.height,
-            faces: decoded.faces,
-            images,
-            bytes: rgba,
-        })
-    }
-}
-
-/// What the DDS header alone says about the GPU path: an error for textures
-/// that are copied natively or need the CPU encoder (volumes, arrays,
-/// impossible mip counts), otherwise the face count.
-fn gpu_faces(dds: &Dds, encoding: TextureEncoding) -> Result<u32> {
-    ensure!(
-        !preserves_native_blocks(dds, encoding),
-        "native block formats are copied, not encoded"
-    );
-    ensure!(dds.get_depth() <= 1, "volume textures use the CPU encoder");
-    ensure!(
-        dds.get_width() > 0 && dds.get_height() > 0,
-        "DDS has an empty dimension"
-    );
-    ensure!(
-        dds.get_num_mipmap_levels() <= max_mip_levels(dds.get_width(), dds.get_height(), 1),
-        "DDS declares more mip levels than its dimensions allow"
-    );
-    let faces = if is_cubemap(dds) { 6 } else { 1 };
-    ensure!(
-        faces == 1 || dds.get_num_array_layers() == 6,
-        "cubemap does not contain six faces"
-    );
-    ensure!(
-        faces == 6 || dds.get_num_array_layers() <= 1,
-        "texture arrays are not supported"
-    );
-    Ok(faces)
-}
-
-/// Whether the GPU path takes this DDS, judged from its header with the same
-/// checks `PreparedTexture::from_dds` applies. Natively preserved textures,
-/// volumes and arrays are not taken; an unreadable file is not either and is
-/// reported by the conversion itself.
-pub(crate) fn takes(source: &Path, encoding: TextureEncoding) -> bool {
-    // 4-byte magic + 124-byte header + 20-byte DX10 extension.
-    let mut header = [0u8; 148];
-    let Ok(read) = File::open(source).and_then(|mut file| {
-        let mut filled = 0;
-        while filled < header.len() {
-            match file.read(&mut header[filled..])? {
-                0 => break,
-                count => filled += count,
-            }
-        }
-        Ok(filled)
-    }) else {
-        return false;
-    };
-    read_header(&header[..read]).is_ok_and(|dds| gpu_faces(&dds, encoding).is_ok())
 }
 
 /// Parses the DDS header (and DX10 extension) without copying the pixel data. Also used by the
@@ -404,83 +220,9 @@ pub(crate) fn read_header(bytes: &[u8]) -> Result<Dds> {
     })
 }
 
-/// Formats the shader reads as stored, interpreted exactly as `image_dds`
-/// (and the CPU converter's X8R8G8B8 path) interpret them. DXT1-DXT5 never
-/// get here: the converter always copies their blocks natively.
-fn gpu_format(dds: &Dds) -> Option<SourceFormat> {
-    if dds.header10.is_some() {
-        return None;
-    }
-    Some(match dds.get_d3d_format()? {
-        D3DFormat::A8R8G8B8 => SourceFormat::Bgra8,
-        D3DFormat::X8R8G8B8 => SourceFormat::Bgrx8,
-        D3DFormat::A8B8G8R8 => SourceFormat::Rgba8,
-        D3DFormat::R8G8B8 => SourceFormat::Bgr8,
-        _ => return None,
-    })
-}
-
-/// Whether the DDS is a six-face cubemap.
-fn is_cubemap(dds: &Dds) -> bool {
-    dds.header.caps2.contains(Caps2::CUBEMAP)
-        || dds
-            .header10
-            .as_ref()
-            .is_some_and(|header| header.misc_flag.contains(MiscFlag::TEXTURECUBE))
-}
-
-/// Every face and mip of a 2D or cubemap DDS as RGBA8, as
-/// `pixels[mip * faces + face]` = (width, height, rgba).
-struct DecodedTexture {
-    width: u32,
-    height: u32,
-    faces: u32,
-    pixels: Vec<(u32, u32, Vec<u8>)>,
-}
-
-/// CPU decode for formats the shader does not read.
-fn decode_dds_rgba(bytes: &[u8]) -> Result<DecodedTexture> {
-    let dds = Dds::read(Cursor::new(bytes)).map_err(|error| eyre!("invalid DDS: {error}"))?;
-    let faces = if is_cubemap(&dds) { 6 } else { 1 };
-    // `image_dds` has no X8R8G8B8 decoder and assumes tight rows; the packed
-    // decoder reads DWORD-aligned 24-bit rows and a padded 32-bit mip 0 too.
-    if let Some(format) = dds.get_d3d_format()
-        && (matches!(format, D3DFormat::R8G8B8 | D3DFormat::X8R8G8B8)
-            || (faces == 1 && matches!(format, D3DFormat::A8R8G8B8 | D3DFormat::A8B8G8R8)))
-    {
-        ensure!(faces == 1, "{format:?} cubemaps use the CPU encoder");
-        return Ok(DecodedTexture {
-            width: dds.get_width(),
-            height: dds.get_height(),
-            faces: 1,
-            pixels: decode_packed_rgba8_mips(&dds)?,
-        });
-    }
-    let mips = dds.get_num_mipmap_levels().max(1);
-    let surface = image_dds::SurfaceRgba8::decode_layers_mipmaps_dds(&dds, 0..faces, 0..mips)
-        .map_err(|error| eyre!("DDS cannot be decoded: {error}"))?;
-    let mut pixels = Vec::with_capacity((faces * mips) as usize);
-    for mip in 0..mips {
-        for face in 0..faces {
-            let image = surface
-                .get_image(face, 0, mip)
-                .ok_or_else(|| eyre!("face {face} mip {mip} is missing"))?;
-            pixels.push((image.width(), image.height(), image.into_raw()));
-        }
-    }
-    Ok(DecodedTexture {
-        width: dds.get_width(),
-        height: dds.get_height(),
-        faces,
-        pixels,
-    })
-}
-
-/// A finished texture: KTX2 bytes plus their SHA-256 (already computed by
-/// the validation, so callers need not hash again).
+/// A finished texture.
 pub(crate) struct EncodedTexture {
     pub(crate) bytes: Vec<u8>,
-    pub(crate) sha256: String,
 }
 
 /// KTX2 bytes copied out of a finished slot, not yet validated.
@@ -545,10 +287,7 @@ fn validate_ktx2(
             && metadata.levels == built.levels,
         "GPU KTX2 layout does not match the DDS"
     );
-    Ok(EncodedTexture {
-        bytes,
-        sha256: metadata.sha256,
-    })
+    Ok(EncodedTexture { bytes })
 }
 
 /// Caps bytes in a queue, so a slow consumer throttles its producers instead
@@ -1234,50 +973,6 @@ impl<T> Drop for JobReceiver<T> {
     }
 }
 
-/// The readers' end of `job_channel`.
-pub(crate) struct JobSender<T> {
-    jobs: Sender<GpuJob<T>>,
-    budget: Arc<ByteBudget>,
-    health: Arc<Health>,
-}
-
-impl<T> JobSender<T> {
-    /// Queues a texture for the GPU, waiting while the queue holds its
-    /// limit in bytes. Hands the job back when the GPU has failed or the
-    /// batcher is gone; the caller then encodes it on the CPU.
-    pub(crate) fn send(&self, job: GpuJob<T>) -> std::result::Result<(), GpuJob<T>> {
-        if self.health.check().is_err() {
-            return Err(job);
-        }
-        let bytes = job.upload_len();
-        if !self.budget.acquire(bytes) {
-            return Err(job);
-        }
-        self.jobs.send(job).map_err(|error| {
-            self.budget.release(bytes);
-            error.into_inner()
-        })
-    }
-}
-
-/// A queue of textures for `run_batcher`, holding at most `QUEUED_BATCHES`
-/// batches' worth of source bytes.
-pub(crate) fn job_channel<T>(gpu: &GpuUastc) -> (JobSender<T>, JobReceiver<T>) {
-    let (sender, receiver) = crossbeam_channel::unbounded();
-    let budget = Arc::new(ByteBudget::new(QUEUED_BATCHES * gpu.batch_bytes));
-    (
-        JobSender {
-            jobs: sender,
-            budget: Arc::clone(&budget),
-            health: Arc::clone(&gpu.health),
-        },
-        JobReceiver {
-            jobs: receiver,
-            budget,
-        },
-    )
-}
-
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct BatchStats {
     pub(crate) batches: usize,
@@ -1562,11 +1257,7 @@ mod tests {
     fn worker_startup_failure_returns_every_job_and_unblocks_producers() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let budget = Arc::new(ByteBudget::new(64));
-        let sender = JobSender {
-            jobs: tx,
-            budget: Arc::clone(&budget),
-            health: Arc::new(Health::default()),
-        };
+        let queued = Arc::clone(&budget);
         let receiver = JobReceiver {
             jobs: rx,
             budget: Arc::clone(&budget),
@@ -1574,15 +1265,13 @@ mod tests {
         let producer = std::thread::spawn(move || {
             for tag in 0..4 {
                 let texture = PreparedTexture::from_rgba_mips(4, 4, &[vec![255; 64]]).unwrap();
-                assert!(
-                    sender
-                        .send(GpuJob {
-                            texture,
-                            encoding: TextureEncoding::ColorSrgb,
-                            tag
-                        })
-                        .is_ok()
-                );
+                let job = GpuJob {
+                    texture,
+                    encoding: TextureEncoding::ColorSrgb,
+                    tag,
+                };
+                queued.acquire(job.upload_len());
+                assert!(tx.send(job).is_ok());
             }
         });
         let pool = rayon::ThreadPoolBuilder::new()
@@ -1790,80 +1479,6 @@ mod tests {
         assert_eq!(gpu.slots.lock().unwrap().len(), SLOTS);
     }
 
-    /// A minimal uncompressed A8R8G8B8 DDS header for `width` x `height` with `mips` levels,
-    /// followed by `payload` bytes of pixel data.
-    fn bgra_dds(width: u32, height: u32, mips: u32, payload: usize) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(128 + payload);
-        bytes.extend_from_slice(b"DDS ");
-        let mut header = [0u32; 31];
-        header[0] = 124; // dwSize
-        header[1] = 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000; // caps, height, width, pixel format, mips
-        header[2] = height;
-        header[3] = width;
-        header[6] = mips;
-        header[18] = 32; // pixel format size
-        header[19] = 0x40 | 0x1; // RGB | alpha pixels
-        header[21] = 32; // bits per pixel
-        header[22] = 0x00FF_0000;
-        header[23] = 0x0000_FF00;
-        header[24] = 0x0000_00FF;
-        header[25] = 0xFF00_0000;
-        header[26] = 0x1000 | 0x400000; // texture | mipmap
-        for word in header {
-            bytes.extend_from_slice(&word.to_le_bytes());
-        }
-        bytes.resize(128 + payload, 0);
-        bytes
-    }
-
-    /// The stored layout lists each mip after the previous one and sums their sizes.
-    #[test]
-    fn stored_layout_places_each_mip_after_the_previous() {
-        let (images, len) = stored_layout(SourceFormat::Bgra8, 8, 4, 1, 3).unwrap();
-        let placed: Vec<_> = images
-            .iter()
-            .map(|image| (image.width, image.height, image.offset, image.pitch))
-            .collect();
-        assert_eq!(placed, [(8, 4, 0, 32), (4, 2, 128, 16), (2, 1, 160, 8)]);
-        assert_eq!(len, 168);
-        // BGR8 rows are 3 bytes per texel; partial blocks still count as whole.
-        let (images, len) = stored_layout(SourceFormat::Bgr8, 6, 6, 1, 1).unwrap();
-        assert_eq!((images[0].block_count(), len), (4, 108));
-    }
-
-    /// Sizes that overflow are reported, not wrapped: a header can claim any dimensions.
-    #[test]
-    fn stored_layout_rejects_dimensions_whose_sizes_overflow() {
-        assert!(stored_layout(SourceFormat::Bgra8, u32::MAX, 1, 1, 1).is_none());
-        assert!(stored_layout(SourceFormat::Bgra8, 1 << 30, u32::MAX, 1, 1).is_none());
-        assert!(stored_layout(SourceFormat::Bgr8, u32::MAX, u32::MAX, 6, 1).is_none());
-    }
-
-    /// A well-formed uncompressed DDS keeps only its payload, mip by mip:
-    /// trailing data is dropped, so it never sits in the queue unbudgeted.
-    #[test]
-    fn prepares_an_uncompressed_dds_from_its_payload_only() {
-        let mut dds = bgra_dds(4, 4, 2, 64 + 16);
-        dds[128] = 7;
-        dds.extend(std::iter::repeat_n(0xAB, 1 << 20));
-        let texture = PreparedTexture::from_dds(dds, TextureEncoding::ColorSrgb).unwrap();
-        assert_eq!((texture.width, texture.height, texture.faces), (4, 4, 1));
-        assert_eq!(texture.upload().len(), 80);
-        assert_eq!(texture.upload()[0], 7);
-        assert!(texture.bytes.capacity() < 1 << 20);
-        assert_eq!(texture.images.len(), 2);
-        assert_eq!(texture.block_count(), 2);
-    }
-
-    /// Absurd header dimensions end in an error for the CPU path to report, without a panic.
-    #[test]
-    fn rejects_a_dds_whose_header_claims_impossible_sizes() {
-        for (width, height) in [(u32::MAX, u32::MAX), (u32::MAX, 1), (0, 16)] {
-            let bytes = bgra_dds(width, height, 1, 64);
-            assert!(PreparedTexture::from_dds(bytes, TextureEncoding::ColorSrgb).is_err());
-        }
-    }
-
     /// The KTX2 header and data format descriptor the GPU path writes match
     /// Basis Universal's for the same texture, so the two encoders' files are
     /// interchangeable at runtime.
@@ -1875,15 +1490,17 @@ mod tests {
             (TextureEncoding::DataLinear, 128),
         ];
         for (encoding, alpha) in cases {
-            let mut dds = bgra_dds(8, 8, 1, 8 * 8 * 4);
-            for (index, texel) in dds[128..].chunks_mut(4).enumerate() {
-                texel.copy_from_slice(&[index as u8 * 4, 64, 255 - index as u8, alpha]);
-            }
-            // The CPU default block-compresses uncompressed RGBA to native BC,
-            // so the UASTC reference is encoded from the decoded surface.
-            let surface =
-                image_dds::SurfaceRgba8::decode_dds(&Dds::read(Cursor::new(&dds[..])).unwrap())
-                    .unwrap();
+            let data = (0..64u8)
+                .flat_map(|index| [255 - index, 64, index * 4, alpha])
+                .collect();
+            let surface = image_dds::SurfaceRgba8 {
+                width: 8,
+                height: 8,
+                depth: 1,
+                layers: 1,
+                mipmaps: 1,
+                data,
+            };
             let cpu = crate::texture::encode_2d_surface(
                 &surface,
                 encoding,
@@ -1930,7 +1547,6 @@ mod tests {
     fn v210_software_gpu_encodes_and_decodes_color_alpha_normals_and_mips() {
         use crate::texture::{TextureConverter, tests::decode_uastc_level};
         let gpu = GpuUastc::new_software_for_test().expect("open software Vulkan encoder");
-        let (sender, jobs) = job_channel(&gpu);
         let mut cases = Vec::new();
         for encoding in [
             TextureEncoding::ColorSrgb,
@@ -1964,46 +1580,22 @@ mod tests {
                             .collect()
                     })
                     .collect();
-                let payload = levels.iter().map(Vec::len).sum();
-                let mut dds = bgra_dds(width, height, 3, payload);
-                let mut offset = 128;
-                for level in &levels {
-                    for pixel in level.as_chunks::<4>().0 {
-                        dds[offset..offset + 4]
-                            .copy_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
-                        offset += 4;
-                    }
-                }
-                let tag = cases.len();
-                sender
-                    .send(GpuJob {
-                        texture: PreparedTexture::from_dds(dds, encoding).unwrap(),
-                        encoding,
-                        tag,
-                    })
-                    .unwrap_or_else(|_| panic!("GPU queue rejected synthetic texture"));
                 cases.push((width, height, encoding, levels));
             }
         }
-        drop(sender);
-        let outputs = Mutex::new(std::collections::BTreeMap::new());
-        let stats = run_batcher(
-            &gpu,
-            jobs,
-            2,
-            || false,
-            |tag, result| {
-                outputs
-                    .lock()
-                    .unwrap()
-                    .insert(tag, result.expect("GPU encode").bytes);
-            },
-        );
-        assert_eq!(stats.textures, cases.len());
-        let outputs = outputs.into_inner().unwrap();
+        let mut outputs = Vec::new();
+        for (width, height, encoding, levels) in &cases {
+            let texture = PreparedTexture::from_rgba_mips(*width, *height, levels).unwrap();
+            let encoded = gpu.encode_prepared_batch(vec![texture], *encoding, 2);
+            outputs.extend(
+                encoded
+                    .into_iter()
+                    .map(|result| result.expect("GPU encode").bytes),
+            );
+        }
         assert_eq!(outputs.len(), cases.len());
         for (tag, (width, height, encoding, levels)) in cases.iter().enumerate() {
-            let bytes = &outputs[&tag];
+            let bytes = &outputs[tag];
             let metadata = inspect_ktx2(bytes, *encoding).unwrap();
             assert_eq!(
                 (

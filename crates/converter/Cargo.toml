@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 shared = { path = "../shared" }
+game-files = { path = "../game-files" }
 mo2 = { path = "../mo2" }
 mesh-tools.workspace = true
 basis-universal.workspace = true
@@ -42,6 +43,7 @@ zstd = "0.14"
 # The encoder runs on native Vulkan, Metal or DX12 only (no GL, no WebGPU).
 wgpu = { version = "29.0.4", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
 tempfile = "3.20"
+unicode-normalization = "0.1"
 
 [target.'cfg(all(target_arch = "aarch64", target_family = "unix"))'.dependencies]
 # sha2's AArch64 hardware backend is gated by its asm feature.

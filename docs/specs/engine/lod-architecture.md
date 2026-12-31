@@ -183,7 +183,9 @@ on, a value starts at 0 and each frame adds `min(frame time / fFadeInTime, 0.1)`
 value per cell and does not blend the near land in.
 STAND-IN(#1224): the retail qualifying quadrant, the two direct-set conditions and the draw of a fading cell are not known (unverified).
 
-Mudcrab also limits the rectangle to cells that its streaming allows. A cell is
+Mudcrab also leaves out each cell that its streaming does not allow, wherever it is in the rectangle.
+Its neighbours are still lowered: a vertex goes down when every cell within 15 units of it is
+allowed. A cell is
 allowed if its near terrain is ready, or if it is proven to have no near land: it is resident
 without terrain and without a `LAND` record, or the database has no `CELL` record for its grid
 square. A cell whose `LAND` record the pack omitted (#1210), a cell whose load failed in any other
@@ -201,6 +203,27 @@ Child worldspaces whose `WRLD PNAM` bit `0x02` (`Use LOD Data`) is set inherit
 their `parent_world` terrain and object LOD chunks and grid origin via
 `EnvironmentCatalog::worldspace_lod` (`lod_data_worldspace`). A missing parent
 or inheritance cycle logs once and disables LOD for that worldspace.
+
+### LOD water at run time
+
+Retail `.btr` `WATER` shapes compiled into terrain chunks (`water_cell_<x>_<y>` for segmented
+width-4 water, `water_block` for wider blocks) are tagged with `LodWaterSurface` and swapped to
+`WaterMaterial` (`WaterExtension::for_lod`) on `WATER_LAYER` without shadows or depth prepass.
+
+- `[Water]` INI flags (all default `1`, RF-S9-A4-2, RF-S9-A4-4): `bUseWater` gates LOD water
+  drawing, `bUseWaterReflections` gates planar reflections, and `bUseCubeMapReflections` gates sky
+  dome reflections.
+- **Vertex & fragment (RF-S9-A4-7, RF-S9-A4-8):** `water.wgsl` applies `lod_clip_z_bias` with no
+  land lowering drop and skips `bed_depth` and `refracted_scene`.
+- **Segment filter (RF-S9-A4-12, RF-S9-A4-13, Rule 11):** On width-4 water inside the `uGridsToLoad`
+  square, a cell segment is hidden when full-detail water (`FlatWaterBody`) is attached for that
+  cell; missing cells and cells outside `uGridsToLoad` keep their segment. Wider blocks are culled
+  only as whole shapes by block tier selection. `uLargeRefLODGridSize` is never consulted.
+
+STAND-IN(#1236): LOD water renders opaque without blending (`AlphaMode::Opaque`,
+`specular_transmission: 0.0`) until RF-S9-A4-11 (unverified transfer) is captured, uses near-water
+default colours and normal factors until LOD water constants are captured, and maps retail cell
+attach states 6/7 (RF-S9-A4-12, unverified transfer) to resident `FlatWaterBody`.
 
 ### Object LOD at run time
 
@@ -237,6 +260,10 @@ object path (`streaming/lod_objects.rs`) works as follows.
   cap of one cell by default. The marked tier-4 filter uses a strict deadline comparison
   after a 1,200 ms delay. See [reviewed retail facts, G01–G04](https://github.com/Mudcrab-Team/skyrim_decomp/pull/821/files).
   The engine keeps marked LOD when projected membership or model readiness is incomplete.
+  Cells of the ordinary near grid are the exception: once such a cell is resident and none of its
+  models is still loading, its full models are drawn even if one is missing from the pack, because
+  the stand-in of the whole cell looks worse there than one absent model. At least one of its models
+  must be drawable, and the stand-in stays while it is a coarse one, which covers more than this cell.
   STAND-IN(#913): Mudcrab sweeps the outer ring around the camera's cell and uses the configured
   width (11 by default) across profiles. It uses Bevy virtual time and switches ownership when a replacement can draw.
   Same-worldspace moves share the demotion cap, with cells retired in sorted order and

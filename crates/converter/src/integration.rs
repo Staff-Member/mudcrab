@@ -399,56 +399,30 @@ pub fn finalize_world_database_with_sources(
 
     let diffuse_paths = {
         let mut statement = connection.prepare(
-            "SELECT id,diffuse_path FROM texture_sets WHERE diffuse_path IS NOT NULL AND diffuse_path <> '' ORDER BY id",
+            "SELECT diffuse_path FROM texture_sets WHERE diffuse_path IS NOT NULL AND diffuse_path <> '' ORDER BY id",
         )?;
         statement
-            .query_map([], |row| {
-                Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?))
-            })?
+            .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
-    for (form_id, texture_path) in diffuse_paths {
-        let key = converted_key(&texture_path, "textures", "ktx2")?;
-        if !files.contains_key(&key) {
-            let source_key = converted_key(&texture_path, "textures", "dds")?;
-            if sources.contains_key(&source_key) {
-                report.missing_texture_count += 1;
-                issue(
-                    &mut report,
-                    format!(
-                        "missing converted diffuse texture {texture_path} for TXST {form_id:08X}"
-                    ),
-                );
-            } else {
-                report.unavailable_texture_source_count += 1;
-            }
+    for texture_path in diffuse_paths {
+        let source_key = converted_key(&texture_path, "textures", "dds")?;
+        if !sources.contains_key(&source_key) {
+            report.unavailable_texture_source_count += 1;
         }
     }
     let flow_paths = {
         let mut statement = connection.prepare(
-            "SELECT id,flow_normal_path FROM waters WHERE flow_normal_path IS NOT NULL AND flow_normal_path <> '' ORDER BY id",
+            "SELECT flow_normal_path FROM waters WHERE flow_normal_path IS NOT NULL AND flow_normal_path <> '' ORDER BY id",
         )?;
         statement
-            .query_map([], |row| {
-                Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?))
-            })?
+            .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
-    for (form_id, texture_path) in flow_paths {
-        let key = converted_key(&texture_path, "textures", "ktx2")?;
-        if !files.contains_key(&key) {
-            let source_key = converted_key(&texture_path, "textures", "dds")?;
-            if sources.contains_key(&source_key) {
-                report.missing_texture_count += 1;
-                issue(
-                    &mut report,
-                    format!(
-                        "missing converted flow-normal texture {texture_path} for WATR {form_id:08X}"
-                    ),
-                );
-            } else {
-                report.unavailable_texture_source_count += 1;
-            }
+    for texture_path in flow_paths {
+        let source_key = converted_key(&texture_path, "textures", "dds")?;
+        if !sources.contains_key(&source_key) {
+            report.unavailable_texture_source_count += 1;
         }
     }
     let cache_path = staging.join("cell_cache.rkyv");
@@ -1397,7 +1371,8 @@ mod tests {
         assert!(!report.passed);
         assert_eq!(report.missing_model_count, 1);
         assert_eq!(report.unavailable_model_source_count, 1);
-        assert_eq!(report.missing_texture_count, 1);
+        // The engine reads a texture the game holds, so only the absent one is counted.
+        assert_eq!(report.missing_texture_count, 0);
         assert_eq!(report.unavailable_texture_source_count, 1);
     }
 
@@ -1504,7 +1479,7 @@ mod tests {
             .unwrap();
         assert!(!report.passed);
         assert_eq!(report.missing_model_count, 1);
-        assert_eq!(report.missing_texture_count, 1);
+        assert_eq!(report.missing_texture_count, 0);
         assert_eq!(report.unavailable_model_source_count, 0);
         assert_eq!(report.unavailable_texture_source_count, 0);
     }

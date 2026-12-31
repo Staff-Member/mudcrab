@@ -75,6 +75,11 @@ refresh these files: it extracts only the three paths from the existing matched
 plugin archive selection and applies loose overrides, retaining verified
 GLB/KTX2/Luau bytes. Existing metadata restrictions still apply (complete
 compatible source pack, matching plugins, disjoint new output, no MO2 mode).
+`interface/fontconfig.txt` and `interface/fonts_en.swf` are read the same way but are not copied:
+the font that the map gives `$EverywhereMediumFont` is written as the TrueType file
+`interface/fonts/hud.ttf` for the HUD. Without both inputs there is no font and no warning; a map
+or movie that does not give the font warns. The provenance sidecar does not list it.
+
 An ingestion-only extraction does not publish runtime files. Normal conversion
 also refreshes the files while reusing unrelated compatible assets; a full
 mesh/texture reconversion is unnecessary for this addition.
@@ -735,9 +740,8 @@ Rows come from every placeable base type with a world model: `STAT`, `MSTT`, `FU
 `KEYM`, `SCRL`, `ARMO`, `APPA`, `ADDN`, `ARTO`, `PROJ`, `HAZD`, and `LIGH` when it has a model. `TACT`
 (talking activators), `APPA` (apparatus), `ADDN` (addon nodes) and `ARTO` (art objects) were
 added for #269; before that their references had no row and did not render. The engine still
-skips models under `effects/`, `sky/` or `markers/`, with one drawable activator exception for
-`effects/fxcobwebroundwall01.nif`
-(`converted_model_path` in `crates/engine/src/streaming.rs`), which covers many `ADDN` and `ARTO`
+skips models under `effects/`, `sky/` or `markers/`, except one cobweb and the hearth fires that
+`DRAWN_EFFECTS` lists (`crates/shared/src/world_assets.rs`), which covers many `ADDN` and `ARTO`
 models; that is render policy, not data the table lacks. Marker filenames alone are not excluded:
 the base record's `Is Marker` flag controls editor-marker admission. They are additive
 rows, so no `shared::WORLD_DATABASE_SCHEMA_VERSION` bump: an older database keeps loading and
@@ -2088,7 +2092,7 @@ CREATE TABLE IF NOT EXISTS actor_model_parts (
     npc_id INTEGER NOT NULL,
     slot TEXT NOT NULL,              -- 'body' | 'hands' | 'feet'
     model_path TEXT NOT NULL,
-    armature_race_id INTEGER,        -- ARMA/RNAM: the NPC's race or DefaultRace (25); NULL when RNAM is absent
+    armature_race_id INTEGER,        -- ARMA/RNAM: the NPC's race, its armor race (RACE/RNAM) or DefaultRace (25); NULL when RNAM is absent
     skin_texture_set_id INTEGER,     -- ARMA/NAM0 (male) or NAM1 (female), a TXST
     PRIMARY KEY (npc_id, slot)
 );
@@ -2277,20 +2281,34 @@ Each row is `npc_id`, `outfit_id` and `parts`. A part is `armo_id`, `armature_id
 (`ARMA/BOD2` slots: body bit 2, hands bit 3, feet bit 7), `armature_race_id` and `scene`. A race
 armature wins its slots over a `DefaultRace` armature of the same `ARMO`. A part whose scene is not
 in the pack is skipped. `skipped` counts every item that did not become a part, by reason:
-`leveled_list`, `not_armor`, `item_missing`, `armor_without_armature`, `no_compatible_armature`,
+`leveled_list_empty`, `not_armor`, `item_missing`, `armor_without_armature`, `no_compatible_armature`,
 `armature_without_slots`, `armature_without_model`, `invalid_model_path`,
 `converted_model_missing`.
 
-Scope: the default outfit only. Leveled lists, inventory armor (`CNTO`) and the sleeping outfit
-(`SOFT`) are not resolved. An actor with a Use Inventory template and no own `DOFT` takes the
-template's outfit. The own `DOFT` wins when both exist (9 retail bases differ; not checked against
-the game).
+A leveled list in the outfit is drawn once, at the actor's level with the player at level 1, by the
+rules in [Q9](../../research/retail/q9-leveled-lists.md). The game draws again each time it creates
+the actor. STAND-IN(#661): here the draw is seeded with the base's FormID, so a base always wears
+the same draw and its references match.
 
-Producer: `converter derive-outfits <clone> --registry <packs.json> --clone-of <pack>` reads the
+Scope: the default outfit only. Inventory armor (`CNTO`) and the sleeping outfit (`SOFT`) are not
+resolved. An actor with a Use Inventory template and no own `DOFT` takes the
+template's outfit. The own `DOFT` wins when both exist (9 retail bases differ; not checked against
+the game). A leveled actor is different: when its list gives it an `NPC_` and it takes the inventory
+from there, it wears that actor's outfit even if it has a `DOFT` of its own.
+
+`leveled_actors` is true in files that dress leveled actors. An actor without a row then wears
+nothing. In an older file the engine gives such an actor the outfit of the `NPC_` it was resolved to.
+
+Producer: every conversion writes the file from its finished database and models; a failure is a
+warning in the report. Game data without outfit records gives an empty catalog. For a pack converted
+earlier, `converter derive-outfits <clone> --registry <packs.json> --clone-of <pack>` reads the
 records the pack already holds and writes `actor-outfits.json` and `actor-outfits-receipt.json`
 into an APFS clone of a registered pack. It reads no game data, needs no conversion, and refuses a
-registered pack as target. The engine reads the file if present, validates it whole, and spawns
-actors in their skin when it is absent or invalid.
+registered pack as target.
+
+The engine reads the file if present, validates it whole, and dresses every actor that has a row,
+whichever body model the actor draws. When the file is absent or invalid, actors spawn in their
+skin, with a start-up warning.
 
 ### 19. Projection Omissions (`projection_omission_stats`, `projection_omission_samples`)
 

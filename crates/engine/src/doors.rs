@@ -54,6 +54,36 @@ pub struct DoorDestination {
     pub arrival_rotation: [f32; 3],
 }
 
+impl DoorDestination {
+    /// A point in an interior, as the load door that leads there gives it.
+    pub fn interior(
+        cell_id: u32,
+        destination_ref_id: u32,
+        arrival_position: [f32; 3],
+        arrival_rotation: [f32; 3],
+    ) -> Self {
+        Self {
+            destination_ref_id,
+            interior_cell_id: Some(cell_id),
+            worldspace_id: None,
+            arrival_position,
+            arrival_rotation,
+        }
+    }
+
+    /// A point in a worldspace that no door leads to. `turn` is the Creation-engine rotation around
+    /// the up axis, in radians. Form id 0 is no form, so the destination names no placed door.
+    pub fn open_ground(worldspace_id: u32, arrival_position: [f32; 3], turn: f32) -> Self {
+        Self {
+            destination_ref_id: 0,
+            interior_cell_id: None,
+            worldspace_id: Some(worldspace_id),
+            arrival_position,
+            arrival_rotation: [0.0, 0.0, turn],
+        }
+    }
+}
+
 /// Marks a spawned reference as a load door.
 #[derive(Component, Reflect, Debug, Clone, PartialEq)]
 #[reflect(Component)]
@@ -70,6 +100,17 @@ pub struct LoadDoor {
 }
 
 impl LoadDoor {
+    /// A door that stands nowhere, for a move the console asks for. Form id 0 is no form, so it
+    /// never names a placed door.
+    pub fn unplaced(destination: DoorDestination, destination_name: &str) -> Self {
+        Self {
+            ref_id: 0,
+            destination,
+            flags: None,
+            destination_name: Some(destination_name.to_owned()),
+        }
+    }
+
     /// The destination's name, when there is one to show.
     pub(crate) fn destination_name(&self) -> Option<&str> {
         self.destination_name
