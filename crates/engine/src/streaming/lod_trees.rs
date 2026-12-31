@@ -980,6 +980,7 @@ pub(super) type ChangedTreeFormFilter = (With<DrawableReplacementReady>, Added<F
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update_tree_lod_fade(
     time: Res<Time>,
+    cover: Option<Res<crate::startup_cover::StartupCover>>,
     mut trees: ResMut<LodTrees>,
     mut meshes: ResMut<Assets<Mesh>>,
     added_disabled: Query<(Entity, &DisabledCellRefs), Added<DisabledCellRefs>>,
@@ -1034,6 +1035,11 @@ pub(super) fn update_tree_lod_fade(
 
     // The fade belongs to the full tree, so it advances whether or not its chunk is resident.
     let dt = time.delta_secs();
+    // Behind the black screen of the start nobody sees a tree arrive, so its flat stand-in goes at
+    // once and does not fade beside the player when the picture appears.
+    if cover.is_some_and(|cover| cover.is_black()) {
+        full_tree_fade.clear();
+    }
     full_tree_fade.retain(|_, t| {
         *t = tree_fade_in_step(*t, dt);
         *t < 1.0

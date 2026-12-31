@@ -920,6 +920,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             app.add_plugins((
                 WorldPlayerPlugin,
                 crate::door_crossing::DoorCrossingPlugin,
+                crate::startup_cover::StartupCoverPlugin,
                 crate::hud::HudPlugin,
             ));
             if app.world().resource::<EngineConfig>().papyrus_scripts {

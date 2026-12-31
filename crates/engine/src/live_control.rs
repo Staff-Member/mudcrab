@@ -284,6 +284,9 @@ fn player_state(world: &mut World) -> serde_json::Value {
         "camera": camera,
         "body": body,
         "mode": world.get_resource::<MoveMode>().map(|mode| format!("{mode:?}")),
+        "starting": world
+            .get_resource::<crate::startup_cover::StartupCover>()
+            .map(crate::startup_cover::StartupCover::is_black),
         "waiting_for_ground": world.get_resource::<WalkSpawnHold>().map(WalkSpawnHold::is_active),
         "walk_blocked": world
             .get_resource::<WalkEntryStatus>()

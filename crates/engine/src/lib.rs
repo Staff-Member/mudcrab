@@ -93,6 +93,7 @@ pub mod shots;
 pub mod skin_material;
 pub mod sky;
 pub mod skyrim_ini;
+mod startup_cover;
 pub mod streaming;
 mod streaming_gpu_metrics;
 mod streaming_preparation;

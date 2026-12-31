@@ -249,10 +249,11 @@
     "doors": {
       "layer": 2,
       "owner": "doors",
-      "modules": ["doors", "door_crossing"],
+      "modules": ["doors", "door_crossing", "startup_cover"],
       "paths": [
         "crates/engine/src/doors.rs",
-        "crates/engine/src/door_crossing.rs"
+        "crates/engine/src/door_crossing.rs",
+        "crates/engine/src/startup_cover.rs"
       ],
       "api": [],
       "enforce_api": false,

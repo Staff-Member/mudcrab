@@ -174,7 +174,7 @@ fn lod_camera_far(reach_cells: i32) -> f32 {
 }
 
 #[derive(Resource)]
-pub(super) struct LodStreaming {
+pub(crate) struct LodStreaming {
     generation: u64,
     center: Option<IVec2>,
     /// The worldspace `center` belongs to; a door into another worldspace moves the centre too.
@@ -2940,6 +2940,16 @@ pub(super) fn update_terrain_lod_overlap(
     let bounds = survey.bounds(&lod.land_fades, fade);
     lod.overlap_admitted = survey.admitted;
     publish_overlap_bounds(&mut lod, bounds, inputs.origin.0, upload);
+}
+
+impl LodStreaming {
+    /// Whether the distant land is lowered under every cell of the grid around `centre`, so none of
+    /// it can show through the near land.
+    pub(crate) fn land_is_lowered_around(&self, centre: IVec2, radius: i32) -> bool {
+        self.overlap_bounds.is_some_and(|(min, max)| {
+            min.cmple(centre - radius).all() && max.cmpge(centre + radius).all()
+        })
+    }
 }
 
 /// The loaded grid that the lowering rectangle covers.

@@ -1260,9 +1260,13 @@ impl Plugin for PlayerControlsPlugin {
                     // frozen latch would turn the mouse at the wrong rate after the crossing.
                     sprint_latch_system,
                     look_input_system,
-                    noclip_flight_system.run_if(crate::door_crossing::no_door_crossing),
+                    noclip_flight_system
+                        .run_if(crate::door_crossing::no_door_crossing)
+                        .run_if(crate::startup_cover::startup_uncovered),
                     // No player wishes during a crossing; safe landing physics settles below.
-                    walk_intent_system.run_if(crate::door_crossing::no_door_crossing),
+                    walk_intent_system
+                        .run_if(crate::door_crossing::no_door_crossing)
+                        .run_if(crate::startup_cover::startup_uncovered),
                     toggle_mode_system.run_if(console_closed),
                     sync_player_capsule_to_tuning,
                     walk_camera_follow_system,

@@ -73,7 +73,7 @@ pub const FADE_SECONDS: f32 = 0.25;
 /// Longest the screen stays black waiting for the destination.
 pub const LANDING_TIMEOUT_SECONDS: f32 = 10.0;
 /// Frames to keep waiting once everything under the landing cell has loaded.
-const SETTLE_FRAMES: u32 = 2;
+pub(crate) const SETTLE_FRAMES: u32 = 2;
 
 pub struct DoorCrossingPlugin;
 
@@ -744,7 +744,7 @@ fn place_again(commands: &mut Commands, landing: &Landing) {
 /// What a landing cell is made of, for the readiness check.
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
-struct LandingAssets<'w, 's> {
+pub(crate) struct LandingAssets<'w, 's> {
     server: Option<Res<'w, AssetServer>>,
     children: Query<'w, 's, &'static Children>,
     parts: Query<
@@ -779,6 +779,12 @@ struct LandingReport {
 }
 
 impl LandingAssets<'_, '_> {
+    /// How many assets under `root` are still loading, and the first of them.
+    pub(crate) fn waiting_under(&self, root: Entity) -> (usize, Option<String>) {
+        let report = self.inspect_under(root);
+        (report.waiting, report.first_waiting)
+    }
+
     /// Notes an asset that is still loading, or failed, in `report`. A finished asset is loaded,
     /// or (no load tracked, as for an asset added directly) present in its store.
     fn check(
