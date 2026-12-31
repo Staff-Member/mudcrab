@@ -885,6 +885,7 @@ mod tests {
         .insert_resource(VisualProfile::Skyrim)
         .insert_resource(GameClock {
             hour: 12.0,
+            days: 0.0,
             timescale: 0.0,
         })
         .init_resource::<RetailImageSpace>()
@@ -935,6 +936,7 @@ mod tests {
         app.insert_resource(SkyPalette::default())
             .insert_resource(GameClock {
                 hour: 12.0,
+                days: 0.0,
                 timescale: 0.0,
             })
             .init_resource::<CloudScroll>()
