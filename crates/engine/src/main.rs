@@ -1,5 +1,11 @@
 use engine::config::{ConfigAction, EngineConfig, HELP_TEXT};
 
+/// Many threads allocate small blocks at the same time, which the Windows heap is slow at. This one
+/// makes frames about 5 % shorter in a flight over the world and takes about 1 GB more memory.
+#[cfg(windows)]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Exit code for a command line the engine cannot use.
 const EXIT_USAGE: i32 = 2;
 
