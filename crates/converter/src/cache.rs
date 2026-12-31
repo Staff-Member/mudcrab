@@ -586,6 +586,7 @@ pub(crate) const MESH_OUTPUT_CONTRACTS: &[&str] = &[
     "collision-body-node-rebind",
     "nif-alpha-property-v1",
     "billboard-modes",
+    "sky-child-index-v1",
 ];
 
 /// Whether `schema`'s mesh settings proof carries [`MESH_OUTPUT_CONTRACTS`]. Historical
