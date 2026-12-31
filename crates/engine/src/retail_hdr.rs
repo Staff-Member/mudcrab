@@ -802,7 +802,10 @@ pub(crate) fn select_retail_image_space(
     scene: Option<Res<interior::SceneEnvironment>>,
     space: Option<Res<crate::streaming::ActiveSpace>>,
     origin: Option<Res<crate::streaming::RenderOrigin>>,
-    eye: Query<&Transform, With<StreamingCamera>>,
+    (eye, blend): (
+        Query<&Transform, With<StreamingCamera>>,
+        Option<Res<interior::RoomBlend>>,
+    ),
     mut last: Local<Option<ImageSpaceReport>>,
     selected: Option<ResMut<RetailImageSpace>>,
     inputs: Option<Res<RetailImageSpaceInputs>>,
@@ -843,17 +846,26 @@ pub(crate) fn select_retail_image_space(
             .as_ref()
             .map(|lookup| lookup as &dyn Fn(u32) -> Option<ImageSpace>),
     );
-    let cell = space.as_deref().and_then(|space| space.interior);
-    let room_form =
-        cell.zip(catalog.as_deref())
-            .zip(position)
-            .and_then(|((cell, catalog), position)| {
-                catalog
-                    .room_bounds(cell)
-                    .iter()
-                    .find(|room| room.contains(position.translation))
-                    .and_then(|room| room.image_space)
-            });
+    // The room lighting's room, so the image space never follows another one near a portal.
+    let camera_room = blend.as_deref().map_or(
+        interior::CameraRoom::Boxes,
+        interior::RoomBlend::camera_room,
+    );
+    // An unread graph counts as no cell, so its first answer applies without a transition.
+    let cell = space
+        .as_deref()
+        .and_then(|space| space.interior)
+        .filter(|_| camera_room != interior::CameraRoom::Unread);
+    let room_form = cell.zip(catalog.as_deref()).and_then(|(cell, catalog)| {
+        catalog
+            .room_bounds(cell)
+            .iter()
+            .find(|room| match camera_room {
+                interior::CameraRoom::Graph(id) => id == Some(room.ref_id),
+                _ => position.is_some_and(|eye| room.contains(eye.translation)),
+            })
+            .and_then(|room| room.image_space)
+    });
     if let Some(lookup) = lookup.as_ref() {
         (block, report) = room.resolve(
             cell,

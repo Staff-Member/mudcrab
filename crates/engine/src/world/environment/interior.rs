@@ -1064,18 +1064,55 @@ pub(crate) struct RoomBlend {
     cell_id: Option<u32>,
     /// The room the camera is in now, with or without a lighting template ([`step_room_blend`]).
     target: Option<u32>,
+    /// How `target` was found.
+    source: RoomSource,
     previous: Option<u32>,
     current: Option<u32>,
     elapsed: f32,
     weight: f32,
 }
 
+/// Where the camera's room came from in this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum RoomSource {
+    /// The cell has no usable portal graph, so each reader tests the room boxes.
+    #[default]
+    Boxes,
+    /// The portal graph is still being read.
+    Unread,
+    /// The portal graph named the room.
+    Graph,
+}
+
+/// The camera's room for readers other than the room lighting ([`RoomBlend::camera_room`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CameraRoom {
+    /// The portal graph is still being read: the cell's own values apply.
+    Unread,
+    /// The room the portal graph named, or `None` outside every room.
+    Graph(Option<u32>),
+    /// No usable portal graph: test the room boxes.
+    Boxes,
+}
+
 impl RoomBlend {
+    /// The room the camera is in, so the image space follows the same room as the lighting
+    /// (upstream issue 1115). The boxes stay the reader's own test: the lighting's one only knows
+    /// rooms with a lighting template.
+    pub(crate) fn camera_room(&self) -> CameraRoom {
+        match self.source {
+            RoomSource::Boxes => CameraRoom::Boxes,
+            RoomSource::Unread => CameraRoom::Unread,
+            RoomSource::Graph => CameraRoom::Graph(self.target),
+        }
+    }
+
     /// A cell change: no transition, the new room applies at once.
     fn snap(&mut self, cell_id: Option<u32>, room: Option<u32>) {
         *self = Self {
             cell_id,
             target: room,
+            source: self.source,
             previous: room,
             current: room,
             elapsed: 0.0,
@@ -1152,8 +1189,8 @@ impl Plugin for InteriorEnvironmentPlugin {
                 PostUpdate,
                 (
                     select_environment,
-                    crate::retail_hdr::select_retail_image_space,
                     step_room_blend,
+                    crate::retail_hdr::select_retail_image_space,
                     apply_interior_lighting,
                 )
                     .chain()
@@ -1251,21 +1288,26 @@ fn step_room_blend(
         (Some(cell_id), Some(point), Some(graphs)) => graphs.rooms_at(cell_id, point, &roots),
         _ => PointRooms::Unavailable,
     };
-    let (room, side) = match found {
+    let (source, room, side) = match found {
         PointRooms::Pending => {
             // No cell is recorded, so the first answer of the graph applies without a blend.
             let mut unread = RoomBlend::default();
             unread.snap(None, None);
+            unread.source = RoomSource::Unread;
             blend.set_if_neq(unread);
             return;
         }
         PointRooms::Holding(holding) => {
             let room = keep_or_first(&holding, blend.target);
-            (room, room.filter(|&id| scene.has_template(id)))
+            (
+                RoomSource::Graph,
+                room,
+                room.filter(|&id| scene.has_template(id)),
+            )
         }
         PointRooms::Unavailable => {
             let room = scene.room_at(point, blend.target);
-            (room, room)
+            (RoomSource::Boxes, room, room)
         }
     };
     // retail-default: not record data; a run without the game clock has no elapsed time.
@@ -1277,6 +1319,7 @@ fn step_room_blend(
         next.snap(cell_id, side);
     }
     next.target = room;
+    next.source = source;
     blend.set_if_neq(next);
 }
 
@@ -3431,12 +3474,15 @@ mod tests {
             cell_color,
             "the graph is unread"
         );
+        let camera_room = |app: &App| app.world().resource::<RoomBlend>().camera_room();
+        assert_eq!(camera_room(&app), CameraRoom::Unread);
 
         app.world_mut()
             .resource_mut::<RoomCullingState>()
             .insert_graph(BLEAK_FALLS, root, graph(vec![room(90_193)]));
         app.update();
         assert_eq!(sun_light(&app, sun).color, room_color, "at once");
+        assert_eq!(camera_room(&app), CameraRoom::Graph(Some(90_193)));
         assert_eq!(app.world().resource::<RoomBlend>().weight, 0.0);
 
         // Turned away at the same eye, the near point is outside: a crossing, so a blend.
@@ -3448,6 +3494,7 @@ mod tests {
         let blend = app.world().resource::<RoomBlend>();
         assert_eq!((blend.target, blend.current), (None, None));
         assert!(blend.weight > 0.0);
+        assert_eq!(camera_room(&app), CameraRoom::Graph(None));
 
         // The first room in table order holds the camera, also without a template.
         app.world_mut()
@@ -3470,6 +3517,7 @@ mod tests {
             (Some(UNTEMPLATED), None),
             "the cell's lighting"
         );
+        assert_eq!(camera_room(&app), CameraRoom::Graph(Some(UNTEMPLATED)));
         assert_eq!(sun_light(&app, sun).color, cell_color);
     }
 
