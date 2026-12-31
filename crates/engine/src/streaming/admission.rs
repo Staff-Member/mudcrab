@@ -1,11 +1,12 @@
 //! Shared Scene(0) job admission. Counts bound outstanding scene jobs, not bytes,
 //! dependency requests, decode memory, GPU residency, or frame duration.
 
-use bevy::{prelude::*, world_serialization::WorldAsset};
-use std::{
-    collections::{BTreeMap, HashSet},
-    sync::Arc,
+use bevy::{
+    platform::collections::{HashMap, HashSet},
+    prelude::*,
+    world_serialization::WorldAsset,
 };
+use std::{borrow::Borrow, sync::Arc};
 
 /// Caller supplies a canonical converted path within the one active asset pack.
 /// Identity fields prevent stale pack/chunk demand from reusing another record.
@@ -56,7 +57,9 @@ struct Record {
 
 #[derive(Resource, Default)]
 pub(crate) struct SceneAdmission {
-    records: BTreeMap<SceneKey, Record>,
+    /// Every live placement looks its record up in every pass, so this is not a sorted map: those
+    /// compare the paths about ten times for each lookup.
+    records: HashMap<SceneKey, Record>,
     next_sequence: u64,
     dispatched_total: u64,
     completed_total: u64,
@@ -83,17 +86,18 @@ pub(crate) struct AdmissionStats {
 impl SceneAdmission {
     /// Call with the complete live full-cell AND LOD subscriber set each frame.
     /// Loading jobs survive subscriber removal until explicit terminal status.
-    pub fn reconcile_demands(&mut self, demands: impl IntoIterator<Item = SceneDemand>) {
+    pub fn reconcile_demands(&mut self, demands: impl IntoIterator<Item: Borrow<SceneDemand>>) {
         for record in self.records.values_mut() {
             record.subscribers.clear();
             record.priority = u64::MAX;
         }
         for demand in demands {
+            let demand = demand.borrow();
             let sequence = self.next_sequence;
-            let record = self.records.entry(demand.key).or_insert_with(|| {
+            let record = self.records.entry(demand.key.clone()).or_insert_with(|| {
                 self.next_sequence = self.next_sequence.saturating_add(1);
                 Record {
-                    subscribers: HashSet::new(),
+                    subscribers: HashSet::default(),
                     priority: u64::MAX,
                     sequence,
                     job: Job::Queued,
@@ -102,7 +106,7 @@ impl SceneAdmission {
             record.subscribers.insert(demand.subscriber);
             record.priority = record.priority.min(demand.priority);
             if matches!(record.job, Job::Queued)
-                && let Some(handle) = demand.existing_handle
+                && let Some(handle) = demand.existing_handle.clone()
             {
                 // Until root reconciles load state, conservatively occupy a slot.
                 record.job = Job::Dispatched {
@@ -253,6 +257,13 @@ impl SceneAdmission {
         self.active_jobs
     }
 
+    /// Whether a load of this scene was handed out and its record still exists.
+    pub(super) fn is_tracked(&self, key: &SceneKey) -> bool {
+        self.records
+            .get(key)
+            .is_some_and(|record| matches!(record.job, Job::Dispatched { .. }))
+    }
+
     /// Weak IDs include loading orphans, so byte reservations survive owner loss.
     pub(super) fn tracked_jobs(&self) -> Vec<(SceneKey, AssetId<WorldAsset>)> {
         self.records
@@ -390,7 +401,7 @@ mod tests {
         assert_eq!(admission.status(&key("a")), Some(SceneJobStatus::Failed));
         assert_eq!(admission.active_jobs(), 0);
         assert!(admission.queued_keys(1).is_empty());
-        admission.reconcile_demands([]);
+        admission.reconcile_demands([] as [SceneDemand; 0]);
         admission.reconcile_demands([demand("a", 3)]);
         assert_eq!(admission.queued_keys(1), vec![key("a")]);
     }
@@ -416,7 +427,7 @@ mod tests {
         let mut admission = SceneAdmission::default();
         admission.reconcile_demands([demand("a", 1), demand("b", 2)]);
         dispatch(&mut admission, "a");
-        admission.reconcile_demands([]);
+        admission.reconcile_demands([] as [SceneDemand; 0]);
         assert_eq!(admission.queued_jobs(), 0);
         assert_eq!(admission.active_jobs(), 1);
         admission.set_status(&key("a"), SceneJobStatus::CanceledConfirmed);
@@ -430,14 +441,14 @@ mod tests {
         let mut admission = SceneAdmission::default();
         admission.reconcile_demands([demand("a", 1), demand("a", 2)]);
         dispatch(&mut admission, "a");
-        assert!(!admission.retry_failed_if_unowned(&key("a"), &HashSet::new()));
+        assert!(!admission.retry_failed_if_unowned(&key("a"), &HashSet::default()));
         assert_eq!(admission.active_jobs(), 1);
         admission.set_status(&key("a"), SceneJobStatus::Failed);
         let owner = Entity::from_raw_u32(2).unwrap();
-        assert!(!admission.retry_failed_if_unowned(&key("a"), &HashSet::from([owner])));
+        assert!(!admission.retry_failed_if_unowned(&key("a"), &HashSet::from_iter([owner])));
         assert!(admission.handle(&key("a")).is_some());
         let new_owner = Entity::from_raw_u32(3).unwrap();
-        assert!(admission.retry_failed_if_unowned(&key("a"), &HashSet::from([new_owner])));
+        assert!(admission.retry_failed_if_unowned(&key("a"), &HashSet::from_iter([new_owner])));
         assert!(admission.handle(&key("a")).is_none());
         admission.reconcile_demands([demand("a", 3)]);
         assert_eq!(admission.queued_keys(1), vec![key("a")]);

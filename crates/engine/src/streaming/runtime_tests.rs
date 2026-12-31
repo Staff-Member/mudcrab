@@ -631,7 +631,7 @@ fn startup_usefulness_counts_unadmitted_scene_demand() {
     );
     app.world_mut()
         .resource_mut::<SceneAdmission>()
-        .reconcile_demands([]);
+        .reconcile_demands([] as [SceneDemand; 0]);
     app.world_mut()
         .resource_mut::<StreamingMetrics>()
         .pending_lod_chunks = 1;
@@ -713,7 +713,7 @@ fn orphan_watch_accounts_for_depth_and_skin_material_lifetimes() {
         root_entity: None,
         texture_path: None,
         orphaned_frame: Some(0),
-        unobserved_scenes: HashSet::new(),
+        unobserved_scenes: HashSet::default(),
         claimable: false,
     };
     let depth_watch = watch(vec![depth.id().untyped()]);
@@ -766,7 +766,7 @@ fn orphan_watch_treats_missing_extended_material_resources_as_unknown() {
             root_entity: None,
             texture_path: None,
             orphaned_frame: Some(0),
-            unobserved_scenes: HashSet::new(),
+            unobserved_scenes: HashSet::default(),
             claimable: false,
         };
         assert!(!cpu_absent(app.world(), &watch));
@@ -829,7 +829,7 @@ fn orphaned_skin_depth_material_releases_budget_after_cpu_disposal() {
 
     app.world_mut()
         .resource_mut::<SceneAdmission>()
-        .reconcile_demands([]);
+        .reconcile_demands([] as [SceneDemand; 0]);
     drop(scene);
     app.update();
     observe_at(&mut app, 3);
@@ -1184,7 +1184,7 @@ fn headless_owner_loss_keeps_resident_bytes_until_cpu_assets_are_absent() {
     app.world_mut().despawn(subscriber);
     app.world_mut()
         .resource_mut::<SceneAdmission>()
-        .reconcile_demands([]);
+        .reconcile_demands([] as [SceneDemand; 0]);
     observe_at(&mut app, 2);
     observe_at(&mut app, 4);
     let retained = app.world().resource::<StreamingRuntime>().ledger.totals();
@@ -2231,7 +2231,7 @@ fn uninspected_material_binding_retains_preparation_and_disposal_reservations() 
     );
     app.world_mut()
         .resource_mut::<SceneAdmission>()
-        .reconcile_demands([]);
+        .reconcile_demands([] as [SceneDemand; 0]);
     app.world_mut()
         .resource_mut::<Assets<WorldAsset>>()
         .remove(scene_id);
