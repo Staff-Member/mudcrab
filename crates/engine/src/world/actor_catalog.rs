@@ -2388,9 +2388,8 @@ mod tests {
 
     #[test]
     fn a_race_without_a_binding_has_an_empty_pool() {
-        let (_directory, catalog, plan) =
+        let (_directory, catalog, mut elsewhere) =
             creature_catalog(&[("meshes/custom/mtidle.hkx", 30, true)]);
-        let mut elsewhere = plan.clone();
         elsewhere.actor.race_id = 14;
         assert!(catalog.idle_sequence_pool(&elsewhere).is_empty());
     }

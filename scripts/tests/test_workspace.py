@@ -176,7 +176,7 @@ class WorkspaceTests(unittest.TestCase):
         with patch.object(workspace.sys, "platform", "linux"), \
                 patch.object(workspace.Path, "is_file",
                              autospec=True,
-                             side_effect=lambda p: str(p) == "/run/current-system/sw/bin/nice"):
+                             side_effect=lambda p: p.as_posix() == "/run/current-system/sw/bin/nice"):
             self.assertEqual(workspace.Workspace.low_priority_prefix(),
                              ["/run/current-system/sw/bin/nice", "-n", "19"])
         clean_env = {k: v for k, v in os.environ.items() if k != "DEVENV_PROFILE"}
@@ -184,14 +184,14 @@ class WorkspaceTests(unittest.TestCase):
             with patch.dict(os.environ, clean_env, clear=True), \
                     patch.object(workspace.Path, "is_file",
                                  autospec=True,
-                                 side_effect=lambda p, target=candidate: str(p) == target):
+                                 side_effect=lambda p, target=candidate: p.as_posix() == target):
                 self.assertEqual(workspace.Workspace.sccache_path(), candidate)
         devenv_bin = "/nix/store/fake-devenv-profile/bin/sccache"
         with patch.dict(os.environ, {**clean_env, "DEVENV_PROFILE": "/nix/store/fake-devenv-profile"}, clear=True), \
                 patch.object(workspace.Path, "is_file",
                              autospec=True,
-                             side_effect=lambda p: str(p) == devenv_bin):
-            self.assertEqual(workspace.Workspace.sccache_path(), devenv_bin)
+                             side_effect=lambda p: p.as_posix() == devenv_bin):
+            self.assertEqual(Path(workspace.Workspace.sccache_path()).as_posix(), devenv_bin)
 
     def test_concurrent_cargo_builds_cap_jobs_and_respect_overrides(self):
         # Single build leaves CARGO_BUILD_JOBS unset.

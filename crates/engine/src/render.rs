@@ -4068,6 +4068,7 @@ mod tests {
         // re-upload the material when GameClock.hour advances.
         let frozen_clock = crate::sun::GameClock {
             hour: 12.25,
+            days: 0.0,
             timescale: 0.0,
         };
         let frozen = wanted_water_settings(
