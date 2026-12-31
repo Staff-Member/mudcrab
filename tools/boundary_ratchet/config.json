@@ -4,17 +4,20 @@
     "engine": "crates/engine",
     "shared": "crates/shared",
     "retail-rules": "crates/retail-rules",
-    "condition-rules": "crates/condition-rules"
+    "condition-rules": "crates/condition-rules",
+    "world-data": "crates/world-data"
   },
   "l0_crates": [
     "shared",
     "retail-rules",
-    "condition-rules"
+    "condition-rules",
+    "world-data"
   ],
   "crate_layers": {
     "shared": 0,
     "retail-rules": 0,
     "condition-rules": 0,
+    "world-data": 0,
     "engine": 4
   },
   "exempt_write_systems": [

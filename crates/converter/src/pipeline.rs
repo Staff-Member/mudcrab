@@ -643,6 +643,15 @@ impl AssetPipeline {
         report.artifacts.push(PathBuf::from(
             shared::streaming_costs::STREAMING_COST_FILE_NAME,
         ));
+        if config
+            .output_dir
+            .join(world_data::packed::FILE_NAME)
+            .is_file()
+        {
+            report
+                .artifacts
+                .push(PathBuf::from(world_data::packed::FILE_NAME));
+        }
         report.publication_elapsed_ms = publication_started.elapsed().as_millis();
         report
             .phase_elapsed_ms
@@ -4678,6 +4687,7 @@ fn publish_runtime_pack(
         timings.measure("runtime_pack_costs", || {
             write_streaming_cost_catalog(&pack_staging)
         })?;
+        timings.measure("runtime_pack_areas", || write_packed_areas(&pack_staging))?;
         publish_directory_locked_with_timings(
             &pack_staging,
             output,
@@ -4711,6 +4721,17 @@ pub(crate) fn write_streaming_cost_catalog(pack: &Path) -> Result<()> {
     let catalog = crate::streaming_costs::analyze_pack(pack)?;
     fs::write(destination, serde_json::to_vec_pretty(&catalog)?)?;
     Ok(())
+}
+
+/// Packs the areas of the world for direct reading, see [`world_data::packed`]. Call it when the
+/// database of the pack is final. A pack without a database has no areas.
+pub fn write_packed_areas(pack: &Path) -> Result<Option<world_data::packed::Packed>> {
+    let database = pack.join("skyrim_world.db");
+    if !database.is_file() {
+        return Ok(None);
+    }
+    let packed = world_data::packed::write(&database, &pack.join(world_data::packed::FILE_NAME))?;
+    Ok(Some(packed))
 }
 
 /// Publishes ingestion blobs into the persistent cache, repairing corrupt copies.

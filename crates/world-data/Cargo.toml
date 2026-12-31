@@ -1,0 +1,22 @@
+[package]
+name = "world-data"
+description = "What the game reads of the converted world, packed by the converter for direct reading"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Keep this crate free of Bevy, so that the converter can use it.
+[dependencies]
+shared = { path = "../shared" }
+color-eyre.workspace = true
+memmap2.workspace = true
+rkyv.workspace = true
+rusqlite.workspace = true
+tracing = "0.1.44"
+
+[dev-dependencies]
+tempfile = "3.20"
+
+[lints]
+workspace = true

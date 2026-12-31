@@ -10,6 +10,7 @@ members = [
     "crates/mo2",
     "crates/retail-rules",
     "crates/shared",
+    "crates/world-data",
 ]
 
 [workspace.package]

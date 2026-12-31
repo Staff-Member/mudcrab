@@ -268,6 +268,23 @@ async fn main() -> Result<()> {
     if args.first().and_then(|argument| argument.to_str()) == Some("derive-material-values") {
         return derive_material_values(&args[1..]);
     }
+    if args.first().and_then(|argument| argument.to_str()) == Some("pack") {
+        let [_, folder] = args.as_slice() else {
+            bail!("usage: converter pack <converted folder>");
+        };
+        let started = std::time::Instant::now();
+        let Some(packed) = converter::pipeline::write_packed_areas(Path::new(folder))? else {
+            bail!("{} has no skyrim_world.db", Path::new(folder).display());
+        };
+        println!(
+            "Packed {} areas with {} references ({} MB, {} ms)",
+            packed.cells,
+            packed.references,
+            packed.bytes / 1_000_000,
+            started.elapsed().as_millis()
+        );
+        return Ok(());
+    }
     if args.first().and_then(|argument| argument.to_str()) == Some("reconcile") {
         return reconcile(&args[1..]);
     }
