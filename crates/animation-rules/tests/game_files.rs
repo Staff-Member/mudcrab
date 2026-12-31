@@ -3,6 +3,7 @@
 use animation_rules::{
     behavior::{Behavior, Part, Variable},
     formula::{Formula, Statement},
+    graph::Graph,
 };
 use game_files::{bsa::iter_raw_entries, detection::find_skyrim_data_dir};
 use std::collections::BTreeMap;
@@ -98,4 +99,40 @@ fn every_behavior_file_of_the_game_reads() {
         "noncombatidle_lod.hkx",
     ];
     assert_eq!(names, distant);
+}
+
+#[test]
+#[ignore = "needs an installed Skyrim"]
+fn the_files_of_a_person_join() {
+    let folder = find_skyrim_data_dir().expect("Skyrim's data folder");
+    let archive = std::fs::read(folder.join("Skyrim - Animations.bsa")).unwrap();
+    let entries = iter_raw_entries(&archive).unwrap();
+    let plain = |path: &str| path.to_lowercase().replace('/', "\\");
+    let mut files = 0;
+    let graph = Graph::join("Behaviors\\0_Master.hkx", |path| {
+        files += 1;
+        let path = plain(&format!("meshes\\actors\\character\\{path}"));
+        let entry = entries.iter().find(|entry| plain(&entry.name) == path);
+        Behavior::read(&entry.expect("a file of the archive").decompress()?)
+    })
+    .unwrap();
+    println!(
+        "{files} files, {} nodes, {} events, {} variables",
+        graph.nodes.len(),
+        graph.events.len(),
+        graph.variables.len()
+    );
+    assert!(files > 12);
+    for name in ["Speed", "Direction", "TurnDelta", "isInFurniture"] {
+        assert!(graph.variable(name).is_some(), "{name}");
+    }
+    for name in ["moveStart", "moveStop"] {
+        assert!(graph.event(name).is_some(), "{name}");
+    }
+    assert!(
+        !graph
+            .nodes
+            .iter()
+            .any(|node| matches!(node.part, Part::File(_)))
+    );
 }
