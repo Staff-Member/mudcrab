@@ -36,7 +36,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -87,7 +87,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if row.base_is_marker {",
@@ -156,11 +156,11 @@
         },
         {
           "anchor": "const ACTOR_STARTS_DEAD: u32 = 0x200;",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "starts_dead: enable_inputs.header_flags & ACTOR_STARTS_DEAD != 0,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "} else if reference.starts_dead {",
@@ -298,7 +298,7 @@
         },
         {
           "anchor": "base_is_marker: base_flags.is_some_and(|flags| flags & MARKER_RECORD_FLAG != 0),",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "fn spawned_model_path(model_path: Option<String>, base_is_marker: bool) -> Option<String> {",
@@ -971,7 +971,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if row.base_is_marker {",
@@ -3034,7 +3034,7 @@
         },
         {
           "anchor": "fn decode_cell_land_hide_flags(",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "!terrain.is_quadrant_hidden(quadrant)",
@@ -3053,7 +3053,7 @@
         },
         {
           "anchor": "fn decode_cell_land_hide_flags(",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "!terrain.is_quadrant_hidden(quadrant)",
@@ -3072,7 +3072,7 @@
         },
         {
           "anchor": "fn decode_cell_land_hide_flags(",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "!terrain.is_quadrant_hidden(quadrant)",
@@ -3091,7 +3091,7 @@
         },
         {
           "anchor": "fn decode_cell_land_hide_flags(",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "!terrain.is_quadrant_hidden(quadrant)",
@@ -3741,7 +3741,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1034",
@@ -3799,7 +3799,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -3864,7 +3864,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1031",
@@ -3876,7 +3876,7 @@
       "evidence": [
         {
           "anchor": "reference_never_fades: row.get::<_, u32>(REFERENCE_ENABLE_START)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "distance_fade: !source.reference_never_fades,",
@@ -3884,7 +3884,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1030",
@@ -3896,7 +3896,7 @@
       "evidence": [
         {
           "anchor": "reference_never_fades: row.get::<_, u32>(REFERENCE_ENABLE_START)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "pub fn shadow_flagged(&self) -> bool {",
@@ -4010,11 +4010,11 @@
         },
         {
           "anchor": "const MARKER_RECORD_FLAG: u32 = 0x0080_0000;",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "base_is_marker: base_flags.is_some_and(|flags| flags & MARKER_RECORD_FLAG != 0),",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "fn spawned_model_path(model_path: Option<String>, base_is_marker: bool) -> Option<String> {",
@@ -4097,7 +4097,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -4113,7 +4113,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1033",
@@ -4266,7 +4266,7 @@
         },
         {
           "anchor": "reference_flags: row.get(DOOR_REFERENCE_FLAGS_ALIAS)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "pub fn shadow_flagged(&self) -> bool {",
@@ -4274,7 +4274,7 @@
         },
         {
           "anchor": "reference_never_fades: row.get::<_, u32>(REFERENCE_ENABLE_START)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1032",
@@ -4290,7 +4290,7 @@
         },
         {
           "anchor": "starts_dead: enable_inputs.header_flags & ACTOR_STARTS_DEAD != 0,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "} else if reference.starts_dead {",
@@ -4298,7 +4298,7 @@
         },
         {
           "anchor": "reference_never_fades: row.get::<_, u32>(REFERENCE_ENABLE_START)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "pub fn shadow_flagged(&self) -> bool {",
@@ -5413,7 +5413,7 @@
         },
         {
           "anchor": "fn door_flags_from_record(record: &[u8]) -> Option<u8> {",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "pub fn is_automatic(&self) -> bool {",
@@ -5462,7 +5462,7 @@
         },
         {
           "anchor": "fn door_flags_from_record(record: &[u8]) -> Option<u8> {",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "pub fn is_hidden(&self) -> bool {",
@@ -5565,7 +5565,7 @@
         },
         {
           "anchor": "base_is_marker: base_flags.is_some_and(|flags| flags & MARKER_RECORD_FLAG != 0),",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "fn spawned_model_path(model_path: Option<String>, base_is_marker: bool) -> Option<String> {",
@@ -7516,7 +7516,7 @@
         },
         {
           "anchor": "base_is_marker: base_flags.is_some_and(|flags| flags & MARKER_RECORD_FLAG != 0),",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "fn spawned_model_path(model_path: Option<String>, base_is_marker: bool) -> Option<String> {",
@@ -27374,7 +27374,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -27429,7 +27429,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -27532,7 +27532,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -27587,7 +27587,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -27690,7 +27690,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -27745,7 +27745,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -27848,7 +27848,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -27903,7 +27903,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -28448,7 +28448,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -28503,7 +28503,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -28606,7 +28606,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -28661,7 +28661,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -28764,7 +28764,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -28819,7 +28819,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -28922,7 +28922,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -28977,7 +28977,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -32580,7 +32580,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -32635,7 +32635,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1030",
@@ -32677,7 +32677,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -32723,7 +32723,7 @@
         },
         {
           "anchor": "has_multibound_override: enable_inputs.header_flags",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "crate::room_culling::mark_reference_exemptions(",
@@ -32815,7 +32815,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -32870,7 +32870,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1030",
@@ -32890,7 +32890,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -32936,7 +32936,7 @@
         },
         {
           "anchor": "has_multibound_override: enable_inputs.header_flags",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "crate::room_culling::mark_reference_exemptions(",
@@ -33017,7 +33017,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -33072,7 +33072,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1030",
@@ -33103,7 +33103,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -33119,7 +33119,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "\"INSERT OR REPLACE INTO \\\"references\\\"(id, cell_id, worldspace_id, base_form_id, is_exterior, pos_x, pos_y, pos_z, local_x, local_y, rot_x, rot_y, rot_z, scale, radius_override, header_flags, enable_parent_id, enable_parent_flags, emittance_id, data, radius_status)",
@@ -33158,7 +33158,7 @@
         },
         {
           "anchor": "has_multibound_override: enable_inputs.header_flags",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "crate::room_culling::mark_reference_exemptions(",
@@ -33239,7 +33239,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -33294,7 +33294,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1030",
@@ -33347,7 +33347,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -33393,7 +33393,7 @@
         },
         {
           "anchor": "has_multibound_override: enable_inputs.header_flags",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "crate::room_culling::mark_reference_exemptions(",
@@ -33474,7 +33474,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -33532,7 +33532,7 @@
       "evidence": [
         {
           "anchor": "reference_never_fades: row.get::<_, u32>(REFERENCE_ENABLE_START)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "distance_fade: !source.reference_never_fades,",
@@ -33544,7 +33544,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1030",
@@ -33556,7 +33556,7 @@
       "evidence": [
         {
           "anchor": "reference_never_fades: row.get::<_, u32>(REFERENCE_ENABLE_START)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "pub fn shadow_flagged(&self) -> bool {",
@@ -33639,7 +33639,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -33655,7 +33655,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "\"INSERT OR REPLACE INTO \\\"references\\\"(id, cell_id, worldspace_id, base_form_id, is_exterior, pos_x, pos_y, pos_z, local_x, local_y, rot_x, rot_y, rot_z, scale, radius_override, header_flags, enable_parent_id, enable_parent_flags, emittance_id, data, radius_status)",
@@ -33694,7 +33694,7 @@
         },
         {
           "anchor": "has_multibound_override: enable_inputs.header_flags",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "crate::room_culling::mark_reference_exemptions(",
@@ -33725,7 +33725,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1034",
@@ -33794,7 +33794,7 @@
         },
         {
           "anchor": "reference_flags: row.get(DOOR_REFERENCE_FLAGS_ALIAS)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "pub fn shadow_flagged(&self) -> bool {",
@@ -33802,7 +33802,7 @@
         },
         {
           "anchor": "reference_never_fades: row.get::<_, u32>(REFERENCE_ENABLE_START)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1032",
@@ -33856,7 +33856,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -33911,7 +33911,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1030",
@@ -33931,7 +33931,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -33977,7 +33977,7 @@
         },
         {
           "anchor": "has_multibound_override: enable_inputs.header_flags",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "crate::room_culling::mark_reference_exemptions(",
@@ -34046,7 +34046,7 @@
         },
         {
           "anchor": "reference_flags: row.get(DOOR_REFERENCE_FLAGS_ALIAS)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -34145,7 +34145,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -34192,7 +34192,7 @@
       "evidence": [
         {
           "anchor": "reference_never_fades: row.get::<_, u32>(REFERENCE_ENABLE_START)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "distance_fade: !source.reference_never_fades,",
@@ -34200,7 +34200,7 @@
         },
         {
           "anchor": "const REFERENCE_NEVER_FADES: u32 = 0x0001_0000;",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "owner": "Mudcrab maintainers",
@@ -34211,7 +34211,7 @@
       "evidence": [
         {
           "anchor": "reference_never_fades: row.get::<_, u32>(REFERENCE_ENABLE_START)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "pub fn shadow_flagged(&self) -> bool {",
@@ -34250,7 +34250,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -34296,7 +34296,7 @@
         },
         {
           "anchor": "has_multibound_override: enable_inputs.header_flags",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "crate::room_culling::mark_reference_exemptions(",
@@ -34346,7 +34346,7 @@
       "evidence": [
         {
           "anchor": "reference_never_fades: row.get::<_, u32>(REFERENCE_ENABLE_START)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "pub fn shadow_flagged(&self) -> bool {",
@@ -34366,7 +34366,7 @@
       "evidence": [
         {
           "anchor": "reference_never_fades: row.get::<_, u32>(REFERENCE_ENABLE_START)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "pub fn shadow_flagged(&self) -> bool {",
@@ -34417,7 +34417,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -34472,7 +34472,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1030",
@@ -34514,7 +34514,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -34560,7 +34560,7 @@
         },
         {
           "anchor": "has_multibound_override: enable_inputs.header_flags",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "crate::room_culling::mark_reference_exemptions(",
@@ -34652,7 +34652,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -34703,7 +34703,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if row.base_is_marker {",
@@ -34727,7 +34727,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1030",
@@ -34769,7 +34769,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -34815,7 +34815,7 @@
         },
         {
           "anchor": "has_multibound_override: enable_inputs.header_flags",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "crate::room_culling::mark_reference_exemptions(",
@@ -34896,7 +34896,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -34958,7 +34958,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if row.base_is_marker {",
@@ -34982,7 +34982,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1030",
@@ -35024,7 +35024,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -35070,7 +35070,7 @@
         },
         {
           "anchor": "has_multibound_override: enable_inputs.header_flags",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "crate::room_culling::mark_reference_exemptions(",
@@ -35162,7 +35162,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -35213,7 +35213,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if row.base_is_marker {",
@@ -35237,7 +35237,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1030",
@@ -35257,7 +35257,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "issue": "#1029",
@@ -35303,7 +35303,7 @@
         },
         {
           "anchor": "has_multibound_override: enable_inputs.header_flags",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "crate::room_culling::mark_reference_exemptions(",
@@ -35450,7 +35450,7 @@
         },
         {
           "anchor": "row: &rusqlite::Row<'_>,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "let parent_flags = match flags {",
@@ -35967,7 +35967,7 @@
         },
         {
           "anchor": "header_flags: row.get(start)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "if !reference.initially_enabled {",
@@ -38300,7 +38300,7 @@
         },
         {
           "anchor": "base_is_marker: base_flags.is_some_and(|flags| flags & MARKER_RECORD_FLAG != 0),",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         },
         {
           "anchor": "fn spawned_model_path(model_path: Option<String>, base_is_marker: bool) -> Option<String> {",
