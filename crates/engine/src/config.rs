@@ -1460,6 +1460,11 @@ impl EngineConfig {
         self.adaptive_streaming || self.max_streaming_backlog != 0 || self.streaming_memory_mib != 0
     }
 
+    /// Whether the engine chooses the memory allowance itself.
+    pub(crate) fn chooses_memory_allowance(&self) -> bool {
+        self.adaptive_streaming && self.streaming_memory_mib == 0
+    }
+
     /// A limit on estimated streaming allocations, not process RSS. Without an
     /// explicit adaptive limit this returns the 8 GiB fallback; the runtime
     /// selects half detected RAM within the 16 GiB and system-headroom limits.

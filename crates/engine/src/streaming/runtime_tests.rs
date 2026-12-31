@@ -1082,6 +1082,40 @@ fn reservation_denials_are_reported_separately_from_physical_pressure() {
 }
 
 #[test]
+fn a_full_allowance_grows_only_while_nothing_is_in_progress_and_real_memory_is_free() {
+    use bevy::diagnostic::{Diagnostic, DiagnosticMeasurement};
+    let run = |automatic: bool, used_percent: f64, frames: u32| {
+        let (mut app, _directory) = fixture(true);
+        app.world_mut().insert_resource(system_info(32));
+        let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+        runtime.memory_limit = Some(UNKNOWN_BYTES);
+        runtime.automatic_limit = automatic;
+        for _ in 0..frames {
+            let mut system = Diagnostic::new(SystemInformationDiagnosticsPlugin::SYSTEM_MEM_USAGE);
+            system.add_measurement(DiagnosticMeasurement {
+                time: Instant::now(),
+                value: used_percent,
+            });
+            let mut diagnostics = DiagnosticsStore::default();
+            diagnostics.add(system);
+            app.world_mut().insert_resource(diagnostics);
+            app.world_mut()
+                .resource_mut::<StreamingRuntime>()
+                .reserve_scene(&scene_key("meshes/unknown.glb"));
+            update_streaming_control(app.world_mut());
+        }
+        let runtime = app.world().resource::<StreamingRuntime>();
+        (runtime.memory_limit.unwrap(), runtime.scenes.len())
+    };
+    assert_eq!(run(true, 50.0, STUCK_FRAMES - 1), (UNKNOWN_BYTES, 0));
+    let grown = UNKNOWN_BYTES + ALLOWANCE_STEP;
+    assert_eq!(run(true, 50.0, STUCK_FRAMES + 1), (grown, 1));
+    // The player's own limit stays, and so does one on a PC without free memory.
+    assert_eq!(run(false, 50.0, STUCK_FRAMES + 1), (UNKNOWN_BYTES, 0));
+    assert_eq!(run(true, 99.0, STUCK_FRAMES + 1), (UNKNOWN_BYTES, 0));
+}
+
+#[test]
 fn unknown_scene_is_denied_atomically_before_asset_server_load() {
     let (mut app, _directory) = fixture(true);
     app.world_mut()
