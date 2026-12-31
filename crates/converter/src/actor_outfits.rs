@@ -170,7 +170,7 @@ fn resolve_item(
     }
     let mut covered = 0u32;
     let mut found = false;
-    for (armature_id, armature_race_id) in fitting_armatures(records, &armatures, race_id) {
+    for (_, armature_id, armature_race_id) in fitting_armatures(records, &armatures, race_id) {
         found = true;
         let view = SubrecordView::new(&records[&armature_id].subrecords);
         let Some(mask) = view

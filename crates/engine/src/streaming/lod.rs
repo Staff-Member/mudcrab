@@ -58,6 +58,7 @@ const LOD_CHUNK_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
 const LOD_CHUNK_RETRY_MAX_DELAY: Duration = Duration::from_secs(4);
 const MAX_IN_FLIGHT_TERRAIN_BATCH_TASKS: usize = 32;
 const TERRAIN_BATCH_FRAME_BUDGET_MICROS: u64 = 4_000;
+const TERRAIN_BATCH_REFUSALS_PER_FRAME: usize = 4;
 const TERRAIN_BATCH_FINALIZE_MAX_PATCHES_PER_FRAME: usize = 4_096;
 
 /// Test override for [`TERRAIN_BATCH_FRAME_BUDGET_MICROS`] when running [`update_terrain_lod_visibility`].
@@ -247,6 +248,8 @@ pub(crate) struct LodStreaming {
     terrain_batch_prepared_chunks: u64,
     terrain_batch_activated_chunks: u64,
     terrain_batch_fallback_chunks: u64,
+    /// The queued chunks whose merge found no memory lately.
+    terrain_batch_refused: HashSet<Entity>,
     terrain_batch_pending_cpu_chunks: usize,
     terrain_batch_completion_report: Option<(u64, u64, u64)>,
     lod_water_material: Option<(bool, bool, Handle<WaterMaterial>)>,
@@ -285,6 +288,7 @@ impl Default for LodStreaming {
             terrain_batch_prepared_chunks: 0,
             terrain_batch_activated_chunks: 0,
             terrain_batch_fallback_chunks: 0,
+            terrain_batch_refused: HashSet::new(),
             terrain_batch_pending_cpu_chunks: 0,
             terrain_batch_completion_report: None,
             lod_water_material: None,
@@ -1627,14 +1631,22 @@ pub(super) fn batch_ready_lod_chunks(
         installed_or_failed += 1;
     }
 
+    // Chunks that found no memory go behind the others, so that a large one cannot hold up a small
+    // one that fits. Once all of them were refused, they start over.
+    let refused = &mut streaming.terrain_batch_refused;
+    refused.retain(|entity| pending.contains(*entity));
+    if refused.len() == pending.iter().len() {
+        refused.clear();
+    }
     let mut queued: Vec<_> = pending
         .iter()
-        .map(|(entity, root, _)| (root.generation, root.key, entity))
+        .map(|(entity, root, _)| (refused.contains(&entity), root.generation, root.key, entity))
         .collect();
     queued.sort_unstable();
 
     let mut dispatched_or_failed = 0usize;
-    for (_, key, entity) in queued {
+    let mut refusals = 0usize;
+    for (_, _, key, entity) in queued {
         if in_flight_count >= MAX_IN_FLIGHT_TERRAIN_BATCH_TASKS {
             break;
         }
@@ -1653,7 +1665,13 @@ pub(super) fn batch_ready_lod_chunks(
             let cost = preparation.merged_cost(&item.patches, &children, &mesh_handles, &meshes);
             if !runtime.merged_ground_fits(cost) || !runtime.reserve_merged_ground(entity, cost) {
                 profiler.increment("lod/terrain_batch_memory_waits", 1);
-                break;
+                streaming.terrain_batch_refused.insert(entity);
+                refusals += 1;
+                // Working out the cost takes time as well, so a frame asks for a few only.
+                if refusals == TERRAIN_BATCH_REFUSALS_PER_FRAME {
+                    break;
+                }
+                continue;
             }
         }
         match preparation.start_task(

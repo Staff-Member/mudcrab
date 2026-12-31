@@ -1958,6 +1958,30 @@ fn a_race_wears_the_skin_made_for_its_armor_race() {
     assert_eq!(catalog.parts[0].model_path, OTHER_BODY);
 }
 
+/// The default race fits every race, but less well than the creature's own.
+#[test]
+fn a_creature_takes_the_model_that_fits_it_best() {
+    let directory = tempfile::tempdir().unwrap();
+    let slots = 0xC00;
+    let records = vec![
+        items::npc(0x100, 0x200, false),
+        creature_head_slot_race("Actors/Custom/CreatureProject.hkx", false),
+        items::skin_armor(0x300, &[0x400, 0x401]),
+        items::armature(
+            0x400,
+            items::DEFAULT_RACE_FORM_ID,
+            slots,
+            Some("Actors/Custom/any.nif"),
+            None,
+        ),
+        items::armature(0x401, 0x200, slots, Some("Actors/Custom/own.nif"), None),
+    ];
+    let path = write_plugin(directory.path(), "fits.esm", &records);
+    let catalog = resolve(&path);
+    let models: Vec<_> = catalog.parts.iter().map(|part| &part.model_path).collect();
+    assert_eq!(models, ["Actors/Custom/own.nif"]);
+}
+
 #[test]
 fn creature_head_slot_never_displaces_a_body_or_guesses_between_models() {
     let directory = tempfile::tempdir().unwrap();
