@@ -327,7 +327,8 @@ pub(super) fn extract_with_session(
         detect_archive_collision(&mut seen, &path, &name)?;
         if options.selection.includes(&path) {
             chosen.push((path, payload));
-        } else if !crate::controls::owns_input(&path) {
+        } else if !crate::controls::owns_input(&path) && !crate::input_inventory::is_texture(&path)
+        {
             crate::input_inventory::record_ignored(&mut inventory, &path);
         }
     }
@@ -852,7 +853,7 @@ fn pack_directory(cache: &Path, source_hash: &str, recipe: &str) -> Result<PathB
     ensure!(
         matches!(
             recipe,
-            "all-v1" | "all-v2" | "converter-inputs-v4" | "runtime-english-v4"
+            "all-v1" | "all-v2" | "converter-inputs-v5" | "runtime-english-v5"
         ),
         "unknown ingestion recipe"
     );
@@ -1361,7 +1362,7 @@ pub(super) mod tests {
     }
 
     fn many(root: &Path, count: usize) -> PathBuf {
-        let names: Vec<_> = (0..count).map(|i| format!("textures/{i}.dds")).collect();
+        let names: Vec<_> = (0..count).map(|i| format!("meshes/{i}.nif")).collect();
         let entries: Vec<_> = names
             .iter()
             .map(|name| dummy_content::Entry::new(name, b"DDS payload"))
@@ -1386,7 +1387,7 @@ pub(super) mod tests {
             directory.path(),
             "selection.bsa",
             &[
-                ("textures/a.dds", b"texture"),
+                ("meshes/a.nif", b"texture"),
                 ("strings/game_english.strings", b"english"),
                 ("strings/game_french.strings", b"french"),
                 ("notes/readme.txt", b"unused"),
@@ -1540,8 +1541,8 @@ pub(super) mod tests {
             directory.path(),
             "aliases.bsa",
             &[
-                ("textures/a.dds", b"same payload"),
-                ("textures/b.dds", b"same payload"),
+                ("meshes/a.nif", b"same payload"),
+                ("meshes/b.nif", b"same payload"),
             ],
         );
         let cache = directory.path().join("cache");
@@ -1576,9 +1577,9 @@ pub(super) mod tests {
         .unwrap();
         assert!(resumed.cache_hit);
         assert_eq!(resumed.files.len(), 2);
-        for name in ["a.dds", "b.dds"] {
+        for name in ["a.nif", "b.nif"] {
             assert_eq!(
-                fs::read(output.join("textures").join(name)).unwrap(),
+                fs::read(output.join("meshes").join(name)).unwrap(),
                 b"same payload"
             );
         }
@@ -1590,7 +1591,7 @@ pub(super) mod tests {
         let archive = fixture(
             directory.path(),
             "policy.bsa",
-            &[("textures/a.dds", b"payload")],
+            &[("meshes/a.nif", b"payload")],
         );
         let cache = directory.path().join("cache");
         let output = directory.path().join("vfs");
@@ -1632,7 +1633,7 @@ pub(super) mod tests {
         assert!(durable.cache_hit);
         assert!(durable.timings.checkpoint_sync_calls > 0);
         assert_eq!(durable.timings.payload_writes, 0);
-        assert_eq!(fs::read(output.join("textures/a.dds")).unwrap(), b"payload");
+        assert_eq!(fs::read(output.join("meshes/a.nif")).unwrap(), b"payload");
     }
 
     #[test]
@@ -1646,7 +1647,7 @@ pub(super) mod tests {
             recipe: ArchiveSelection::ConverterInputsV1.recipe().into(),
             reader_version: 0,
             files: vec![PackItem {
-                path: "textures/old.dds".into(),
+                path: "meshes/old.nif".into(),
                 size: data.len() as u64,
                 sha256: hash_bytes(data),
                 offset: 0,
@@ -1730,7 +1731,7 @@ pub(super) mod tests {
             recipe: ArchiveSelection::ConverterInputsV1.recipe().into(),
             reader_version,
             files: vec![PackItem {
-                path: "textures/a.dds".into(),
+                path: "meshes/a.nif".into(),
                 size: data.len() as u64,
                 sha256: hash_bytes(data),
                 offset: 0,
@@ -2009,7 +2010,7 @@ pub(super) mod tests {
             recipe: recipe.to_owned(),
             reader_version,
             files: vec![PackItem {
-                path: "textures/a.dds".into(),
+                path: "meshes/a.nif".into(),
                 size: data.len() as u64,
                 sha256: hash_bytes(data),
                 offset: 0,
@@ -2089,13 +2090,13 @@ pub(super) mod tests {
             let archive = fixture(
                 directory.path(),
                 "assets.bsa",
-                &[("textures/a.dds", b"original")],
+                &[("meshes/a.nif", b"original")],
             );
             let original = fs::read(&archive).unwrap();
             let replacement = fixture(
                 directory.path(),
                 "replacement.bsa",
-                &[("textures/a.dds", b"modified")],
+                &[("meshes/a.nif", b"modified")],
             );
             let previous_cache = directory.path().join("previous/cache");
             ArchiveExtractor::extract_batched(
@@ -2175,7 +2176,7 @@ pub(super) mod tests {
             .unwrap();
             assert_eq!(resumed.cache_hit, existing == "verified");
             assert_eq!(
-                fs::read(directory.path().join("resumed/textures/a.dds")).unwrap(),
+                fs::read(directory.path().join("resumed/meshes/a.nif")).unwrap(),
                 b"original"
             );
         }
@@ -2189,12 +2190,12 @@ pub(super) mod tests {
             let archive = fixture(
                 directory.path(),
                 "assets.bsa",
-                &[("textures/a.dds", b"original")],
+                &[("meshes/a.nif", b"original")],
             );
             let replacement = fixture(
                 directory.path(),
                 "replacement.bsa",
-                &[("textures/a.dds", b"modified")],
+                &[("meshes/a.nif", b"modified")],
             );
             let output = directory.path().join("blocked");
             fs::write(&output, b"not a directory").unwrap();
@@ -2237,12 +2238,12 @@ pub(super) mod tests {
         let archive = fixture(
             directory.path(),
             "assets.bsa",
-            &[("textures/a.dds", b"original")],
+            &[("meshes/a.nif", b"original")],
         );
         let replacement = fixture(
             directory.path(),
             "replacement.bsa",
-            &[("textures/a.dds", b"modified")],
+            &[("meshes/a.nif", b"modified")],
         );
         let stopped = AtomicBool::new(false);
         let observer = |event| {
@@ -2306,7 +2307,7 @@ pub(super) mod tests {
             directory.path(),
             "assets.bsa",
             &[
-                ("textures/a.dds", b"DDS texture"),
+                ("meshes/payload.nif", b"payload"),
                 ("meshes/a.nif", b"mesh"),
                 ("scripts/a.pex", b"script"),
                 ("lodsettings/Tamriel.lod", b"origin"),
@@ -2378,7 +2379,7 @@ pub(super) mod tests {
         let archive = fixture(
             directory.path(),
             "assets.bsa",
-            &[("textures/a.dds", b"correct")],
+            &[("meshes/a.nif", b"correct")],
         );
         let cache = directory.path().join("cache");
         let first = ArchiveExtractor::extract_batched(
@@ -2409,7 +2410,7 @@ pub(super) mod tests {
         .unwrap();
         assert!(second.cache_hit);
         assert_eq!(
-            fs::read(directory.path().join("second/textures/a.dds")).unwrap(),
+            fs::read(directory.path().join("second/meshes/a.nif")).unwrap(),
             b"correct"
         );
         assert_eq!(fs::read(blob).unwrap(), b"correct");
@@ -2504,7 +2505,7 @@ pub(super) mod tests {
         let archive = fixture(
             directory.path(),
             "assets.bsa",
-            &[("textures/a.dds", b"source bytes")],
+            &[("meshes/a.nif", b"source bytes")],
         );
         let cache = directory.path().join("cache");
         let first = ArchiveExtractor::extract_batched(
@@ -2538,7 +2539,7 @@ pub(super) mod tests {
         .unwrap();
         assert!(!rebuilt.cache_hit);
         assert_eq!(
-            fs::read(directory.path().join("rebuilt/textures/a.dds")).unwrap(),
+            fs::read(directory.path().join("rebuilt/meshes/a.nif")).unwrap(),
             b"source bytes"
         );
     }
@@ -2549,12 +2550,12 @@ pub(super) mod tests {
         let first = fixture(
             directory.path(),
             "first.bsa",
-            &[("textures/shared.dds", b"first")],
+            &[("meshes/shared.nif", b"first")],
         );
         let second = fixture(
             directory.path(),
             "second.bsa",
-            &[("textures/shared.dds", b"second")],
+            &[("meshes/shared.nif", b"second")],
         );
         let cache = directory.path().join("cache");
         let output = directory.path().join("vfs");
@@ -2583,7 +2584,7 @@ pub(super) mod tests {
         )
         .unwrap();
         assert_eq!(
-            fs::read(output.join("textures/shared.dds")).unwrap(),
+            fs::read(output.join("meshes/shared.nif")).unwrap(),
             b"second"
         );
         assert_eq!(
@@ -2734,7 +2735,7 @@ pub(super) mod tests {
         let archive = fixture(
             directory.path(),
             "assets.bsa",
-            &[("textures/a.dds", b"source")],
+            &[("meshes/a.nif", b"source")],
         );
         let cache = directory.path().join("cache");
         let first = ArchiveExtractor::extract_batched(
@@ -2893,7 +2894,7 @@ pub(super) mod tests {
     fn a_cancelled_writer_keeps_an_in_flight_producer_decompression_error() {
         let directory = tempfile::tempdir().unwrap();
         let names: Vec<_> = (0..512)
-            .map(|index| format!("textures/{index}.dds"))
+            .map(|index| format!("meshes/{index}.nif"))
             .collect();
         let entries: Vec<_> = names
             .iter()
@@ -2957,7 +2958,7 @@ pub(super) mod tests {
         let stop = Interrupted::after(error);
         assert!(
             format!("{:#}", stop.cause().unwrap())
-                .contains("failed to decompress BA2 payload: textures/256.dds")
+                .contains("failed to decompress BA2 payload: meshes/256.nif")
         );
     }
 
@@ -2966,7 +2967,7 @@ pub(super) mod tests {
         let directory = tempfile::tempdir().unwrap();
         let texture = b"DDS payload repeated DDS payload repeated DDS payload repeated";
         let entries = [
-            dummy_content::Entry::new("textures/a.dds", texture),
+            dummy_content::Entry::new("meshes/a.nif", texture),
             dummy_content::Entry::new("sound/ignored.wav", b"compressed unused audio"),
         ];
         let mut bytes =
@@ -2995,7 +2996,7 @@ pub(super) mod tests {
         )
         .unwrap();
         assert_eq!(result.files.len(), 1);
-        assert_eq!(fs::read(output.join("textures/a.dds")).unwrap(), texture);
+        assert_eq!(fs::read(output.join("meshes/a.nif")).unwrap(), texture);
         assert!(!output.join("sound/ignored.wav").exists());
     }
 

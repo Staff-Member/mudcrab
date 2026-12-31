@@ -54,6 +54,19 @@ pub(crate) fn terrain_diffuse_paths(connection: &Connection) -> Result<BTreeSet<
         .collect())
 }
 
+/// The normal maps beside [`terrain_diffuse_paths`], which only merged terrain reads.
+pub(crate) fn terrain_normal_paths(connection: &Connection) -> Result<BTreeSet<PathBuf>> {
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT t.normal_path FROM landscape_textures l
+         JOIN texture_sets t ON t.id=l.texture_set_id
+         WHERE t.normal_path IS NOT NULL AND t.normal_path <> ''",
+    )?;
+    let paths = statement.query_map([], |row| row.get::<_, String>(0))?;
+    paths
+        .map(|path| Ok(canonical_asset_path(&path?, AssetKind::Texture, "dds")?.into()))
+        .collect()
+}
+
 /// Whether a quadrant is painted with the default texture: it has no layers at all, or its base
 /// layer names no texture (the converter writes a null `BTXT` as form id 0).
 fn quadrant_uses_default(cell: &TerrainCellInput, quadrant: u8) -> bool {
