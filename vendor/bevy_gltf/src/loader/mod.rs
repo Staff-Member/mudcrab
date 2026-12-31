@@ -191,6 +191,11 @@ pub struct GltfLoaderSettings {
     ///
     /// Otherwise, materials will be loaded and retained in RAM/VRAM according to the active flags.
     pub load_materials: RenderAssetUsages,
+    // mudcrab: a scene does not need these assets, and each one costs work on the asset server.
+    /// If false, no `GltfNode`, `GltfMesh` or `GltfSkin` assets are made. Scenes are complete
+    /// without them. The lists of nodes, meshes and skins in [`Gltf`] are then empty, and
+    /// extensions get no `on_gltf_mesh` call.
+    pub load_nodes: bool,
     /// If true, the loader will spawn cameras for gltf camera nodes.
     pub load_cameras: bool,
     /// If true, the loader will spawn lights for gltf light nodes.
@@ -222,6 +227,7 @@ impl Default for GltfLoaderSettings {
         Self {
             load_meshes: RenderAssetUsages::default(),
             load_materials: RenderAssetUsages::default(),
+            load_nodes: true,
             load_cameras: true,
             load_lights: true,
             load_animations: true,
@@ -863,6 +869,10 @@ impl GltfLoader {
                 }
 
                 let mesh_handle = load_context.add_labeled_asset(primitive_label.to_string(), mesh);
+                // mudcrab: see `load_nodes`.
+                if !settings.load_nodes {
+                    continue;
+                }
                 primitives.push(super::GltfPrimitive::new(
                     &gltf_mesh,
                     &primitive,
@@ -880,6 +890,10 @@ impl GltfLoader {
                 ));
             }
 
+            // mudcrab: see `load_nodes`.
+            if !settings.load_nodes {
+                continue;
+            }
             let mesh = super::GltfMesh::new(
                 &gltf_mesh,
                 primitives,
@@ -926,8 +940,10 @@ impl GltfLoader {
         let mut skins = <HashMap<_, _>>::default();
         let mut named_skins = <HashMap<_, _>>::default();
 
+        // mudcrab: see `load_nodes`.
+        let listed_nodes = if settings.load_nodes { usize::MAX } else { 0 };
         // First, create the node handles.
-        for node in gltf.nodes() {
+        for node in gltf.nodes().take(listed_nodes) {
             let label = GltfAssetLabel::Node(node.index());
             let label_handle = load_context.get_label_handle(label.to_string());
             nodes.insert(node.index(), label_handle);
@@ -937,7 +953,7 @@ impl GltfLoader {
         check_for_cycles(&gltf)?;
 
         // Now populate the nodes.
-        for node in gltf.nodes() {
+        for node in gltf.nodes().take(listed_nodes) {
             let skin = node.skin().map(|skin| {
                 skins
                     .entry(skin.index())

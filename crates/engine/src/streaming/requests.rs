@@ -13,7 +13,7 @@ use crate::{
 };
 use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState},
-    gltf::GltfAssetLabel,
+    gltf::{GltfAssetLabel, GltfLoaderSettings},
     math::DVec3,
     prelude::*,
     world_serialization::WorldAsset,
@@ -23,6 +23,22 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
+
+/// Requests the scene of a converted model. Only its scene is read from a distant land file, which
+/// holds hundreds of nodes, so the loader does not make an asset of each of them. Characters and
+/// grass read the nodes of the other models.
+pub(crate) fn load_model_scene(server: &AssetServer, path: String) -> Handle<WorldAsset> {
+    let distant = path.starts_with("lod/");
+    let scene = GltfAssetLabel::Scene(0).from_asset(path);
+    if distant {
+        server
+            .load_builder()
+            .with_settings(|settings: &mut GltfLoaderSettings| settings.load_nodes = false)
+            .load(scene)
+    } else {
+        server.load(scene)
+    }
+}
 
 pub(super) fn enabled(config: &EngineConfig) -> bool {
     config.prioritize_streaming
@@ -513,8 +529,7 @@ pub(super) fn dispatch_scene_requests(world: &mut World) {
             retry_sequence = retry_sequence.saturating_add(1);
             retries.insert(key.clone(), retry_sequence);
         } else {
-            let handle =
-                server.load(GltfAssetLabel::Scene(0).from_asset(key.canonical_path.to_string()));
+            let handle = load_model_scene(&server, key.canonical_path.to_string());
             if let Some(mut runtime) = world.get_resource_mut::<StreamingRuntime>() {
                 runtime.bind_scene(key, handle.id());
             }

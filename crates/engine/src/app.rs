@@ -4175,6 +4175,57 @@ mod tests {
             .clone()
     }
 
+    /// The scene of a distant land file is the same as any other, without an asset for every node.
+    #[test]
+    fn a_distant_land_scene_loads_without_node_assets() {
+        use bevy::{
+            gltf::{GltfMesh, GltfNode},
+            world_serialization::WorldAsset,
+        };
+
+        let (directory, mut app) = world_normal_loader_fixture(10497, 10497);
+        app.init_asset::<WorldAsset>();
+        let model = serde_json::to_vec(&serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{
+                "byteLength": 36,
+                "uri": format!("data:application/octet-stream;base64,{}", "A".repeat(48))
+            }],
+            "bufferViews": [{"buffer": 0, "byteLength": 36}],
+            "accessors": [{
+                "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0, 0, 0], "max": [0, 0, 0]
+            }],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "nodes": [{"children": [1, 2]}, {"mesh": 0}, {"mesh": 0}],
+            "scenes": [{"nodes": [0]}]
+        }))
+        .unwrap();
+        fs::create_dir(directory.path().join("lod")).unwrap();
+        for name in ["lod/road.gltf", "road.gltf"] {
+            fs::write(directory.path().join(name), &model).unwrap();
+        }
+        let server = app.world().resource::<AssetServer>().clone();
+        let mut contents = |path: &str| {
+            let scene = crate::streaming::requests::load_model_scene(&server, path.to_owned());
+            wait_for_world_asset(&mut app, &scene);
+            let world = app.world_mut();
+            let counts = (
+                world.resource::<Assets<GltfNode>>().len(),
+                world.resource::<Assets<GltfMesh>>().len(),
+            );
+            let mut scenes = world.resource_mut::<Assets<WorldAsset>>();
+            let scene = &mut scenes.get_mut(&scene).unwrap().world;
+            let meshes = scene.query::<&Mesh3d>().iter(scene).count();
+            (scene.query::<Entity>().iter(scene).count(), meshes, counts)
+        };
+        let (distant_entities, distant_meshes, distant) = contents("lod/road.gltf");
+        assert_eq!(distant, (0, 0));
+        let (entities, meshes, near) = contents("road.gltf");
+        assert_eq!((distant_entities, distant_meshes), (entities, meshes));
+        assert_eq!((near, meshes), ((3, 1), 2));
+    }
+
     #[test]
     fn shared_world_normal_sampler_is_independent_of_first_consumer() {
         use bevy::{

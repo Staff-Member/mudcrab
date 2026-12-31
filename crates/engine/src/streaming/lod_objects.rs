@@ -50,7 +50,6 @@ use crate::{
 };
 use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState},
-    gltf::GltfAssetLabel,
     light::{NotShadowCaster, NotShadowReceiver},
     math::DVec2,
     prelude::*,
@@ -896,7 +895,7 @@ pub(super) fn update_lod_objects(
         budget.remaining -= 1;
         budget.commits = budget.commits.saturating_add(1);
         let handle: Handle<WorldAsset> =
-            asset_server.load(GltfAssetLabel::Scene(0).from_asset(chunk.payload_path.clone()));
+            super::requests::load_model_scene(&asset_server, chunk.payload_path.clone());
         let root = commands
             .spawn((object_root_bundle(&chunk, origin.0), WorldAssetRoot(handle)))
             .id();

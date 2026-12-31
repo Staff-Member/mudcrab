@@ -33,7 +33,7 @@ use bevy::{
     },
     camera::visibility::{RenderLayers, VisibilitySystems, VisibleEntities},
     ecs::system::SystemParam,
-    gltf::{GltfAssetLabel, GltfMaterialName},
+    gltf::GltfMaterialName,
     light::{NotShadowCaster, NotShadowReceiver},
     math::DVec2,
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
@@ -1060,9 +1060,8 @@ pub(super) fn collect_lod_chunks(
         let asset = if schedule_scenes {
             None
         } else {
-            let scene_path = GltfAssetLabel::Scene(0).from_asset(metadata.payload_path.clone());
             // Bevy's load request restarts an asset whose cached load state is Failed.
-            let handle = asset_server.load(scene_path);
+            let handle = requests::load_model_scene(&asset_server, metadata.payload_path.clone());
             profiler.observe_scene(handle.id(), &asset_server);
             Some(handle)
         };
