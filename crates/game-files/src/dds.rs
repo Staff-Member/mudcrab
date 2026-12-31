@@ -64,6 +64,12 @@ impl Block {
         }
     }
 
+    /// Whether a color in these blocks can be read as sRGB. The other formats without an sRGB form
+    /// hold signed or high-range values, which are not sRGB colors.
+    const fn has_srgb_form(self) -> bool {
+        !matches!(self, Self::Bc4 | Self::Bc5)
+    }
+
     /// The Vulkan number of the linear format. The engine picks the sRGB view itself.
     const fn vulkan(self) -> u32 {
         match self {
@@ -361,6 +367,12 @@ pub fn to_color_ktx2(bytes: &[u8]) -> Result<Vec<u8>> {
     lay_out(bytes, true)
 }
 
+/// Whether [`to_color_ktx2`] unpacks blocks that [`to_ktx2`] copies.
+pub fn unpacks_as_color(bytes: &[u8]) -> bool {
+    Header::read(bytes)
+        .is_ok_and(|header| matches!(header.copies_blocks(), Some(block) if !block.has_srgb_form()))
+}
+
 fn lay_out(bytes: &[u8], color: bool) -> Result<Vec<u8>> {
     let header = Header::read(bytes)?;
     let data = &bytes[header.data_start..];
@@ -374,7 +386,7 @@ fn lay_out(bytes: &[u8], color: bool) -> Result<Vec<u8>> {
     );
     let copies = header
         .copies_blocks()
-        .filter(|block| !(color && matches!(block, Block::Bc4 | Block::Bc5)));
+        .filter(|block| !color || block.has_srgb_form());
     // The loader reads an uncompressed image one pixel tall as a one-dimensional texture, which no
     // material can use. Such an image gets a second, equal row, and a cube face, which has to stay
     // square, a second column too.

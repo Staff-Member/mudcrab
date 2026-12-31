@@ -13,6 +13,7 @@ use shared::streaming_costs::{
     ByteEstimate, EstimateQuality, ResourceCost, ResourceKind, SceneCost, StreamingCostCatalog,
     canonical_resource_key,
 };
+use shared::texture_aliases::SRGB_TEXTURE_SUFFIX;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -83,24 +84,41 @@ pub fn analyze_pack(assets_root: &Path) -> Result<StreamingCostCatalog> {
     if let Some(sources) = TextureSources::of_pack(&root)? {
         let textures = GameTextures::open(&sources)?;
         let keys: Vec<&str> = textures.keys().collect();
+        let estimate = |image: Result<Vec<u8>>| {
+            image
+                .and_then(|image| {
+                    let length = image.len() as u64;
+                    inspect_texture_header(&mut Cursor::new(image), length)
+                })
+                .unwrap_or_else(|error| {
+                    ByteEstimate::unknown(&format!("Texture metadata unavailable: {error}"))
+                })
+        };
         let estimates: Vec<(String, ByteEstimate)> = keys
             .into_par_iter()
             .filter_map(|key| {
                 let stem = key.strip_suffix(".dds")?;
                 // A name no model can refer to costs nothing.
                 shared::streaming_costs::canonical_resource_key(key).ok()?;
-                let estimate = textures
-                    .read(key)?
-                    .and_then(|bytes| {
-                        let image = game_files::dds::to_ktx2(&bytes)?;
-                        let length = image.len() as u64;
-                        inspect_texture_header(&mut Cursor::new(image), length)
-                    })
-                    .unwrap_or_else(|error| {
-                        ByteEstimate::unknown(&format!("Texture metadata unavailable: {error}"))
-                    });
-                Some((format!("{stem}.ktx2"), estimate))
+                let bytes = match textures.read(key)? {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        return Some(vec![(format!("{stem}.ktx2"), estimate(Err(error)))]);
+                    }
+                };
+                let mut costs = vec![(
+                    format!("{stem}.ktx2"),
+                    estimate(game_files::dds::to_ktx2(&bytes)),
+                )];
+                if game_files::dds::unpacks_as_color(&bytes) {
+                    costs.push((
+                        format!("{stem}{SRGB_TEXTURE_SUFFIX}.ktx2"),
+                        estimate(game_files::dds::to_color_ktx2(&bytes)),
+                    ));
+                }
+                Some(costs)
             })
+            .flatten_iter()
             .collect();
         for (key, estimate) in estimates {
             catalog
@@ -108,10 +126,11 @@ pub fn analyze_pack(assets_root: &Path) -> Result<StreamingCostCatalog> {
                 .insert(key, ResourceCost::new(ResourceKind::Texture, estimate));
         }
     }
+    let game = catalog.resources.clone();
     // Analyze each shared image once, including images used directly by terrain/water.
     for (key, path) in &files {
         // The engine takes the game's own texture before a file of the pack.
-        if key.ends_with(".ktx2") && !catalog.resources.contains_key(key) {
+        if key.ends_with(".ktx2") && game_cost(&game, key).is_none() {
             let estimate = inspect_texture(path).unwrap_or_else(|error| {
                 ByteEstimate::unknown(&format!("KTX2 metadata unavailable: {error}"))
             });
@@ -295,6 +314,21 @@ fn contained_dependency(root: &Path, document: &Path, uri: &str) -> Result<(Stri
         );
     }
     Ok((key, lexical))
+}
+
+/// The cost of the image that `key` names, with or without sampling and transfer suffixes. A color
+/// that the graphics card has no sRGB form for has an entry of its own.
+fn game_cost<'a>(
+    resources: &'a BTreeMap<String, ResourceCost>,
+    key: &str,
+) -> Option<&'a ResourceCost> {
+    let source = crate::asset_path::runtime_texture_source(key);
+    let base = source.as_deref().unwrap_or(key);
+    key.contains(SRGB_TEXTURE_SUFFIX)
+        .then(|| base.strip_suffix(".ktx2"))
+        .flatten()
+        .and_then(|stem| resources.get(&format!("{stem}{SRGB_TEXTURE_SUFFIX}.ktx2")))
+        .or_else(|| resources.get(base))
 }
 
 fn inspect_scene(
@@ -510,9 +544,7 @@ fn inspect_scene(
                 dependency_keys.insert(texture_key.clone());
                 if !resources.contains_key(&texture_key) {
                     // An alias names the same image with other sampling, so it costs the same.
-                    let source = crate::asset_path::runtime_texture_source(&texture_key)
-                        .and_then(|source| resources.get(&source))
-                        .cloned();
+                    let source = game_cost(resources, &texture_key).cloned();
                     let cost = source.unwrap_or_else(|| {
                         ResourceCost::new(
                             ResourceKind::Texture,
@@ -998,6 +1030,50 @@ mod tests {
                     .unwrap()
                     .len()
                     * 1000
+        );
+    }
+
+    /// The engine reads the game's texture for every alias, also where an older pack still holds a
+    /// converted file, and unpacks single-channel blocks for an sRGB color.
+    #[test]
+    fn aliases_cost_what_the_engine_loads_for_them() {
+        let fixture = fixture();
+        let root = fixture.path();
+        // The DDS header of an 8x8 BC4 picture, and its four blocks.
+        let mut dds = vec![0u8; 128 + 32];
+        dds[..4].copy_from_slice(b"DDS ");
+        for (offset, value) in [(4, 124u32), (12, 8), (16, 8), (28, 1), (76, 32), (80, 4)] {
+            dds[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        dds[84..88].copy_from_slice(b"ATI1");
+        let shared = root.join("shared.dds");
+        fs::write(&shared, dds).unwrap();
+        TextureSources {
+            loose: vec![("textures/shared.dds".to_owned(), shared)],
+            ..TextureSources::default()
+        }
+        .write_to_pack(root)
+        .unwrap();
+        let stale = root.join("textures/shared.opensky-wrap0.ktx2");
+        write_ktx2(&stale, 256, 256, 1, 0, 0, 1);
+        for (model, texture) in [
+            ("data", "shared.opensky-wrap0.ktx2"),
+            ("color", "shared.opensky-srgb.opensky-wrap0.ktx2"),
+        ] {
+            write_glb(
+                &root.join(format!("meshes/{model}.glb")),
+                &document(&format!("../textures/{texture}")),
+                &[0; 36],
+            );
+        }
+        let catalog = analyze_pack(root).unwrap();
+        let cost = |name: &str| &catalog.resources[&format!("textures/{name}.ktx2")];
+        let (game, data) = (cost("shared"), cost("shared.opensky-wrap0"));
+        let color = cost("shared.opensky-srgb.opensky-wrap0");
+        assert_eq!(game, data);
+        assert!(
+            color.peak_transient_bytes > data.peak_transient_bytes,
+            "{color:?} {data:?}"
         );
     }
 

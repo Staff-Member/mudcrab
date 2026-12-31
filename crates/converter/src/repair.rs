@@ -912,7 +912,8 @@ pub fn repair_failed_with_provenance(
             .map(|(key, source)| (key.clone(), absolute(&source.path)))
             .collect(),
         data: Some(absolute(&config.data_dir)),
-    };
+    }
+    .now_in(&absolute(&config.data_dir))?;
     let source_textures: BTreeSet<String> = GameTextures::open(&texture_list)?
         .keys()
         .map(str::to_owned)

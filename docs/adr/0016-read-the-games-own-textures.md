@@ -29,10 +29,11 @@ merged-terrain arrays) stay KTX2.
   counted files together are about 300 MB uncompressed against 104 MB, and only the ones in view are
   loaded.
 - The engine needs the game's data folder at run time, not only the converted pack.
-- A texture added to or replaced in the game's folder shows up without converting again. So does a
-  change to a file that a mod folder held at conversion.
+- A replaced texture shows up without converting again when it is in one of the listed files or loose
+  in the game's `Data` folder. A new archive needs a conversion, and so does a texture that a model
+  missed at the last one, because the model's reference to it was dropped.
 - The portable profile that ADR-0014 deferred ([#548](https://github.com/Mudcrab-Team/mudcrab/issues/548))
   would need its own step for devices that cannot read BC textures.
-- `--texture-encoder` and its settings no longer affect the game's textures. They still apply to the
-  pictures the converter makes itself, such as the default land, and are recorded so that a pack made
-  with them can be matched and its other files reused.
+- The `--texture-*` settings no longer affect the game's textures. `--texture-fallback-quality`,
+  `--texture-uastc-level` and `--texture-zstd-level` still apply to the default land pictures. All of
+  them are recorded, so that a pack made with them can be matched and its other files reused.

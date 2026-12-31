@@ -116,11 +116,21 @@ impl TextureSources {
             }
         }
         let mut loose = loose_textures(data)?;
-        loose.extend(
-            self.loose
-                .into_iter()
-                .filter(|(_, path)| !path.starts_with(&before)),
-        );
+        for (key, path) in self.loose {
+            let Ok(name) = path.strip_prefix(&before) else {
+                loose.push((key, path));
+                continue;
+            };
+            // A texture outside the `textures` folder was not listed again.
+            let listed = name
+                .components()
+                .next()
+                .is_some_and(|folder| folder.as_os_str().eq_ignore_ascii_case("textures"));
+            let path = data.join(name);
+            if !listed && path.is_file() {
+                loose.push((key, path));
+            }
+        }
         self.loose = loose;
         Ok(self)
     }
@@ -505,6 +515,8 @@ mod tests {
         );
         fs::write(new.join("textures/A.dds"), b"added a").unwrap();
         fs::write(new.join("textures/kept.dds"), b"game").unwrap();
+        fs::create_dir(new.join("interface")).unwrap();
+        fs::write(new.join("interface/map.dds"), b"map").unwrap();
         fs::write(modded.join("textures/kept.dds"), b"mod").unwrap();
         let loose = |key: &str, path: PathBuf| (format!("textures/{key}.dds"), path);
         let recorded = TextureSources {
@@ -512,15 +524,23 @@ mod tests {
             loose: vec![
                 loose("b", old.join("textures/b.dds")),
                 loose("a", modded.join("textures/gone.dds")),
+                loose("interface/map", old.join("interface/map.dds")),
+                loose("interface/lost", old.join("interface/lost.dds")),
                 loose("kept", modded.join("textures/kept.dds")),
             ],
             data: Some(old),
         };
         let textures = GameTextures::open(&recorded.now_in(&new).unwrap()).unwrap();
-        for (key, bytes) in [("a", &b"added a"[..]), ("b", b"mod b"), ("kept", b"mod")] {
+        for (key, bytes) in [
+            ("a", &b"added a"[..]),
+            ("b", b"mod b"),
+            ("kept", b"mod"),
+            ("interface/map", b"map"),
+        ] {
             let key = format!("textures/{key}.dds");
             assert_eq!(textures.read(&key).unwrap().unwrap(), bytes, "{key}");
         }
+        assert!(!textures.contains("textures/interface/lost.dds"));
         assert_eq!(textures.unreadable().len(), 1);
         assert!(textures.unreadable()[0].contains("gone.dds"));
     }
