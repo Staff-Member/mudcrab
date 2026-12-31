@@ -1830,6 +1830,30 @@ mod tests {
         }
     }
 
+    /// A launch under the `mudcrab` profile, which owns the saved grade and exposure controls.
+    fn launch_mudcrab(args: &[String]) -> EngineConfig {
+        let profile = ["--visual-profile".to_owned(), "mudcrab".to_owned()];
+        launch(&[&profile, args].concat())
+    }
+
+    /// The same launch without any option in `settings_overrides`.
+    fn mudcrab_config() -> EngineConfig {
+        let visual_profile = crate::visual_profile::VisualProfile::Mudcrab;
+        EngineConfig {
+            visual_profile,
+            color_grade: visual_profile.default_color_grade(),
+            ..EngineConfig::default()
+        }
+    }
+
+    /// Default preferences of a file saved under the `mudcrab` profile.
+    fn mudcrab_settings() -> RenderingSettings {
+        RenderingSettings {
+            visual_profile: crate::visual_profile::VisualProfile::Mudcrab.index(),
+            ..default()
+        }
+    }
+
     /// Exercise renderer preferences on a streamed world camera and a separate reflection camera.
     fn msaa_settings_app(
         config: EngineConfig,
@@ -2490,7 +2514,7 @@ mod tests {
                 &path,
                 &RenderingSettings {
                     msaa: index,
-                    ..default()
+                    ..mudcrab_settings()
                 },
             )
             .unwrap();
@@ -2547,11 +2571,11 @@ mod tests {
             path,
             &RenderingSettings {
                 color_grade: crate::color_pipeline::SceneGradeMode::RecordSrgb.index(),
-                ..default()
+                ..mudcrab_settings()
             },
         )
         .unwrap();
-        let mut config = EngineConfig::default();
+        let mut config = mudcrab_config();
         let (settings, file) = prepare_settings_at(&mut config, Some(path.to_owned()));
         assert!(file.preserve_unavailable_record_mode);
         assert_eq!(
@@ -2572,7 +2596,7 @@ mod tests {
             .insert_resource(file)
             .insert_resource(mode)
             .insert_resource(preset)
-            .insert_resource(crate::color_pipeline::SceneGradeSource::default())
+            .insert_resource(crate::color_pipeline::SceneGradeSource::mudcrab())
             .insert_resource(crate::tone_mapping::SceneToneMapSource::default())
             .insert_resource(crate::sky::SkyPalette::default())
             .add_systems(Update, apply_render_settings);
@@ -2703,9 +2727,9 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("settings.json");
             if minimal_file {
-                std::fs::write(&path, r#"{"version":1}"#).unwrap();
+                std::fs::write(&path, r#"{"version":1,"visual_profile":0}"#).unwrap();
             }
-            let mut config = EngineConfig::default();
+            let mut config = mudcrab_config();
             let (settings, file) = prepare_settings_at(&mut config, Some(path.clone()));
             let weather = crate::sky::WeatherLighting::default();
             let mut app = App::new();
@@ -2785,7 +2809,7 @@ mod tests {
             app.update();
             assert_defaults(&app);
             save_app_settings(&mut app);
-            let mut config = EngineConfig::default();
+            let mut config = mudcrab_config();
             let (reloaded, _) = prepare_settings_at(&mut config, Some(path));
             *app.world_mut().resource_mut::<RenderingSettings>() = reloaded;
             app.update();
@@ -3260,7 +3284,7 @@ mod tests {
             upload_mib: 8,
             io_threads: 2,
             exposure_ev100: 8.0,
-            ..default()
+            ..mudcrab_settings()
         };
         save_settings(&path, &saved).unwrap();
         let (loaded, _) = prepare_settings_at(&mut EngineConfig::default(), Some(path.clone()));
@@ -3291,7 +3315,7 @@ mod tests {
             visual_preset: 0,
             grade_brightness: 1.7,
             grade_override_mask: 1 << 1,
-            ..default()
+            ..mudcrab_settings()
         };
         save_settings(&path, &saved).unwrap();
 
@@ -3463,7 +3487,7 @@ mod tests {
             color_grade: crate::color_pipeline::SceneGradeMode::RecordSrgb.index(),
             grade_brightness: 2.2,
             grade_override_mask: 1 << 1,
-            ..default()
+            ..mudcrab_settings()
         };
         save_settings(&path, &saved).unwrap();
 
@@ -3507,7 +3531,7 @@ mod tests {
             save_settings(&path, &saved).unwrap();
         }
 
-        let mut selected_record = launch(&["--image-space".into(), "0x12F88".into()]);
+        let mut selected_record = launch_mudcrab(&["--image-space".into(), "0x12F88".into()]);
         let (active, _) = prepare_settings_at(&mut selected_record, Some(path));
         assert_eq!(
             selected_record.color_grade,
@@ -3517,7 +3541,7 @@ mod tests {
         assert_eq!(active.color_grade, saved.color_grade);
         assert_eq!(active.grade_overrides().brightness, Some(2.2));
 
-        let mut selection_only = launch(&["--image-space".into(), "0x12F88".into()]);
+        let mut selection_only = launch_mudcrab(&["--image-space".into(), "0x12F88".into()]);
         let (active, _) = prepare_settings_at(&mut selection_only, None);
         assert_eq!(
             selection_only.color_grade,
@@ -3534,7 +3558,7 @@ mod tests {
             color_grade: crate::color_pipeline::SceneGradeMode::RecordSrgb.index(),
             point_lights: true,
             hud: false,
-            ..default()
+            ..mudcrab_settings()
         };
         save_settings(&path, &saved).unwrap();
         let mut config = EngineConfig::default();
@@ -3711,7 +3735,7 @@ mod tests {
 
     #[test]
     fn grade_defaults_follow_the_profile_without_saved_settings() {
-        let mudcrab = launch(&[]);
+        let mudcrab = launch_mudcrab(&[]);
         assert_eq!(
             mudcrab.color_grade,
             crate::color_pipeline::SceneGradeMode::SnapshotSrgb
@@ -3729,7 +3753,7 @@ mod tests {
             crate::color_pipeline::SceneGradeMode::Off
         );
         assert!(settings.running_skyrim);
-        let mut config = launch(&[]);
+        let mut config = launch_mudcrab(&[]);
         let (settings, _) = prepare_settings_at(&mut config, None);
         assert_eq!(settings.color_grade, GRADE_APPROVED);
         assert!(!settings.running_skyrim);
@@ -3879,7 +3903,7 @@ mod tests {
         );
         assert!(!grade.is_modified(&settings));
         // The same menu under mudcrab still treats the approved grade as the default.
-        let mut config = launch(&[]);
+        let mut config = launch_mudcrab(&[]);
         let (mut settings, mut file) = prepare_settings_at(&mut config, None);
         assert!(!grade.is_modified(&settings));
         settings.color_grade = GRADE_OFF;
@@ -4218,7 +4242,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .insert_resource(EngineConfig {
                 grass: false,
-                ..Default::default()
+                ..mudcrab_config()
             })
             .insert_resource(RenderingSettings::default())
             .insert_resource(RenderAssetBytesPerFrame::default())
@@ -4300,7 +4324,7 @@ mod tests {
     fn an_older_vertical_field_of_view_is_ignored() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
-        std::fs::write(&path, br#"{"version":1,"fov_degrees":45.0}"#).unwrap();
+        std::fs::write(&path, br#"{"version":1,"visual_profile":0,"fov_degrees":45.0}"#).unwrap();
         let mut config = EngineConfig::default();
         let (settings, file) = prepare_settings_at(&mut config, Some(path));
         assert_eq!(settings.horizontal_fov_degrees, 80.0);

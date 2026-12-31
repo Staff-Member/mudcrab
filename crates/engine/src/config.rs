@@ -2926,6 +2926,7 @@ mod tests {
         "--short",               // git rev-parse
         "--output", // world-inspect, profiling, startup runner, repeat-terrain-startup.py
         "--pairs-output", // correlate_drawables.py
+        "--pre-vl-out", // extract_retail_stages.py
         "--cell",   // world-inspect
         "--radius", // world-inspect
         "--library-path", // ld-linux
@@ -2978,6 +2979,7 @@ mod tests {
         "--comparison", // analyze-streaming-comparison.py
         "--output", // world inspection, profiling, startup runner
         "--pairs-output", // correlate_drawables.py
+        "--pre-vl-out", // extract_retail_stages.py
         "--native-preset", // prepare_skyrim_comparison.py
         "--calibration", // prepare_skyrim_comparison.py
         "--timeout", // run_skyrim_comparison.py

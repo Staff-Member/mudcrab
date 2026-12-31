@@ -207,7 +207,7 @@ pub(crate) fn loader_app_with_formats(directory: &Path, formats: CompressedImage
     loader_app_with_profile(
         directory,
         formats,
-        crate::visual_profile::VisualProfile::default(),
+        crate::visual_profile::VisualProfile::Mudcrab,
     )
 }
 

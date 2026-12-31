@@ -289,6 +289,17 @@ impl Default for SceneGradeSource {
     }
 }
 
+#[cfg(test)]
+impl SceneGradeSource {
+    /// The built-in source under the `mudcrab` profile, whose looks and tonemapper tests check.
+    pub(crate) fn mudcrab() -> Self {
+        Self {
+            profile: crate::visual_profile::VisualProfile::Mudcrab,
+            ..Self::default()
+        }
+    }
+}
+
 pub struct ResolvedSceneGrade {
     pub grade: SkyrimCinematicGrade,
     pub post: SkyrimCinematicPost,
@@ -1027,7 +1038,7 @@ mod tests {
 
     #[test]
     fn approved_file_preserves_exact_default_and_runtime_override_is_separate() {
-        let source = SceneGradeSource::default();
+        let source = SceneGradeSource::mudcrab();
         assert_eq!(
             source.approved.raw_snapshot,
             SkyrimCinematicGrade::SLEEPING_GIANT_SNAPSHOT
@@ -1301,6 +1312,7 @@ mod tests {
             assets_dir: directory.path().into(),
             color_grade: SceneGradeMode::RecordSrgb,
             image_space: Some(100),
+            visual_profile: crate::visual_profile::VisualProfile::Mudcrab,
             ..default()
         };
         write_record(1.17);
@@ -1676,7 +1688,7 @@ mod tests {
     fn mudcrab_looks_start_from_the_weather_and_label_their_changes() {
         let source = SceneGradeSource {
             weather: Some(test_weather_sky()),
-            ..Default::default()
+            ..SceneGradeSource::mudcrab()
         };
         let weather = source.weather.as_ref().unwrap().palette_at(12.0);
         assert_eq!(source.sky_palette(SceneVisualPreset::Vivid, 12.0), weather);
@@ -1695,7 +1707,7 @@ mod tests {
     /// Without a weather (a fixture run), the presets keep their built-in palettes.
     #[test]
     fn without_a_weather_the_presets_keep_their_built_in_palettes() {
-        let source = SceneGradeSource::default();
+        let source = SceneGradeSource::mudcrab();
         for preset in [SceneVisualPreset::Vivid, SceneVisualPreset::CoolGray] {
             assert_eq!(source.sky_palette(preset, 12.0), preset.sky_palette());
         }
@@ -1732,6 +1744,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<SceneGradeMode>()
             .init_resource::<SceneVisualPreset>()
+            .insert_resource(SceneGradeSource::mudcrab())
             .init_resource::<SkyPalette>()
             .init_resource::<crate::console::ConsoleState>()
             .add_console_command(scene_grade_command())
@@ -1848,6 +1861,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<SceneGradeMode>()
             .init_resource::<SceneVisualPreset>()
+            .insert_resource(SceneGradeSource::mudcrab())
             .init_resource::<crate::console::ConsoleState>()
             .add_console_command(scene_grade_command())
             .add_systems(PostUpdate, apply_scene_grade_mode);
