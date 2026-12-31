@@ -473,10 +473,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut snap = |name: &str| {
             let path = directory.path().join(name);
-            run(&mut app, &format!("Snap {}", path.display()))
+            // The console would split a path with a space in it.
+            super::snap(app.world_mut(), &[path.to_str().unwrap()])
         };
-        assert!(snap("a.png").starts_with("picture requested"));
-        assert!(snap("b.png").contains("still being taken"));
+        assert!(snap("a.png").unwrap().starts_with("picture requested"));
+        assert!(snap("b.png").unwrap_err().contains("still being taken"));
     }
 
     #[test]

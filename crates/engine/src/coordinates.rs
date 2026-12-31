@@ -188,8 +188,11 @@ fn report(
     if let Some(file) = &coordinates.file
         && let Err(error) = write_report(file, &format!("{}\n", text.0))
     {
-        warn!("cannot write the position to {}: {error}", file.display());
-        coordinates.file = None;
+        // Another game that writes the same report put its file there first. The next report tries again.
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            warn!("cannot write the position to {}: {error}", file.display());
+            coordinates.file = None;
+        }
     }
     coordinates.reported.clone_from(&text.0);
 }

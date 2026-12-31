@@ -1650,7 +1650,7 @@ pub(super) fn batch_ready_lod_chunks(
         if in_flight_count >= MAX_IN_FLIGHT_TERRAIN_BATCH_TASKS {
             break;
         }
-        if (installed_or_failed > 0 || dispatched_or_failed > 0)
+        if (installed_or_failed > 0 || dispatched_or_failed > 0 || refusals > 0)
             && (started.elapsed().as_micros() >= u128::from(batch_budget_micros)
                 || !terrain_batch_time_available(&budget, config.max_commit_micros_per_frame))
         {

@@ -165,6 +165,9 @@ impl WorldAsset {
                 // If a component references entities in the source world, it is updated to the
                 // entities in the destination world.
                 SceneEntityMapper::world_scope(entity_map, world, |world, mapper| {
+                    // A copy into entities that an earlier one filled changes their components in
+                    // place, as in Bevy.
+                    let filled = world.entity(entity).archetype().component_count() != 0;
                     let mut together = Vec::with_capacity(parts.len());
                     let mut single = Vec::new();
                     for part in &parts {
@@ -172,6 +175,7 @@ impl WorldAsset {
                             continue;
                         };
                         if part.together
+                            && !filled
                             && let Some(mut value) = clone_concrete(component, part.registration)
                         {
                             part.reflect.map_entities(value.as_mut(), mapper);
