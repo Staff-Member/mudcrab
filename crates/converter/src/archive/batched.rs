@@ -1184,6 +1184,8 @@ pub(crate) fn prune_stale_reader_packs(
         for recipe in [
             ArchiveSelection::RuntimeEnglishV1.recipe(),
             ArchiveSelection::ConverterInputsV1.recipe(),
+            "runtime-english-v4",
+            "converter-inputs-v4",
             "runtime-english-v3",
             "converter-inputs-v3",
             "runtime-english-v2",
@@ -1835,7 +1837,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn pruning_removes_retired_v2_and_v3_packs_and_keeps_v4() {
+    fn pruning_removes_retired_packs_and_keeps_the_accepted_ones() {
         let directory = tempfile::tempdir().unwrap();
         let source = "ab".repeat(32);
         let ba2_source = "cd".repeat(32);
@@ -1844,6 +1846,8 @@ pub(super) mod tests {
             "converter-inputs-v2",
             "runtime-english-v3",
             "converter-inputs-v3",
+            "runtime-english-v4",
+            "converter-inputs-v4",
         ]
         .map(|recipe| {
             (
@@ -1872,19 +1876,19 @@ pub(super) mod tests {
             0,
             b"retired ba2 v2",
         );
-        let v4_runtime = legacy_recipe_pack(
+        let accepted_runtime = legacy_recipe_pack(
             directory.path(),
             &source,
             ArchiveSelection::RuntimeEnglishV1.recipe(),
             BSA_READER_VERSION,
-            b"v4 runtime",
+            b"accepted runtime",
         );
-        let v4_ba2 = legacy_recipe_pack(
+        let accepted_ba2 = legacy_recipe_pack(
             directory.path(),
             &ba2_source,
             ArchiveSelection::RuntimeEnglishV1.recipe(),
             0,
-            b"v4 ba2",
+            b"accepted ba2",
         );
         prune_stale_reader_packs(
             directory.path(),
@@ -1909,8 +1913,8 @@ pub(super) mod tests {
             !retired_ba2.exists(),
             "retired BA2 v2 pack should be pruned"
         );
-        assert!(v4_runtime.is_file(), "accepted v4 pack must remain");
-        assert!(v4_ba2.is_file(), "accepted BA2 v4 pack must remain");
+        assert!(accepted_runtime.is_file(), "accepted pack must remain");
+        assert!(accepted_ba2.is_file(), "accepted BA2 pack must remain");
     }
 
     #[test]
