@@ -9,6 +9,8 @@ pub struct ActorPair {
     pub detected: Option<bool>,
     /// Hostility of the first actor toward the second.
     pub hostile: Option<bool>,
+    /// Directed threat ratio from an observation (23123). Do not infer its reciprocal.
+    pub threat_ratio: Option<f32>,
     /// Reported tendency to attack. Preserve the numeric scale.
     pub attack_desire: Option<f32>,
     /// Resolved actor-level relation, independent of individual faction entries.
@@ -167,9 +169,18 @@ impl ConditionScenario {
                 }
                 Ok(answer)
             }
+            // GetCrimeFaction - Actor (25099) reports the faction receiving crime reports.
+            152 => {
+                direct()?;
+                let expected = parameter.form.ok_or(UnknownReason::ParameterMissing(0))?;
+                Ok(truth(
+                    actor(subject()?)?.crime_faction.ok_or(missing)? == expected,
+                ))
+            }
             // GetDetected (22914), GetShouldAttack (11465), GetFactionRelation (10723),
-            // IsHostileToActor (12340), GetInSharedCrimeFaction (22818, tentative).
-            45 | 66 | 449 | 719 | 652 => {
+            // IsHostileToActor (12340), GetInSharedCrimeFaction (22818, tentative),
+            // GetThreatRatio (23123).
+            45 | 66 | 449 | 477 | 719 | 652 => {
                 let from = subject()?;
                 let to = facts.observed_reference(query)?;
                 if query.function == 652 {
@@ -181,6 +192,7 @@ impl ConditionScenario {
                 match query.function {
                     45 => pair.detected.map(truth),
                     66 => pair.attack_desire.filter(|v| v.is_finite()),
+                    477 => pair.threat_ratio.filter(|v| v.is_finite() && *v >= 0.0),
                     449 => pair.relation.map(|r| f32::from(r as u8)),
                     _ => pair.hostile.map(truth),
                 }
@@ -579,6 +591,27 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                 .events
                 .insert(arg.parse().map_err(|_| bad())?, id(value)?)
                 .is_some(),
+            ["crime-faction", actor] => state
+                .actors
+                .entry(id(actor)?)
+                .or_default()
+                .crime_faction
+                .replace(id(value)?)
+                .is_some(),
+            ["threat-ratio", from, to] => {
+                let n = value
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .ok_or_else(bad)?;
+                state
+                    .pairs
+                    .entry((id(from)?, id(to)?))
+                    .or_default()
+                    .threat_ratio
+                    .replace(n)
+                    .is_some()
+            }
             ["attack-desire", from, to] => {
                 let value: f32 = value.parse().map_err(|_| bad())?;
                 if !value.is_finite() {

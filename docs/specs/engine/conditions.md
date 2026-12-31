@@ -63,7 +63,9 @@ rules has been compared with the running game.
 
 These cases have no answer:
 
-- An actor that a leveled list picks, because the engine does not record the choice.
+- An actor that a leveled list picks, because the engine does not record the choice. `GetIsID` has an
+  answer: it compares the record that was placed, not the picked one. This has not been checked in
+  the game.
 - The place where the player was put at first, and the date after the first midnight.
 - A reference whose enable parent was enabled or disabled by a script.
 - The number of living references of a type when one of them is disabled.
