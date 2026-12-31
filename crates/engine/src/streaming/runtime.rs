@@ -1041,12 +1041,17 @@ pub(super) fn update_streaming_control(world: &mut World) {
     // The reservations are estimates, and the real memory is watched above. With nothing in progress
     // that could free any, a full allowance would keep the rest of the world out for good.
     let idle = admission_idle && backlog.spawned_instances == 0 && backlog.gpu_assets == 0;
-    let stuck = runtime.automatic_limit
-        && denied != 0
-        && idle
-        && free.is_some()
-        && !runtime.pressure_blocked;
-    runtime.stuck_frames = if stuck { runtime.stuck_frames + 1 } else { 0 };
+    let full = runtime.automatic_limit && idle && free.is_some() && !runtime.pressure_blocked;
+    // While the controller pauses loading after a slow frame, nobody asks for memory. Such a frame
+    // says nothing about the allowance.
+    let paused = runtime
+        .decision
+        .is_some_and(|decision| !decision.allow_scene_intake || !decision.allow_cell_requests);
+    runtime.stuck_frames = match (full, denied != 0) {
+        (true, true) => runtime.stuck_frames + 1,
+        (true, false) if paused => runtime.stuck_frames,
+        _ => 0,
+    };
     if runtime.stuck_frames >= STUCK_FRAMES {
         runtime.stuck_frames = 0;
         if let Some(limit) = &mut runtime.memory_limit {

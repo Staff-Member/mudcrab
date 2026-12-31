@@ -17038,7 +17038,13 @@ mod tests {
         )
         .write_to_pack(&staging)
         .unwrap();
-        // No quadrant is listed as one that needs the default.
+        let cache = shared::CellCache {
+            version: shared::CELL_CACHE_VERSION,
+            cells: vec![crate::terrain_pipeline::fully_painted_cell()],
+        };
+        let cache = rkyv::to_bytes::<rkyv::rancor::Error>(&cache).unwrap();
+        fs::write(staging.join("cell_cache.rkyv"), cache).unwrap();
+        assert!(!crate::terrain_pipeline::default_land_is_needed(&staging).unwrap());
         Connection::open(staging.join("skyrim_world.db"))
             .unwrap()
             .execute_batch(
