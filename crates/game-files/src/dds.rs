@@ -94,6 +94,8 @@ pub struct Header {
     /// 6 for a cube map, otherwise 1.
     pub faces: u32,
     pub pixels: Pixels,
+    /// Bytes per row of the top level as the file states them, which many files get wrong.
+    pitch: usize,
     data_start: usize,
 }
 
@@ -154,6 +156,7 @@ impl Header {
             mips,
             faces: if cube { 6 } else { 1 },
             pixels,
+            pitch: word(20)? as usize,
             data_start,
         })
     }
@@ -164,14 +167,51 @@ impl Header {
         (side(self.width), side(self.height), side(self.depth))
     }
 
-    /// The stored size of one face of a mip level. Rows are tight; the header's pitch is ignored.
-    fn stored_bytes(&self, mip: u32) -> usize {
+    /// The stored size of one face of a mip level.
+    fn stored_bytes(&self, mip: u32, rows: Rows) -> usize {
         let (width, height, depth) = self.level(mip);
         depth
             * match self.pixels {
                 Pixels::Blocks(block) => width.div_ceil(4) * height.div_ceil(4) * block.bytes(),
-                Pixels::Packed { bytes, .. } => width * height * bytes,
+                Pixels::Packed { bytes, .. } => height * rows.stored(mip, width * bytes),
             }
+    }
+
+    /// The stored size of one face with all its mip levels.
+    fn face_bytes(&self, rows: Rows) -> usize {
+        (0..self.mips).map(|mip| self.stored_bytes(mip, rows)).sum()
+    }
+
+    /// How the rows of `stored` bytes of packed pixels are laid out.
+    ///
+    /// Most files have no space between rows. Some fill each row up to a multiple of four bytes,
+    /// and some 32-bit files have a longer top level only. The stated pitch decides where it fits
+    /// just one layout; otherwise the length of the data does. A pitch the data cannot fill is a
+    /// wrong header, not a damaged picture.
+    fn rows(&self, stored: usize) -> Rows {
+        let Pixels::Packed { bytes, .. } = self.pixels else {
+            return Rows::Tight;
+        };
+        let tight = self.width as usize * bytes;
+        let aligned = tight.next_multiple_of(4);
+        let fits = |rows| stored >= self.face_bytes(rows) * self.faces as usize;
+        let longer = Rows::LongTop(self.pitch);
+        if self.pitch > aligned && self.pitch.is_multiple_of(4) && bytes == 4 {
+            // The size is multiplied only where it cannot exceed the data.
+            let extra =
+                (self.pitch - tight).checked_mul(self.height as usize * self.depth as usize);
+            if extra.is_some_and(|extra| extra <= stored) && fits(longer) {
+                return longer;
+            }
+        }
+        if tight != aligned && self.pitch == tight {
+            return Rows::Tight;
+        }
+        let exact = stored == self.face_bytes(Rows::Aligned) * self.faces as usize;
+        if exact || (tight != aligned && self.pitch == aligned && fits(Rows::Aligned)) {
+            return Rows::Aligned;
+        }
+        Rows::Tight
     }
 
     /// Whether the graphics card takes the stored blocks. It needs whole blocks at the top level.
@@ -192,12 +232,33 @@ impl Header {
             .map(|mip| {
                 let (width, height, depth) = self.level(mip);
                 let face = match self.copies_blocks() {
-                    Some(_) => self.stored_bytes(mip),
+                    Some(_) => self.stored_bytes(mip, Rows::Tight),
                     None => width * height * depth * 4,
                 };
                 face as u64 * u64::from(self.faces)
             })
             .sum()
+    }
+}
+
+/// The space between the rows of packed pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rows {
+    Tight,
+    /// Every row fills a multiple of four bytes.
+    Aligned,
+    /// Rows of the top level take this many bytes; the others are tight.
+    LongTop(usize),
+}
+
+impl Rows {
+    /// The stored length of a row that holds `tight` bytes of pixels.
+    fn stored(self, mip: u32, tight: usize) -> usize {
+        match self {
+            Self::Aligned => tight.next_multiple_of(4),
+            Self::LongTop(pitch) if mip == 0 => pitch,
+            _ => tight,
+        }
     }
 }
 
@@ -291,22 +352,46 @@ fn header_pixels(bytes: &[u8], flags: u32) -> Result<Pixels> {
 
 /// Lays the pixels of a DDS file out as a KTX2 container for the engine's image loader.
 pub fn to_ktx2(bytes: &[u8]) -> Result<Vec<u8>> {
+    lay_out(bytes, false)
+}
+
+/// Like [`to_ktx2`], for an image that a material uses as an sRGB color. BC4 and BC5 have no sRGB
+/// form on the graphics card, so those images are unpacked.
+pub fn to_color_ktx2(bytes: &[u8]) -> Result<Vec<u8>> {
+    lay_out(bytes, true)
+}
+
+fn lay_out(bytes: &[u8], color: bool) -> Result<Vec<u8>> {
     let header = Header::read(bytes)?;
     let data = &bytes[header.data_start..];
-    let stride: usize = (0..header.mips).map(|mip| header.stored_bytes(mip)).sum();
+    let rows = header.rows(data.len());
+    let stride = header.face_bytes(rows);
     let needed = stride * header.faces as usize;
     ensure!(
         data.len() >= needed,
         "DDS pixels are truncated: {} of {needed} bytes",
         data.len()
     );
-    let copies = header.copies_blocks();
+    let copies = header
+        .copies_blocks()
+        .filter(|block| !(color && matches!(block, Block::Bc4 | Block::Bc5)));
     // The loader reads an uncompressed image one pixel tall as a one-dimensional texture, which no
-    // material can use. Such an image gets a second, equal row.
+    // material can use. Such an image gets a second, equal row, and a cube face, which has to stay
+    // square, a second column too.
     let doubled = copies.is_none() && header.height == 1 && header.depth == 1;
+    let wide = doubled && header.faces == 6;
     let height = if doubled { 2 } else { header.height };
 
-    let gpu_bytes = usize::try_from(header.gpu_bytes())? * if doubled { 2 } else { 1 };
+    let pixels: usize = (0..header.mips)
+        .map(|mip| {
+            let (width, height, depth) = header.level(mip);
+            width * height * depth
+        })
+        .sum();
+    let gpu_bytes = match copies {
+        Some(_) => needed,
+        None => pixels * header.faces as usize * 4 * if doubled { 4 } else { 1 },
+    };
     let mut out = Vec::with_capacity(1024 + gpu_bytes);
     out.extend_from_slice(b"\xABKTX 20\xBB\r\n\x1A\n");
     let index_start = 80;
@@ -314,7 +399,7 @@ pub fn to_ktx2(bytes: &[u8]) -> Result<Vec<u8>> {
     let words = [
         copies.map_or(VULKAN_RGBA8, Block::vulkan),
         1,
-        header.width,
+        if wide { 2 } else { header.width },
         height,
         if header.depth > 1 { header.depth } else { 0 },
         0,
@@ -332,7 +417,7 @@ pub fn to_ktx2(bytes: &[u8]) -> Result<Vec<u8>> {
 
     let mut mip_start = 0;
     for mip in 0..header.mips {
-        let stored = header.stored_bytes(mip);
+        let stored = header.stored_bytes(mip, rows);
         let start = out.len();
         for face in 0..header.faces as usize {
             let from = face * stride + mip_start;
@@ -346,7 +431,20 @@ pub fn to_ktx2(bytes: &[u8]) -> Result<Vec<u8>> {
                         unpack_blocks(slice, block, width, height, &mut out)?;
                     }
                 }
-                (None, Pixels::Packed { .. }) => unpack_pixels(level, header.pixels, &mut out),
+                (None, Pixels::Packed { bytes, .. }) => {
+                    let tight = header.level(mip).0 * bytes;
+                    let row = rows.stored(mip, tight);
+                    if row == tight {
+                        unpack_pixels(level, header.pixels, &mut out);
+                    } else {
+                        for row in level.chunks_exact(row) {
+                            unpack_pixels(&row[..tight], header.pixels, &mut out);
+                        }
+                    }
+                }
+            }
+            if wide {
+                out.extend_from_within(written..);
             }
             if doubled && mip == 0 {
                 out.extend_from_within(written..);
@@ -710,5 +808,83 @@ mod tests {
         ) {
             let _ = to_ktx2(&bytes);
         }
+    }
+
+    /// Three 24-bit pixels of a 2x2 image with a 1x1 level: rows of six bytes, stored tight or
+    /// filled up to eight.
+    #[test]
+    fn the_space_between_rows_is_not_read_as_pixels() {
+        let (tight, padded) = (
+            [
+                &[1u8, 2, 3, 4, 5, 6][..],
+                &[7, 8, 9, 10, 11, 12],
+                &[13, 14, 15],
+            ]
+            .concat(),
+            [
+                &[1u8, 2, 3, 4, 5, 6, 99, 99][..],
+                &[7, 8, 9, 10, 11, 12, 99, 99],
+                &[13, 14, 15, 99],
+            ]
+            .concat(),
+        );
+        let mut fixture = Fixture::packed(2, 2, 24, PIXEL_RGB, [0xff_0000, 0xff00, 0xff, 0]);
+        fixture.mips = 2;
+        let expected = [
+            vec![3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255, 12, 11, 10, 255],
+            vec![15, 14, 13, 255],
+        ];
+        for (name, pitch, data) in [
+            ("tight", 6u32, &tight),
+            ("tight, pitch not stated", 0, &tight),
+            ("tight, wrong pitch", 8, &tight),
+            ("padded", 8, &padded),
+            ("padded, pitch not stated", 0, &padded),
+        ] {
+            let mut bytes = fixture.with(data);
+            bytes[20..24].copy_from_slice(&pitch.to_le_bytes());
+            assert_eq!(levels(&to_ktx2(&bytes).unwrap()).1, expected, "{name}");
+        }
+
+        // 32-bit rows need no filling, but the top level may still have longer rows.
+        let mut fixture = Fixture::packed(2, 2, 32, PIXEL_RGB | PIXEL_ALPHA, RGBA_MASKS);
+        fixture.mips = 2;
+        let data = [&[1u8; 8][..], &[99; 4], &[2; 8], &[99; 4], &[3; 4]].concat();
+        let mut bytes = fixture.with(&data);
+        bytes[20..24].copy_from_slice(&12u32.to_le_bytes());
+        let long = levels(&to_ktx2(&bytes).unwrap()).1;
+        assert_eq!(long, [[[1u8; 8], [2; 8]].concat(), vec![3; 4]]);
+        bytes[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(to_ktx2(&bytes).is_ok());
+    }
+
+    #[test]
+    fn a_cube_of_single_pixels_keeps_square_faces() {
+        let mut fixture = Fixture::packed(1, 1, 32, PIXEL_RGB | PIXEL_ALPHA, RGBA_MASKS);
+        fixture.caps2 = CAPS2_CUBEMAP | CAPS2_ALL_FACES;
+        let data = numbered(24);
+        let (header, levels) = levels(&to_ktx2(&fixture.with(&data)).unwrap());
+        assert_eq!((header.pixel_width, header.pixel_height), (2, 2));
+        assert_eq!(header.face_count, 6);
+        let faces: Vec<u8> = data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| p.repeat(4))
+            .collect();
+        assert_eq!(levels, [faces]);
+    }
+
+    #[test]
+    fn single_channel_blocks_are_unpacked_for_a_color() {
+        let bytes = Fixture::blocks(4, 4, 1, b"ATI1").with(&[200, 100, 0, 0, 0, 0, 0, 0]);
+        let format = |image: Vec<u8>| levels(&image).0.format;
+        assert_eq!(
+            format(to_ktx2(&bytes).unwrap()),
+            Some(ktx2::Format::BC4_UNORM_BLOCK)
+        );
+        let color = to_color_ktx2(&bytes).unwrap();
+        assert_eq!(levels(&color).1, [[200, 0, 0, 255].repeat(16)]);
+        assert_eq!(format(color), Some(ktx2::Format::R8G8B8A8_UNORM));
     }
 }

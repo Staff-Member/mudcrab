@@ -80,7 +80,7 @@ pub fn analyze_pack(assets_root: &Path) -> Result<StreamingCostCatalog> {
         );
     }
     // The game's own textures, under the converted names that models and records use.
-    if let Some(sources) = TextureSources::read_from_pack(&root)? {
+    if let Some(sources) = TextureSources::of_pack(&root)? {
         let textures = GameTextures::open(&sources)?;
         let keys: Vec<&str> = textures.keys().collect();
         let estimates: Vec<(String, ByteEstimate)> = keys
@@ -110,7 +110,8 @@ pub fn analyze_pack(assets_root: &Path) -> Result<StreamingCostCatalog> {
     }
     // Analyze each shared image once, including images used directly by terrain/water.
     for (key, path) in &files {
-        if key.ends_with(".ktx2") {
+        // The engine takes the game's own texture before a file of the pack.
+        if key.ends_with(".ktx2") && !catalog.resources.contains_key(key) {
             let estimate = inspect_texture(path).unwrap_or_else(|error| {
                 ByteEstimate::unknown(&format!("KTX2 metadata unavailable: {error}"))
             });

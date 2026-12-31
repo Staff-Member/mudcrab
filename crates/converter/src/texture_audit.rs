@@ -555,7 +555,7 @@ pub struct PackTextures {
 impl PackTextures {
     pub fn scan(pack: &Path) -> Result<Self> {
         let mut index = Self::default();
-        if let Some(sources) = TextureSources::read_from_pack(pack)? {
+        if let Some(sources) = TextureSources::of_pack(pack)? {
             index.game = GameTextures::open(&sources)?
                 .keys()
                 .filter_map(|key| Some(format!("{}.ktx2", key.strip_suffix(".dds")?)))

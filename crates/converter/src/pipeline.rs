@@ -54,7 +54,7 @@ pub(crate) use game_files::load_order::{
 };
 use game_files::{
     load_order::archive_stem_matches_plugin,
-    textures::{SOURCES_FILE, TextureSources, texture_key},
+    textures::{GameTextures, SOURCES_FILE, TextureSources, texture_key},
 };
 use log::{info, warn};
 use rusqlite::Connection;
@@ -1598,10 +1598,6 @@ impl AssetPipeline {
                 }
             }
         }
-        // Canonical source texture keys, used to tell a failed publication from absent game data
-        // and to detect a pruned texture whose source is back in the installed data.
-        let source_textures = texture_source_keys(staging, &vfs_files);
-        let restored_meshes = restored_mesh_outputs(previous, &source_textures);
         // The engine reads textures from these files; the pack holds none of its own.
         texture_sources(
             &enabled_archives,
@@ -1613,6 +1609,8 @@ impl AssetPipeline {
         .write_to_pack(staging)
         .wrap_err("cannot record where the game's textures are")?;
         report.artifacts.push(SOURCES_FILE.into());
+        let source_textures = readable_textures(staging)?;
+        let restored_meshes = restored_mesh_outputs(previous, &source_textures);
         remove_orphan_staged_assets(staging, &vfs_files)?;
         report.phase_elapsed_ms.insert(
             "asset_discovery_and_setup".into(),
@@ -1872,7 +1870,8 @@ impl AssetPipeline {
         }
         let mut withdraw_default = false;
         if config.mo2.is_some() && !plugins.is_empty() {
-            if !config.no_lod {
+            // Merged terrain reads every land texture the load order names.
+            if !config.no_lod || config.merged_terrain {
                 stage_mo2_lod_inputs(
                     &staging.join("vfs"),
                     &resolved_files,
@@ -2378,7 +2377,7 @@ impl ConversionBatch<'_> {
         // One rig snapshot is shared by all NIF workers, including cache-hit checks.
         let skeleton_index =
             (source_kind == "nif").then(|| crate::mesh::SkeletonIndex::from_sources(&mesh_sources));
-        let source_textures = texture_source_keys(self.staging, files);
+        let source_textures = readable_textures(self.staging)?;
         let cpu_jobs = self.config.cpu_jobs;
         let previous_entries = self.previous.entries.clone();
         let staged_outputs = Arc::clone(&self.staged);
@@ -3416,19 +3415,16 @@ fn convert_default_animations(
 }
 
 /// Collects texture usage from staged GLBs and the world database, including scoped replacement normals.
-/// Canonical source texture keys of every discovered texture under `staging/vfs`, as
-/// [`canonical_asset_path`] produces them (`textures/rock01.dds`). Used to tell "the game data
-/// never contained this texture" from "the game data contains it and its publication failed".
-fn texture_source_keys(staging: &Path, files: &[PathBuf]) -> BTreeSet<String> {
-    let vfs = staging.join("vfs");
-    files
-        .iter()
-        .filter(|path| extension(path, &["dds"]))
-        .filter_map(|path| {
-            let relative = path.strip_prefix(&vfs).ok()?;
-            canonical_asset_path(&relative.to_string_lossy(), AssetKind::Texture, "dds").ok()
-        })
-        .collect()
+/// The keys (`textures/rock01.dds`) of the textures the engine will find through the list in
+/// `pack`. A model keeps its reference to one of these; any other reference leads nowhere.
+pub(crate) fn readable_textures(pack: &Path) -> Result<BTreeSet<String>> {
+    Ok(match TextureSources::of_pack(pack)? {
+        Some(sources) => GameTextures::open(&sources)?
+            .keys()
+            .map(str::to_owned)
+            .collect(),
+        None => BTreeSet::new(),
+    })
 }
 
 /// The archives, lowest priority first, and the loose files that hold the installed textures.
@@ -3462,6 +3458,7 @@ pub(crate) fn texture_sources(
             .map(|archive| absolute(archive))
             .collect(),
         loose: files,
+        data: Some(absolute(data)),
     }
 }
 

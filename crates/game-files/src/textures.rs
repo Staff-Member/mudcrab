@@ -40,6 +40,9 @@ pub struct TextureSources {
     pub archives: Vec<PathBuf>,
     /// Texture keys (see [`texture_key`]) and the loose files that hold them.
     pub loose: Vec<(String, PathBuf)>,
+    /// The game's own `Data` folder. Other archives and files belong to mods kept elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<PathBuf>,
 }
 
 impl TextureSources {
@@ -93,28 +96,95 @@ impl TextureSources {
             .cloned()
             .collect();
         load_order::sort_archives_by_load_order(&mut archives, &plugins);
-        let mut loose = Vec::new();
-        for folder in files.iter().filter(|path| {
-            path.file_name()
-                .is_some_and(|name| name.eq_ignore_ascii_case("textures"))
-                && path.is_dir()
-        }) {
-            collect_loose(data, folder, &mut loose)?;
+        Ok(Self {
+            archives,
+            loose: loose_textures(data)?,
+            data: Some(data.to_owned()),
+        })
+    }
+
+    /// The same sources as they are now, with the game in `data`. The game may have moved since
+    /// the list was written, and textures may have been added to or taken from its folder. Loose
+    /// files of mods kept elsewhere still replace the game's; one that is gone replaces nothing.
+    pub fn now_in(mut self, data: &Path) -> Result<Self> {
+        let Some(before) = self.data.replace(data.to_owned()) else {
+            return Ok(self);
+        };
+        for archive in &mut self.archives {
+            if let Ok(name) = archive.strip_prefix(&before) {
+                *archive = data.join(name);
+            }
         }
-        loose.sort();
-        Ok(Self { archives, loose })
+        let mut loose = loose_textures(data)?;
+        loose.extend(
+            self.loose
+                .into_iter()
+                .filter(|(_, path)| !path.starts_with(&before)),
+        );
+        self.loose = loose;
+        Ok(self)
+    }
+
+    /// The sources a pack was converted from, as they are now.
+    pub fn of_pack(pack: &Path) -> Result<Option<Self>> {
+        let Some(sources) = Self::read_from_pack(pack)? else {
+            return Ok(None);
+        };
+        match sources.data.clone().filter(|data| data.is_dir()) {
+            Some(data) => sources.now_in(&data).map(Some),
+            None => Ok(Some(sources)),
+        }
     }
 }
 
-fn collect_loose(data: &Path, folder: &Path, loose: &mut Vec<(String, PathBuf)>) -> Result<()> {
-    let list = || -> io::Result<Vec<PathBuf>> {
+/// The textures that lie as files in a `Data` folder.
+fn loose_textures(data: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let mut loose = Vec::new();
+    for entry in fs::read_dir(data)
+        .wrap_err_with(|| format!("cannot list the Data folder {}", data.display()))?
+    {
+        let folder = entry?.path();
+        if folder
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("textures"))
+            && folder.is_dir()
+        {
+            collect_loose(data, &folder, &mut Vec::new(), &mut loose)?;
+        }
+    }
+    loose.sort();
+    Ok(loose)
+}
+
+/// `linked` holds the real folders above `folder` once a link was followed, so that a link back to
+/// one of them is not walked again.
+fn collect_loose(
+    data: &Path,
+    folder: &Path,
+    linked: &mut Vec<PathBuf>,
+    loose: &mut Vec<(String, PathBuf)>,
+) -> Result<()> {
+    let list = || -> io::Result<Vec<_>> {
         fs::read_dir(folder)?
-            .map(|entry| entry.map(|entry| entry.path()))
+            .map(|entry| entry.and_then(|entry| Ok((entry.path(), entry.file_type()?))))
             .collect()
     };
-    for path in list().wrap_err_with(|| format!("cannot list {}", folder.display()))? {
-        if path.is_dir() {
-            collect_loose(data, &path, loose)?;
+    for (path, kind) in list().wrap_err_with(|| format!("cannot list {}", folder.display()))? {
+        let link = kind.is_symlink();
+        if kind.is_dir() || (link && path.is_dir()) {
+            let depth = linked.len();
+            if link {
+                let target = fs::canonicalize(&path)
+                    .wrap_err_with(|| format!("cannot follow {}", path.display()))?;
+                let above = fs::canonicalize(folder)?;
+                if above.starts_with(&target) || linked.iter().any(|seen| seen.starts_with(&target))
+                {
+                    continue;
+                }
+                linked.push(above);
+            }
+            collect_loose(data, &path, linked, loose)?;
+            linked.truncate(depth);
         } else if let Ok(name) = path.strip_prefix(data)
             && let Some(key) = texture_key(&name.to_string_lossy())
         {
@@ -135,7 +205,16 @@ pub fn texture_key(name: &str) -> Option<String> {
     if crate::source_names::is_authoring_source_name(name) {
         return None;
     }
-    let name = name.replace('\\', "/").to_lowercase();
+    // The converter reads names this way too: escapes decoded, and only ASCII letters lowered.
+    let decoded = name
+        .contains('%')
+        .then(|| crate::source_names::percent_decode(name).ok())
+        .flatten();
+    let name = decoded
+        .as_deref()
+        .unwrap_or(name)
+        .replace('\\', "/")
+        .to_ascii_lowercase();
     if !name.ends_with(".dds") {
         return None;
     }
@@ -260,6 +339,15 @@ impl GameTextures {
             }
         }
         for (key, path) in &sources.loose {
+            // Files in the game's folder were just listed. A mod's file may be gone.
+            let listed = sources
+                .data
+                .as_ref()
+                .is_some_and(|data| path.starts_with(data));
+            if !listed && !path.is_file() {
+                unreadable.push(format!("{} is gone", path.display()));
+                continue;
+            }
             places.insert(key.clone(), Place::Loose(path.clone()));
         }
         Ok(Self {
@@ -394,5 +482,83 @@ mod tests {
         assert_eq!(TextureSources::read_from_pack(pack).unwrap(), None);
         sources.write_to_pack(pack).unwrap();
         assert_eq!(TextureSources::read_from_pack(pack).unwrap(), Some(sources));
+    }
+
+    /// A pack's list outlives the state of the disk it was written from: the game moves, its
+    /// player adds and deletes loose textures, and a mod folder disappears.
+    #[test]
+    fn a_recorded_list_follows_the_game() {
+        let directory = tempfile::tempdir().unwrap();
+        let [old, new, modded] = ["old", "new", "mod"].map(|name| directory.path().join(name));
+        for folder in [&old, &new, &modded] {
+            fs::create_dir_all(folder.join("textures")).unwrap();
+        }
+        let base = [
+            ("textures/a.dds", &b"base a"[..]),
+            ("textures/b.dds", b"base b"),
+        ];
+        archive(&new.join("Base.bsa"), &base, fixture::Compression::None);
+        archive(
+            &modded.join("Mod.bsa"),
+            &[("textures/b.dds", b"mod b")],
+            fixture::Compression::None,
+        );
+        fs::write(new.join("textures/A.dds"), b"added a").unwrap();
+        fs::write(new.join("textures/kept.dds"), b"game").unwrap();
+        fs::write(modded.join("textures/kept.dds"), b"mod").unwrap();
+        let loose = |key: &str, path: PathBuf| (format!("textures/{key}.dds"), path);
+        let recorded = TextureSources {
+            archives: vec![old.join("Base.bsa"), modded.join("Mod.bsa")],
+            loose: vec![
+                loose("b", old.join("textures/b.dds")),
+                loose("a", modded.join("textures/gone.dds")),
+                loose("kept", modded.join("textures/kept.dds")),
+            ],
+            data: Some(old),
+        };
+        let textures = GameTextures::open(&recorded.now_in(&new).unwrap()).unwrap();
+        for (key, bytes) in [("a", &b"added a"[..]), ("b", b"mod b"), ("kept", b"mod")] {
+            let key = format!("textures/{key}.dds");
+            assert_eq!(textures.read(&key).unwrap().unwrap(), bytes, "{key}");
+        }
+        assert_eq!(textures.unreadable().len(), 1);
+        assert!(textures.unreadable()[0].contains("gone.dds"));
+    }
+
+    #[test]
+    fn a_link_back_to_its_own_folder_is_not_followed() {
+        let directory = tempfile::tempdir().unwrap();
+        let textures = directory.path().join("textures");
+        let other = directory.path().join("elsewhere");
+        fs::create_dir_all(&textures).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(textures.join("a.dds"), b"a").unwrap();
+        fs::write(other.join("b.dds"), b"b").unwrap();
+        for (link, target) in [
+            (textures.join("again"), &textures),
+            (textures.join("once_more"), &textures),
+            (textures.join("mod"), &other),
+            (other.join("back"), &textures),
+        ] {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, link).unwrap();
+            // A junction needs no special rights, unlike a symbolic link.
+            #[cfg(windows)]
+            assert!(
+                std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .args([&link, target])
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        let keys: Vec<_> = loose_textures(directory.path())
+            .unwrap()
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        assert_eq!(keys, ["textures/a.dds", "textures/mod/b.dds"]);
     }
 }

@@ -829,6 +829,17 @@ async fn rebuild_into(
     // Keep the checksum-matched source package's plugin order authoritative. Current installed
     // identities prevent a surviving prefix from reactivating a more specific omitted owner.
     let archive_owners = installed_archive_owners(&config.data_dir, &files, plugins);
+    // The engine reads every active archive, also one that belongs to no plugin.
+    let mut texture_archives: Vec<_> = files
+        .iter()
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("bsa"))
+                && non_mo2_archive_is_active(path, &archive_owners)
+        })
+        .cloned()
+        .collect();
+    sort_archives_by_load_order(&mut texture_archives, plugins);
     let mut archives: Vec<_> = files
         .iter()
         .filter(|path| {
@@ -859,9 +870,15 @@ async fn rebuild_into(
     sort_archives_by_load_order(&mut archives, plugins);
     let vfs = staging.join("vfs");
     fs::create_dir(&vfs)?;
-    texture_sources(&archives, &BTreeMap::new(), &vfs, &files, &config.data_dir)
-        .write_to_pack(staging)
-        .wrap_err("cannot record where the game's textures are")?;
+    texture_sources(
+        &texture_archives,
+        &BTreeMap::new(),
+        &vfs,
+        &files,
+        &config.data_dir,
+    )
+    .write_to_pack(staging)
+    .wrap_err("cannot record where the game's textures are")?;
     report.artifacts.push(SOURCES_FILE.into());
     for archive in &archives {
         ArchiveExtractor::extract_lod_settings(archive, &vfs)?;
@@ -1356,6 +1373,7 @@ fn copy_verified_assets_with(
     // Reuse requires a complete package with no failed assets. An older package's successful DDS
     // entries therefore preserve the producer's texture-source presence even without a raw VFS;
     // a current one lists the game files its textures are read from.
+    // The list is taken as it was recorded: the proof is about the game at conversion time.
     let game_textures: BTreeSet<String> = match TextureSources::read_from_pack(source)? {
         Some(sources) => GameTextures::open(&sources)?
             .keys()

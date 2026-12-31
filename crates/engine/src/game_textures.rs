@@ -37,22 +37,30 @@ pub struct Textures {
 }
 
 /// Finds the game's textures: in `--data`, else where the pack says it was converted from, else in
-/// the installed game. A pack that still holds converted textures runs without the game.
+/// the installed game. The pack's list adds the mods kept in other folders and the order of the
+/// archives. A pack that still holds converted textures runs without the game.
 pub fn open(config: &crate::config::EngineConfig) -> Result<Option<Textures>> {
     let (pack, data) = config.texture_folders();
-    let from_pack = || -> Result<Option<TextureSources>> {
-        Ok(TextureSources::read_from_pack(pack)?
-            .filter(|sources| sources.archives.iter().all(|archive| archive.is_file())))
-    };
-    let sources = if let Some(data) = data {
-        if !detection::is_skyrim_data_dir(data) {
-            bail!("--data {} does not hold Skyrim.esm", data.display());
+    if let Some(data) = data
+        && !detection::is_skyrim_data_dir(data)
+    {
+        bail!("--data {} does not hold Skyrim.esm", data.display());
+    }
+    let recorded = TextureSources::read_from_pack(pack)?;
+    let before = recorded.as_ref().and_then(|sources| sources.data.clone());
+    // A list that names no game folder holds everything there is to read.
+    let complete = recorded.is_some() && before.is_none() && data.is_none();
+    let folder = data
+        .map(Path::to_owned)
+        .or_else(|| before.filter(|data| detection::is_skyrim_data_dir(data)))
+        .or_else(|| (!complete).then(detection::find_skyrim_data_dir).flatten());
+    let sources = if let Some(folder) = folder {
+        match recorded.filter(|sources| sources.data.is_some()) {
+            Some(sources) => sources.now_in(&folder)?,
+            None => TextureSources::from_data_dir(&folder, &plugins(pack)?)?,
         }
-        TextureSources::from_data_dir(data, &plugins(pack)?)?
-    } else if let Some(sources) = from_pack()? {
+    } else if let Some(sources) = recorded.filter(|_| complete) {
         sources
-    } else if let Some(data) = detection::find_skyrim_data_dir() {
-        TextureSources::from_data_dir(&data, &plugins(pack)?)?
     } else if pack.join("textures").is_dir() {
         return Ok(None);
     } else {
@@ -109,6 +117,13 @@ impl Textures {
     }
 }
 
+fn name_asks_for_srgb(path: &Path) -> bool {
+    path.to_str().is_some_and(|name| {
+        name.to_ascii_lowercase()
+            .contains(shared::texture_aliases::SRGB_TEXTURE_SUFFIX)
+    })
+}
+
 struct GameTextureReader {
     textures: Index,
     pack: Box<dyn ErasedAssetReader>,
@@ -123,7 +138,13 @@ impl AssetReader for GameTextureReader {
             let textures = textures.as_ref().map_err(|error| failed(error.clone()))?;
             if let Some(bytes) = textures.read(&key) {
                 let image = bytes
-                    .and_then(|bytes| dds::to_ktx2(&bytes))
+                    .and_then(|bytes| {
+                        if name_asks_for_srgb(path) {
+                            dds::to_color_ktx2(&bytes)
+                        } else {
+                            dds::to_ktx2(&bytes)
+                        }
+                    })
                     .map_err(|error| failed(format!("{key}: {error:#}")))?;
                 return Ok(Box::new(VecReader::new(image)));
             }
@@ -208,6 +229,7 @@ mod tests {
         let sources = TextureSources {
             archives: vec![archive],
             loose: Vec::new(),
+            data: None,
         };
         let index: Index = Arc::new(LazyLock::new(Box::new(move || {
             GameTextures::open(&sources).map_err(|error| format!("{error:#}"))

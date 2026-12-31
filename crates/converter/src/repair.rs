@@ -24,7 +24,7 @@ use color_eyre::{
     Result,
     eyre::{WrapErr, bail, ensure},
 };
-use game_files::textures::{SOURCES_FILE, TextureSources};
+use game_files::textures::{GameTextures, SOURCES_FILE, TextureSources};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -895,15 +895,32 @@ pub fn repair_failed_with_provenance(
     let mut verified_archives = BTreeSet::new();
     let mut changed = BTreeSet::<String>::new();
     eprintln!("Resolved {} runtime sources", sources.len());
-    let source_textures = sources
+    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let texture_list = TextureSources {
+        archives: texture_archives
+            .iter()
+            .filter(|archive| {
+                archive
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("bsa"))
+            })
+            .map(|archive| absolute(archive))
+            .collect(),
+        loose: sources
+            .iter()
+            .filter(|(key, source)| source.archive.is_none() && key.ends_with(".dds"))
+            .map(|(key, source)| (key.clone(), absolute(&source.path)))
+            .collect(),
+        data: Some(absolute(&config.data_dir)),
+    };
+    let source_textures: BTreeSet<String> = GameTextures::open(&texture_list)?
         .keys()
-        .filter(|key| key.starts_with("textures/") && key.ends_with(".dds"))
-        .cloned()
+        .map(str::to_owned)
         .collect();
     for key in targets {
         // The engine reads textures from the game's files; an available one needs no repair.
         if key.ends_with(".dds") {
-            if sources.contains_key(&key) {
+            if source_textures.contains(&key) {
                 manifest.failures.remove(&key);
             }
             continue;
@@ -962,24 +979,7 @@ pub fn repair_failed_with_provenance(
     if sources_file.exists() {
         fs::remove_file(&sources_file)?;
     }
-    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-    TextureSources {
-        archives: texture_archives
-            .iter()
-            .filter(|archive| {
-                archive
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("bsa"))
-            })
-            .map(|archive| absolute(archive))
-            .collect(),
-        loose: sources
-            .iter()
-            .filter(|(key, source)| source.archive.is_none() && key.ends_with(".dds"))
-            .map(|(key, source)| (key.clone(), absolute(&source.path)))
-            .collect(),
-    }
-    .write_to_pack(&staged)?;
+    texture_list.write_to_pack(&staged)?;
     changed.insert(SOURCES_FILE.into());
     for file in MeshConverter::prune_dangling_texture_uris_with_sources(&staged, &source_textures)?
     {

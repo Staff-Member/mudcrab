@@ -834,7 +834,7 @@ fn in_game(assets_root: &Path, textures: Option<&GameTextures>, path: &Path) -> 
 
 /// The game's own textures, when the pack lists where they are.
 fn game_textures(assets_root: &Path) -> Result<Option<GameTextures>> {
-    TextureSources::read_from_pack(assets_root)?
+    TextureSources::of_pack(assets_root)?
         .map(|sources| GameTextures::open(&sources))
         .transpose()
 }

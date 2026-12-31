@@ -52,8 +52,8 @@ streams the converted world for you to walk through. Skyrim is not playable as a
 - **First-person movement with collision.** Walk the world on Rapier physics, with a noclip
   fallback.
 - **Mod Organizer 2 profiles.** Convert an MO2 profile in place, overlaid on your Data folder.
-- **GPU texture encoding.** An optional wgpu compute encoder cut a full conversion from 28 to 9
-  minutes on its author's machine ([details](docs/guides/converter.md#gpu-texture-encoding)).
+- **The game's own textures.** They are read from Skyrim's archives as they are, with no second copy
+  on disk ([details](docs/guides/converter.md#textures)).
 - **Repairable conversions.** `repair-failed` re-converts only what failed, previews the result, and
   publishes with a rollback journal.
 - **No game needed to contribute.** `dummy-content` generates a synthetic game to test the full
