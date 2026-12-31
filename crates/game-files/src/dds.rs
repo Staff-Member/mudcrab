@@ -271,6 +271,7 @@ impl Rows {
 fn u32_at(bytes: &[u8], offset: usize) -> Result<u32> {
     bytes
         .get(offset..offset + 4)
+        // silent-ok: the range above always has four bytes.
         .and_then(|word| word.try_into().ok())
         .map(u32::from_le_bytes)
         .ok_or_else(|| eyre!("DDS header is truncated"))

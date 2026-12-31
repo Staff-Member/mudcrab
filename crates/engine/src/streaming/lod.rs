@@ -2246,8 +2246,11 @@ pub(super) fn update_terrain_lod_visibility(
         for coverage in batches.coverage() {
             if let Some(tier) = coverage.tier {
                 let key = (coverage.grid, coverage.quadrant);
-                let others = batch_available.get(&key).copied().unwrap_or(0);
-                batch_available.insert(key, others | tier as u8);
+                let mut tiers = tier as u8;
+                if let Some(others) = batch_available.get(&key) {
+                    tiers |= others;
+                }
+                batch_available.insert(key, tiers);
                 batch_ready_patches += 1;
             }
         }

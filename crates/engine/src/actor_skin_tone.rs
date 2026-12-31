@@ -133,10 +133,8 @@ impl SkinTextureSet {
                 .and_then(|path| path.split_once('/'))
                 .is_some_and(|(folder, _)| matches!(folder, "male" | "female"))
         };
-        // silent-ok: a split always yields a first part.
-        let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
         let named = |path: &str, parts: [&str; 2]| {
-            let name = name(path);
+            let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
             parts.iter().any(|part| name.contains(part))
         };
         folder(&self.diffuse)

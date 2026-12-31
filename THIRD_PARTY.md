@@ -51,6 +51,12 @@ changed files keep their upstream license. The ledger [`vendor/BEVY_PATCHES.md`]
 lists every carried Bevy change, and the [patch notes](vendor/bevy_pbr/README.mudcrab.md) give the
 source hash and the removal rule.
 
+`vendor/bevy_gltf` is the published `bevy_gltf` 0.19.0 crate and `vendor/wgpu-core` the published
+`wgpu-core` 29.0.4 crate, each with Mudcrab's own speed changes. Both keep `MIT OR Apache-2.0` and
+their upstream license files. See the patch notes of [`bevy_gltf`](vendor/bevy_gltf/README.mudcrab.md)
+and [`wgpu-core`](vendor/wgpu-core/README.mudcrab.md) for the source hashes, the exact changes and
+the removal criteria.
+
 `vendor/project-wormhole-nif` is a Mudcrab fork of the published `project-wormhole-nif` 0.1.0
 crate (`GPL-3.0-or-later`, the same licence as Mudcrab). Unlike `vendor/bevy_image` it carries
 Mudcrab's own parser changes. See its [fork notes](vendor/project-wormhole-nif/README.mudcrab.md)
