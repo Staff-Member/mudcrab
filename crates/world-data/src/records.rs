@@ -196,6 +196,7 @@ struct Packer<W> {
     at: u64,
     tables: [Option<Vec<Entry>>; TABLES],
     absent: Vec<String>,
+    damage: Vec<String>,
 }
 
 type Encoder<'a> = HighSerializer<AlignedVec, ArenaHandle<'a>, Error>;
@@ -331,6 +332,7 @@ fn pack<W: Write + Seek>(connection: &Connection, out: W, stamp: Stamp) -> Resul
         at: HEADER as u64,
         tables: [const { None }; TABLES],
         absent: Vec::new(),
+        damage: Vec::new(),
     };
     packer.out.write_all(&[0; HEADER])?;
     pack_records(connection, &mut packer)?;
@@ -338,6 +340,8 @@ fn pack<W: Write + Seek>(connection: &Connection, out: W, stamp: Stamp) -> Resul
     pack_conditions(connection, &mut packer)?;
     pack_places(connection, &mut packer)?;
     pack_scripts(connection, &mut packer)?;
+    let damage = std::mem::take(&mut packer.damage);
+    packer.values(Table::Damage, Ok(vec![(0, damage)]))?;
 
     let mut directory = Vec::with_capacity(TABLES);
     for table in &packer.tables {
@@ -566,13 +570,18 @@ fn pack_places<W: Write>(connection: &Connection, packer: &mut Packer<W>) -> Res
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, cell))
         },
     )
-    .and_then(|cells| {
-        let cells = cells.into_iter().map(|(world, x, y, cell)| {
+    .map(|cells| {
+        let cells = cells.into_iter().filter_map(|(world, x, y, cell)| {
             let key = square_key(world, x, y);
-            let key = key.ok_or_else(|| eyre!("cell {:08X} is outside of any world", cell.id));
-            Ok((key?, cell))
+            if key.is_none() {
+                packer.damage.push(format!(
+                    "cell {:08X} lies at {x}, {y}, where no place is; no position leads to it",
+                    cell.id
+                ));
+            }
+            Some((key?, cell))
         });
-        Ok(grouped(cells.collect::<Result<_>>()?))
+        grouped(cells.collect())
     });
     packer.values(Table::Cells, cells)?;
     let locations = keyed(
@@ -619,8 +628,8 @@ fn pack_scripts<W: Write>(connection: &Connection, packer: &mut Packer<W>) -> Re
     let scripts = scripts.map(|scripts| grouped(scripts.into_iter().flatten().collect()));
     packer.values(Table::Scripts, scripts)?;
     let properties = script_properties(connection);
-    packer.values(Table::ScriptProperties, properties)?;
-    packer.values(Table::Damage, Ok(vec![(0, damage)]))
+    packer.damage.append(&mut damage);
+    packer.values(Table::ScriptProperties, properties)
 }
 
 fn script_properties(connection: &Connection) -> Result<Vec<(u64, Vec<Script>)>> {
@@ -1050,7 +1059,7 @@ mod tests {
                  CREATE TABLE cells (id INTEGER PRIMARY KEY, worldspace_id INTEGER, grid_x INTEGER,
                     grid_y INTEGER, flags INTEGER);
                  INSERT INTO cells VALUES (10, 60, 0, 0, 1024), (12, 60, 0, 0, 0), (11, 60, 0, 0, 0),
-                    (13, 60, -1, 2, 0), (99, NULL, NULL, NULL, 1);
+                    (13, 60, -1, 2, 0), (14, 60, 900000, 0, 0), (99, NULL, NULL, NULL, 1);
                  CREATE TABLE reference_linked_refs (reference_id INTEGER, position INTEGER,
                     keyword_id INTEGER, linked_ref_id INTEGER);
                  INSERT INTO reference_linked_refs VALUES (30, 1, NULL, 32), (30, 0, NULL, NULL),
@@ -1089,7 +1098,8 @@ mod tests {
         assert_eq!(linked(Some(5)), Some(Some(33)));
         assert_eq!(linked(Some(6)), None);
         assert_eq!(records.scripts(30), Ok(vec!["A".into(), "b".into()]));
-        assert_eq!(records.damage().unwrap().len(), 1);
+        let damage = records.damage().unwrap();
+        assert!(damage[0].contains("0000000E") && damage[1].contains("a script name of 0000001F"));
     }
 
     #[test]

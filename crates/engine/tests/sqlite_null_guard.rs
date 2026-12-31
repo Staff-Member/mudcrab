@@ -411,14 +411,25 @@ fn join_module(segments: &[String]) -> String {
     segments.join("::")
 }
 
+/// The name of the crate `world-data` in paths.
+const WORLD_DATA: &str = "world_data";
+
 fn file_module_segments(relative: &str) -> Vec<String> {
-    let trimmed = relative
-        .strip_prefix("crates/engine/src/")
-        .or_else(|| relative.strip_prefix("crates/"))
-        .unwrap_or(relative)
-        .strip_suffix(".rs")
-        .unwrap_or(relative);
+    // The other crate stands as a module `world_data` beside the engine's own.
+    let (trimmed, is_world_data) = match relative.strip_prefix("crates/world-data/src/") {
+        Some(rest) => (rest, true),
+        None => (
+            relative
+                .strip_prefix("crates/engine/src/")
+                .unwrap_or(relative),
+            false,
+        ),
+    };
+    let trimmed = trimmed.strip_suffix(".rs").unwrap_or(relative);
     let mut parts = vec!["crate".to_string()];
+    if is_world_data {
+        parts.push(WORLD_DATA.to_string());
+    }
     let segments: Vec<&str> = trimmed.split('/').filter(|part| !part.is_empty()).collect();
     for (index, segment) in segments.iter().enumerate() {
         let is_last = index + 1 == segments.len();
@@ -452,7 +463,17 @@ fn type_path_segments(ty: &Type) -> Option<Vec<String>> {
 
 fn resolve_use_prefix(current_mod: &[String], segments: &[String]) -> Vec<String> {
     match segments.first().map(String::as_str) {
+        Some("crate") if current_mod.get(1).map(String::as_str) == Some(WORLD_DATA) => {
+            let mut out = vec!["crate".to_string(), WORLD_DATA.to_string()];
+            out.extend(segments.iter().skip(1).cloned());
+            out
+        }
         Some("crate") => segments.to_vec(),
+        Some(WORLD_DATA) => {
+            let mut out = vec!["crate".to_string()];
+            out.extend(segments.iter().cloned());
+            out
+        }
         Some("self") => {
             let mut out = current_mod.to_vec();
             out.extend(segments.iter().skip(1).cloned());

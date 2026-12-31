@@ -643,14 +643,13 @@ impl AssetPipeline {
         report.artifacts.push(PathBuf::from(
             shared::streaming_costs::STREAMING_COST_FILE_NAME,
         ));
-        if config
-            .output_dir
-            .join(world_data::packed::FILE_NAME)
-            .is_file()
-        {
-            report
-                .artifacts
-                .push(PathBuf::from(world_data::packed::FILE_NAME));
+        for name in [
+            world_data::packed::FILE_NAME,
+            world_data::records::FILE_NAME,
+        ] {
+            if config.output_dir.join(name).is_file() {
+                report.artifacts.push(PathBuf::from(name));
+            }
         }
         report.publication_elapsed_ms = publication_started.elapsed().as_millis();
         report
