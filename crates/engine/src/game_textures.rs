@@ -122,7 +122,7 @@ pub fn open(config: &crate::config::EngineConfig) -> Result<Option<Textures>> {
 fn plugins(pack: &Path) -> Result<Vec<String>> {
     let path = pack.join("skyrim_world.db");
     let read = || -> rusqlite::Result<Vec<String>> {
-        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
+        shared::database::open_read_only(&path)?
             .prepare("SELECT name FROM plugins ORDER BY priority")?
             .query_map([], |row| row.get(0))?
             .collect()

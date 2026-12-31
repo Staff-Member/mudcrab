@@ -4,7 +4,7 @@ use engine::world::{
     components::{InstanceBounds, WorldPosition},
 };
 use game_files::textures::{GameTextures, TextureSources, source_key};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::Digest;
@@ -318,7 +318,7 @@ fn inspect_world(options: &Options) -> Result<InspectionReport> {
         .canonicalize()
         .unwrap_or_else(|_| options.assets.clone());
     let database_path = assets.join("skyrim_world.db");
-    let connection = Connection::open_with_flags(&database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let connection = shared::database::open_read_only(&database_path)
         .wrap_err_with(|| format!("failed to open {}", database_path.display()))?;
     let database_schema: u32 = connection
         .query_row("SELECT version FROM schema_info LIMIT 1", [], |row| {

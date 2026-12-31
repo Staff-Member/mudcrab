@@ -12,7 +12,7 @@
 //! ([`crate::door_crossing`]), which switches the space behind black.
 
 use bevy::prelude::*;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
     config::EngineConfig,
@@ -185,7 +185,7 @@ fn open_world(world: &World) -> Result<(u32, Connection), String> {
         .get_resource::<EngineConfig>()
         .ok_or("no world is loaded in this run")?;
     let path = config.assets_dir.join("skyrim_world.db");
-    let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let connection = shared::database::open_read_only(&path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let configured = config.worldspace_id;
     let worldspace_id = world

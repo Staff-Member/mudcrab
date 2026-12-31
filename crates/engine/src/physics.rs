@@ -15,7 +15,7 @@ use color_eyre::{
     Result,
     eyre::{WrapErr, bail, ensure},
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use shared::{collision::CollisionBody, records::ArchivedRecordData};
 use std::path::Path;
 
@@ -460,7 +460,7 @@ impl MovementTuning {
     /// profiles for the Player race's walk and run slots; otherwise it cannot claim record
     /// speeds. A slot that the race leaves unset takes its default object's movement type.
     pub fn from_world_database(path: &Path) -> Result<Self> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        let connection = shared::database::open_read_only(path)
             .wrap_err_with(|| format!("opening movement records in {}", path.display()))?;
         let conn = connection.unchecked_transaction()?;
         if !has_movement_types_table(&conn)? {
@@ -603,7 +603,7 @@ impl MovementTuning {
     /// Switches the player to `race_id` in the world database and updates race movement speeds,
     /// capsule height, eye height, and jump height together. Leaves `self` unchanged on error.
     pub fn set_player_race_from_database(&mut self, path: &Path, race_id: u32) -> Result<()> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        let connection = shared::database::open_read_only(path)
             .wrap_err_with(|| format!("opening race records in {}", path.display()))?;
         let conn = connection.unchecked_transaction()?;
         let (race_heights, race_source) = load_race_heights(&conn, race_id)?;

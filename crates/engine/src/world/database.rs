@@ -3,7 +3,7 @@ use super::enable_state::{EnableStateError, EnableStateResolver, InitialEnableIn
 use bevy::prelude::Resource;
 use color_eyre::{Result, eyre::WrapErr};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use shared::lod::{
     ChunkAnchor, ChunkKey, LodOrigin, LodTier, chunk_payload_path, object_chunk_payload_path,
 };
@@ -714,7 +714,7 @@ fn flow_map_cell(file_name: &str) -> Option<(i32, i32)> {
 
 impl AssetCatalog {
     pub fn open(path: &Path) -> Result<Self> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let connection = shared::database::open_read_only(path)?;
         let mut statement = connection.prepare(
             "SELECT l.id,t.diffuse_path FROM landscape_textures l JOIN texture_sets t ON t.id=l.texture_set_id WHERE t.diffuse_path IS NOT NULL",
         )?;
@@ -1146,7 +1146,7 @@ impl WorldDatabase {
         validate(path)?;
         if features.door_links == DoorLinksAccess::LegacyExtension {
             require_table(path, "door_links", crate::extensions::Feature::DoorLinks)?;
-            let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let connection = shared::database::open_read_only(path)?;
             color_eyre::eyre::ensure!(
                 has_door_links(&connection)?,
                 "extension {} is listed but its door_links table lacks columns",
@@ -1338,7 +1338,7 @@ impl Drop for WorldDatabase {
 }
 
 fn require_table(path: &Path, table: &str, feature: crate::extensions::Feature) -> Result<()> {
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let connection = shared::database::open_read_only(path)
         .wrap_err_with(|| format!("failed to open {}", path.display()))?;
     let found: i64 = connection.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1 COLLATE NOCASE",
@@ -1367,11 +1367,8 @@ fn lod_worker(
     lod_object_responses: Sender<LodObjectResponse>,
     lod_tree_responses: Sender<LodTreeResponse>,
 ) {
-    let setup = Connection::open_with_flags(
-        &path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|error| format!("world database {} is unusable: {error:#}", path.display()));
+    let setup = shared::database::open_read_only(&path)
+        .map_err(|error| format!("world database {} is unusable: {error:#}", path.display()));
     while let Ok(request) = requests.recv() {
         match request {
             DatabaseRequest::Shutdown => break,
@@ -1549,16 +1546,13 @@ fn worker(
     // the reference query is built once for the connection. If the database cannot be opened or
     // probed, every request is still answered, with that error, so the cells fail visibly instead
     // of waiting forever.
-    let mut setup = Connection::open_with_flags(
-        &path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(color_eyre::eyre::Report::from)
-    .and_then(|connection| {
-        let query = ReferenceQuery::for_connection(&connection, features)?;
-        Ok((connection, query))
-    })
-    .map_err(|error| format!("world database {} is unusable: {error:#}", path.display()));
+    let mut setup = shared::database::open_read_only(&path)
+        .map_err(color_eyre::eyre::Report::from)
+        .and_then(|connection| {
+            let query = ReferenceQuery::for_connection(&connection, features)?;
+            Ok((connection, query))
+        })
+        .map_err(|error| format!("world database {} is unusable: {error:#}", path.display()));
     while let Ok(request) = requests.recv() {
         match request {
             DatabaseRequest::Shutdown => break,

@@ -19,7 +19,7 @@ use std::path::Path;
 
 use color_eyre::eyre::{Context, Result, bail, ensure};
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -256,10 +256,7 @@ impl DataExtensions {
             .any(|entry| !entry.built_from.is_empty())
             && database.is_file()
         {
-            data.core_identity = core_build_identity(&Connection::open_with_flags(
-                &database,
-                OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )?)?;
+            data.core_identity = core_build_identity(&crate::database::open_read_only(&database)?)?;
         }
         Ok(data)
     }

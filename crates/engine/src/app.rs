@@ -56,7 +56,7 @@ use bevy::{
 };
 use color_eyre::Result;
 use color_eyre::eyre::WrapErr;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use std::{
     collections::HashSet,
@@ -3177,7 +3177,7 @@ fn initial_walk_ground_height(
     {
         return Ok(None);
     }
-    let connection = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let connection = shared::database::open_read_only(database_path)
         .wrap_err_with(|| format!("failed to open {}", database_path.display()))?;
     let cell_id = connection
         .query_row(
@@ -4027,8 +4027,7 @@ mod tests {
                 assert_eq!(bytes, expected);
             }
         });
-        let database =
-            Connection::open_with_flags(&database_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let database = shared::database::open_read_only(&database_path).unwrap();
         let value: String = database
             .query_row("SELECT value FROM fixture", [], |row| row.get(0))
             .unwrap();

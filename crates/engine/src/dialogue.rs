@@ -830,7 +830,7 @@ fn describe_answer(dialogue: &Dialogue<'_>, topic: u32) -> Result<Vec<String>, S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::{Connection, OpenFlags, params};
+    use rusqlite::{Connection, params};
     use shared::records::{ArchivedRecordData, ArchivedSubRecord};
 
     /// A placed actor and its record.
@@ -1504,8 +1504,7 @@ mod tests {
     fn the_topics_of_a_real_pack() {
         let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
         let subject = std::env::var("MUDCRAB_CONDITION_SUBJECT").unwrap();
-        let connection =
-            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let connection = shared::database::open_read_only(path).unwrap();
         let cache = std::rc::Rc::default();
         let dialogue = |speaker| {
             let facts = EngineFacts::new(&connection, None, Some(12.0))
