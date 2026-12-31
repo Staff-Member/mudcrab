@@ -169,8 +169,6 @@ impl ConditionScenario {
                 }
                 Ok(answer)
             }
-            // GetDetected (22914), GetShouldAttack (11465), GetFactionRelation (10723),
-            // IsHostileToActor (12340), GetInSharedCrimeFaction (22818, tentative).
             // GetCrimeFaction - Actor (25099) reports the faction receiving crime reports.
             152 => {
                 direct()?;
@@ -179,6 +177,9 @@ impl ConditionScenario {
                     actor(subject()?)?.crime_faction.ok_or(missing)? == expected,
                 ))
             }
+            // GetDetected (22914), GetShouldAttack (11465), GetFactionRelation (10723),
+            // IsHostileToActor (12340), GetInSharedCrimeFaction (22818, tentative),
+            // GetThreatRatio (23123).
             45 | 66 | 449 | 477 | 719 | 652 => {
                 let from = subject()?;
                 let to = facts.observed_reference(query)?;
