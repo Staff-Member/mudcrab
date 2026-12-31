@@ -2,7 +2,8 @@
 //!
 //! [`packfile`] opens the container that clips, skeletons and behaviour files share. [`behavior`]
 //! reads a behaviour file: the states of an actor or object, what leads from one to the next, and
-//! the clips they play.
+//! the clips they play. [`formula`] works out the conditions and assignments in such a file.
 
 pub mod behavior;
+pub mod formula;
 pub mod packfile;

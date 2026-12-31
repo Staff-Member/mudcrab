@@ -1,6 +1,9 @@
 //! Reads every behaviour file of an installed Skyrim.
 
-use animation_rules::behavior::{Behavior, Part};
+use animation_rules::{
+    behavior::{Behavior, Part, Variable},
+    formula::{Formula, Statement},
+};
 use game_files::{bsa::iter_raw_entries, detection::find_skyrim_data_dir};
 use std::collections::BTreeMap;
 
@@ -14,6 +17,8 @@ fn every_behavior_file_of_the_game_reads() {
     let mut unread = BTreeMap::<String, usize>::new();
     let mut failed = Vec::new();
     let mut empty = Vec::new();
+    let mut formulas = 0;
+    let mut refused = BTreeMap::<String, usize>::new();
     for entry in iter_raw_entries(&archive).unwrap() {
         let path = entry.name.to_lowercase();
         if !path.ends_with(".hkx") {
@@ -32,7 +37,42 @@ fn every_behavior_file_of_the_game_reads() {
                 if behavior.root.is_none() {
                     empty.push(path);
                 }
+                let variable = |name: &str| {
+                    let known = |variable: &Variable| variable.name.eq_ignore_ascii_case(name);
+                    behavior
+                        .variables
+                        .iter()
+                        .position(known)
+                        .map(|at| at as u32)
+                };
+                let mut check = |result: Result<(), String>| {
+                    formulas += 1;
+                    if let Err(error) = result {
+                        *refused.entry(error).or_default() += 1;
+                    }
+                };
                 for node in &behavior.nodes {
+                    match &node.part {
+                        Part::StateMachine(machine) => {
+                            let own = machine.states.iter().flat_map(|state| &state.transitions);
+                            for condition in machine
+                                .from_any
+                                .iter()
+                                .chain(own)
+                                .filter_map(|transition| transition.condition.as_deref())
+                            {
+                                let formula = Formula::parse(condition, variable);
+                                check(formula.map(drop).map_err(|error| format!("{error:#}")));
+                            }
+                        }
+                        Part::Expressions(expressions) => {
+                            for expression in expressions {
+                                let statement = Statement::parse(&expression.text, variable);
+                                check(statement.map(drop).map_err(|error| format!("{error:#}")));
+                            }
+                        }
+                        _ => {}
+                    }
                     if let Part::Unread(kind) = &node.part {
                         *unread.entry(kind.clone()).or_default() += 1;
                     }
@@ -42,8 +82,11 @@ fn every_behavior_file_of_the_game_reads() {
         }
     }
     println!("{files} files, {nodes} nodes; not read yet: {unread:#?}");
+    println!("{formulas} formulas, refused: {refused:#?}");
     assert!(failed.is_empty(), "{} failed: {failed:#?}", failed.len());
     assert!(files > 400);
+    // One condition has a stray comma, and three name a variable that their file does not have.
+    assert_eq!(refused.values().sum::<usize>(), 4);
     empty.sort();
     let names: Vec<_> = empty
         .iter()
