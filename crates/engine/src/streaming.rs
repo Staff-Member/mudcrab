@@ -3027,7 +3027,7 @@ fn static_decision_from_asset(
                 let dynamic = body.kind == BodyKind::Dynamic;
                 for shape_index in &body.shapes {
                     let Some(index) = usize::try_from(*shape_index)
-                        .ok()
+                        .ok() // silent-ok: the else branch names the bad index as a skip reason.
                         .filter(|index| *index < asset.shapes.len())
                     else {
                         return StaticCollisionDecision::Skipped(

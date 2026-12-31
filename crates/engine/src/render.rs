@@ -1507,7 +1507,12 @@ impl WaterExtension {
     ///
     /// STAND-IN(#1236): uses near-water default colours and factors until the LOD water constants
     /// are captured.
-    pub fn for_lod(reflection: Option<Handle<Image>>, reflections: bool, cubemap: bool) -> Self {
+    pub fn for_lod(
+        reflection: Option<Handle<Image>>,
+        reflections: bool,
+        cubemap: bool,
+        units: LightUnits,
+    ) -> Self {
         let mut ext = Self {
             reflection: if reflections { reflection } else { None },
             ..Self::default()
@@ -1518,8 +1523,16 @@ impl WaterExtension {
             if reflections || cubemap { 1.0 } else { 0.0 },
             crate::world::database::DEFAULT_WATER_REFLECTION_MAGNITUDE,
         );
-        let sky = cubemap.then(|| crate::sky::SkyUniform::new(&crate::sky::SkyPalette::default()));
-        ext.with_sky(sky.as_ref())
+        let sky = cubemap.then(|| {
+            let sky = crate::sky::SkyUniform::new(&crate::sky::SkyPalette::default());
+            if units.is_retail() {
+                sky.with_default_retail_sky_scale()
+            } else {
+                sky
+            }
+        });
+        ext.with_light_units(units)
+            .with_sky(sky.as_ref())
             .with_lod_mode(reflections, cubemap)
     }
 
@@ -5245,7 +5258,7 @@ mod water_body_tests {
 
     #[test]
     fn for_lod_initializes_sky_participation_only_when_cubemap_enabled() {
-        assert!(WaterExtension::for_lod(None, true, true).reflects_sky());
-        assert!(!WaterExtension::for_lod(None, true, false).reflects_sky());
+        assert!(WaterExtension::for_lod(None, true, true, LightUnits::Mudcrab).reflects_sky());
+        assert!(!WaterExtension::for_lod(None, true, false, LightUnits::Mudcrab).reflects_sky());
     }
 }

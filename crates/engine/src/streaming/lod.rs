@@ -12,6 +12,7 @@ use crate::{
         DEFAULT_WATER_DEEP_COLOR, WATER_LAYER, WaterExtension, WaterMaterial,
         WaterReflectionTexture, water_deep_color,
     },
+    retail_lighting::LightUnits,
     swap_bridge::{SwapDrawn, SwapPrepared, SwapWaiting},
     terrain_lod_noise::{
         LOD_OVERLAP_SIDE, LandNoise, LandNoiseMaterials, LodOverlap, LodOverlapBuffer,
@@ -1168,6 +1169,7 @@ pub(crate) struct LodWaterSurface {
 #[derive(SystemParam)]
 pub(super) struct LodWaterMaterials<'w, 's> {
     config: Option<Res<'w, EngineConfig>>,
+    profile: Option<Res<'w, VisualProfile>>,
     materials: Option<ResMut<'w, Assets<WaterMaterial>>>,
     reflection: Option<Res<'w, WaterReflectionTexture>>,
     transforms: Query<'w, 's, &'static Transform>,
@@ -1187,9 +1189,13 @@ impl LodWaterMaterials<'_, '_> {
         }
         let materials = self.materials.as_deref_mut()?;
         let reflection = self.reflection.as_deref().map(|r| r.0.clone());
+        let units = self
+            .profile
+            .as_deref()
+            .map_or(LightUnits::Mudcrab, |profile| LightUnits::of(*profile));
         let handle = materials.add(WaterMaterial {
             base: StandardMaterial {
-                base_color: water_deep_color(DEFAULT_WATER_DEEP_COLOR, [255, 255, 255]),
+                base_color: water_deep_color(DEFAULT_WATER_DEEP_COLOR, [255, 255, 255], units),
                 metallic: 0.15,
                 perceptual_roughness: 0.06,
                 reflectance: 0.9,
@@ -1198,7 +1204,7 @@ impl LodWaterMaterials<'_, '_> {
                 specular_transmission: 0.0,
                 ..default()
             },
-            extension: WaterExtension::for_lod(reflection, use_reflections, use_cubemap),
+            extension: WaterExtension::for_lod(reflection, use_reflections, use_cubemap, units),
         });
         streaming.lod_water_material = Some((use_reflections, use_cubemap, handle.clone()));
         Some(handle)
@@ -2807,6 +2813,7 @@ fn collect_lod_water_nodes(
     }
     let material_handle = water.material_handle(streaming);
     for (node, segment_cell) in discovered {
+        // silent-ok: a node without a transform sits at its parent.
         let local = water.transforms.get(node).copied().unwrap_or_default();
         let combined = match water.parents.get(node) {
             Ok(parent) if parent.parent() != root => {
@@ -2814,6 +2821,7 @@ fn collect_lod_water_nodes(
                     .transforms
                     .get(parent.parent())
                     .copied()
+                    // silent-ok: a node without a transform sits at its parent.
                     .unwrap_or_default();
                 parent_tx.mul_transform(local)
             }

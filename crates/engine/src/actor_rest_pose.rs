@@ -405,6 +405,7 @@ impl RestPoses {
                 .iter()
                 .find(|field| &field.tag == b"XRGD")
                 .and_then(|field| read_entries(&field.data));
+            // silent-ok: a corpse without its own pose data keeps an empty list.
             corpses.insert(reference, entries.unwrap_or_default());
         }
         Ok(Self { corpses, skeletons })
@@ -557,6 +558,7 @@ fn lay_corpses_down(
                 })
             })
         };
+        // silent-ok: a bone that is gone has no transform to read.
         let transform = |entity: Entity| transforms.get(entity).ok().copied();
         // The bones above the root one, below the node that turns the skeleton's axes.
         let carrier = |root: Entity| {

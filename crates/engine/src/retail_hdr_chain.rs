@@ -132,8 +132,8 @@ pub fn advance_retail_frame_clock(
 
 impl FrameTimer {
     /// Records `seconds` into the history ring and returns the unscaled frame step `T` in seconds
-    /// (`1 / iFPSClamp`, trimmed mean when `bCompensateUnstableFrameTime` is set, or the clamped
-    /// raw sample).
+    /// (the trimmed mean when `bCompensateUnstableFrameTime` is set, else the sample). An active
+    /// `iFPSClamp` replaces the measured sample before it enters the ring.
     pub fn unscaled_step(
         &mut self,
         seconds: f32,
@@ -147,26 +147,15 @@ impl FrameTimer {
             self.capacity = capacity;
             self.next = 0;
         }
-<<<<<<< HEAD
         let step_seconds = match u16::try_from(config.fps_clamp) {
             Ok(fps @ 1..=199) => 1.0 / f32::from(fps),
             _ => frame_sample(seconds),
         };
         self.record(step_seconds);
-        if paused {
-            return config.menu_adapt_timer;
-        }
-        let step = if config.compensate_unstable_frame_time {
+        if config.compensate_unstable_frame_time {
             self.trimmed_mean()
         } else {
             step_seconds
-        };
-=======
-        self.record(seconds);
-        match config.fps_clamp {
-            1..=199 => 1.0 / f32::from(config.fps_clamp),
-            _ if config.compensate_unstable_frame_time => self.trimmed_mean(),
-            _ => frame_sample(seconds),
         }
     }
 
@@ -181,7 +170,6 @@ impl FrameTimer {
         if paused {
             return config.menu_adapt_timer;
         }
->>>>>>> refs/pr/1266
         step * multiplier
     }
 

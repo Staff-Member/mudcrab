@@ -14282,7 +14282,7 @@
         },
         {
           "path": "docs/research/water.md",
-          "anchor": "| reflection source (cube + screen-space reflection) | `refl = lerp(ReflectionColor, env, DNAM 0x14)`, `env = lerp(cube * FBR, ssr, sat(distT * fWaterSSRIntensity * ssr.a))`; with `bUseCubeMapReflections` = 1 every exterior depth water, flow rivers included, uses the cube program; the flat colour is only `1 - DNAM 0x14` (0.2 for the rivers, 0 for the creeks); `fWaterSSRIntensity:Display` is 1.3 in the executable (one player's `Skyrim.ini` had 0.5, which is not Skyrim's default, #964) (RF-WATER-009, RF-WATER-050, RF-WATER-051; RF-SHADER-007 and -009 corrected) | the sky dome's colour along `reflect(V, lerp(up, N, magnitude))`, kept in step with the live palette, as the stand-in for retail's rendered six-face sky cube (Tamriel's worldspace name is a 2D path, so retail falls back to a rendered cube; `quicksky_e` only when no name exists); in front of it the distant world of the reflection camera by its own coverage, and in front of that `screen_reflection`"
+          "anchor": "| reflection source (cube + screen-space reflection) | `refl = lerp(ReflectionColor, env, DNAM 0x14)`, `env = lerp(cube * FBR, ssr, sat(distT * fWaterSSRIntensity * ssr.a))`; with `bUseCubeMapReflections` = 1 every exterior depth water, flow rivers included, uses the cube program; the flat colour is only `1 - DNAM 0x14` (0.2 for the rivers, 0 for the creeks); `fWaterSSRIntensity:Display` is 1.3 in the executable (one player's `Skyrim.ini` had 0.5, which is not Skyrim's default, #964) (RF-WATER-009, RF-WATER-050, RF-WATER-051; RF-SHADER-007 and -009 corrected) | STAND-IN(#698): the sky dome's colour along `reflect(V, lerp(up, N, magnitude))`, kept in step with the live palette, in place of retail's rendered six-face sky cube (Tamriel's worldspace name is a 2D path, so retail falls back to a rendered cube; `quicksky_e` only when no name exists); in front of it the distant world of the reflection camera by its own coverage, and in front of that `screen_reflection`"
         }
       ],
       "issue": "#1079"
@@ -35051,7 +35051,7 @@
         },
         {
           "path": "crates/engine/src/nif_material.rs",
-          "anchor": "let texture = extension"
+          "anchor": "fn greyscale_texture_indices<'a>("
         }
       ]
     },
@@ -35070,7 +35070,7 @@
         },
         {
           "path": "crates/engine/src/nif_material.rs",
-          "anchor": "let texture = extension"
+          "anchor": "fn greyscale_texture_indices<'a>("
         }
       ]
     },
@@ -35165,7 +35165,7 @@
         },
         {
           "path": "crates/engine/src/nif_material.rs",
-          "anchor": "let texture = extension"
+          "anchor": "fn greyscale_texture_indices<'a>("
         }
       ]
     },
@@ -35184,7 +35184,7 @@
         },
         {
           "path": "crates/engine/src/nif_material.rs",
-          "anchor": "let texture = extension"
+          "anchor": "fn greyscale_texture_indices<'a>("
         }
       ]
     },
@@ -74975,7 +74975,7 @@
         },
         {
           "path": "docs/research/water.md",
-          "anchor": "| reflection source (cube + screen-space reflection) | `refl = lerp(ReflectionColor, env, DNAM 0x14)`, `env = lerp(cube * FBR, ssr, sat(distT * fWaterSSRIntensity * ssr.a))`; with `bUseCubeMapReflections` = 1 every exterior depth water, flow rivers included, uses the cube program; the flat colour is only `1 - DNAM 0x14` (0.2 for the rivers, 0 for the creeks); `fWaterSSRIntensity:Display` is 1.3 in the executable (one player's `Skyrim.ini` had 0.5, which is not Skyrim's default, #964) (RF-WATER-009, RF-WATER-050, RF-WATER-051; RF-SHADER-007 and -009 corrected) | the sky dome's colour along `reflect(V, lerp(up, N, magnitude))`, kept in step with the live palette, as the stand-in for retail's rendered six-face sky cube (Tamriel's worldspace name is a 2D path, so retail falls back to a rendered cube; `quicksky_e` only when no name exists); in front of it the distant world of the reflection camera by its own coverage, and in front of that `screen_reflection`"
+          "anchor": "| reflection source (cube + screen-space reflection) | `refl = lerp(ReflectionColor, env, DNAM 0x14)`, `env = lerp(cube * FBR, ssr, sat(distT * fWaterSSRIntensity * ssr.a))`; with `bUseCubeMapReflections` = 1 every exterior depth water, flow rivers included, uses the cube program; the flat colour is only `1 - DNAM 0x14` (0.2 for the rivers, 0 for the creeks); `fWaterSSRIntensity:Display` is 1.3 in the executable (one player's `Skyrim.ini` had 0.5, which is not Skyrim's default, #964) (RF-WATER-009, RF-WATER-050, RF-WATER-051; RF-SHADER-007 and -009 corrected) | STAND-IN(#698): the sky dome's colour along `reflect(V, lerp(up, N, magnitude))`, kept in step with the live palette, in place of retail's rendered six-face sky cube (Tamriel's worldspace name is a 2D path, so retail falls back to a rendered cube; `quicksky_e` only when no name exists); in front of it the distant world of the reflection camera by its own coverage, and in front of that `screen_reflection`"
         }
       ],
       "issue": "#1079"

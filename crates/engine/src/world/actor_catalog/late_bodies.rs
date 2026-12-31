@@ -162,13 +162,23 @@ impl<'a> Records<'a> {
 
     /// A record that is missing, of another type or unreadable is `None`: it names no body.
     fn get(&mut self, id: u32, kind: &str) -> rusqlite::Result<Option<ArchivedRecordData>> {
-        let data: Option<Vec<u8>> = self
+        let data = self
             .statement
-            .query_row(params![id, kind], |row| row.get(0))
-            .optional()?;
+            .query_row(params![id, kind], |row| row.get::<_, Option<Vec<u8>>>(0))
+            .optional()?
+            .flatten();
+        let Some(data) = data else {
+            return Ok(None);
+        };
         let mut aligned = rkyv::util::AlignedVec::<16>::new();
-        aligned.extend_from_slice(&data.unwrap_or_default());
-        Ok(rkyv::from_bytes::<ArchivedRecordData, rkyv::rancor::Error>(&aligned).ok())
+        aligned.extend_from_slice(&data);
+        match rkyv::from_bytes::<ArchivedRecordData, rkyv::rancor::Error>(&aligned) {
+            Ok(record) => Ok(Some(record)),
+            Err(error) => {
+                bevy::log::warn!("{kind} {id:08X}: unreadable record ({error})");
+                Ok(None)
+            }
+        }
     }
 
     /// The items of an `OTFT` that are armor. A leveled list in it needs the converter's draw.
@@ -179,6 +189,7 @@ impl<'a> Records<'a> {
         Ok(self
             .get(outfit, "OTFT")?
             .map(|record| form_ids(&record, b"INAM").collect())
+            // silent-ok: `get` reported an unreadable record; a missing outfit has no items.
             .unwrap_or_default())
     }
 

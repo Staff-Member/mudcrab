@@ -858,6 +858,7 @@ impl LodBatchVisibility<'_, '_> {
     /// of its meshes is missing on the GPU.
     fn uploaded_patches(&self, entity: Entity) -> Option<usize> {
         let readiness = self.readiness.as_deref()?;
+        // silent-ok: an unloaded chunk has no uploaded patches.
         let (_, chunk, _) = self.chunks.get(entity).ok()?;
         let members = || chunk.batches.iter().flat_map(|batch| &batch.members);
         // An externally changed source keeps its hierarchy and readiness lifecycle.

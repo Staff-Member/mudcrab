@@ -6665,7 +6665,6 @@ mod tests {
         );
         assert_eq!(unchanged.game_hour, EngineConfig::default().game_hour);
         assert_eq!(unchanged.timescale, EngineConfig::default().timescale);
-        );
     }
 
     /// RF-TIME-001 / RF-CAM-007: camera follow and HDR eye adaptation read one shared

@@ -1593,7 +1593,6 @@ Display bUseMultipleLuminanceReferences 1 - -
     }
 
     #[test]
-<<<<<<< HEAD
     fn wind_grass_multiplier_defaults_and_takes_non_negative_ini() {
         assert_eq!(EngineConfig::default().grass_wind_multiplier, 1.0);
         assert_eq!(apply("").grass_wind_multiplier, 1.0);
@@ -1625,7 +1624,8 @@ Display bUseMultipleLuminanceReferences 1 - -
             "invalid later values must retain earlier usable value"
         );
     }
-=======
+
+    #[test]
     fn water_ini_flags_parse_zero_and_one_and_ignore_invalid_values() {
         let off = apply("[Water]\nbUseWater=0\nbUseWaterReflections=0\nbUseCubeMapReflections=0\n");
         assert!(!off.use_water);
@@ -1655,5 +1655,4 @@ Display bUseMultipleLuminanceReferences 1 - -
         assert!(!config.use_water_reflections);
         assert!(!config.use_cube_map_reflections);
     }
->>>>>>> refs/pr/1278
 }

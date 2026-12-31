@@ -235,6 +235,7 @@ pub mod nodes {
     pub fn parse_water_cell(name: &str) -> Option<(i32, i32)> {
         let rest = name.strip_prefix("water_cell_")?;
         let (x, y) = rest.split_once('_')?;
+        // silent-ok: any other node name is not a water cell.
         Some((x.parse().ok()?, y.parse().ok()?))
     }
 
