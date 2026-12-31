@@ -221,6 +221,7 @@ impl Plugin for StreamingPlugin {
             .init_resource::<requests::SceneSchedulingState>()
             .init_resource::<runtime::StreamingRuntime>()
             .add_plugins(crate::streaming_preparation::StreamingPreparationPlugin)
+            .add_plugins(crate::fade_in::FadeInPlugin)
             .init_resource::<crate::pacing::PacingTracker>()
             .add_observer(mark_world_instance_ready)
             .add_observer(lod::mark_lod_world_instance_ready)
@@ -2491,6 +2492,13 @@ fn spawn_cell(
                 // instead of inserted here; see `render::add_placed_object_layer_propagation`.
                 Propagate(PLACED_OBJECT_RENDER_LAYERS),
             ));
+            if matches!(payload.key, CellKey::Exterior { .. })
+                && actor_plan.is_none()
+                // Takes over from the promoted copy, which is already on screen.
+                && !large_member
+            {
+                entity.insert(crate::fade_in::FadesIn);
+            }
             if large_member {
                 entity.insert((
                     large_references::LargeReferenceModel { ready: false },

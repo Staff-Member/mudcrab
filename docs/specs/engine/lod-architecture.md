@@ -307,6 +307,16 @@ object path (`streaming/lod_objects.rs`) works as follows.
   drops the roots but does not read or hash the rows again.
 - **Not yet.** Fade and scene-name validation of object chunk GLBs remain unimplemented.
 
+### Blending near objects in
+
+A cell's placed objects and the promoted large references do not switch on. `fade_in.rs` holds each
+mesh back until its model and textures are loaded and the render world confirms that its material is
+drawn, then fills it in over 0.4 s with Bevy's crossfade pattern. The object LOD of the cell hides
+1.2 s after the cell is loaded, and a tree's billboard starts its own fade only when the full tree is
+solid, so nothing is missing between the two. Behind the loading screen objects appear at once. A
+mesh that is out of sight when it is ready does not fade. This is a Mudcrab addition: retail blends
+only trees.
+
 ### Tree LOD at run time
 
 The converter publishes retail tree LOD (`.lst`, `.btt`, and atlas) as additive world-database

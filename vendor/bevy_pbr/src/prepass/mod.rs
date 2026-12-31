@@ -1067,6 +1067,10 @@ pub(crate) fn specialize_prepass_material_meshes(
                     .entity_has_crossfading_visibility_ranges(*visible_entity)
                 {
                     mesh_key |= MeshPipelineKey::VISIBILITY_RANGE_DITHER;
+                    // mudcrab: a crossfade discards. Without this an opaque mesh has no fragment
+                    // shader here, writes its whole depth, and the pixels the material pass leaves
+                    // out show the clear colour instead of what is behind the mesh.
+                    mesh_key |= MeshPipelineKey::MAY_DISCARD;
                 }
 
                 // If the previous frame has skins or morph targets, note that.

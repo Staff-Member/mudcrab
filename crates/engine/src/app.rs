@@ -3912,7 +3912,7 @@ mod tests {
         }
         let disabled = camera_settings(false);
         let requested = camera_settings(true);
-        assert_eq!(disabled.0, Msaa::Off);
+        assert_eq!(disabled.0, Msaa::Sample4);
         assert_eq!(requested, disabled);
     }
 

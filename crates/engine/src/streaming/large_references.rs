@@ -506,6 +506,7 @@ fn spawn_cell(
                 transform,
                 Propagate(PLACED_OBJECT_RENDER_LAYERS),
                 LargeReferenceModel { ready: false },
+                crate::fade_in::FadesIn,
             ));
             if let Some(bounds) = bounds.zip(model_bounds) {
                 entity.insert(bounds);

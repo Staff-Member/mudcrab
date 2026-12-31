@@ -636,6 +636,40 @@ fn the_vendored_bevy_fixes_are_present() {
     check_patches(&vendor("bevy_pbr"), &vendor("bevy_render"));
 }
 
+/// Mudcrab: a crossfade leaves out the same pixels in the prepass, the shadow maps and the
+/// material pass.
+#[test]
+fn a_crossfade_leaves_no_holes() {
+    let pbr = vendor("bevy_pbr");
+    for (file, needed) in [
+        (
+            "src/prepass/mod.rs",
+            "mesh_key |= MeshPipelineKey::VISIBILITY_RANGE_DITHER; mesh_key |= MeshPipelineKey::MAY_DISCARD;",
+        ),
+        (
+            PBR_LIGHT,
+            "mesh_key |= MeshPipelineKey::VISIBILITY_RANGE_DITHER; mesh_key |= MeshPipelineKey::MAY_DISCARD;",
+        ),
+        (
+            "src/material.rs",
+            "== TypeId::of::<StandardMaterial>() || render_visibility_ranges",
+        ),
+        (
+            "src/render/pbr_prepass.wgsl",
+            "fn fragment(in: prepass_io::VertexOutput) { #ifdef VISIBILITY_RANGE_DITHER",
+        ),
+        (
+            "src/render/mesh_functions.wgsl",
+            "if (visibility_buffer_index >= visibility_buffer_array_len) { return 0; }",
+        ),
+    ] {
+        assert!(
+            code(&required_source(&pbr, file)).contains(needed),
+            "{file} lost `{needed}`: objects that blend in show holes"
+        );
+    }
+}
+
 /// A copy of the vendored files the checks read, with `edit` applied to `target`. The files are
 /// written with LF endings.
 fn vendored_copy(target: &str, edit: impl Fn(String) -> String) -> tempfile::TempDir {
