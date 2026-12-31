@@ -155,9 +155,17 @@ pub(crate) struct StreamingRuntime {
     pub deferred_responses: VecDeque<DatabaseResponse>,
 }
 
-impl FromWorld for StreamingRuntime {
-    fn from_world(world: &mut World) -> Self {
-        let config = world.resource::<EngineConfig>();
+/// The cost catalog of the converted data. It is a large file, so the app reads it on another thread
+/// while it opens the world, and the runtime takes it from here.
+#[derive(Resource)]
+pub(crate) struct StreamingCosts {
+    fingerprint: String,
+    path: std::path::PathBuf,
+    loaded: Option<color_eyre::Result<StreamingCostCatalog>>,
+}
+
+impl StreamingCosts {
+    pub(crate) fn load(config: &EngineConfig) -> Self {
         let enabled = config.streaming_controls_enabled();
         let manifest = enabled
             .then(|| std::fs::read(config.assets_dir.join("conversion-manifest.json")).ok())
@@ -170,6 +178,24 @@ impl FromWorld for StreamingRuntime {
             .clone()
             .unwrap_or_else(|| config.assets_dir.join(STREAMING_COST_FILE_NAME));
         let loaded = enabled.then(|| StreamingCostCatalog::load(&path, &fingerprint));
+        Self {
+            fingerprint,
+            path,
+            loaded,
+        }
+    }
+}
+
+impl FromWorld for StreamingRuntime {
+    fn from_world(world: &mut World) -> Self {
+        let prepared = world.remove_resource::<StreamingCosts>();
+        let config = world.resource::<EngineConfig>();
+        let enabled = config.streaming_controls_enabled();
+        let StreamingCosts {
+            fingerprint,
+            path,
+            loaded,
+        } = prepared.unwrap_or_else(|| StreamingCosts::load(config));
         let catalog_loaded = loaded.as_ref().is_some_and(|result| result.is_ok());
         let catalog = match loaded {
             Some(Ok(catalog)) => catalog,

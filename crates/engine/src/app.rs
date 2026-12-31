@@ -37,7 +37,7 @@ use bevy::{
     camera::primitives::MeshAabb,
     camera::visibility::RenderLayers,
     core_pipeline::prepass::DepthPrepass,
-    diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin},
+    diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin, SystemInfo},
     light::DirectionalLightShadowMap,
     log::{Level, LogPlugin},
     prelude::*,
@@ -477,6 +477,13 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
     } else {
         None
     };
+    // Neither of these needs the world, and each takes long enough to notice at the start. Windows
+    // sets its processor counters up for `SystemInfo`.
+    let system_info = std::thread::spawn(SystemInfo::default);
+    let streaming_costs = (config.streaming_fixture || config.loads_world()).then(|| {
+        let config = config.clone();
+        std::thread::spawn(move || crate::streaming::runtime::StreamingCosts::load(&config))
+    });
     // The terrain heights along a route are read here, before the window opens, so that following
     // the ground costs nothing while the run is measured.
     let mut route_ground = None;
@@ -727,6 +734,19 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
     });
     let origin = RenderOrigin(IVec2::new(config.start_grid.0, config.start_grid.1));
     let mut app = App::new();
+    let system_info = system_info
+        .join()
+        .map_err(|_| color_eyre::eyre::eyre!("system information worker panicked"))?;
+    // It was made before `LogPlugin`, so its own log line is lost.
+    let system_note = format!("{system_info:?}");
+    app.insert_resource(system_info);
+    if let Some(costs) = streaming_costs {
+        app.insert_resource(
+            costs
+                .join()
+                .map_err(|_| color_eyre::eyre::eyre!("streaming cost worker panicked"))?,
+        );
+    }
     // Capability state must exist before any renderer plugin builds.
     let runtime_data = runtime_data.map(|(runtime_data, extensions, notices)| {
         app.insert_resource(extensions).insert_resource(notices);
@@ -888,6 +908,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
         },
         "visual profile active; changing it requires a restart"
     );
+    info!("{system_note}");
     info!(weather = %weather_note, "exterior sky and fog source");
     if app
         .world()
