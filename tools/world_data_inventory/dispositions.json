@@ -122,7 +122,7 @@
         },
         {
           "anchor": "let emittance = match row.get::<_, Option<u8>>(34)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "mapping": {
@@ -168,7 +168,7 @@
         },
         {
           "anchor": "let emittance = match row.get::<_, Option<u8>>(34)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "mapping": {
@@ -214,7 +214,7 @@
         },
         {
           "anchor": "let emittance = match row.get::<_, Option<u8>>(34)?",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "mapping": {
@@ -317,7 +317,7 @@
         },
         {
           "anchor": "fade_status: row.get(STATIC_FLAGS_INDEX + 8)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "owner": "Mudcrab maintainers (#298)",
@@ -354,7 +354,7 @@
         },
         {
           "anchor": "const LIGHT_COLUMNS: &str = \"l.radius,l.color_r,l.color_g,l.color_b,l.flags\";",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "owner": "Mudcrab maintainers (#298)",
@@ -379,7 +379,7 @@
         },
         {
           "anchor": "let radius: Option<f32> = row.get(19)?;",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "mapping": {
@@ -689,7 +689,7 @@
         },
         {
           "anchor": "radius_status: row.get(STATIC_FLAGS_INDEX + 9)?,",
-          "path": "crates/engine/src/world/database.rs"
+          "path": "crates/world-data/src/database.rs"
         }
       ],
       "owner": "Mudcrab maintainers (#298)",

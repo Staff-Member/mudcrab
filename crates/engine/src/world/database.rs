@@ -1,8 +1,7 @@
-use super::components::CELL_SIZE;
 use bevy::prelude::Resource;
 use color_eyre::{Result, eyre::WrapErr};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use shared::lod::{
     ChunkAnchor, ChunkKey, LodOrigin, LodTier, chunk_payload_path, object_chunk_payload_path,
 };
@@ -2215,6 +2214,13 @@ pub(crate) mod tests {
         NoiseFixture, water_record, water_record_with_fog, water_record_with_noise,
     };
     use super::*;
+    use rusqlite::OptionalExtension;
+    use shared::initial_enable::InitialEnableInputs;
+    use world_data::database::{
+        ABSENT_DOOR_COLUMNS, ABSENT_EMITTANCE_COLUMNS, CellXclcWarning,
+        decode_cell_land_hide_flags, door_flags_from_record, has_emittance, has_lights,
+        has_radius_override, map_reference,
+    };
 
     #[test]
     fn lod_query_classification_preserves_transient_sqlite_causes_through_context() {
@@ -2255,6 +2261,15 @@ pub(crate) mod tests {
             world_data::packed::write(&path, &path.with_file_name(world_data::packed::FILE_NAME));
         match (&wanted, packed) {
             (Ok(wanted), Ok(_)) => {
+                // The database also answers for an outside cell that is asked for as an inside one.
+                let outside = |cell: u32| -> bool {
+                    let sql = "SELECT grid_x IS NOT NULL FROM cells WHERE id=?1";
+                    let found = connection.query_row(sql, [cell], |row| row.get(0));
+                    found.optional().unwrap().unwrap_or(false)
+                };
+                if matches!(key, CellKey::Interior(cell) if outside(cell)) {
+                    return Ok(wanted.clone());
+                }
                 let found = Areas::open(&path)?.cell(features, generation, key)?;
                 assert_eq!(found.references, wanted.references);
                 assert_eq!(found.cell_id, wanted.cell_id);
@@ -3754,7 +3769,8 @@ pub(crate) mod tests {
         let connection = Connection::open(&path).unwrap();
         connection
             .execute_batch(
-                "CREATE TABLE statics(id INTEGER PRIMARY KEY,editor_id TEXT,model_path TEXT,flags INTEGER NOT NULL,full_name TEXT,bounds_min_x REAL,bounds_min_y REAL,bounds_min_z REAL,bounds_max_x REAL,bounds_max_y REAL,bounds_max_z REAL,bounds_valid INTEGER NOT NULL DEFAULT 0);
+                "CREATE TABLE cells (id INTEGER PRIMARY KEY, worldspace_id INTEGER, grid_x INTEGER, grid_y INTEGER);
+                 CREATE TABLE statics(id INTEGER PRIMARY KEY,editor_id TEXT,model_path TEXT,flags INTEGER NOT NULL,full_name TEXT,bounds_min_x REAL,bounds_min_y REAL,bounds_min_z REAL,bounds_max_x REAL,bounds_max_y REAL,bounds_max_z REAL,bounds_valid INTEGER NOT NULL DEFAULT 0);
                  CREATE TABLE \"references\"(id INTEGER PRIMARY KEY,cell_id INTEGER NOT NULL,base_form_id INTEGER NOT NULL,is_exterior INTEGER NOT NULL DEFAULT 0,pos_x REAL NOT NULL,pos_y REAL NOT NULL,pos_z REAL NOT NULL,rot_x REAL NOT NULL,rot_y REAL NOT NULL,rot_z REAL NOT NULL,scale REAL NOT NULL);
                  INSERT INTO statics(id,model_path,flags,bounds_valid) VALUES (10,'meshes/rock.nif',0,0);
                  INSERT INTO \"references\"(id,cell_id,base_form_id,is_exterior,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,scale) VALUES (100,1,10,0,0,0,0,0,0,0,1);",

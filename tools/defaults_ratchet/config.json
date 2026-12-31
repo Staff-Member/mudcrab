@@ -126,6 +126,7 @@
     "crates/converter/src/lod/terrain.rs",
     "crates/converter/src/terrain_pipeline.rs",
     "crates/engine/src/world/database.rs",
+    "crates/world-data/src/database.rs",
     "crates/engine/src/world/environment.rs",
     "crates/engine/src/world/imagespace.rs",
     "crates/engine/src/world/actor_catalog.rs",

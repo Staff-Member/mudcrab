@@ -3,7 +3,7 @@
 //! The VMAD property reader once read every value column as `Option<_>` and then replaced
 //! NULL with `0`, `""` or `false` (`object.unwrap_or(0)`, `string.unwrap_or_default()`). A
 //! corrupt row then looked like a real zero value. This test parses the production code of
-//! `crates/engine/src` and reports that shape: a fallback to a default value on a value that
+//! `crates/engine/src` and `crates/world-data/src` and reports that shape: a fallback to a default value on a value that
 //! comes from a SQLite row.
 //!
 //! A value comes from a row when it is
@@ -53,7 +53,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
     // The flags are read only with an enable parent, and `map_enable_inputs` rejects a parent
     // with no flags first.
     (
-        "crates/engine/src/world/database.rs",
+        "crates/world-data/src/database.rs",
         "map_enable_inputs",
         "parent_flags: parent_flags.unwrap_or(0),",
     ),
@@ -414,6 +414,7 @@ fn join_module(segments: &[String]) -> String {
 fn file_module_segments(relative: &str) -> Vec<String> {
     let trimmed = relative
         .strip_prefix("crates/engine/src/")
+        .or_else(|| relative.strip_prefix("crates/"))
         .unwrap_or(relative)
         .strip_suffix(".rs")
         .unwrap_or(relative);
@@ -1967,6 +1968,7 @@ fn the_engine_readers_keep_null_absent() {
     let workspace = root.parent().unwrap().parent().unwrap();
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
+    rust_files(&workspace.join("crates/world-data/src"), &mut files);
     files.sort();
     let owned_sources: Vec<(String, String, File)> = files
         .iter()

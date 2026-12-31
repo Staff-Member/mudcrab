@@ -57,7 +57,7 @@ const DOOR_COLUMNS: &str = "d.destination_ref_id,d.destination_cell_id,d.destina
 
 /// Stand-in for [`DOOR_COLUMNS`] in a database without the `door_links` table: every reference
 /// reads as a non-door, with the column order unchanged.
-const ABSENT_DOOR_COLUMNS: &str = "NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL";
+pub const ABSENT_DOOR_COLUMNS: &str = "NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL";
 
 const DOOR_JOIN: &str = " LEFT JOIN door_links d ON d.ref_id=r.id";
 
@@ -77,7 +77,7 @@ const DOOR_FNAM_TAG: [u8; 4] = *b"FNAM";
 
 /// The `FNAM` flags byte of an archived base `DOOR` record, or `None` when the blob does not decode
 /// or carries no `FNAM`. SQLite gives no alignment guarantee, so the blob is copied first.
-fn door_flags_from_record(record: &[u8]) -> Option<u8> {
+pub fn door_flags_from_record(record: &[u8]) -> Option<u8> {
     let mut aligned = rkyv::util::AlignedVec::<16>::with_capacity(record.len());
     aligned.extend_from_slice(record);
     let record = match rkyv::from_bytes::<shared::records::ArchivedRecordData, rkyv::rancor::Error>(
@@ -135,7 +135,7 @@ const LIGHT_JOIN: &str = " LEFT JOIN lights l ON l.id=r.base_form_id";
 /// The day colour of the reference's `XEMI` source (`docs/specs/converters/db-schema.md`). The
 /// `emittance` table and `references.emittance_id` are optional: an older database has neither.
 const EMITTANCE_COLUMNS: &str = "e.day_r,e.day_g,e.day_b";
-const ABSENT_EMITTANCE_COLUMNS: &str = "NULL,NULL,NULL";
+pub const ABSENT_EMITTANCE_COLUMNS: &str = "NULL,NULL,NULL";
 const EMITTANCE_JOIN: &str = " LEFT JOIN emittance e ON e.id=r.emittance_id";
 /// The twelve colour columns of the four day parts, in the order sunrise, day, sunset, night.
 /// They are read by name, so they sit after every positional column.
@@ -308,7 +308,7 @@ pub fn has_emittance(connection: &Connection) -> Result<bool> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum CellXclcWarning {
+pub enum CellXclcWarning {
     MissingDataColumn,
     NullData,
     CorruptRecord,
@@ -319,7 +319,7 @@ enum CellXclcWarning {
     UpperNibbleBits,
 }
 
-fn decode_cell_land_hide_flags(
+pub fn decode_cell_land_hide_flags(
     cell_id: u32,
     record: Option<&[u8]>,
     warnings: &mut HashSet<CellXclcWarning>,
@@ -417,20 +417,20 @@ fn decode_cell_land_hide_flags(
 /// column indices stable across database versions. Enable-state metadata is optional for legacy
 /// packages; the resolver survives cell unloads on this worker.
 pub struct ReferenceQuery {
-    columns: String,
-    joins: String,
-    parent_sql: String,
+    pub columns: String,
+    pub joins: String,
+    pub parent_sql: String,
     has_named_room_targets: bool,
     has_cell_data: bool,
     /// Whether a cell holds land; `None` for a database that cannot say.
     land_presence_sql: Option<&'static str>,
-    enable_states: EnableStateResolver,
-    enable_errors: HashSet<EnableStateError>,
+    pub enable_states: EnableStateResolver,
+    pub enable_errors: HashSet<EnableStateError>,
     cell_xclc_warnings: HashSet<CellXclcWarning>,
 }
 
 impl ReferenceQuery {
-    fn exterior_sql(&self) -> String {
+    pub fn exterior_sql(&self) -> String {
         let columns = &self.columns;
         let joins = &self.joins;
         format!(
@@ -439,7 +439,7 @@ impl ReferenceQuery {
         )
     }
 
-    fn interior_sql(&self) -> String {
+    pub fn interior_sql(&self) -> String {
         let columns = &self.columns;
         let joins = &self.joins;
         format!("SELECT {columns} FROM \"references\" r{joins} WHERE r.cell_id=?1")

@@ -198,13 +198,16 @@ pub fn write(database: &Path, path: &Path) -> Result<Packed> {
     })
 }
 
-/// Every key that the game can ask for: one for each exterior square, and every other cell.
+/// Every key that the game can ask for: one for each exterior square, and every other cell, also one
+/// that only its references name.
 pub fn cell_keys(connection: &Connection) -> Result<Vec<CellKey>> {
     let mut statement = connection.prepare(
         "SELECT DISTINCT worldspace_id,grid_x,grid_y,NULL FROM cells
          WHERE worldspace_id IS NOT NULL AND grid_x IS NOT NULL AND grid_y IS NOT NULL
          UNION ALL SELECT NULL,NULL,NULL,id FROM cells
-         WHERE worldspace_id IS NULL OR grid_x IS NULL OR grid_y IS NULL",
+         WHERE worldspace_id IS NULL OR grid_x IS NULL OR grid_y IS NULL
+         UNION ALL SELECT DISTINCT NULL,NULL,NULL,r.cell_id FROM \"references\" r
+         WHERE r.cell_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM cells c WHERE c.id=r.cell_id)",
     )?;
     let keys = statement
         .query_map([], |row| {
@@ -338,7 +341,7 @@ impl Areas {
         Ok(rkyv::from_bytes::<Area, Error>(&aligned)?)
     }
 
-    /// The same answer as [`load_cell`].
+    /// The same answer as [`load_cell`], except that an interior cell which is not one is an error.
     pub fn cell(
         &self,
         features: WorldDatabaseFeatures,
@@ -362,13 +365,9 @@ impl Areas {
                 }
                 .into());
             }
-            (None, CellKey::Interior(cell_id)) => Area {
-                cell_id,
-                land_hide_flags: 0,
-                authors_land: false,
-                missing: 0,
-                references: Vec::new(),
-            },
+            (None, CellKey::Interior(cell_id)) => {
+                color_eyre::eyre::bail!("no interior cell {cell_id:08X} in the packed areas")
+            }
         };
         Ok(CellPayload {
             generation,
@@ -531,6 +530,8 @@ mod tests {
         };
         let error = areas.cell(features, 7, nowhere).unwrap_err();
         assert!(error.downcast_ref::<NoExteriorCell>().is_some());
+        // An exterior cell is not an interior one.
+        assert!(areas.cell(features, 7, CellKey::Interior(10)).is_err());
     }
 
     #[test]
