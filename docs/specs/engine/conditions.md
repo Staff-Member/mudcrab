@@ -3,8 +3,9 @@
 Issues: Mudcrab-Team/mudcrab#580 and Mudcrab-Team/mudcrab#648.
 
 `crates/condition-rules` evaluates a condition list and holds the rules of the condition functions.
-`crates/engine/src/conditions.rs` reads the lists from the pack
-([database schema, section 22](../converters/db-schema.md)) and answers the functions from what the
+`crates/engine/src/conditions.rs` reads the lists from the
+[packed records](../converters/packed-world.md) (made from the tables in
+[database schema, section 22](../converters/db-schema.md)) and answers the functions from what the
 engine knows. [Dialogue](dialogue.md) uses the answers, but nothing in the game shows them yet. Quests
 and packages will use the same port.
 

@@ -273,14 +273,16 @@ async fn main() -> Result<()> {
             bail!("usage: converter pack <converted folder>");
         };
         let started = std::time::Instant::now();
-        let Some(packed) = converter::pipeline::write_packed_areas(Path::new(folder))? else {
+        let Some(packed) = converter::pipeline::write_packed_world(Path::new(folder))? else {
             bail!("{} has no skyrim_world.db", Path::new(folder).display());
         };
         println!(
-            "Packed {} areas with {} references ({} MB, {} ms)",
-            packed.cells,
-            packed.references,
-            packed.bytes / 1_000_000,
+            "Packed {} areas with {} references ({} MB) and {} records ({} MB), {} ms",
+            packed.areas.cells,
+            packed.areas.references,
+            packed.areas.bytes / 1_000_000,
+            packed.records.records,
+            packed.records.bytes / 1_000_000,
             started.elapsed().as_millis()
         );
         return Ok(());

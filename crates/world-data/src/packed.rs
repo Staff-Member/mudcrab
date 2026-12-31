@@ -63,14 +63,14 @@ fn key_of(key: CellKey) -> Key {
 }
 
 /// What tells one database from another: its length and SQLite's count of changes. A copy keeps it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    length: u64,
-    changes: u32,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    pub(crate) length: u64,
+    pub(crate) changes: u32,
 }
 
 impl Stamp {
-    fn of(database: &Path) -> Result<Self> {
+    pub(crate) fn of(database: &Path) -> Result<Self> {
         let mut file = File::open(database)?;
         let mut header = [0; 28];
         file.read_exact(&mut header)
@@ -252,7 +252,7 @@ pub struct Areas {
     references: (usize, usize),
 }
 
-fn array<const N: usize>(bytes: &[u8], at: usize) -> [u8; N] {
+pub(crate) fn array<const N: usize>(bytes: &[u8], at: usize) -> [u8; N] {
     let mut value = [0; N];
     value.copy_from_slice(&bytes[at..at + N]);
     value
@@ -437,7 +437,7 @@ fn with_features(
 }
 
 /// The first of `count` places that does not pass `before`.
-fn first_not_before(count: usize, before: impl Fn(usize) -> bool) -> usize {
+pub(crate) fn first_not_before(count: usize, before: impl Fn(usize) -> bool) -> usize {
     let (mut low, mut high) = (0, count);
     while low < high {
         let middle = low + (high - low) / 2;

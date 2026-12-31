@@ -15,7 +15,7 @@
 use crate::conditions::{
     ConditionList, EngineFacts, GAME_DAYS_PASSED, LiveFacts, PlayerPlace, RecordCache,
     StoryDispatch, StoryEvent, StoryHistory, StoryMember, StorySchedule, actor_value_number,
-    is_clock, load_lists, single,
+    is_clock, load_lists, open_records, single,
 };
 use crate::line_scripts::{LineScript, StageFunction, stage_functions};
 use crate::objectives::{ObjectiveChange, ObjectiveText};
@@ -32,6 +32,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use world_data::records::{
+    Placed, Property, PropertyValue as ValueRow, Records, Table as RecordTable,
+};
 
 /// VMAD property value types as the converter writes them to `script_properties` (the
 /// decoder is `crates/converter/src/records/vmad.rs`, `scalar` and `property`). An array of a
@@ -373,7 +376,7 @@ impl PropertyValue {
 }
 
 /// Read access to the converted world: which scripts a form carries and what the natives
-/// need to know about other forms. The engine uses [`SqliteForms`]; tests use a fake.
+/// need to know about other forms. The engine uses [`PackedForms`]; tests use a fake.
 pub trait FormSource {
     /// Names of the scripts attached to this form (a reference or a base record).
     fn script_names(&self, form_id: u32) -> Vec<String>;
@@ -2991,20 +2994,6 @@ fn alias_location(
 
 // ---- Property row decoding -----------------------------------------------------------
 
-/// One `script_property_values` row exactly as stored. A NULL column stays `None`: no
-/// column is ever replaced by `0`, an empty string or `false`.
-#[derive(Debug, Clone, Default, PartialEq)]
-struct ValueRow {
-    /// `value_index`: the element's position in the property.
-    index: i64,
-    object: Option<i64>,
-    alias: Option<i64>,
-    string: Option<String>,
-    integer: Option<i64>,
-    float_bits: Option<i64>,
-    boolean: Option<i64>,
-}
-
 /// Decode one value row of a scalar property type. The column that matches the type must
 /// hold a value. A NULL or out-of-range column is corrupt data and is reported, never
 /// turned into a default (#1095). The converter writes every column it needs for a type
@@ -3147,12 +3136,11 @@ fn decode_value(
     })
 }
 
-// ---- Sqlite form source --------------------------------------------------------------
+// ---- Packed form source --------------------------------------------------------------
 
-/// A [`FormSource`] over the converted pack's `skyrim_world.db`, opened read-only.
-pub struct SqliteForms {
-    connection: rusqlite::Connection,
-    scripted: HashSet<u32>,
+/// A [`FormSource`] over the packed records.
+pub struct PackedForms {
+    records: Rc<Records>,
     cache: Rc<RecordCache>,
     /// The converted scripts next to the database. `None` when the pack has none.
     script_defaults: Option<ScriptDefaults>,
@@ -3160,7 +3148,7 @@ pub struct SqliteForms {
     faults: std::cell::RefCell<Vec<String>>,
 }
 
-impl SqliteForms {
+impl PackedForms {
     /// Ask about the start of a new game, and keep the faults for the host's log.
     fn ask<T>(&self, question: impl FnOnce(&EngineFacts<'_>) -> T) -> T {
         self.ask_now(None, |facts| question(facts))
@@ -3202,7 +3190,7 @@ impl SqliteForms {
         question: impl FnOnce(&mut EngineFacts<'_>) -> T,
     ) -> T {
         let clock = scripts.and_then(|scripts| scripts.clock);
-        let mut facts = EngineFacts::new(&self.connection, scripts, clock.map(|(_, hour)| hour))
+        let mut facts = EngineFacts::new(&self.records, scripts, clock.map(|(_, hour)| hour))
             .with_days(clock.map(|(days, _)| days))
             .with_cache(self.cache.clone());
         // Without a clock for the first number, a condition that asks for chance stays unknown.
@@ -3225,42 +3213,15 @@ impl SqliteForms {
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
-        let connection = shared::database::open_read_only(path)
-            .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
-        let mut faults = Vec::new();
-        let scripted = {
-            let mut statement = connection
-                .prepare("SELECT DISTINCT form_id FROM scripts")
-                .map_err(|error| format!("{} has no scripts table: {error}", path.display()))?;
-            let rows = statement
-                .query_map([], |row| row.get::<_, u32>(0))
-                .map_err(|error| error.to_string())?;
-            let mut scripted = HashSet::new();
-            for row in rows {
-                match row {
-                    Ok(form_id) => {
-                        scripted.insert(form_id);
-                    }
-                    Err(error) => faults.push(format!(
-                        "a scripts row has an unreadable form_id; its scripts do not attach: {error}"
-                    )),
-                }
-            }
-            scripted
-        };
-        // The in-house record reader writes properties to these two tables. The legacy reader
+        let records = open_records(path)?;
+        if !records.has(RecordTable::Scripts) {
+            return Err(format!("{} has no scripts table", path.display()));
+        }
+        // The in-house record reader writes properties to tables of their own. The legacy reader
         // stores them as JSON in `scripts.properties_json` instead, which this host does not
         // read. Refuse such a pack: attaching its scripts without their properties would
         // silently run them with every property `None`.
-        let property_tables: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
-                 AND name IN ('script_properties', 'script_property_values')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?;
-        if property_tables != 2 {
+        if !records.has(RecordTable::ScriptProperties) {
             return Err(format!(
                 "{} has no script_properties and script_property_values tables, so it was made \
                  by the legacy record reader, which stores script properties as JSON. Regenerate \
@@ -3268,6 +3229,7 @@ impl SqliteForms {
                 path.display()
             ));
         }
+        let faults = records.damage()?;
         let scripts = path.with_file_name("scripts");
         let script_defaults = scripts
             .is_dir()
@@ -3275,147 +3237,65 @@ impl SqliteForms {
             .transpose()
             .map_err(|error| format!("cannot read the scripts of the pack: {error}"))?;
         Ok(Self {
-            connection,
-            scripted,
+            records,
             cache: Rc::default(),
             script_defaults,
             faults: std::cell::RefCell::new(faults),
         })
     }
 
-    fn one_u32(&self, sql: &str, id: u32) -> Option<u32> {
-        self.connection
-            .prepare_cached(sql) // silent-ok: the schema is checked at open; an error means no value.
-            .ok()?
-            .query_row([id], |row| row.get::<_, Option<u32>>(0)) // silent-ok: an absent row means no value.
-            .ok()
-            .flatten()
+    /// Keep an error for the log. An absent row is `None` as well.
+    fn read<T>(&self, answer: Result<Option<T>, String>) -> Option<T> {
+        answer.unwrap_or_else(|error| {
+            self.faults.borrow_mut().push(error);
+            None
+        })
+    }
+
+    fn placed(&self, reference: u32) -> Option<Placed> {
+        self.read(self.records.placed(reference))
     }
 }
 
 /// The properties that a record gives one of its scripts.
 pub fn authored_properties(
-    connection: &rusqlite::Connection,
+    records: &Records,
     form_id: u32,
     script_name: &str,
 ) -> Vec<ScriptProperty> {
-    // A statement or row that cannot be read becomes an unreadable property, which the
-    // host logs. It is never dropped, and its columns are never replaced by zero values.
-    let mut properties = match connection.prepare_cached(
-        "SELECT property_index, name, property_type, status, value_count \
-         FROM script_properties \
-         WHERE form_id = ?1 AND script_name = ?2 ORDER BY property_index",
-    ) {
-        Ok(statement) => statement,
-        Err(error) => {
-            return vec![ScriptProperty::unreadable(
-                "<script_properties>",
-                format!("cannot read script_properties: {error}"),
-            )];
+    // What cannot be read becomes an unreadable property, which the host logs. It is never dropped,
+    // and its columns are never replaced by zero values.
+    match records.script_properties(form_id, script_name) {
+        Ok(properties) => {
+            let properties = properties.into_iter();
+            properties
+                .map(|property| {
+                    let Property {
+                        name,
+                        kind,
+                        status,
+                        value_count,
+                        values,
+                        ..
+                    } = property;
+                    let rows = values.into_iter().map(Ok).collect();
+                    decode_property(name, kind, status, value_count, rows)
+                })
+                .collect()
         }
-    };
-    let mut values = match connection.prepare_cached(
-        "SELECT object_form_id, alias_id, string_value, integer_value, float_bits, boolean_value, \
-         value_index FROM script_property_values \
-         WHERE form_id = ?1 AND script_name = ?2 AND property_index = ?3 ORDER BY value_index",
-    ) {
-        Ok(statement) => statement,
-        Err(error) => {
-            return vec![ScriptProperty::unreadable(
-                "<script_property_values>",
-                format!("cannot read script_property_values: {error}"),
-            )];
-        }
-    };
-    let headers = match properties.query_map(rusqlite::params![form_id, script_name], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
-            row.get::<_, i64>(3)?,
-            row.get::<_, i64>(4)?,
-        ))
-    }) {
-        Ok(headers) => headers,
-        Err(error) => {
-            return vec![ScriptProperty::unreadable(
-                "<script_properties>",
-                error.to_string(),
-            )];
-        }
-    };
-    headers
-        .map(|header| {
-            let (index, name, kind, status, count) = match header {
-                Ok(header) => header,
-                Err(error) => {
-                    return ScriptProperty::unreadable(
-                        "<unreadable property row>",
-                        error.to_string(),
-                    );
-                }
-            };
-            // A Removed property's rows are read too, so damage in them is reported.
-            let rows: Vec<Result<ValueRow, String>> =
-                match values.query_map(rusqlite::params![form_id, script_name, index], |row| {
-                    Ok(ValueRow {
-                        object: row.get(0)?,
-                        alias: row.get(1)?,
-                        string: row.get(2)?,
-                        integer: row.get(3)?,
-                        float_bits: row.get(4)?,
-                        boolean: row.get(5)?,
-                        index: row.get(6)?,
-                    })
-                }) {
-                    Ok(rows) => rows
-                        .map(|row| row.map_err(|error| error.to_string()))
-                        .collect(),
-                    Err(error) => vec![Err(error.to_string())],
-                };
-            decode_property(name, kind, status, count, rows)
-        })
-        .collect()
+        Err(error) => vec![ScriptProperty::unreadable("<script_properties>", error)],
+    }
 }
 
-impl FormSource for SqliteForms {
+impl FormSource for PackedForms {
     fn script_names(&self, form_id: u32) -> Vec<String> {
-        if !self.scripted.contains(&form_id) {
-            return Vec::new();
-        }
-        let fault = |error: rusqlite::Error| {
-            self.faults.borrow_mut().push(format!(
-                "a script name of {form_id:08X} cannot be read; that script does not attach: {error}"
-            ));
-        };
-        let mut statement = match self.connection.prepare_cached(
-            "SELECT script_name FROM scripts WHERE form_id = ?1 ORDER BY script_name",
-        ) {
-            Ok(statement) => statement,
-            Err(error) => {
-                fault(error);
-                return Vec::new();
-            }
-        };
-        let rows = match statement.query_map([form_id], |row| row.get::<_, String>(0)) {
-            Ok(rows) => rows,
-            Err(error) => {
-                fault(error);
-                return Vec::new();
-            }
-        };
-        let mut names = Vec::new();
-        for row in rows {
-            match row {
-                Ok(name) => names.push(name),
-                Err(error) => fault(error),
-            }
-        }
-        names
+        // silent-ok: `read` keeps the error for the log.
+        self.read(self.records.scripts(form_id).map(Some))
+            .unwrap_or_default()
     }
 
     fn script_properties(&self, form_id: u32, script_name: &str) -> Vec<ScriptProperty> {
-        authored_properties(&self.connection, form_id, script_name)
+        authored_properties(&self.records, form_id, script_name)
     }
 
     fn story_schedule(&self, event: &StoryEvent) -> Option<StorySchedule> {
@@ -3481,7 +3361,7 @@ impl FormSource for SqliteForms {
                 functions.sort_by_key(|function| function.entry);
                 let lists = match functions.is_empty() {
                     true => Vec::new(),
-                    false => load_lists(facts.connection(), quest)?,
+                    false => load_lists(facts.records(), quest)?,
                 };
                 if !lists.is_empty() {
                     *facts.memory().borrow_mut() = (*world.live.memory).clone();
@@ -3579,37 +3459,21 @@ impl FormSource for SqliteForms {
     }
 
     fn owning_quest(&self, line: u32) -> Option<u32> {
-        let topic = self.one_u32("SELECT topic_id FROM info_topics WHERE info_id = ?1", line)?;
+        let topic = self.read(self.records.line_topic(line))?;
         self.ask(|facts| facts.fields(topic, "DIAL")?.link(b"QNAM"))
     }
 
     fn base_form(&self, reference: u32) -> Option<u32> {
-        self.one_u32(
-            "SELECT base_form_id FROM \"references\" WHERE id = ?1",
-            reference,
-        )
+        self.placed(reference)?.base
     }
 
     fn record_type(&self, form_id: u32) -> Option<String> {
-        self.connection
-            .prepare_cached("SELECT record_type FROM records WHERE form_id = ?1") // silent-ok: an error means no record type.
-            .ok()?
-            .query_row([form_id], |row| row.get::<_, String>(0)) // silent-ok: an absent row means no record type.
-            .ok()
+        let tag = self.read(self.records.record_type(form_id))?;
+        Some(String::from_utf8_lossy(&tag).into_owned())
     }
 
     fn linked_ref(&self, reference: u32, keyword: Option<u32>) -> Option<u32> {
-        self.connection
-            .prepare_cached(
-                "SELECT linked_ref_id FROM reference_linked_refs \
-                 WHERE reference_id = ?1 AND keyword_id IS ?2 ORDER BY position LIMIT 1",
-            ) // silent-ok: an error means no linked reference.
-            .ok()?
-            .query_row(rusqlite::params![reference, keyword], |row| {
-                row.get::<_, Option<u32>>(0)
-            }) // silent-ok: an absent row means no linked reference.
-            .ok()
-            .flatten()
+        self.read(self.records.link(reference, keyword))?.linked
     }
 
     fn take_faults(&self) -> Vec<String> {
@@ -3619,11 +3483,9 @@ impl FormSource for SqliteForms {
     fn initially_enabled(&self, reference: u32) -> bool {
         // The "initially disabled" header flag, the one the streamer's enable-state resolver
         // reads. Enable-parent chains are not followed here.
-        self.one_u32(
-            "SELECT header_flags FROM \"references\" WHERE id = ?1",
-            reference,
-        )
-        .is_none_or(|flags| flags & INITIALLY_DISABLED == 0)
+        self.placed(reference)
+            .and_then(|placed| placed.header_flags)
+            .is_none_or(|flags| flags & INITIALLY_DISABLED == 0)
     }
 }
 
@@ -3894,15 +3756,12 @@ mod tests {
         let pack = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
         let scripts = std::env::var("MUDCRAB_CONDITION_SCRIPTS").unwrap();
         let pack = Path::new(&pack);
-        let connection = rusqlite::Connection::open(pack).unwrap();
-        let facts = EngineFacts::new(&connection, None, None);
+        let packed = Rc::new(Records::open(pack).unwrap());
+        let facts = EngineFacts::new(&packed, None, None);
         let records = |kind: &str| -> Vec<u32> {
-            let sql = "SELECT form_id FROM records WHERE record_type = ?1";
-            let mut records = connection.prepare(sql).unwrap();
-            let records = records.query_map([kind], |row| row.get(0)).unwrap();
-            records.map(Result::unwrap).collect()
+            packed.of_type(kind.as_bytes().try_into().unwrap()).unwrap()
         };
-        let forms = Rc::new(SqliteForms::open(pack).unwrap());
+        let forms = Rc::new(PackedForms::open(pack).unwrap());
         let mut config = HostConfig::new(scripts);
         config.memory_limit = 4 << 30;
         let host = PapyrusHost::new(config, forms).unwrap();
@@ -4485,12 +4344,12 @@ return Script
             return;
         };
         let pack = Path::new(&pack);
-        let forms = SqliteForms::open(&pack.join("skyrim_world.db")).unwrap();
+        let forms = PackedForms::open(&pack.join("skyrim_world.db")).unwrap();
 
         // #1095: no retail row is refused by the stricter reader.
         let (mut read, mut removed, mut aliased) = (0, 0, 0);
         let mut unreadable = Vec::new();
-        for &form in &forms.scripted {
+        for form in forms.records.ids(RecordTable::Scripts) {
             for script in forms.script_names(form) {
                 for property in forms.script_properties(form, &script) {
                     read += 1;
@@ -4880,18 +4739,23 @@ return Script
             )
             .unwrap();
         drop(connection);
-        let error = SqliteForms::open(&path).err().expect("refused");
+        let error = PackedForms::open(&path).err().expect("refused");
         assert!(error.contains("legacy record reader"), "{error}");
 
         let connection = rusqlite::Connection::open(&path).unwrap();
         connection
             .execute_batch(
-                "CREATE TABLE script_properties(form_id INTEGER); \
-                 CREATE TABLE script_property_values(form_id INTEGER);",
+                "CREATE TABLE script_properties(form_id INTEGER, script_name TEXT, \
+                 property_index INTEGER, name TEXT, property_type INTEGER, status INTEGER, \
+                 value_count INTEGER); \
+                 CREATE TABLE script_property_values(form_id INTEGER, script_name TEXT, \
+                 property_index INTEGER, value_index INTEGER, object_form_id INTEGER, \
+                 alias_id INTEGER, string_value TEXT, integer_value INTEGER, float_bits INTEGER, \
+                 boolean_value INTEGER);",
             )
             .unwrap();
         drop(connection);
-        assert!(SqliteForms::open(&path).is_ok());
+        assert!(PackedForms::open(&path).is_ok());
     }
 
     #[test]
@@ -5495,7 +5359,7 @@ return Script
             )
             .unwrap();
         drop(connection);
-        let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
+        let forms = PackedForms::open(&dir.path().join("skyrim_world.db")).unwrap();
         let properties = forms.script_properties(REFERENCE, "S");
         let by_name = |name: &str| properties.iter().find(|p| p.name == name).unwrap();
         let unreadable = |name: &str| {
@@ -5575,7 +5439,7 @@ return Script
             expected.last_mut().unwrap().name = name;
         }
         drop(connection);
-        let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
+        let forms = PackedForms::open(&dir.path().join("skyrim_world.db")).unwrap();
         assert_eq!(forms.script_properties(REFERENCE, "S"), expected);
     }
 
@@ -6815,7 +6679,7 @@ return Script
             "INSERT INTO condition_lists VALUES (82,'SMQN',0,'CITC',0,1);
              INSERT INTO record_conditions VALUES (82,'SMQN',0,0,0,0,1,NULL,576,{key},NULL,NULL,83,83,NULL,0,NULL,-1);"
         )).unwrap();
-        let forms = Rc::new(SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap());
+        let forms = Rc::new(PackedForms::open(&dir.path().join("skyrim_world.db")).unwrap());
         let host = host_with_source(dir.path(), forms.clone());
         let player = proxy(host.lua(), host.runtime(), PLAYER_REFERENCE, "Actor").unwrap();
         call(
@@ -6948,7 +6812,7 @@ return Script
              INSERT INTO record_conditions VALUES ({QUEST},'QUST',13,0,0,0,1,NULL,136,{PLAYER_REFERENCE},{PLAYER_REFERENCE},NULL,NULL,NULL,NULL,7,NULL,7);"
         )).unwrap();
         drop(connection);
-        let forms = Rc::new(SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap());
+        let forms = Rc::new(PackedForms::open(&dir.path().join("skyrim_world.db")).unwrap());
         let host = host_with_source(dir.path(), forms.clone());
         let mut request = StoryDispatch {
             node: 83,
@@ -7072,7 +6936,7 @@ return Script
         }
         drop(connection);
         let path = dir.path().join("skyrim_world.db");
-        let open = || Some(SqliteForms::open(&path).unwrap());
+        let open = || Some(PackedForms::open(&path).unwrap());
         let forms = RefCell::new(open());
         // Nothing can write while the game holds the database.
         let change = |sql: &str| {
@@ -7150,7 +7014,7 @@ return Script
                 )),
                 1
             );
-            let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
+            let forms = PackedForms::open(&dir.path().join("skyrim_world.db")).unwrap();
             assert_eq!(forms.quest_stages(QUEST).is_some(), count == 1);
             assert_eq!(forms.stages_unreadable(QUEST), count == 0);
             // No stage is there to set, or nobody knows which ones there are.
@@ -7163,7 +7027,7 @@ return Script
                 .iter()
                 .any(|line| line.contains("not known; it stays"));
             assert_eq!(told, count == 0, "{reports:?}");
-            let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
+            let forms = PackedForms::open(&dir.path().join("skyrim_world.db")).unwrap();
             assert_eq!(forms.stage_functions(&world, QUEST, 10).len(), count);
             assert_eq!(
                 forms
@@ -7183,7 +7047,7 @@ return Script
         let lost =
             format!("INSERT INTO condition_lists VALUES ({QUEST}, 'QUST', 9, NULL, NULL, 0)");
         assert_eq!(change(&lost), 1);
-        let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
+        let forms = PackedForms::open(&dir.path().join("skyrim_world.db")).unwrap();
         for stage in [5, 10] {
             assert_eq!(forms.stage_functions(&world, QUEST, stage).len(), 0);
         }
@@ -7428,7 +7292,7 @@ return Script
             ))
             .unwrap();
         drop(connection);
-        let forms = SqliteForms::open(&dir.path().join("skyrim_world.db")).unwrap();
+        let forms = PackedForms::open(&dir.path().join("skyrim_world.db")).unwrap();
         let mut host = host_with_source(dir.path(), Rc::new(forms));
         let report = host.attach_reference(REFERENCE);
         assert!(

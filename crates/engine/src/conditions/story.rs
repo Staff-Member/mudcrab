@@ -71,7 +71,7 @@ impl EngineFacts<'_> {
     }
 
     fn story_lists(&self, owner: u32) -> Option<Vec<ConditionList>> {
-        match load_lists(self.connection, owner) {
+        match load_lists(&self.records, owner) {
             Ok(lists) => Some(lists),
             Err(error) => {
                 self.faults.borrow_mut().push(error);

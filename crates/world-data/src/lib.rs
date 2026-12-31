@@ -4,3 +4,4 @@
 pub mod areas;
 pub mod database;
 pub mod packed;
+pub mod records;

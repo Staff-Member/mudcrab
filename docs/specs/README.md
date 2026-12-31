@@ -43,6 +43,7 @@ Offline asset transpilation specs handled by the `converter` crate:
 - 📄 **[`pipeline.md`](converters/pipeline.md)** — Master offline conversion architecture and pipeline matrix.
 - 📄 **[`esm-to-sqlite.md`](converters/esm-to-sqlite.md)** — `Skyrim.esm` parsing strategy, SQLite export, and `rkyv` zero-copy terrain cache.
 - 📄 **[`db-schema.md`](converters/db-schema.md)** — Complete SQLite 3 database DDL schema (`skyrim_world.db`), table constraints, and indices.
+- 📄 **[`packed-world.md`](converters/packed-world.md)** — The packed files that the game reads instead of the database, and the rules for new readers.
 - 📄 **[`nif-to-gltf.md`](converters/nif-to-gltf.md)** — Converting `.nif` geometry, material shaders, and skin weights to `glTF 2.0`.
 - 📄 **[`textures.md`](converters/textures.md)** — How the engine reads the game's own textures.
 - 📄 **[`pex-to-lua.md`](converters/pex-to-lua.md)** — Papyrus `.pex` bytecode decompilation to sandboxed `Luau`.
