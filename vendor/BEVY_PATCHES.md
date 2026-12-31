@@ -33,6 +33,7 @@ crate and the `zstd` change in one commit: compare it with the published crate t
 | Scenes without node and mesh assets, `GltfLoaderSettings::load_nodes` (Mudcrab-only) | `bevy_gltf` | this change | not on `main` yet |
 | Bind group textures checked once per pass (Mudcrab-only) | `wgpu-core` | this change | not on `main` yet |
 | Instance lists and their bind groups kept while unchanged (Mudcrab-only) | `bevy_render`, `bevy_pbr` | this change | not on `main` yet |
+| Scene copies that insert the components of an entity together (Mudcrab-only) | `bevy_world_serialization` | this change | not on `main` yet |
 
 Upstream states below are as of the date in the table.
 
@@ -60,6 +61,7 @@ Upstream states below are as of the date in the table.
 | `bevy_image` | Widen the `zstd` requirement to `0.14.3` for four RustSec advisories | none (Mudcrab-only manifest change) | n/a | see [`bevy_image/README.mudcrab.md`](bevy_image/README.mudcrab.md) | `Cargo.toml` | the whole change | Drop it when the Bevy image release Mudcrab uses accepts the fixed Zstd dependencies. |
 | `bevy_image` | Return a load error instead of panicking when loading UASTC KTX2 with `CompressedImageFormats::NONE`, size source slices in 4×4 (16-byte) UASTC blocks, and bounds-check level slices before transcoding | [bevy#26295](https://github.com/bevyengine/bevy/issues/26295), [bevy#26777](https://github.com/bevyengine/bevy/issues/26777) | **Open** upstream issues, 2026-12-12 | Mudcrab's own patch in `vendor/bevy_image/src/ktx2.rs` | `src/ktx2.rs` | `mudcrab:` marker comments; `crates/engine/tests/native_ktx2_loads_in_bevy.rs` tests UASTC loading with `CompressedImageFormats::NONE` and short slices | Drop the patch when an upstream Bevy release fixes UASTC loading with `CompressedImageFormats::NONE` and short-slice bounds checking. |
 | `bevy_image` | Check each RGB8 level holds the pixels its header declares before expanding it to RGBA8, and include the depth of 3D textures | none reported | n/a | Mudcrab's own patch, written for 0.19.0 | `src/ktx2.rs` | `mudcrab:` marker comment; `crates/engine/tests/native_ktx2_loads_in_bevy.rs` tests RGB8 expansion, truncated levels and oversized headers | Drop it when an upstream Bevy release bounds the RGB8 expansion. |
+| `bevy_world_serialization` | Look the component types of a scene up once per archetype and insert all components of a copied entity in one step, except relationships. Bevy looks them up for every entity and inserts them one by one, and each insert moves the entity to another table | Mudcrab; no upstream issue | **Mudcrab-only**, 2026-12-31 | Written for `vendor/bevy_world_serialization` | `bevy_world_serialization/src/world_asset.rs` | `mudcrab:` marker comments; test `crates/engine/tests/scene_copy.rs` | Drop this patch when Bevy inserts the components of a copied scene entity together |
 
 ## Checking a carried change
 

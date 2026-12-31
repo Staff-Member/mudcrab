@@ -1,18 +1,21 @@
-use core::any::TypeId;
+use alloc::{boxed::Box, vec::Vec};
+use core::{alloc::Layout, any::TypeId, ptr::NonNull};
 
 use crate::reflect_utils::clone_reflect_value;
 use crate::{DynamicWorld, WorldInstanceSpawnError};
 use bevy_asset::Asset;
 use bevy_ecs::resource::IS_RESOURCE;
 use bevy_ecs::{
-    component::ComponentCloneBehavior,
+    archetype::Archetype,
+    component::{ComponentCloneBehavior, ComponentId},
     entity::{Entity, EntityHashMap, SceneEntityMapper},
     entity_disabling::DefaultQueryFilters,
+    ptr::OwningPtr,
     reflect::{AppTypeRegistry, ReflectComponent, ReflectResource},
     relationship::RelationshipHookMode,
-    world::World,
+    world::{EntityWorldMut, World},
 };
-use bevy_reflect::{TypePath, TypeRegistry};
+use bevy_reflect::{Reflect, ReflectFromReflect, TypePath, TypeRegistration, TypeRegistry};
 
 /// A composition of [`World`] objects.
 ///
@@ -146,61 +149,165 @@ impl WorldAsset {
             if archetype.contains(IS_RESOURCE) {
                 continue;
             }
+            if archetype.is_empty() {
+                continue;
+            }
+            // mudcrab: changed. Bevy looked every component up again for every entity, and inserted them
+            // one by one. Each insert moves the entity to another table, about nine times for a mesh.
+            // Here the parts of an archetype are looked up once, and an entity gets all but its
+            // relationships in one insert.
+            let parts = self.parts(archetype, world, &type_registry)?;
             for scene_entity in archetype.entities() {
                 let entity = *entity_map
                     .get(&scene_entity.id())
                     .expect("should have previously spawned an entity");
-
-                for component_id in archetype.iter_components() {
-                    let component_info = self
-                        .world
-                        .components()
-                        .get_info(component_id)
-                        .expect("component_ids in archetypes should have ComponentInfo");
-
-                    if matches!(
-                        *component_info.clone_behavior(),
-                        ComponentCloneBehavior::Ignore
-                    ) {
-                        continue;
+                let source = self.world.entity(scene_entity.id());
+                // If a component references entities in the source world, it is updated to the
+                // entities in the destination world.
+                SceneEntityMapper::world_scope(entity_map, world, |world, mapper| {
+                    let mut together = Vec::with_capacity(parts.len());
+                    let mut single = Vec::new();
+                    for part in &parts {
+                        let Some(component) = part.reflect.reflect(source) else {
+                            continue;
+                        };
+                        if part.together
+                            && let Some(mut value) = clone_concrete(component, part.registration)
+                        {
+                            part.reflect.map_entities(value.as_mut(), mapper);
+                            together.push((part, value));
+                        } else {
+                            single.push((part, component));
+                        }
                     }
-
-                    let registration = type_registry
-                        .get(component_info.type_id().unwrap())
-                        .ok_or_else(|| WorldInstanceSpawnError::UnregisteredType {
-                            std_type_name: component_info.name(),
-                        })?;
-                    let reflect_component =
-                        registration.data::<ReflectComponent>().ok_or_else(|| {
-                            WorldInstanceSpawnError::UnregisteredComponent {
-                                type_path: registration.type_info().type_path().to_string(),
-                            }
-                        })?;
-
-                    let Some(component) = reflect_component
-                        .reflect(self.world.entity(scene_entity.id()))
-                        .map(|component| {
-                            clone_reflect_value(component.as_partial_reflect(), registration)
-                        })
-                    else {
-                        continue;
-                    };
-
-                    // If this component references entities in the source world,
-                    // update them to the entities in the destination world.
-                    SceneEntityMapper::world_scope(entity_map, world, |world, mapper| {
-                        reflect_component.apply_or_insert_mapped(
-                            &mut world.entity_mut(entity),
-                            component.as_partial_reflect(),
+                    let mut entity = world.entity_mut(entity);
+                    insert_together(&mut entity, together);
+                    for (part, component) in single {
+                        part.reflect.apply_or_insert_mapped(
+                            &mut entity,
+                            clone_reflect_value(component.as_partial_reflect(), part.registration)
+                                .as_partial_reflect(),
                             &type_registry,
                             mapper,
                             RelationshipHookMode::Skip,
                         );
-                    });
-                }
+                    }
+                });
             }
         }
 
         Ok(())
+    }
+
+    // mudcrab: added.
+    /// The components of `archetype` that a copy of its entities gets.
+    fn parts<'a>(
+        &self,
+        archetype: &Archetype,
+        world: &mut World,
+        type_registry: &'a TypeRegistry,
+    ) -> Result<Vec<Part<'a>>, WorldInstanceSpawnError> {
+        let mut parts = Vec::new();
+        for component_id in archetype.iter_components() {
+            let component_info = self
+                .world
+                .components()
+                .get_info(component_id)
+                .expect("component_ids in archetypes should have ComponentInfo");
+            if matches!(
+                *component_info.clone_behavior(),
+                ComponentCloneBehavior::Ignore
+            ) {
+                continue;
+            }
+            let type_id = component_info.type_id().unwrap();
+            let registration = type_registry.get(type_id).ok_or_else(|| {
+                WorldInstanceSpawnError::UnregisteredType {
+                    std_type_name: component_info.name(),
+                }
+            })?;
+            let reflect = registration.data::<ReflectComponent>().ok_or_else(|| {
+                WorldInstanceSpawnError::UnregisteredComponent {
+                    type_path: registration.type_info().type_path().to_string(),
+                }
+            })?;
+            parts.push(Part {
+                registration,
+                reflect,
+                id: reflect.register_component(world),
+                layout: component_info.layout(),
+                // The hooks of a relationship must not run, because both of its sides are copied.
+                // Only the insert of a single component can leave them out.
+                together: component_info.relationship_accessor().is_none(),
+            });
+        }
+        Ok(parts)
+    }
+}
+
+// mudcrab: added.
+/// One component type of an archetype that is copied.
+struct Part<'a> {
+    registration: &'a TypeRegistration,
+    reflect: &'a ReflectComponent,
+    /// Its id in the destination world.
+    id: ComponentId,
+    /// The layout of the component's type.
+    layout: Layout,
+    /// Whether it can be inserted with others.
+    together: bool,
+}
+
+// mudcrab: added.
+/// A copy of `value` in its own type, or `None` when only a dynamic copy can be made.
+fn clone_concrete(
+    value: &dyn Reflect,
+    registration: &TypeRegistration,
+) -> Option<Box<dyn Reflect>> {
+    value
+        .reflect_clone()
+        .ok()
+        .or_else(|| {
+            registration
+                .data::<ReflectFromReflect>()
+                .and_then(|from_reflect| from_reflect.from_reflect(value.as_partial_reflect()))
+        })
+        .filter(|copy| copy.as_any().type_id() == registration.type_id())
+}
+
+// mudcrab: added.
+/// Inserts components in one step. Each value has the type of its part.
+#[expect(
+    unsafe_code,
+    reason = "Bevy inserts components of types known at run time by pointer only."
+)]
+fn insert_together(entity: &mut EntityWorldMut, values: Vec<(&Part, Box<dyn Reflect>)>) {
+    if values.is_empty() {
+        return;
+    }
+    let ids: Vec<ComponentId> = values.iter().map(|(part, _)| part.id).collect();
+    let values: Vec<(NonNull<u8>, Layout)> = values
+        .into_iter()
+        .map(|(part, value)| {
+            assert_eq!(value.as_any().type_id(), part.registration.type_id());
+            // The box is given up here: the insert moves the component out of it.
+            let value = NonNull::from(Box::leak(value)).cast::<u8>();
+            (value, part.layout)
+        })
+        .collect();
+    // SAFETY: `register_component` of the destination world gave the ids. The assertion above makes
+    // each pointer refer to a valid value of the id's type, which nothing else uses any more.
+    unsafe {
+        entity.insert_by_ids(
+            &ids,
+            values.iter().map(|(value, _)| OwningPtr::new(*value)),
+        );
+    }
+    for (value, layout) in values {
+        if layout.size() != 0 {
+            // SAFETY: The value was in a box of its type, so the global allocator gave out this memory
+            // with this layout. The component was moved out, so nothing is left to drop.
+            unsafe { alloc::alloc::dealloc(value.as_ptr(), layout) };
+        }
     }
 }
