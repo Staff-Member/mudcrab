@@ -222,7 +222,11 @@ impl Numbers {
                 self.event(on);
                 self.event(off);
             }
-            Part::File(_) | Part::Expressions(_) | Part::Unread(_) => {}
+            Part::File(_)
+            | Part::Expressions(_)
+            | Part::TellActive { .. }
+            | Part::SampleSpeed
+            | Part::Unread(_) => {}
         }
     }
 
@@ -273,6 +277,7 @@ mod tests {
                     field: "x".into(),
                     source: binding,
                 }],
+                enabled: true,
                 part: node,
             }],
             events: events.iter().map(|&event| event.into()).collect(),
@@ -305,6 +310,7 @@ mod tests {
                 file.nodes.push(Node {
                     name: "back".into(),
                     bindings: Vec::new(),
+                    enabled: true,
                     part: Part::File("First".into()),
                 });
                 Ok(file)

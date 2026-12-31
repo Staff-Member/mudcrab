@@ -4,6 +4,7 @@ use animation_rules::{
     behavior::{Behavior, Part, Variable},
     formula::{Formula, Statement},
     graph::Graph,
+    player::{Player, Playing, Rules},
 };
 use game_files::{bsa::iter_raw_entries, detection::find_skyrim_data_dir};
 use std::collections::BTreeMap;
@@ -101,9 +102,8 @@ fn every_behavior_file_of_the_game_reads() {
     assert_eq!(names, distant);
 }
 
-#[test]
-#[ignore = "needs an installed Skyrim"]
-fn the_files_of_a_person_join() {
+/// The joined graph of a person, and how many files it has.
+fn person() -> (Graph, usize) {
     let folder = find_skyrim_data_dir().expect("Skyrim's data folder");
     let archive = std::fs::read(folder.join("Skyrim - Animations.bsa")).unwrap();
     let entries = iter_raw_entries(&archive).unwrap();
@@ -116,6 +116,13 @@ fn the_files_of_a_person_join() {
         Behavior::read(&entry.expect("a file of the archive").decompress()?)
     })
     .unwrap();
+    (graph, files)
+}
+
+#[test]
+#[ignore = "needs an installed Skyrim"]
+fn the_files_of_a_person_join() {
+    let (graph, files) = person();
     println!(
         "{files} files, {} nodes, {} events, {} variables",
         graph.nodes.len(),
@@ -135,4 +142,80 @@ fn the_files_of_a_person_join() {
             .iter()
             .any(|node| matches!(node.part, Part::File(_)))
     );
+}
+
+#[test]
+#[ignore = "needs an installed Skyrim"]
+fn a_person_stands_walks_and_stops() {
+    let (graph, _) = person();
+    let rules = Rules::new(graph);
+    assert_eq!(rules.refused, [""; 0]);
+    let mut player = Player::new(&rules);
+    let variable = |name: &str| rules.graph.variable(name).expect(name);
+    let event = |name: &str| rules.graph.event(name).expect(name);
+    player.set(variable("IsPlayer"), 0.0);
+    player.set(variable("IsNPC"), 1.0);
+    const STEP: f32 = 1.0 / 30.0;
+    let mut feet = 0;
+    // Two seconds; the answer is the clips at the end of them.
+    let mut run = |player: &mut Player| -> Vec<String> {
+        let mut before: Vec<Playing> = Vec::new();
+        for _ in 0..60 {
+            let update = player.update(&rules, STEP, |_| Some(1.0));
+            let share: f32 = update.clips.iter().map(|clip| clip.weight).sum();
+            assert!((share - 1.0).abs() < 1e-4, "{share}");
+            for clip in &update.clips {
+                let same = |other: &&Playing| other.node == clip.node;
+                for other in update.clips.iter().filter(same) {
+                    assert_eq!(
+                        other.time, clip.time,
+                        "layers of one clip are at one moment"
+                    );
+                }
+                let Some(old) = before.iter().find(same) else {
+                    continue;
+                };
+                let Part::Clip(part) = &rules.graph.node(clip.node).part else {
+                    panic!("{clip:?} is no clip");
+                };
+                let length = 1.0 - part.crop_start - part.crop_end;
+                assert!((part.crop_start..=1.0 - part.crop_end).contains(&clip.time));
+                // A blend can speed a clip up, but never several times over.
+                let step = (clip.time - old.time).rem_euclid(length);
+                assert!(step < 1.9 * STEP, "{step} {part:?}");
+            }
+            feet += update
+                .sent
+                .iter()
+                .filter(|notice| rules.graph.events[notice.event as usize].starts_with("Foot"))
+                .count();
+            before = update.clips;
+        }
+        let path = |clip: &Playing| match &rules.graph.node(clip.node).part {
+            Part::Clip(clip) => clip.path.to_lowercase(),
+            other => panic!("{other:?} plays"),
+        };
+        before.iter().map(path).collect()
+    };
+    let plays = |clips: &[String], name: &str| {
+        assert!(
+            clips.iter().any(|clip| clip.contains(name)),
+            "{name}: {clips:#?}"
+        );
+    };
+    plays(&run(&mut player), "mt_idle.hkx");
+    player.set(variable("Speed"), 80.0);
+    player.send(event("moveStart"));
+    plays(&run(&mut player), "mt_walkforward.hkx");
+    player.set(variable("Speed"), 370.0);
+    plays(&run(&mut player), "mt_runforward.hkx");
+    player.set(variable("Speed"), 0.0);
+    player.send(event("moveStop"));
+    let clips = run(&mut player);
+    plays(&clips, "mt_idle.hkx");
+    assert!(
+        !clips.iter().any(|clip| clip.contains("forward")),
+        "{clips:#?}"
+    );
+    println!("{feet} footsteps; not run yet: {:#?}", player.skipped);
 }

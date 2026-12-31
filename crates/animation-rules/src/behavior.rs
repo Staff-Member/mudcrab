@@ -54,6 +54,8 @@ pub enum Value {
 pub struct Node {
     pub name: String,
     pub bindings: Vec<Binding>,
+    /// Only a modifier can be switched off.
+    pub enabled: bool,
     pub part: Part,
 }
 
@@ -110,6 +112,12 @@ pub enum Part {
     },
     /// Assignments to variables, for example `iIsInSneak = 0`.
     Expressions(Vec<Expression>),
+    /// Tells variables whether it is active, bound as `bIsActive0` and so on; some hold the opposite.
+    TellActive {
+        opposite: [bool; 5],
+    },
+    /// Makes the speed that the clips are chosen by from the speed that the game asks for.
+    SampleSpeed,
     /// The name of a kind that is not read yet.
     Unread(String),
 }
@@ -448,6 +456,8 @@ impl<'a> Nodes<'a> {
             .wrap_err_with(|| format!("{class} {name:?} at {offset:#x}"))?;
         Ok(Node {
             bindings: self.bindings(at)?,
+            enabled: !(class.ends_with("Modifier") || class == "hkbModifierList")
+                || at.i8(72)? != 0,
             name,
             part,
         })
@@ -497,6 +507,15 @@ impl<'a> Nodes<'a> {
                     })
                     .collect::<Result<_>>()?,
             ),
+            "BSIsActiveModifier" => {
+                // Each of the five is a pair: whether it is active, and whether it says the opposite.
+                let mut opposite = [false; 5];
+                for (at_pair, opposite) in (81..).step_by(2).zip(&mut opposite) {
+                    *opposite = at.i8(at_pair)? != 0;
+                }
+                Part::TellActive { opposite }
+            }
+            "BSSpeedSamplerModifier" => Part::SampleSpeed,
             other => Part::Unread(other.to_owned()),
         })
     }

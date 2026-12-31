@@ -1,0 +1,954 @@
+//! Runs a joined graph for one actor.
+//!
+//! The game sets variables (`Speed`, `Direction`) and sends events (`moveStart`). Each update walks
+//! the active part of the graph from its root and answers which clips play at which moment, how
+//! strongly each one counts, and which events the graph sent, such as a footstep.
+//!
+//! Not known from a source, and so an assumption: the order in which a state machine tries its
+//! transitions (highest priority first, then the state's own before those from any state), that a
+//! state which fades out follows no more transitions, and [`Part::SampleSpeed`], which passes the
+//! speed on unchanged.
+
+use crate::{
+    behavior::{
+        Binding, Blend, Clip, NodeId, Notice, Part, Playback, Source, StartState, StateMachine,
+        Transition, Value,
+    },
+    formula::{Formula, Statement},
+    graph::Graph,
+};
+use std::collections::{BTreeSet, HashMap};
+
+/// The graph refers to itself in places; no real path is this long.
+const DEEPEST: u32 = 200;
+/// How many states a machine may pass through in one update.
+const MOST_TRANSITIONS: u32 = 4;
+
+/// A graph with its formulas ready, shared by all actors that use it.
+pub struct Rules {
+    pub graph: Graph,
+    conditions: HashMap<String, Formula>,
+    statements: HashMap<NodeId, Vec<Ready>>,
+    /// Formulas that do not parse. Their transitions never happen.
+    pub refused: Vec<String>,
+}
+
+enum Ready {
+    Set(u32, Formula),
+    Send(u32, Formula, i8),
+}
+
+impl Rules {
+    pub fn new(graph: Graph) -> Self {
+        let mut rules = Self {
+            conditions: HashMap::new(),
+            statements: HashMap::new(),
+            refused: Vec::new(),
+            graph,
+        };
+        let graph = &rules.graph;
+        let variable = |name: &str| graph.variable(name);
+        for (at, node) in graph.nodes.iter().enumerate() {
+            match &node.part {
+                Part::StateMachine(machine) => {
+                    let own = machine.states.iter().flat_map(|state| &state.transitions);
+                    for transition in machine.from_any.iter().chain(own) {
+                        let Some(text) = &transition.condition else {
+                            continue;
+                        };
+                        match Formula::parse(text, variable) {
+                            Ok(formula) => {
+                                rules.conditions.insert(text.clone(), formula);
+                            }
+                            Err(error) => rules.refused.push(format!("{error:#}")),
+                        }
+                    }
+                }
+                Part::Expressions(expressions) => {
+                    let mut ready = Vec::new();
+                    for expression in expressions {
+                        let statement = match Statement::parse(&expression.text, variable) {
+                            Ok(Statement::Set { variable, value }) => {
+                                graph.variable(&variable).map(|at| Ready::Set(at, value))
+                            }
+                            Ok(Statement::Send { event, when }) => graph
+                                .event(&event)
+                                .map(|event| Ready::Send(event, when, expression.mode)),
+                            Err(error) => {
+                                rules.refused.push(format!("{error:#}"));
+                                continue;
+                            }
+                        };
+                        match statement {
+                            Some(statement) => ready.push(statement),
+                            None => rules
+                                .refused
+                                .push(format!("{:?} names nothing known", expression.text)),
+                        }
+                    }
+                    rules.statements.insert(NodeId(at as u32), ready);
+                }
+                _ => {}
+            }
+        }
+        rules
+    }
+}
+
+/// A clip that counts towards the pose.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Playing {
+    pub node: NodeId,
+    /// Seconds from the start of the clip's file, with the part that is cut off.
+    pub time: f32,
+    pub weight: f32,
+    /// Blend children on the way here that have a weight for each bone.
+    pub masks: Vec<(NodeId, u16)>,
+}
+
+#[derive(Debug, Default)]
+pub struct Update {
+    pub clips: Vec<Playing>,
+    pub sent: Vec<Notice>,
+}
+
+/// The state of one actor.
+#[derive(Default)]
+pub struct Player {
+    values: Vec<f32>,
+    waiting: Vec<u32>,
+    machines: HashMap<NodeId, Machine>,
+    /// Seconds into a clip, or the part of the cycle of a synced blend.
+    times: HashMap<NodeId, f32>,
+    /// Whether a [`Part::ModifyBetween`] runs.
+    switched: HashMap<NodeId, bool>,
+    /// What an event's condition was in the last update.
+    truths: HashMap<(NodeId, usize), bool>,
+    /// The state that a transition wants in a machine that is about to start.
+    wanted: HashMap<NodeId, i32>,
+    /// The last update that reached each node.
+    reached: HashMap<NodeId, u64>,
+    update: u64,
+    tag: Option<(i32, i32)>,
+    /// Kinds of parts that the graph wanted to run and that nothing runs yet.
+    pub skipped: BTreeSet<String>,
+}
+
+struct Machine {
+    state: usize,
+    fade: Option<Fade>,
+}
+
+struct Fade {
+    from: usize,
+    passed: f32,
+    duration: f32,
+}
+
+/// Several layers of the body can use the same node; only the first one moves it on in time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visit {
+    Starts,
+    GoesOn,
+    Again,
+}
+
+#[derive(Clone, Copy)]
+enum Clock {
+    Seconds(f32),
+    /// The same part of the cycle for all clips below a synced blend, before and after the step.
+    Cycle(f32, f32),
+}
+
+/// How the walk got to a node.
+#[derive(Clone)]
+struct Way {
+    weight: f32,
+    clock: Clock,
+    seconds: f32,
+    depth: u32,
+    /// Not below a state that fades out.
+    live: bool,
+    masks: Vec<(NodeId, u16)>,
+    /// The parameter for the next blend, from a [`Part::CyclicBlend`].
+    parameter: Option<f32>,
+}
+
+struct Walk<'a, L> {
+    rules: &'a Rules,
+    lengths: L,
+    events: Vec<u32>,
+    done: Update,
+}
+
+impl Player {
+    pub fn new(rules: &Rules) -> Self {
+        let start = |start| match start {
+            Value::Bool(is) => f32::from(u8::from(is)),
+            Value::Int(number) => number as f32,
+            Value::Real(number) => number,
+            Value::Quad(_) | Value::Pointer => 0.0,
+        };
+        let variables = rules.graph.variables.iter();
+        Self {
+            values: variables.map(|variable| start(variable.start)).collect(),
+            ..Self::default()
+        }
+    }
+
+    pub fn value(&self, variable: u32) -> f32 {
+        self.values[variable as usize]
+    }
+
+    pub fn set(&mut self, variable: u32, value: f32) {
+        self.values[variable as usize] = value;
+    }
+
+    /// The graph sees the event at the next update.
+    pub fn send(&mut self, event: u32) {
+        self.waiting.push(event);
+    }
+
+    /// The name of the state that a machine is in, for tests and tools.
+    pub fn state<'a>(&self, rules: &'a Rules, machine: &str) -> Option<&'a str> {
+        self.machines.iter().find_map(|(id, active)| {
+            let node = rules.graph.node(*id);
+            match &node.part {
+                Part::StateMachine(states) if node.name == machine => {
+                    Some(states.states[active.state].name.as_str())
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// `lengths` gives the seconds of a clip by its path; a clip without a length does not play.
+    pub fn update(
+        &mut self,
+        rules: &Rules,
+        seconds: f32,
+        lengths: impl Fn(&str) -> Option<f32>,
+    ) -> Update {
+        self.update += 1;
+        self.tag = None;
+        let mut walk = Walk {
+            rules,
+            lengths,
+            events: std::mem::take(&mut self.waiting),
+            done: Update::default(),
+        };
+        let way = Way {
+            weight: 1.0,
+            clock: Clock::Seconds(seconds),
+            seconds,
+            depth: 0,
+            live: true,
+            masks: Vec::new(),
+            parameter: None,
+        };
+        self.generate(&mut walk, rules.graph.root, way);
+        self.leave_unreached(&mut walk);
+        if let (Some((_, state)), Some(variable)) = (self.tag, rules.graph.variable("iState")) {
+            self.set(variable, state as f32);
+        }
+        // What the graph sends reaches the graph too, one update later.
+        self.waiting
+            .extend(walk.done.sent.iter().map(|notice| notice.event));
+        walk.done
+    }
+
+    fn visit(&mut self, id: NodeId) -> Visit {
+        match self.reached.insert(id, self.update) {
+            Some(before) if before == self.update => Visit::Again,
+            Some(before) if before + 1 == self.update => Visit::GoesOn,
+            _ => Visit::Starts,
+        }
+    }
+
+    fn leave_unreached<L>(&mut self, walk: &mut Walk<L>) {
+        let gone: Vec<_> = self
+            .reached
+            .iter()
+            .filter(|(_, last)| **last < self.update)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in gone {
+            self.reached.remove(&id);
+            self.times.remove(&id);
+            self.switched.remove(&id);
+            self.truths.retain(|(node, _), _| *node != id);
+            let node = walk.rules.graph.node(id);
+            match &node.part {
+                Part::StateMachine(machine) => {
+                    if let Some(active) = self.machines.remove(&id) {
+                        let left = &machine.states[active.state].on_leave;
+                        walk.done.sent.extend_from_slice(left);
+                    }
+                    self.tell(&node.bindings, "isActive", 0.0);
+                }
+                Part::TellActive { opposite } => self.tell_active(&node.bindings, opposite, false),
+                _ => {}
+            }
+        }
+    }
+
+    fn tell(&mut self, bindings: &[Binding], field: &str, value: f32) {
+        for binding in bindings {
+            if let Source::Variable(at) = binding.source
+                && binding.field == field
+            {
+                self.set(at, value);
+            }
+        }
+    }
+
+    fn tell_active(&mut self, bindings: &[Binding], opposite: &[bool; 5], active: bool) {
+        for (at, opposite) in opposite.iter().enumerate() {
+            let says = f32::from(u8::from(active != *opposite));
+            self.tell(bindings, &format!("bIsActive{at}"), says);
+        }
+    }
+
+    /// The value of a field: the bound variable's, or its own.
+    fn field(&self, bindings: &[Binding], field: &str, own: f32) -> f32 {
+        let bound = bindings.iter().find(|binding| binding.field == field);
+        match bound.map(|binding| binding.source) {
+            Some(Source::Variable(at)) => self.value(at),
+            Some(Source::Bit(at, bit)) => {
+                let bits = self.value(at) as i64;
+                (bits >> bit.min(31) & 1) as f32
+            }
+            // The character's own values are not read yet.
+            Some(Source::Property(_)) | None => own,
+        }
+    }
+
+    fn generate<L: Fn(&str) -> Option<f32>>(&mut self, walk: &mut Walk<L>, id: NodeId, way: Way) {
+        if way.depth > DEEPEST {
+            self.skipped.insert("a graph without an end".into());
+            return;
+        }
+        let way = Way {
+            depth: way.depth + 1,
+            ..way
+        };
+        let rules = walk.rules;
+        let node = rules.graph.node(id);
+        match &node.part {
+            Part::StateMachine(machine) => {
+                self.state_machine(walk, id, machine, &node.bindings, way);
+            }
+            Part::Clip(clip) => self.clip(walk, id, clip, &node.bindings, way),
+            Part::Blend(blend) => self.blend(walk, id, blend, &node.bindings, way),
+            Part::Select {
+                generators,
+                selected,
+            } => {
+                if let Some(chosen) = self.selected(generators, *selected, &node.bindings) {
+                    self.generate(walk, chosen, way);
+                }
+            }
+            Part::Modified {
+                modifier,
+                generator,
+            } => {
+                if let Some(modifier) = modifier
+                    && way.live
+                {
+                    self.modify(walk, *modifier, way.depth);
+                }
+                self.generate(walk, *generator, way);
+            }
+            Part::TagState {
+                generator,
+                state,
+                priority,
+            } => {
+                if way.live && self.tag.is_none_or(|(highest, _)| *priority > highest) {
+                    self.tag = Some((*priority, *state));
+                }
+                self.generate(walk, *generator, way);
+            }
+            Part::CyclicBlend { generator, .. } => {
+                let bound = node
+                    .bindings
+                    .iter()
+                    .any(|binding| binding.field == "fBlendParameter");
+                let parameter = bound.then(|| self.field(&node.bindings, "fBlendParameter", 0.0));
+                self.generate(walk, *generator, Way { parameter, ..way });
+            }
+            Part::Unread(kind) => {
+                self.skipped.insert(kind.clone());
+            }
+            Part::File(_)
+            | Part::Modifiers(_)
+            | Part::ModifyBetween { .. }
+            | Part::Expressions(_)
+            | Part::TellActive { .. }
+            | Part::SampleSpeed => {
+                self.skipped.insert(format!("{:?} as a pose", node.name));
+            }
+        }
+    }
+
+    fn selected(&self, generators: &[NodeId], own: i32, bindings: &[Binding]) -> Option<NodeId> {
+        let at = self.field(bindings, "selectedGeneratorIndex", own as f32);
+        generators.get(at.max(0.0) as usize).copied()
+    }
+
+    fn state_machine<L: Fn(&str) -> Option<f32>>(
+        &mut self,
+        walk: &mut Walk<L>,
+        id: NodeId,
+        machine: &StateMachine,
+        bindings: &[Binding],
+        way: Way,
+    ) {
+        let visit = self.visit(id);
+        if visit == Visit::Starts || !self.machines.contains_key(&id) {
+            let Some(state) = self.first_state(id, machine, bindings) else {
+                return;
+            };
+            self.machines.insert(id, Machine { state, fade: None });
+            walk.done
+                .sent
+                .extend_from_slice(&machine.states[state].on_enter);
+        }
+        for _ in 0..MOST_TRANSITIONS {
+            let now = self.machines[&id].state;
+            if !way.live || visit == Visit::Again {
+                break;
+            }
+            let Some((transition, to)) = self.transition(walk, machine, now) else {
+                break;
+            };
+            let (from, target) = (&machine.states[now], &machine.states[to]);
+            walk.done.sent.extend_from_slice(&from.on_leave);
+            walk.done.sent.extend_from_slice(&target.on_enter);
+            if let (Some(nested), Some(generator)) = (transition.to_nested, target.generator)
+                && let Some(inner) = self.machine_below(walk.rules, generator, 0)
+            {
+                self.wanted.insert(inner, nested);
+                // The machine may still run in the state that is left.
+                self.reached.remove(&inner);
+            }
+            let duration = transition.effect.as_ref().map_or(0.0, |effect| {
+                self.field(&effect.bindings, "duration", effect.duration)
+            });
+            let fade = (duration > 0.0 && to != now).then_some(Fade {
+                from: now,
+                passed: 0.0,
+                duration,
+            });
+            self.machines.insert(id, Machine { state: to, fade });
+            // An event leads through one transition of a machine, a condition alone through more.
+            if transition.event.is_some() {
+                break;
+            }
+        }
+        self.tell(bindings, "isActive", 1.0);
+        let Some(active) = self.machines.get_mut(&id) else {
+            return;
+        };
+        let state = active.state;
+        let mut old = None;
+        if let Some(fade) = &mut active.fade {
+            if visit != Visit::Again {
+                fade.passed += way.seconds;
+            }
+            if fade.passed < fade.duration {
+                old = Some((fade.from, 1.0 - fade.passed / fade.duration));
+            } else {
+                active.fade = None;
+            }
+        }
+        self.tell(bindings, "currentStateId", machine.states[state].id as f32);
+        let new = 1.0 - old.map_or(0.0, |(_, weight)| weight);
+        if let Some(generator) = machine.states[state].generator {
+            let way = Way {
+                weight: way.weight * new,
+                ..way.clone()
+            };
+            self.generate(walk, generator, way);
+        }
+        if let Some((from, weight)) = old
+            && let Some(generator) = machine.states[from].generator
+        {
+            let way = Way {
+                weight: way.weight * weight,
+                live: false,
+                ..way
+            };
+            self.generate(walk, generator, way);
+        }
+    }
+
+    fn first_state(
+        &mut self,
+        id: NodeId,
+        machine: &StateMachine,
+        bindings: &[Binding],
+    ) -> Option<usize> {
+        let place = |id: i32| machine.states.iter().position(|state| state.id == id);
+        if let Some(wanted) = self.wanted.remove(&id).and_then(place) {
+            return Some(wanted);
+        }
+        let own = place(machine.start_state);
+        match machine.start {
+            StartState::Chosen => {
+                let start = self.field(bindings, "startStateId", machine.start_state as f32);
+                place(start as i32).or(own)
+            }
+            StartState::Synced => machine
+                .sync_variable
+                .and_then(|variable| place(self.value(variable) as i32))
+                .or(own),
+            // Spread by the update's number until the game hands in its own random numbers.
+            StartState::Random if !machine.states.is_empty() => {
+                let turn = self.update.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 33;
+                Some(turn as usize % machine.states.len())
+            }
+            StartState::Random => None,
+        }
+        .or((!machine.states.is_empty()).then_some(0))
+    }
+
+    fn transition<'a, L>(
+        &self,
+        walk: &Walk<'a, L>,
+        machine: &'a StateMachine,
+        now: usize,
+    ) -> Option<(&'a Transition, usize)> {
+        let own = machine.states[now].transitions.iter();
+        let mut best: Option<(&Transition, usize)> = None;
+        for transition in own.chain(&machine.from_any) {
+            let to = machine
+                .states
+                .iter()
+                .position(|state| state.id == transition.to_state && state.enabled);
+            let Some(to) = to else { continue };
+            let higher = best.is_none_or(|(best, _)| transition.priority > best.priority);
+            if higher && self.happens(walk, machine, now, transition, to) {
+                best = Some((transition, to));
+            }
+        }
+        best
+    }
+
+    fn happens<L>(
+        &self,
+        walk: &Walk<L>,
+        machine: &StateMachine,
+        now: usize,
+        transition: &Transition,
+        to: usize,
+    ) -> bool {
+        if transition.has(Transition::DISABLED)
+            || (to == now && !transition.has(Transition::TO_ITSELF))
+        {
+            return false;
+        }
+        if let Some(event) = transition.event
+            && !walk.events.contains(&event)
+        {
+            return false;
+        }
+        if let Some(nested) = transition.from_nested {
+            let inner = machine.states[now]
+                .generator
+                .and_then(|generator| self.machine_below(walk.rules, generator, 0));
+            let inner = inner.and_then(|inner| {
+                let Part::StateMachine(states) = &walk.rules.graph.node(inner).part else {
+                    return None;
+                };
+                Some(states.states[self.machines.get(&inner)?.state].id)
+            });
+            if inner != Some(nested) {
+                return false;
+            }
+        }
+        match &transition.condition {
+            Some(text) if !transition.has(Transition::NO_CONDITION) => {
+                let formula = walk.rules.conditions.get(text);
+                formula.is_some_and(|formula| formula.is_true(&|variable| self.value(variable)))
+            }
+            // Without an event and without a condition nothing would ever hold it back.
+            _ => transition.event.is_some(),
+        }
+    }
+
+    /// The state machine that a state's generator leads to first.
+    fn machine_below(&self, rules: &Rules, id: NodeId, depth: u32) -> Option<NodeId> {
+        if depth > DEEPEST {
+            return None;
+        }
+        let node = rules.graph.node(id);
+        let next = match &node.part {
+            Part::StateMachine(_) => return Some(id),
+            Part::Modified { generator, .. }
+            | Part::TagState { generator, .. }
+            | Part::CyclicBlend { generator, .. } => *generator,
+            Part::Select {
+                generators,
+                selected,
+            } => self.selected(generators, *selected, &node.bindings)?,
+            _ => return None,
+        };
+        self.machine_below(rules, next, depth + 1)
+    }
+
+    fn clip<L: Fn(&str) -> Option<f32>>(
+        &mut self,
+        walk: &mut Walk<L>,
+        id: NodeId,
+        clip: &Clip,
+        bindings: &[Binding],
+        way: Way,
+    ) {
+        let visit = self.visit(id);
+        let Some(whole) = (walk.lengths)(&clip.path) else {
+            self.skipped.insert(format!("the clip {}", clip.path));
+            return;
+        };
+        let length = whole - clip.crop_start - clip.crop_end;
+        if length <= 0.0 {
+            return;
+        }
+        let (before, after) = match way.clock {
+            Clock::Cycle(before, after) => (before * length, after * length),
+            Clock::Seconds(seconds) => {
+                let speed = self.clip_speed(clip, bindings, length);
+                let start = self.field(bindings, "startTime", clip.start_time);
+                let before = self.times.get(&id).filter(|_| visit != Visit::Starts);
+                let before = before.copied().unwrap_or(start);
+                let seconds = if visit == Visit::Again { 0.0 } else { seconds };
+                (before, before + seconds * speed)
+            }
+        };
+        if way.live && visit != Visit::Again {
+            let looped = clip.mode == Playback::Loop;
+            for trigger in &clip.triggers {
+                let time = if trigger.from_end {
+                    length + trigger.time
+                } else {
+                    trigger.time - clip.crop_start
+                };
+                // The first step counts its own start, so that an event at zero is sent.
+                let from_start = visit == Visit::Starts && time == before;
+                let next = if looped && time < before {
+                    time + length
+                } else {
+                    time
+                };
+                if from_start || (before < next && next <= after) {
+                    walk.done.sent.push(trigger.notice.clone());
+                }
+            }
+        }
+        let time = match (clip.mode, way.clock) {
+            (Playback::Loop, _) | (_, Clock::Cycle(..)) => after.rem_euclid(length),
+            (Playback::PingPong, _) => {
+                let there = after.rem_euclid(2.0 * length);
+                self.times.insert(id, there);
+                let time = there.min(2.0 * length - there);
+                walk.play(id, clip.crop_start + time, way);
+                return;
+            }
+            (Playback::Once | Playback::Controlled, _) => after.clamp(0.0, length),
+        };
+        self.times.insert(id, time);
+        walk.play(id, clip.crop_start + time, way);
+    }
+
+    fn clip_speed(&self, clip: &Clip, bindings: &[Binding], length: f32) -> f32 {
+        if clip.duration > 0.0 {
+            return length / clip.duration;
+        }
+        self.field(bindings, "playbackSpeed", clip.speed)
+    }
+
+    fn blend<L: Fn(&str) -> Option<f32>>(
+        &mut self,
+        walk: &mut Walk<L>,
+        id: NodeId,
+        blend: &Blend,
+        bindings: &[Binding],
+        way: Way,
+    ) {
+        let visit = self.visit(id);
+        let weights = self.blend_weights(blend, bindings, way.parameter);
+        let mut clock = way.clock;
+        if blend.flags & Blend::SYNC != 0
+            && let Clock::Seconds(seconds) = way.clock
+            && let Some(length) = self.children_length(walk, blend, &weights, way.depth)
+        {
+            let before = self.times.get(&id).filter(|_| visit != Visit::Starts);
+            let before = before.copied().unwrap_or(0.0);
+            let seconds = if visit == Visit::Again { 0.0 } else { seconds };
+            let after = before + seconds / length;
+            self.times.insert(id, after.rem_euclid(1.0));
+            clock = Clock::Cycle(before, after);
+        }
+        for (at, (child, weight)) in blend.children.iter().zip(weights).enumerate() {
+            let Some(generator) = child.generator else {
+                continue;
+            };
+            if weight <= 0.0 {
+                continue;
+            }
+            let mut masks = way.masks.clone();
+            if !child.bones.is_empty() {
+                masks.push((id, at as u16));
+            }
+            let way = Way {
+                weight: way.weight * weight,
+                clock,
+                masks,
+                parameter: None,
+                ..way
+            };
+            self.generate(walk, generator, way);
+        }
+    }
+
+    /// The share of each child, together 1.
+    fn blend_weights(&self, blend: &Blend, bindings: &[Binding], given: Option<f32>) -> Vec<f32> {
+        let own = blend.children.iter();
+        let own: Vec<f32> = own
+            .map(|child| self.field(&child.bindings, "weight", child.weight))
+            .collect();
+        if blend.flags & Blend::PARAMETRIC == 0 {
+            let sum: f32 = own.iter().sum();
+            return own
+                .iter()
+                .map(|weight| if sum > 0.0 { weight / sum } else { 0.0 })
+                .collect();
+        }
+        let parameter =
+            given.unwrap_or_else(|| self.field(bindings, "blendParameter", blend.parameter));
+        parametric(
+            &own,
+            parameter,
+            (blend.flags & Blend::CYCLIC != 0).then_some(blend.cycle),
+        )
+    }
+
+    fn children_length<L: Fn(&str) -> Option<f32>>(
+        &self,
+        walk: &Walk<L>,
+        blend: &Blend,
+        weights: &[f32],
+        depth: u32,
+    ) -> Option<f32> {
+        let mut sum = 0.0;
+        let mut share = 0.0;
+        for (child, weight) in blend.children.iter().zip(weights) {
+            if *weight > 0.0
+                && let Some(generator) = child.generator
+                && let Some(length) = self.cycle_length(walk, generator, depth + 1)
+            {
+                sum += length * weight;
+                share += weight;
+            }
+        }
+        (sum > 0.0).then(|| sum / share)
+    }
+
+    /// Seconds of one cycle of what a generator plays now.
+    fn cycle_length<L: Fn(&str) -> Option<f32>>(
+        &self,
+        walk: &Walk<L>,
+        id: NodeId,
+        depth: u32,
+    ) -> Option<f32> {
+        if depth > DEEPEST {
+            return None;
+        }
+        let node = walk.rules.graph.node(id);
+        let next = match &node.part {
+            Part::Clip(clip) => {
+                let length = (walk.lengths)(&clip.path)? - clip.crop_start - clip.crop_end;
+                let speed = self.clip_speed(clip, &node.bindings, length).abs();
+                return (length > 0.0 && speed > 0.0).then(|| length / speed);
+            }
+            Part::Blend(blend) => {
+                let weights = self.blend_weights(blend, &node.bindings, None);
+                return self.children_length(walk, blend, &weights, depth);
+            }
+            Part::StateMachine(machine) => {
+                let place = |id| machine.states.iter().position(|state| state.id == id);
+                let active = self.machines.get(&id).map(|active| active.state);
+                machine.states[active.or_else(|| place(machine.start_state))?].generator?
+            }
+            Part::Modified { generator, .. }
+            | Part::TagState { generator, .. }
+            | Part::CyclicBlend { generator, .. } => *generator,
+            Part::Select {
+                generators,
+                selected,
+            } => self.selected(generators, *selected, &node.bindings)?,
+            _ => return None,
+        };
+        self.cycle_length(walk, next, depth + 1)
+    }
+
+    fn modify<L>(&mut self, walk: &mut Walk<L>, id: NodeId, depth: u32) {
+        let node = walk.rules.graph.node(id);
+        let own = f32::from(u8::from(node.enabled));
+        if depth > DEEPEST || self.field(&node.bindings, "enable", own) == 0.0 {
+            return;
+        }
+        let visit = self.visit(id);
+        if visit == Visit::Again {
+            return;
+        }
+        let starts = visit == Visit::Starts;
+        match &node.part {
+            Part::Modifiers(modifiers) => {
+                for modifier in modifiers {
+                    self.modify(walk, *modifier, depth + 1);
+                }
+            }
+            Part::ModifyBetween {
+                modifier,
+                on,
+                off,
+                starts_active,
+            } => {
+                let mut runs = match self.switched.get(&id) {
+                    Some(runs) if !starts => *runs,
+                    _ => *starts_active,
+                };
+                let sent = |event: &Option<u32>| event.is_some_and(|at| walk.events.contains(&at));
+                if sent(on) {
+                    runs = true;
+                } else if sent(off) {
+                    runs = false;
+                }
+                self.switched.insert(id, runs);
+                if runs {
+                    self.modify(walk, *modifier, depth + 1);
+                }
+            }
+            Part::Expressions(_) => {
+                for (at, statement) in walk.rules.statements[&id].iter().enumerate() {
+                    match statement {
+                        Ready::Set(variable, formula) => {
+                            let value = formula.value(&|variable| self.value(variable));
+                            self.set(*variable, value);
+                        }
+                        Ready::Send(event, formula, mode) => {
+                            let is = formula.is_true(&|variable| self.value(variable));
+                            let before = self.truths.get(&(id, at)).copied();
+                            let before = before.filter(|_| !starts);
+                            let sends = match mode {
+                                // Once, for as long as the modifier stays active.
+                                0 => is && before != Some(true),
+                                1 => is,
+                                2 => is && before != Some(true),
+                                _ => is || before == Some(true),
+                            };
+                            let kept = if *mode == 2 {
+                                is
+                            } else {
+                                is || before == Some(true)
+                            };
+                            self.truths.insert((id, at), kept);
+                            if sends {
+                                walk.done.sent.push(Notice {
+                                    event: *event,
+                                    payload: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            Part::TellActive { opposite } => self.tell_active(&node.bindings, opposite, true),
+            Part::SampleSpeed => {
+                let speed = self.field(&node.bindings, "goalSpeed", 0.0);
+                self.tell(&node.bindings, "speedOut", speed);
+            }
+            Part::Unread(kind) => {
+                self.skipped.insert(kind.clone());
+            }
+            _ => {
+                self.skipped
+                    .insert(format!("{:?} as a modifier", node.name));
+            }
+        }
+    }
+}
+
+impl<L> Walk<'_, L> {
+    fn play(&mut self, node: NodeId, time: f32, way: Way) {
+        self.done.clips.push(Playing {
+            node,
+            time,
+            weight: way.weight,
+            masks: way.masks,
+        });
+    }
+}
+
+/// The two children around the parameter share it by their distance. On a cycle the last child and
+/// the first are neighbours too.
+fn parametric(places: &[f32], parameter: f32, cycle: Option<[f32; 2]>) -> Vec<f32> {
+    let mut weights = vec![0.0; places.len()];
+    let mut order: Vec<usize> = (0..places.len()).collect();
+    order.sort_by(|a, b| places[*a].total_cmp(&places[*b]));
+    let (Some(&first), Some(&last)) = (order.first(), order.last()) else {
+        return weights;
+    };
+    let span = cycle.map_or(0.0, |[from, to]| to - from);
+    let parameter = match cycle {
+        Some([from, _]) if span > 0.0 => from + (parameter - from).rem_euclid(span),
+        _ => parameter,
+    };
+    let below = order.iter().rev().find(|at| places[**at] <= parameter);
+    let above = order.iter().find(|at| places[**at] > parameter);
+    let (below, above, gap, into) = match (below, above) {
+        (Some(&below), Some(&above)) => {
+            let gap = places[above] - places[below];
+            (below, above, gap, parameter - places[below])
+        }
+        (Some(&below), None) if span > 0.0 => {
+            let gap = places[first] + span - places[below];
+            (below, first, gap, parameter - places[below])
+        }
+        (None, Some(&above)) if span > 0.0 => {
+            let gap = places[above] + span - places[last];
+            (last, above, gap, parameter + span - places[last])
+        }
+        (Some(&only), None) | (None, Some(&only)) => (only, only, 0.0, 0.0),
+        (None, None) => return weights,
+    };
+    let share = if gap > 0.0 { into / gap } else { 0.0 };
+    weights[below] += 1.0 - share;
+    weights[above] += share;
+    weights
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parametric;
+
+    #[test]
+    fn neighbours_share_the_parameter() {
+        let places = [0.0, 100.0, 300.0];
+        assert_eq!(parametric(&places, -5.0, None), [1.0, 0.0, 0.0]);
+        assert_eq!(parametric(&places, 100.0, None), [0.0, 1.0, 0.0]);
+        assert_eq!(parametric(&places, 150.0, None), [0.0, 0.75, 0.25]);
+        assert_eq!(parametric(&places, 900.0, None), [0.0, 0.0, 1.0]);
+        assert!(parametric(&[], 1.0, None).is_empty());
+    }
+
+    #[test]
+    fn a_cycle_joins_its_ends() {
+        let places = [0.0, 0.25, 0.5, 0.75];
+        let cycle = Some([0.0, 1.0]);
+        assert_eq!(parametric(&places, 0.875, cycle), [0.5, 0.0, 0.0, 0.5]);
+        assert_eq!(parametric(&places, 1.0, cycle), [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(parametric(&places, -0.25, cycle), [0.0, 0.0, 0.0, 1.0]);
+    }
+}
