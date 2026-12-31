@@ -427,6 +427,19 @@ fn observe_late_shadow_preparation(
     }
 }
 
+/// Takes entities of kind `D` out. Grass draws itself and has no material, but Bevy waits for one
+/// whenever the camera sees the corner of a cell, where the single blade of the mesh stands.
+fn leave_out_self_drawn<D: Component>(
+    candidates: &mut HashSet<MainEntity>,
+    self_drawn: &Query<&MainEntity, With<D>>,
+) {
+    if !candidates.is_empty() {
+        for entity in self_drawn {
+            candidates.remove(entity);
+        }
+    }
+}
+
 // Include Bevy's material/prepass/shadow pending queues as well as our missing-mesh retries.
 fn publish_retry_readiness(
     pending: Res<PendingPreparations>,
@@ -434,6 +447,7 @@ fn publish_retry_readiness(
     bridge: Option<Res<crate::capture_frame::RetryReadiness>>,
     pipelines: Option<Res<bevy::render::render_resource::PipelineCache>>,
     materials: Option<Res<bevy::pbr::RenderMaterialInstances>>,
+    grass: Query<&MainEntity, With<crate::grass_render::GrassPrimitive>>,
     mut waited: Local<u32>,
 ) {
     let Some(bridge) = bridge else {
@@ -451,6 +465,7 @@ fn publish_retry_readiness(
         add_queue_candidates(&mut candidates, queues);
     }
     candidates.extend(pending.meshes.keys().copied());
+    leave_out_self_drawn(&mut candidates, &grass);
     let waiting_pipelines = pipelines
         .as_ref()
         .map(|pipelines| pipelines.waiting_pipelines().count());
@@ -522,6 +537,25 @@ mod tests {
             added_entities: if newly_visible { vec![pair] } else { vec![] },
             ..default()
         }
+    }
+
+    #[test]
+    fn entities_that_draw_themselves_are_not_pending_work() {
+        #[derive(Component)]
+        struct SelfDrawn;
+        let mut world = World::new();
+        let [grass, tree]: [MainEntity; 2] =
+            std::array::from_fn(|_| world.spawn_empty().id().into());
+        world.spawn((grass, SelfDrawn));
+        world.spawn(tree);
+        let left = world
+            .run_system_once(move |self_drawn: Query<&MainEntity, With<SelfDrawn>>| {
+                let mut candidates = HashSet::from([grass, tree]);
+                leave_out_self_drawn(&mut candidates, &self_drawn);
+                candidates
+            })
+            .unwrap();
+        assert_eq!(left, HashSet::from([tree]));
     }
 
     #[test]

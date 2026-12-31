@@ -211,7 +211,7 @@ struct GrassAttachmentProgress(usize);
 
 /// The immutable instance array is shared through extraction, never copied per frame.
 #[derive(Component, Clone)]
-pub(crate) struct GrassPrimitive {
+pub struct GrassPrimitive {
     suppress_draw: bool,
     model_path: String,
     instances: Arc<Vec<GrassInstance>>,
