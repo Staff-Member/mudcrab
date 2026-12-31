@@ -579,6 +579,7 @@ impl EngineFacts<'_> {
                 .map(f32::from),
             368 => {
                 let action = u8::try_from(direct()?)
+                    // silent-ok: a code that does not fit is reported as unsettled below
                     .ok()
                     .filter(|n| (1..=14).contains(n))
                     .ok_or(UnknownReason::Unsettled("the player action code"))?;
@@ -959,6 +960,7 @@ impl EngineFacts<'_> {
             }
             397 => {
                 let limb = u8::try_from(direct()?)
+                    // silent-ok: a code that does not fit is reported as unsettled below
                     .ok()
                     .filter(|v| *v <= 5)
                     .ok_or(UnknownReason::Unsettled("the limb code"))?;
@@ -1048,6 +1050,7 @@ impl ActivityContext {
         };
         let action = |code: &str| {
             code.parse::<u8>()
+                // silent-ok: a value that is no action code is the error below
                 .ok()
                 .filter(|n| (1..=14).contains(n))
                 .ok_or(())
@@ -1418,6 +1421,7 @@ impl ActivityContext {
                     "hit-location" | "killing-limb" => {
                         let code = match value {
                             "none" | "-1" => None,
+                            // silent-ok: a value that is no limb code is the error on this line
                             _ => Some(value.parse::<u8>().ok().filter(|n| *n <= 5).ok_or(())?),
                         };
                         let slot = if *key == "hit-location" {
@@ -1430,6 +1434,7 @@ impl ActivityContext {
                     "death-cause" => {
                         let code = match value {
                             "none" | "-1" => None,
+                            // silent-ok: a value that is no death cause is the error on this line
                             _ => Some(value.parse::<i16>().ok().filter(|n| *n >= 0).ok_or(())?),
                         };
                         r.death_cause.replace(code).is_some()

@@ -2423,12 +2423,6 @@ impl EngineConfig {
             }
         }
         ini.claim_active_fov(&mut config);
-        if !player_ini.is_empty() {
-            // The player's files are defaults: the values saved in the settings menu win over them.
-            config
-                .settings_overrides
-                .retain(|owner| !owner.starts_with("ini:"));
-        }
         if config.terrain_water_fixture_msaa != Msaa::Off && !config.terrain_water_fixture {
             return Err(ConfigError::MissingRequirement {
                 option: "--terrain-water-fixture-msaa",
@@ -2501,6 +2495,12 @@ impl EngineConfig {
         }
         config.check_visual_profile()?;
         grass_options.apply(&mut config);
+        if !player_ini.is_empty() {
+            // The player's files are defaults: the values saved in the settings menu win over them.
+            config
+                .settings_overrides
+                .retain(|owner| !owner.starts_with("ini:"));
+        }
         config.drop_jump_the_run_would_overwrite();
         Ok(ConfigAction::Run(Box::new(config)))
     }
@@ -4767,7 +4767,10 @@ mod tests {
         assert_eq!(config.terrain_lod.block_level0_distance, 20_000.0);
         assert_eq!(config.first_person_fov_degrees, 95.0);
         // Nothing is owned by the launch, so the settings menu can change all of it.
-        assert!(config.settings_overrides.is_empty());
+        assert_eq!(
+            config.settings_overrides,
+            run_config(&[]).settings_overrides
+        );
         let explicit = parse(&["--stream-radius", "1"]);
         assert_eq!(explicit.stream_radius, 1);
         assert_eq!(explicit.settings_overrides, ["--stream-radius"]);

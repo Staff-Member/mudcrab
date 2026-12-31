@@ -2878,6 +2878,7 @@ impl GameState for EngineFacts<'_> {
 
     fn lock_level(&self, reference: FormId) -> Option<u8> {
         if let Some(level) = self.details(reference)?.lock_level {
+            // silent-ok: a level outside a byte is no level the game can hold, so it stays unknown
             return u8::try_from(level).ok();
         }
         // GetLockLevel (11012) gives doors and containers a default level of zero.

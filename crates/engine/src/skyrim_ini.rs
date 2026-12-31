@@ -85,6 +85,7 @@ fn player_files_in(documents: &Path) -> Vec<PathBuf> {
                 .collect::<Vec<_>>()
         })
         .find(|files| !files.is_empty())
+        // silent-ok: a player without settings files keeps the defaults
         .unwrap_or_default()
 }
 

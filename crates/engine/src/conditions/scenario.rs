@@ -601,6 +601,7 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
             ["threat-ratio", from, to] => {
                 let n = value
                     .parse::<f32>()
+                    // silent-ok: a value that is no number is the error below
                     .ok()
                     .filter(|v| v.is_finite() && *v >= 0.0)
                     .ok_or_else(bad)?;

@@ -1575,12 +1575,12 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             | ConditionFunction::GetStartingAngle => {
                 let axis = axis(call, 0)?;
                 let id = subject(call)?;
-                let values = match function {
-                    ConditionFunction::GetAngle => fact(game.angles(id), "the current rotation")?,
-                    ConditionFunction::GetStartingAngle => {
-                        fact(game.starting_angles(id), "the starting rotation")?
-                    }
-                    _ => fact(game.starting_position(id), "the starting position")?,
+                let values = if matches!(function, ConditionFunction::GetAngle) {
+                    fact(game.angles(id), "the current rotation")?
+                } else if matches!(function, ConditionFunction::GetStartingAngle) {
+                    fact(game.starting_angles(id), "the starting rotation")?
+                } else {
+                    fact(game.starting_position(id), "the starting position")?
                 };
                 let value = fact(
                     values[axis].is_finite().then_some(values[axis]),
