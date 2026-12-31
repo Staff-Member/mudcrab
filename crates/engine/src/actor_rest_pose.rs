@@ -15,20 +15,28 @@
 //!   few corpses store the hip height of a standing skeleton.
 //!
 //! [`LISTS`] holds the orders of the two-legged skeletons, read from those files: people and draugr,
-//! Khajiit and Argonians with a tail, werewolves, Falmer, and skeletons with a jaw. A person can store
-//! the list with a tail too. Other creatures keep their bind pose, because the pack does not hold the
-//! ragdolls that name their bones. So do 30 skeletons whose neck has part 1: most of them store bones
-//! lying apart, and only rotations are applied here. A corpse with no `XRGD` has no authored pose at
-//! all: the game lets its ragdoll fall.
+//! Khajiit and Argonians with a tail, werewolves, Falmer, and skeletons with a jaw or without a neck
+//! body of their own. A person can store the list with a tail too. [`CREATURES`] holds those of animals
+//! and machines.
+//!
+//! Most bodies hang together, so only rotations are applied: some corpses were saved with an earlier
+//! skeleton of slightly other proportions. Skeletons and Dwarven machines come apart, and their
+//! stored offsets are applied too ([`COME_APART`]).
+//!
+//! A corpse with no `XRGD`, or one saved in the skeleton's standing pose, has no authored resting
+//! pose. It borrows one from [`BORROWED`].
+
+mod creatures;
 
 use crate::{
-    actor_animation::{ActorBodyReady, ActorClips, animation_targets},
+    actor_animation::{ANIMATION_ROOT_NODE, ActorBodyReady, ActorClips, animation_targets},
     actor_drive::{ActorDrive, ActorGait, ActorGaitNodes},
     actors::Actor,
     config::EngineConfig,
     world::{components::FormId, database::ACTOR_STARTS_DEAD},
 };
 use bevy::prelude::*;
+use creatures::CREATURES;
 use rusqlite::{Connection, OpenFlags};
 use shared::records::ArchivedRecordData;
 use std::{collections::HashMap, path::Path, thread::JoinHandle};
@@ -91,8 +99,30 @@ const WEREWOLF: BoneList = bone_list!(
 );
 const SKELETON: BoneList = bone_list!(tail: [], spine: [3, 4], jaw: [(1, JAW)]);
 
-/// Every known order. No list with its optional last entry matches another.
-const LISTS: [BoneList; 5] = [PERSON, FALMER, BEAST, WEREWOLF, SKELETON];
+/// Loose skeletons number their neck as a part of the head.
+const LOOSE_SKELETON: BoneList = &[
+    (2, "NPC Pelvis"),
+    (8, "NPC L Thigh"),
+    (9, "NPC L Calf"),
+    (10, "NPC L Foot"),
+    (14, "NPC R Thigh"),
+    (15, "NPC R Calf"),
+    (16, "NPC R Foot"),
+    (2, "NPC Spine"),
+    (3, "NPC Spine1"),
+    (4, "NPC Spine2"),
+    (1, "NPC Neck"),
+    (1, "NPC Head"),
+    (11, "NPC R UpperArm"),
+    (12, "NPC R Forearm"),
+    (13, "NPC R Hand"),
+    (5, "NPC L UpperArm"),
+    (6, "NPC L Forearm"),
+    (7, "NPC L Hand"),
+];
+
+/// Every known order of the two-legged skeletons. No list with its optional last entry matches another.
+const LISTS: [BoneList; 6] = [PERSON, FALMER, BEAST, WEREWOLF, SKELETON, LOOSE_SKELETON];
 
 const JAW: &str = "NPC Head [Jaw]";
 
@@ -101,6 +131,48 @@ fn is_optional(bone: &str) -> bool {
     bone == JAW || bone.starts_with("TailBone")
 }
 
+/// Skeletons whose stored offsets are applied: pieces of these bodies lie apart in the pack.
+const COME_APART: [&str; 4] = [
+    "actors/draugr/character assets/skeletons.nif",
+    "actors/dwarvenspherecenturion/",
+    "actors/dwarvenspider/",
+    "actors/dwarvensteamcenturion/",
+];
+
+/// STAND-IN(#1028): keeps a few poses of other corpses of the pack, taken from the flattest ones,
+/// until the engine has ragdolls (#400) that fall as the game lets them. Per skeleton: the
+/// references that lend their pose, and how far above the ground each holds the body.
+const BORROWED: &[(&str, &[(u32, f32)])] = &[
+    (
+        "actors/character/",
+        &[
+            (0x0002C3BF, 13.0),
+            (0x0004817C, 10.0),
+            (0x000C9161, 11.0),
+            (0x02019FFD, 11.0),
+        ],
+    ),
+    (
+        "actors/draugr/character assets/skeletons.nif",
+        &[(0x0007503E, 11.0), (0x0008BA07, 10.0), (0x001093A8, 10.0)],
+    ),
+    (
+        "actors/draugr/",
+        &[(0x0006A74C, 10.0), (0x0004192D, 10.0), (0x000D5494, 10.0)],
+    ),
+    (
+        "actors/falmer/",
+        &[(0x0005E975, 11.0), (0x0200F73A, 14.0), (0x0008E9F7, 12.0)],
+    ),
+    ("actors/hagraven/", &[(0x0005F341, 20.0)]),
+    ("actors/werewolfbeast/", &[(0x000ECB4A, 16.0)]),
+    ("actors/dwarvenspherecenturion/", &[(0x0006662F, 24.0)]),
+    ("actors/deer/", &[(0x0009838A, 22.0), (0x0003EA48, 30.0)]),
+    ("actors/goat/", &[(0x000F50AF, 17.0), (0x0001B9DF, 17.0)]),
+    ("actors/skeever/", &[(0x06000A43, 15.0), (0x0003B9EE, 16.0)]),
+    ("actors/slaughterfish/", &[(0x0006AA29, 8.0)]),
+];
+
 /// The bone that carries both the hips and the spine. It has no body of its own, and it sits where
 /// the hips do, so the first entry moves this bone and the hips follow.
 const ROOT_BONE: &str = "NPC COM";
@@ -108,68 +180,182 @@ const ROOT_BONE: &str = "NPC COM";
 /// Length of one `XRGD` entry.
 const ENTRY_LEN: usize = 28;
 
-/// Hips farther than this from their reference, in game units, are a broken record: the body is
-/// about 130 units long, and one corpse in the pack stores 2,357.
-const MAX_HIP_DISTANCE: f32 = 256.0;
+/// Offsets longer than this, in game units, are broken numbers: the body is about 130 units long,
+/// and one corpse in the pack stores its hips 2,357 units away.
+const MAX_OFFSET: f32 = 256.0;
+
+/// How far a stored offset may be from the bone's own, in game units, to count as the same bone.
+/// Bodies saved with an earlier skeleton differ by a few units.
+const SAME_OFFSET: f32 = 6.0;
+
+/// One entry of `XRGD`, in the skeleton's own (Creation) axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Entry {
+    part: u8,
+    offset: Vec3,
+    rotation: Quat,
+}
+
+/// Reads `XRGD`. `None` for unusable numbers.
+fn read_entries(data: &[u8]) -> Option<Vec<Entry>> {
+    let (entries, rest) = data.as_chunks::<ENTRY_LEN>();
+    if !rest.is_empty() {
+        return None;
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            let vector = |start: usize| {
+                Vec3::from_array([0, 4, 8].map(|axis| {
+                    let at = start + axis;
+                    f32::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]])
+                }))
+            };
+            let (offset, angles) = (vector(4), vector(16));
+            (offset.is_finite() && angles.is_finite()).then(|| Entry {
+                part: entry[0],
+                offset,
+                rotation: Quat::from_rotation_x(-angles.x)
+                    * Quat::from_rotation_y(-angles.y)
+                    * Quat::from_rotation_z(-angles.z),
+            })
+        })
+        .collect()
+}
 
 /// A corpse's pose in the skeleton's own (Creation) axes.
-#[derive(Component, Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct RestPose {
+    /// The bone that carries the whole body.
+    root: &'static str,
     hips: Vec3,
     /// The whole body's rotation in the actor's frame.
     body: Quat,
-    /// The other bones, each with its rotation from its parent.
-    bones: Vec<(&'static str, Quat)>,
+    /// The other bones, each with its offset and rotation from its parent.
+    bones: Vec<(&'static str, Vec3, Quat)>,
+    /// Whether the offsets are applied: see [`COME_APART`].
+    comes_apart: bool,
+    /// Whether the entries were named by the skeleton alone, without part numbers to confirm them.
+    by_skeleton: bool,
 }
 
 impl RestPose {
-    /// Reads `XRGD`. `None` for a bone list outside [`LISTS`] and for unusable numbers. One more
-    /// entry with part 0 may follow: the character's bumper, which moves no bone.
-    fn read(data: &[u8]) -> Option<Self> {
-        let (entries, rest) = data.as_chunks::<ENTRY_LEN>();
-        if !rest.is_empty() {
-            return None;
-        }
-        let list = LISTS.into_iter().find(|list| {
-            entries
-                .split_at_checked(list.len())
-                .is_some_and(|(bones, extra)| {
-                    matches!(extra, [] | [[0, ..]])
-                        && bones
-                            .iter()
-                            .zip(*list)
-                            .all(|(entry, (part, _))| entry[0] == *part)
+    /// Names the bones of `entries` for a skeleton file below `meshes/`. `None` for an order that
+    /// is not known and for hips far away.
+    fn new(entries: &[Entry], skeleton: &str) -> Option<Self> {
+        let creature = CREATURES.iter().find(|order| {
+            skeleton.starts_with(order.skeletons)
+                && order.mark.is_none_or(|(index, offset)| {
+                    entries.get(index).is_some_and(|entry| {
+                        entry.offset.distance(Vec3::from_array(offset)) < SAME_OFFSET
+                    })
                 })
-        })?;
-        let vector = |entry: &[u8; ENTRY_LEN], start: usize| {
-            Vec3::from_array([0, 4, 8].map(|axis| {
-                let at = start + axis;
-                f32::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]])
-            }))
+        });
+        let ((root, first), bodies) = if let Some(order) = creature {
+            if entries.len() * 2 < order.bones.len() {
+                return None;
+            }
+            let mut bodies = entries
+                .iter()
+                .zip(order.bones)
+                .filter(|(_, bone)| !bone.is_empty())
+                .map(|(entry, bone)| (*bone, entry));
+            let (bone, root) = bodies.next()?;
+            ((bone, root), bodies.collect::<Vec<_>>())
+        } else {
+            let list = LISTS.into_iter().find(|list| is_list(entries, list))?;
+            let (first, others) = entries.split_first()?;
+            let bones = list[1..].iter().map(|(_, bone)| *bone);
+            ((ROOT_BONE, first), bones.zip(others).collect())
         };
-        let rotation = |entry: &[u8; ENTRY_LEN]| {
-            let angles = vector(entry, 16);
-            angles.is_finite().then(|| {
-                Quat::from_rotation_x(-angles.x)
-                    * Quat::from_rotation_y(-angles.y)
-                    * Quat::from_rotation_z(-angles.z)
-            })
-        };
-        let (first, others) = entries.split_first()?;
-        let hips = vector(first, 4);
-        let bones = others
-            .iter()
-            .zip(&list[1..])
-            .map(|(entry, (_, bone))| Some((*bone, rotation(entry)?)))
-            .collect::<Option<Vec<_>>>()?;
-        let body = rotation(first)?;
-        (hips.length() <= MAX_HIP_DISTANCE).then_some(Self { hips, body, bones })
+        let bones = bodies
+            .into_iter()
+            .map(|(bone, entry)| (bone, entry.offset, entry.rotation))
+            .collect();
+        (first.offset.length() <= MAX_OFFSET).then_some(Self {
+            root,
+            hips: first.offset,
+            body: first.rotation,
+            bones,
+            comes_apart: COME_APART.iter().any(|start| skeleton.starts_with(start)),
+            by_skeleton: creature.is_some(),
+        })
+    }
+
+    /// Where each bone of this pose goes on a body. `transform` gives the bones as the skeleton
+    /// stands, and `carrier` the frame that the root bone hangs from.
+    fn lay(
+        &self,
+        bone: impl Fn(&str) -> Option<Entity>,
+        transform: impl Fn(Entity) -> Option<Transform>,
+        carrier: impl Fn(Entity) -> Transform,
+    ) -> Result<Vec<(Entity, Transform)>, &'static str> {
+        const LACKS_BONE: &str = "its body lacks a posed bone";
+        let root = bone(self.root).ok_or(LACKS_BONE)?;
+        let carrier = carrier(root);
+        let standing = carrier * transform(root).ok_or(LACKS_BONE)?;
+        let turned = self.body * standing.rotation.inverse();
+        if self.hips.distance(standing.translation) < 1.0
+            && (turned * Vec3::Z).angle_between(Vec3::Z) < 0.1
+        {
+            return Err("it was saved standing");
+        }
+        let mut laid = Vec::with_capacity(self.bones.len() + 1);
+        let mut same = 0;
+        for (name, offset, rotation) in &self.bones {
+            let Some(entity) = bone(name) else {
+                if is_optional(name) {
+                    continue;
+                }
+                return Err(LACKS_BONE);
+            };
+            let mut placed = transform(entity).ok_or(LACKS_BONE)?;
+            let distance = placed.translation.distance(*offset);
+            same += usize::from(distance < SAME_OFFSET);
+            if self.comes_apart && distance <= MAX_OFFSET {
+                placed.translation = *offset;
+            }
+            placed.rotation = *rotation;
+            laid.push((entity, placed));
+        }
+        if self.by_skeleton && same * 2 < laid.len() {
+            return Err("its pose was saved for another body");
+        }
+        let inverse = carrier.compute_affine().inverse();
+        let mut placed = transform(root).ok_or(LACKS_BONE)?;
+        placed.translation = inverse.transform_point3(self.hips);
+        placed.rotation = carrier.rotation.inverse() * self.body;
+        laid.push((root, placed));
+        Ok(laid)
     }
 }
 
-/// The poses of the placed corpses, by reference FormID.
+/// Whether `entries` are stored in the order of `list`. One more entry with part 0 may follow: the
+/// character's bumper, which moves no bone.
+fn is_list(entries: &[Entry], list: BoneList) -> bool {
+    entries
+        .split_at_checked(list.len())
+        .is_some_and(|(bones, extra)| {
+            matches!(extra, [] | [Entry { part: 0, .. }])
+                && bones
+                    .iter()
+                    .zip(list)
+                    .all(|(entry, (part, _))| entry.part == *part)
+        })
+}
+
+/// The poses to try on a corpse, best first.
+#[derive(Component, Debug, Clone, PartialEq)]
+struct Corpse(Vec<RestPose>);
+
+/// What the pack stores about the placed corpses.
 #[derive(Resource, Debug, Default)]
-struct RestPoses(HashMap<u32, RestPose>);
+struct RestPoses {
+    /// The `XRGD` entries by reference FormID, empty for a corpse without a usable list.
+    corpses: HashMap<u32, Vec<Entry>>,
+    /// The skeleton file of each race, below `meshes/`.
+    skeletons: HashMap<u32, String>,
+}
 
 impl RestPoses {
     fn open(path: &Path) -> rusqlite::Result<Self> {
@@ -180,12 +366,27 @@ impl RestPoses {
     }
 
     fn read(connection: &Connection) -> rusqlite::Result<Self> {
+        // The skeletons of the two sexes lie in directories that sort the same way here. A few races
+        // have none.
+        let skeletons = connection
+            .prepare(
+                "SELECT race_id, skeleton_nif FROM race_animation_sources \
+                 WHERE skeleton_nif IS NOT NULL ORDER BY sex",
+            )?
+            .query_map([], |row| {
+                let path: String = row.get(1)?;
+                Ok((
+                    row.get(0)?,
+                    path.strip_prefix("meshes/").unwrap_or(&path).to_owned(),
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
         let mut statement = connection.prepare(
             "SELECT r.id, r.data FROM \"references\" r \
              JOIN actor_models a ON a.id=r.base_form_id WHERE r.header_flags & ?1",
         )?;
         let mut rows = statement.query([ACTOR_STARTS_DEAD])?;
-        let mut poses = HashMap::new();
+        let mut corpses = HashMap::new();
         let mut aligned = rkyv::util::AlignedVec::<16>::new();
         while let Some(row) = rows.next()? {
             aligned.clear();
@@ -199,16 +400,37 @@ impl RestPoses {
                     continue;
                 }
             };
-            let pose = record
+            let entries = record
                 .subrecords
                 .iter()
                 .find(|field| &field.tag == b"XRGD")
-                .and_then(|field| RestPose::read(&field.data));
-            if let Some(pose) = pose {
-                poses.insert(reference, pose);
-            }
+                .and_then(|field| read_entries(&field.data));
+            corpses.insert(reference, entries.unwrap_or_default());
         }
-        Ok(Self(poses))
+        Ok(Self { corpses, skeletons })
+    }
+
+    /// The poses for a corpse of `race`: its own, then a borrowed one. `None` for the living.
+    fn of(&self, reference: u32, race: u32) -> Option<Vec<RestPose>> {
+        let own = self.corpses.get(&reference)?;
+        let skeleton = self.skeletons.get(&race).map_or("", String::as_str);
+        let borrowed = BORROWED
+            .iter()
+            .find(|(start, _)| skeleton.starts_with(start))
+            .and_then(|(_, lenders)| {
+                let (lender, height) = lenders[reference as usize % lenders.len()];
+                let pose = RestPose::new(self.corpses.get(&lender)?, skeleton)?;
+                Some(RestPose {
+                    hips: Vec3::Z * height,
+                    ..pose
+                })
+            });
+        Some(
+            RestPose::new(own, skeleton)
+                .into_iter()
+                .chain(borrowed)
+                .collect(),
+        )
     }
 }
 
@@ -250,7 +472,12 @@ fn receive_rest_poses(mut commands: Commands, mut loading: ResMut<LoadingRestPos
     commands.remove_resource::<LoadingRestPoses>();
     match worker.join() {
         Ok(Ok(poses)) => {
-            info!("{} corpses have an authored resting pose", poses.0.len());
+            let authored = poses.corpses.values().filter(|entries| !entries.is_empty());
+            info!(
+                "{} of {} corpses have an authored resting pose",
+                authored.count(),
+                poses.corpses.len()
+            );
             commands.insert_resource(poses);
         }
         Ok(Err(error)) => warn!("corpses keep standing: cannot read their poses ({error})"),
@@ -269,7 +496,7 @@ type LivingComponents = (
     AnimationTransitions,
 );
 
-/// Gives each newly spawned corpse its pose and takes its clips away. The first run also looks at
+/// Gives each newly spawned corpse its poses and takes its clips away. The first run also looks at
 /// the actors that spawned before the poses were read.
 fn find_corpses(
     mut commands: Commands,
@@ -281,29 +508,35 @@ fn find_corpses(
         if !first_run && !actor.is_added() {
             continue;
         }
-        if let Some(pose) = poses.0.get(&reference.0) {
-            commands
-                .entity(entity)
-                .remove::<LivingComponents>()
-                .insert(pose.clone());
+        let Some(poses) = poses.of(reference.0, actor.race_id) else {
+            continue;
+        };
+        if poses.is_empty() {
+            warn!("corpse {:08X} keeps standing: no known pose", reference.0);
+            continue;
         }
+        commands
+            .entity(entity)
+            .remove::<LivingComponents>()
+            .insert(Corpse(poses));
     }
 }
 
 type PosedCorpses<'w, 's> =
-    Query<'w, 's, (Entity, &'static FormId, &'static RestPose), With<ActorBodyReady>>;
+    Query<'w, 's, (Entity, &'static FormId, &'static Corpse), With<ActorBodyReady>>;
 
-/// Sets the bones of each corpse whose body scene is ready, once. A body without one of the bones is
+/// Sets the bones of each corpse whose body scene is ready, once. A body that no pose fits is
 /// reported and left as it is, because half a pose would tear it.
 fn lay_corpses_down(
     mut commands: Commands,
     corpses: PosedCorpses,
     names: Query<&Name>,
     children: Query<&Children>,
+    parents: Query<&ChildOf>,
     mut transforms: Query<&mut Transform>,
 ) {
-    for (corpse, reference, pose) in &corpses {
-        commands.entity(corpse).remove::<RestPose>();
+    for (corpse, reference, Corpse(poses)) in &corpses {
+        commands.entity(corpse).remove::<Corpse>();
         let targets = match animation_targets(corpse, &names, &children) {
             Ok(targets) => targets,
             Err(error) => {
@@ -324,298 +557,36 @@ fn lay_corpses_down(
                 })
             })
         };
-        let bones: Option<Vec<(Entity, Quat)>> = pose
-            .bones
-            .iter()
-            .filter_map(|(name, rotation)| match bone(name) {
-                Some(entity) => Some(Some((entity, *rotation))),
-                None if is_optional(name) => None,
-                None => Some(None),
-            })
-            .collect();
-        let Some((bones, root)) = bones.zip(bone(ROOT_BONE)) else {
-            warn!(
-                "corpse {:08X} keeps standing: its body lacks a posed bone",
-                reference.0
-            );
-            continue;
+        let transform = |entity: Entity| transforms.get(entity).ok().copied();
+        // The bones above the root one, below the node that turns the skeleton's axes.
+        let carrier = |root: Entity| {
+            parents
+                .iter_ancestors(root)
+                .take_while(|entity| {
+                    names
+                        .get(*entity)
+                        .is_ok_and(|name| name.as_str() != ANIMATION_ROOT_NODE)
+                })
+                .filter_map(transform)
+                .fold(Transform::IDENTITY, |below, above| above * below)
         };
-        for (entity, rotation) in bones {
-            if let Ok(mut transform) = transforms.get_mut(entity) {
-                transform.rotation = rotation;
+        let laid = poses
+            .iter()
+            .map(|pose| pose.lay(bone, transform, carrier))
+            .reduce(|best, next| best.or(next));
+        match laid {
+            Some(Ok(bones)) => {
+                for (entity, placed) in bones {
+                    if let Ok(mut transform) = transforms.get_mut(entity) {
+                        *transform = placed;
+                    }
+                }
             }
-        }
-        if let Ok(mut transform) = transforms.get_mut(root) {
-            transform.translation = pose.hips;
-            transform.rotation = pose.body;
+            Some(Err(reason)) => warn!("corpse {:08X} keeps standing: {reason}", reference.0),
+            None => {}
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        actor_animation::ANIMATION_ROOT_NODE,
-        actors::{ActorResolution, ActorSex},
-    };
-    use shared::records::ArchivedSubRecord;
-    use std::f32::consts::FRAC_PI_2;
-
-    const CORPSE: u32 = 0x10;
-
-    fn xrgd(hips: Vec3, body: Vec3, bone: Vec3) -> Vec<u8> {
-        xrgd_of(PERSON, hips, body, bone)
-    }
-
-    fn xrgd_of(list: BoneList, hips: Vec3, body: Vec3, bone: Vec3) -> Vec<u8> {
-        let mut data = Vec::new();
-        for (index, (part, _)) in list.iter().enumerate() {
-            let (position, angles) = if index == 0 {
-                (hips, body)
-            } else {
-                (Vec3::ZERO, bone)
-            };
-            data.extend([*part, 0, 0, 0]);
-            for value in position.to_array().into_iter().chain(angles.to_array()) {
-                data.extend(value.to_le_bytes());
-            }
-        }
-        data
-    }
-
-    /// On its back: the skeleton's up axis turned to the horizontal.
-    fn lying() -> Vec<u8> {
-        xrgd(Vec3::ZERO, Vec3::new(-FRAC_PI_2, 0.0, 0.0), Vec3::ZERO)
-    }
-
-    #[test]
-    fn a_pose_reads_with_the_placement_convention() {
-        let angles = Vec3::new(0.3, -0.7, 1.1);
-        let pose = RestPose::read(&xrgd(Vec3::Z, angles, Vec3::ZERO)).unwrap();
-        assert_eq!(pose.hips, Vec3::Z);
-        let basis = Quat::from_array(shared::coordinates::CREATION_TO_RUNTIME_ROTATION);
-        let placed = Quat::from_array(shared::coordinates::creation_euler_to_runtime_quaternion(
-            angles.to_array(),
-        ));
-        assert!((basis * pose.body * basis.inverse()).angle_between(placed) < 1e-3);
-    }
-
-    #[test]
-    fn each_list_names_its_own_bones() {
-        for list in LISTS {
-            // Every entry gets its own angle, so a shifted list would show.
-            let mut data = xrgd_of(list, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
-            for (index, entry) in data.as_chunks_mut::<ENTRY_LEN>().0.iter_mut().enumerate() {
-                entry[24..].copy_from_slice(&(index as f32 * 0.1).to_le_bytes());
-            }
-            for bumper in [false, true] {
-                if bumper {
-                    data.extend([0; ENTRY_LEN]);
-                }
-                let pose = RestPose::read(&data).unwrap();
-                assert_eq!(pose.bones.len(), list.len() - 1);
-                for (index, (bone, rotation)) in pose.bones.iter().enumerate() {
-                    assert_eq!(*bone, list[index + 1].1);
-                    let expected = Quat::from_rotation_z((index + 1) as f32 * -0.1);
-                    assert!(rotation.angle_between(expected) < 1e-3, "{bone}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn another_bone_list_or_broken_numbers_give_no_pose() {
-        assert!(RestPose::read(&lying()).is_some());
-        let mut bumper = lying();
-        bumper.extend([0; ENTRY_LEN]);
-        assert!(RestPose::read(&bumper).is_some());
-        bumper.extend([0; ENTRY_LEN]);
-        assert_eq!(RestPose::read(&bumper), None, "two more entries");
-
-        let mut creature = lying();
-        creature[ENTRY_LEN] = 0;
-        assert_eq!(RestPose::read(&creature), None, "another part order");
-        assert_eq!(RestPose::read(&lying()[..ENTRY_LEN * 17]), None);
-        assert_eq!(RestPose::read(&lying()[..ENTRY_LEN * 18 - 1]), None);
-        assert_eq!(
-            RestPose::read(&xrgd(Vec3::Z * 2357.0, Vec3::ZERO, Vec3::ZERO)),
-            None
-        );
-        assert_eq!(
-            RestPose::read(&xrgd(Vec3::ZERO, Vec3::ZERO, Vec3::NAN)),
-            None
-        );
-    }
-
-    #[test]
-    fn only_actors_that_start_dead_have_a_pose() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(
-                "CREATE TABLE actor_models(id INTEGER PRIMARY KEY);
-                 INSERT INTO actor_models VALUES(1);
-                 CREATE TABLE \"references\"(id INTEGER PRIMARY KEY, base_form_id INTEGER,
-                     header_flags INTEGER, data BLOB);",
-            )
-            .unwrap();
-        let record = rkyv::to_bytes::<rkyv::rancor::Error>(&ArchivedRecordData {
-            subrecords: vec![ArchivedSubRecord {
-                tag: *b"XRGD",
-                data: lying(),
-            }],
-        })
-        .unwrap();
-        // A corpse, a living actor, and an object whose record gives the flag another meaning.
-        for (id, base, flags) in [(CORPSE, 1, 0x200), (0x11, 1, 0x400), (0x12, 2, 0x200)] {
-            connection
-                .execute(
-                    "INSERT INTO \"references\" VALUES(?1,?2,?3,?4)",
-                    rusqlite::params![id, base, flags, record.as_slice()],
-                )
-                .unwrap();
-        }
-        let poses = RestPoses::read(&connection).unwrap();
-        assert_eq!(poses.0.into_keys().collect::<Vec<_>>(), [CORPSE]);
-    }
-
-    fn app() -> App {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins).add_systems(
-            Update,
-            (find_corpses, lay_corpses_down)
-                .chain()
-                .run_if(resource_exists::<RestPoses>),
-        );
-        app
-    }
-
-    fn poses() -> RestPoses {
-        RestPoses(HashMap::from([(CORPSE, RestPose::read(&lying()).unwrap())]))
-    }
-
-    /// An actor with a small body: hips, spine, and every other posed bone below the spine.
-    fn actor(app: &mut App, reference: u32, skipped: Option<&str>) -> (Entity, Vec<Entity>) {
-        let world = app.world_mut();
-        let actor = world
-            .spawn((
-                FormId(reference),
-                Actor {
-                    base_form_id: 1,
-                    race_id: 1,
-                    sex: ActorSex::Male,
-                    resolution: ActorResolution::Body,
-                },
-                ActorDrive::default(),
-                AnimationPlayer::default(),
-                ActorBodyReady,
-            ))
-            .id();
-        let mut bone = |name: &str, height: f32, parent: Entity| {
-            world
-                .spawn((
-                    Name::new(name.to_owned()),
-                    Transform::from_xyz(0.0, 0.0, height),
-                    ChildOf(parent),
-                ))
-                .id()
-        };
-        let basis = bone(ANIMATION_ROOT_NODE, 0.0, actor);
-        let root = bone("NPC COM [COM ]", 68.0, basis);
-        let mut bones = vec![root];
-        for (_, name) in PERSON {
-            if skipped != Some(*name) {
-                bones.push(bone(&format!("{name} [Abcd]"), 20.0, root));
-            }
-        }
-        (actor, bones)
-    }
-
-    /// Bone heights in the skeleton's axes.
-    fn heights(app: &App, bones: &[Entity]) -> Vec<f32> {
-        let transform = |entity: &Entity| *app.world().get::<Transform>(*entity).unwrap();
-        let root = transform(&bones[0]);
-        bones[1..]
-            .iter()
-            .map(|bone| (root * transform(bone)).translation.z)
-            .collect()
-    }
-
-    #[test]
-    fn a_corpse_lies_down_and_the_living_keep_standing() {
-        let mut app = app();
-        // The corpse is there before the poses are, as when the cell loads first.
-        let (corpse, corpse_bones) = actor(&mut app, CORPSE, None);
-        app.update();
-        assert!(heights(&app, &corpse_bones).iter().all(|z| *z > 80.0));
-
-        app.insert_resource(poses());
-        let (living, living_bones) = actor(&mut app, 0x11, None);
-        app.update();
-        assert!(heights(&app, &corpse_bones).iter().all(|z| z.abs() < 1e-3));
-        assert!(heights(&app, &living_bones).iter().all(|z| *z > 80.0));
-        assert!(!app.world().entity(corpse).contains::<AnimationPlayer>());
-        assert!(!app.world().entity(corpse).contains::<ActorDrive>());
-        assert!(app.world().entity(living).contains::<AnimationPlayer>());
-
-        // One that streams in later.
-        let (_, later) = actor(&mut app, CORPSE, None);
-        app.update();
-        assert!(heights(&app, &later).iter().all(|z| z.abs() < 1e-3));
-    }
-
-    #[test]
-    fn a_body_without_a_posed_bone_is_left_whole() {
-        let mut app = app();
-        app.insert_resource(poses());
-        let (_, bones) = actor(&mut app, CORPSE, Some("NPC L Hand"));
-        app.update();
-        assert!(heights(&app, &bones).iter().all(|z| *z > 80.0));
-    }
-
-    #[test]
-    fn a_person_with_the_list_of_a_tailed_body_lies_down_too() {
-        for list in [BEAST, SKELETON] {
-            let mut app = app();
-            let data = xrgd_of(
-                list,
-                Vec3::ZERO,
-                Vec3::new(-FRAC_PI_2, 0.0, 0.0),
-                Vec3::ZERO,
-            );
-            app.insert_resource(RestPoses(HashMap::from([(
-                CORPSE,
-                RestPose::read(&data).unwrap(),
-            )])));
-            let (_, bones) = actor(&mut app, CORPSE, None);
-            app.update();
-            assert!(heights(&app, &bones).iter().all(|z| z.abs() < 1e-3));
-        }
-    }
-
-    #[test]
-    fn a_jaw_and_a_tail_turn_with_their_own_entries() {
-        for (list, name) in [(BEAST, "TailBone03"), (SKELETON, JAW)] {
-            let mut app = app();
-            let index = list.iter().position(|(_, bone)| *bone == name).unwrap();
-            let mut data = xrgd_of(list, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
-            data[index * ENTRY_LEN + 24..][..4].copy_from_slice(&0.5_f32.to_le_bytes());
-            app.insert_resource(RestPoses(HashMap::from([(
-                CORPSE,
-                RestPose::read(&data).unwrap(),
-            )])));
-            let (_, bones) = actor(&mut app, CORPSE, None);
-            let own = app
-                .world_mut()
-                .spawn((Name::new(name), Transform::default(), ChildOf(bones[0])))
-                .id();
-            app.update();
-            let turn = |entity: Entity| {
-                let transform = app.world().get::<Transform>(entity).unwrap();
-                transform.rotation.angle_between(Quat::IDENTITY)
-            };
-            assert!((turn(own) - 0.5).abs() < 1e-3);
-            assert!(bones.iter().all(|bone| turn(*bone) < 1e-3));
-        }
-    }
-}
+mod tests;

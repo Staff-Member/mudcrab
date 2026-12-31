@@ -66,8 +66,8 @@ human bone names, and a shared `NPC Root [Root]` string never establish compatib
   The fallback also requires its published clip. Nothing outside tests sends
   `AuthoredIdleRequest` yet, so only the default loop plays in game.
 - A creature reference whose `ACHR` header has `Starts Dead` (`0x200`) receives no
-  idle. The engine has no death pose or ragdoll, so the corpse keeps its bind pose
-  instead of standing in an idle loop. Human corpses keep their existing behavior.
+  idle. When this patch was written the corpse then kept its bind pose. Since #1028
+  corpses lie in the pose stored in `XRGD`: see `crates/engine/src/actor_rest_pose.rs`.
 - Contracts are unique by race, sex and canonical body path. Authored part paths
   differing only in case or separators share one binding. A body path that cannot
   name a mesh, or a binding/clip key the catalog would reject, becomes an unresolved
@@ -123,7 +123,7 @@ RACE project. The review overlay database gives the placed-reference scope. It h
 14,093 placed `NPC_` references:
 
 - 3,163 reference a catalog binding. 1,020 of these have `Starts Dead` and now
-  receive no idle player. This does not supply a death pose or ragdoll.
+  receive no idle player. `actor_rest_pose.rs` lays them down; there is no ragdoll.
   Draugr-project corpses are the largest group.
 - 8,206 have no resolved actor model, and the engine skips them ("actor spawn
   skipped"). 8,192 have an unresolved Traits chain, chiefly `Lvl*` bases whose
