@@ -77,9 +77,16 @@ struct SplitTests {
     /// wanted tier, whole. A block that only stands in over a finer tier that is not ready yet is
     /// not here, so a partial fallback is never mistaken for a block that drew whole.
     decided: HashSet<TerrainBlock>,
+    /// The last level-4 block walked in this refresh, with its tier. Every cell of it has the same.
+    walked: Option<(TerrainBlock, LodTier)>,
 }
 
 impl SplitTests {
+    /// Forgets the last walk, because the held blocks may differ from those of the refresh before.
+    fn begin_refresh(&mut self) {
+        self.walked = None;
+    }
+
     /// Whether the origin or the camera's cell moved, or any recorded test now has another answer.
     fn changed(&self, distances: &TerrainLodDistances, camera: DVec2, origin: IVec2) -> bool {
         self.origin != origin
@@ -99,15 +106,23 @@ impl SplitTests {
         held: &HashSet<TerrainBlock>,
     ) -> Option<LodTier> {
         let origin = self.origin;
-        let tier = distances.terrain_within_view_reach(camera, cell).then(|| {
-            distances.terrain_tier_walk(cell, origin, |block| {
-                let splits = *self
-                    .answers
-                    .entry(block)
-                    .or_insert_with(|| distances.terrain_block_splits(camera, origin, block));
-                splits && !held.contains(&block)
-            })
-        })?;
+        if !distances.terrain_within_view_reach(camera, cell) {
+            return None;
+        }
+        let smallest = TerrainBlock::containing(cell, origin, LodTier::Tier4.side_cells());
+        if let Some((block, tier)) = self.walked
+            && block == smallest
+        {
+            return Some(tier);
+        }
+        let tier = distances.terrain_tier_walk(cell, origin, |block| {
+            let splits = *self
+                .answers
+                .entry(block)
+                .or_insert_with(|| distances.terrain_block_splits(camera, origin, block));
+            splits && !held.contains(&block)
+        });
+        self.walked = Some((smallest, tier));
         self.decided
             .insert(TerrainBlock::containing(cell, origin, tier.side_cells()));
         Some(tier)
@@ -170,8 +185,12 @@ impl LandFades {
     }
 }
 
+#[path = "quadrant_map.rs"]
+mod quadrant_map;
 #[path = "terrain_batching.rs"]
 pub(crate) mod terrain_batching;
+
+use quadrant_map::QuadrantMap;
 
 pub(crate) use terrain_batching::LodTerrainBatch;
 
@@ -645,7 +664,7 @@ fn keep_resident_chunk(
 }
 
 /// The selection of one refresh by quadrant (cell, quadrant index).
-type AppliedSelection = HashMap<(IVec2, u8), Option<LodTier>, bevy::platform::hash::FixedHasher>;
+type AppliedSelection = QuadrantMap<Option<LodTier>>;
 
 /// Whether the last selection drew a quadrant of the chunk's own tier in the cells that the chunk
 /// covers.
@@ -1768,11 +1787,12 @@ impl QuadrantPatches {
 #[derive(Default)]
 pub(super) struct TerrainLodIndex {
     patches: HashMap<Entity, IndexedPatch>,
-    quadrants: HashMap<(IVec2, u8), QuadrantPatches, bevy::platform::hash::FixedHasher>,
+    quadrants: QuadrantMap<QuadrantPatches>,
     /// Quadrants whose patches changed since their visibility was last applied.
     changed: HashSet<(IVec2, u8), bevy::platform::hash::FixedHasher>,
-    /// Quadrants that retained batches covered at the last refresh: the next refresh's capacity.
-    batch_quadrants: usize,
+    /// The tiers of the retained batches by quadrant, filled again by each refresh. It is kept for
+    /// its memory.
+    batch_available: QuadrantMap<u8>,
     ready_lod_patches: usize,
     visible_lod_patches: usize,
     /// Level-32 chunks drawn whole, by their block node.
@@ -1786,7 +1806,7 @@ pub(super) struct TerrainLodIndex {
 /// available level-32 tier for every quadrant it covers (RF-S9-A3-9, unreviewed transfer).
 struct BlockAvailability {
     origin: IVec2,
-    ready: HashSet<IVec2>,
+    ready: HashSet<IVec2, bevy::platform::hash::FixedHasher>,
 }
 
 impl BlockAvailability {
@@ -1827,8 +1847,15 @@ impl TerrainLodIndex {
             }
             self.remove(entity, true);
         }
-        let quadrant = self.quadrants.entry(patch.key).or_default();
-        quadrant.lod.push((patch.tier, entity));
+        if let Some(quadrant) = self.quadrants.get_mut(&patch.key) {
+            quadrant.lod.push((patch.tier, entity));
+        } else {
+            let quadrant = QuadrantPatches {
+                lod: vec![(patch.tier, entity)],
+                ..QuadrantPatches::default()
+            };
+            self.quadrants.insert(patch.key, quadrant);
+        }
         self.ready_lod_patches += 1;
         self.patches.insert(entity, patch);
         self.changed.insert(patch.key);
@@ -1952,9 +1979,9 @@ fn apply_quadrant_selection(
     quadrant: &mut QuadrantPatches,
     wanted: Option<LodTier>,
     apply: bool,
-    batch_available: &HashMap<(IVec2, u8), u8, bevy::platform::hash::FixedHasher>,
+    batch_available: &QuadrantMap<u8>,
     blocks: &BlockAvailability,
-    hidden_quadrants: &HashSet<(IVec2, u8), bevy::platform::hash::FixedHasher>,
+    hidden_quadrants: &QuadrantMap<()>,
     patch_visibility: &mut Query<&mut Visibility, LodPatchFilter>,
     visible_total: &mut usize,
 ) -> bool {
@@ -1966,7 +1993,7 @@ fn apply_quadrant_selection(
         .fold(0u8, |bits, (tier, _)| bits | *tier as u8)
         | batch_available.get(&key).copied().unwrap_or(0);
     let available = available | blocks.bits(key.0);
-    let selected = if hidden_quadrants.contains(&key) {
+    let selected = if hidden_quadrants.get(&key).is_some() {
         None
     } else {
         select_tier_for_wanted(wanted, available)
@@ -2214,33 +2241,26 @@ pub(super) fn update_terrain_lod_visibility(
     if refresh {
         // Retained batches keep drawing their members' tiers until finalize; for quadrants the
         // index no longer holds, their member masks are the only availability left.
-        let mut batch_available: HashMap<(IVec2, u8), u8, bevy::platform::hash::FixedHasher> =
-            HashMap::with_capacity_and_hasher(
-                index.batch_quadrants,
-                bevy::platform::hash::FixedHasher,
-            );
+        let mut batch_available = std::mem::take(&mut index.batch_available);
+        batch_available.clear();
         let mut batch_ready_patches = 0usize;
         for coverage in batches.coverage() {
             if let Some(tier) = coverage.tier {
-                *batch_available
-                    .entry((coverage.grid, coverage.quadrant))
-                    .or_default() |= tier as u8;
+                let key = (coverage.grid, coverage.quadrant);
+                let others = batch_available.get(&key).copied().unwrap_or(0);
+                batch_available.insert(key, others | tier as u8);
                 batch_ready_patches += 1;
             }
         }
 
         // Quadrants hidden by `XCLC` land-hide flags without a `TerrainPatch` or
         // `MergedTerrainCoverage` stay suppressed so intentional ground holes remain open.
-        let hidden_quadrants: HashSet<(IVec2, u8), bevy::platform::hash::FixedHasher> =
-            hidden_terrain
-                .quadrants
-                .iter()
-                .flat_map(|coverage| {
-                    (0..4u8)
-                        .filter(move |&quadrant| (coverage.mask & (1 << quadrant)) != 0)
-                        .map(move |quadrant| (coverage.grid, quadrant))
-                })
-                .collect();
+        let mut hidden_quadrants = QuadrantMap::default();
+        for coverage in &hidden_terrain.quadrants {
+            for quadrant in (0..4u8).filter(|quadrant| coverage.mask & (1 << quadrant) != 0) {
+                hidden_quadrants.insert((coverage.grid, quadrant), ());
+            }
+        }
         let index = &mut *index;
         index.blocks_changed = false;
         // A whole block cannot hide one quadrant. A block that holds a land-hide quadrant is not
@@ -2252,24 +2272,29 @@ pub(super) fn update_terrain_lod_visibility(
             .map(|coverage| coverage.anchor)
             .filter(|anchor| !blocked_blocks.contains(anchor))
             .collect();
-        index.batch_quadrants = batch_available.len();
         let changed = std::mem::take(&mut index.changed);
         let mut visible_patches = index.visible_lod_patches;
-        let mut cell_tiers: HashMap<IVec2, Option<LodTier>, bevy::platform::hash::FixedHasher> =
-            HashMap::with_hasher(bevy::platform::hash::FixedHasher);
         // A full refresh records its split tests afresh. A partial one only runs while every
         // recorded answer still holds, so it adds to them.
         let mut split_tests = std::mem::take(&mut streaming.p1().split_tests);
+        split_tests.begin_refresh();
         if full_refresh {
             split_tests.answers.clear();
             split_tests.decided.clear();
             split_tests.origin = grid_origin;
             split_tests.camera_cell = camera_cell(camera_pos);
         }
+        // The quadrants of a cell are visited one after another.
+        let mut last_cell = None;
         let mut wanted_for_cell = |cell: IVec2| -> Option<LodTier> {
-            *cell_tiers
-                .entry(cell)
-                .or_insert_with(|| split_tests.tier(&distances, camera_pos, cell, &held))
+            match last_cell {
+                Some((last, tier)) if last == cell => tier,
+                _ => {
+                    let tier = split_tests.tier(&distances, camera_pos, cell, &held);
+                    last_cell = Some((cell, tier));
+                    tier
+                }
+            }
         };
         // A ready block is an available tier only where it draws: it draws when it is the wanted
         // tier at its nearest cell. A block splits as a whole, so every cell of it wants the same
@@ -2376,30 +2401,34 @@ pub(super) fn update_terrain_lod_visibility(
         // with its worldspace: then it is built again.
         if selected.len() != index.quadrants.len() {
             selected.clear();
-            selected.extend(
-                index
-                    .quadrants
-                    .iter()
-                    .map(|(key, quadrant)| (*key, quadrant.selected)),
-            );
-        }
-        #[cfg(test)]
-        assert!(
-            index
-                .quadrants
-                .iter()
-                .all(|(key, quadrant)| selected.get(key) == Some(&quadrant.selected)),
-            "the kept selection must equal a rebuilt one"
-        );
-        for (&key, &available) in &batch_available {
-            selected.entry(key).or_insert_with(|| {
-                if hidden_quadrants.contains(&key) {
-                    return None;
-                }
-                let wanted = wanted_for_cell(key.0);
-                select_tier_for_wanted(wanted, available | blocks.bits(key.0))
+            index.quadrants.for_each(|key, quadrant| {
+                selected.insert(key, quadrant.selected);
             });
         }
+        #[cfg(test)]
+        index.quadrants.for_each(|key, quadrant| {
+            assert_eq!(
+                selected.get(&key),
+                Some(&quadrant.selected),
+                "the kept selection must equal a rebuilt one"
+            );
+        });
+        let mut block_bits = (None, 0);
+        batch_available.for_each(|key, &available| {
+            if selected.get(&key).is_some() {
+                return;
+            }
+            let tier = if hidden_quadrants.get(&key).is_some() {
+                None
+            } else {
+                if block_bits.0 != Some(key.0) {
+                    block_bits = (Some(key.0), blocks.bits(key.0));
+                }
+                select_tier_for_wanted(wanted_for_cell(key.0), available | block_bits.1)
+            };
+            selected.insert(key, tier);
+        });
+        index.batch_available = batch_available;
 
         let (batched_quadrants, _, changed_batches) = batches.update(&selected);
         {
@@ -4841,6 +4870,7 @@ mod tests {
             Some(LodTier::Tier16)
         );
         streaming.chunks.insert(late, ready());
+        tests.begin_refresh();
         assert_eq!(
             tests.tier(
                 &distances,
@@ -5235,7 +5265,7 @@ mod tests {
             Some(key)
         );
         assert!(
-            index.quadrants.is_empty(),
+            index.quadrants.len() == 0,
             "a quiet removal must not leave an empty quadrant behind"
         );
         assert!(index.patches.is_empty());
@@ -5252,9 +5282,9 @@ mod tests {
                 tier: LodTier::Tier8,
             },
         );
-        assert!(index.quadrants.contains_key(&key));
+        assert!(index.quadrants.get(&key).is_some());
         assert!(index.remove(held, false).is_some());
-        assert!(index.quadrants.is_empty());
+        assert_eq!(index.quadrants.len(), 0);
 
         // Real removals still mark the emptied quadrant changed for the rebuild pass.
         let real = Entity::from_raw_u32(3).unwrap();
