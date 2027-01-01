@@ -51,8 +51,8 @@ pub struct Spell {
     /// Seconds until it can be let go.
     pub charges: f32,
     pub effects: Vec<Effect>,
-    /// `None` if the effects decide.
-    cost: Option<f32>,
+    /// A cost of its own. `None` if the effects decide.
+    pub cost: Option<f32>,
 }
 
 impl Spell {
