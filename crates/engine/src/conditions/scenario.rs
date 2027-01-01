@@ -114,6 +114,13 @@ pub struct ConditionScenario {
     pub no_opponent: super::HashSet<FormId>,
     /// Event references by signed run-on argument.
     pub events: HashMap<i32, FormId>,
+    /// Directed relationships and other observations for this invocation.
+    pub interactions: InteractionObservations,
+}
+
+/// Actor and camera observations shared by live snapshots and offline scenarios.
+#[derive(Clone, Debug, Default)]
+pub struct InteractionObservations {
     /// Directed pairs, keyed by observer then observed actor.
     pub pairs: HashMap<(FormId, FormId), ActorPair>,
     /// Per-actor observations.
@@ -147,28 +154,72 @@ impl ConditionScenario {
         query: RuntimeQuery<'_>,
     ) -> Result<f32, UnknownReason> {
         let subject = || query.scope.subject.ok_or(UnknownReason::NoSubject);
-        let missing = UnknownReason::Fact("the requested scenario observation");
-        let actor = |id| self.actors.get(&id).ok_or(missing);
-        let parameter = &query.parameters[0];
-        let direct = || {
-            if query.uses_package_data || query.uses_aliases {
-                return Err(UnknownReason::Unsettled(
-                    "the binding of the scenario parameter",
-                ));
-            }
-            Ok(())
-        };
         match query.function {
             447 | 571 | 572 | 675 if self.inputs.has_reading(query) => self.inputs.answer(query),
             645 if self.inputs.has_reading(query) => {
                 let answer = self.inputs.answer(query)?;
-                if let Some(explicit) = self.actors.get(&subject()?).and_then(|r| r.injured)
+                if let Some(explicit) = self
+                    .interactions
+                    .actors
+                    .get(&subject()?)
+                    .and_then(|r| r.injured)
                     && explicit != (answer != 0.0)
                 {
                     return Err(UnknownReason::Unsettled("conflicting injury observations"));
                 }
                 Ok(answer)
             }
+            // GetDayOfWeek (10623). A direct observation does not change day zero.
+            170 => self
+                .weekday
+                .map(|day| f32::from(day as u8))
+                .ok_or(UnknownReason::Function),
+            _ => self.interactions.answer(facts, query),
+        }
+    }
+}
+
+impl InteractionObservations {
+    pub(super) fn remove_reference(&mut self, id: FormId) {
+        self.actors.remove(&id);
+        self.pairs.retain(|(from, to), _| *from != id && *to != id);
+        self.clearance.remove(&id);
+        self.last_hostile_matches.remove(&id);
+        if self.camera.target == Some(id) {
+            self.camera = CameraObservation::default();
+        }
+        if self.player_greeter == Some(id) {
+            self.player_greeter = None;
+        }
+        if self.last_hostile == Some(id) {
+            self.last_hostile = None;
+        }
+        if self.physical_hit.is_some_and(|(target, _)| target == id) {
+            self.physical_hit = None;
+        }
+        if self.effect.is_some_and(|(owner, _)| owner == id) {
+            self.effect = None;
+        }
+    }
+
+    pub(super) fn answer(
+        &self,
+        facts: &EngineFacts<'_>,
+        query: RuntimeQuery<'_>,
+    ) -> Result<f32, UnknownReason> {
+        let subject = || query.scope.subject.ok_or(UnknownReason::NoSubject);
+        let missing = UnknownReason::Fact("the requested interaction observation");
+        let actor = |id| self.actors.get(&id).ok_or(missing);
+        let parameter = &query.parameters[0];
+        let direct = || {
+            if query.uses_package_data || query.uses_aliases {
+                return Err(UnknownReason::Unsettled(
+                    "the binding of the interaction parameter",
+                ));
+            }
+            Ok(())
+        };
+        match query.function {
             // GetCrimeFaction - Actor (25099) reports the faction receiving crime reports.
             152 => {
                 direct()?;
@@ -214,11 +265,6 @@ impl ConditionScenario {
                     .filter(|v| v.is_finite())
                     .ok_or(missing)
             }
-            // GetDayOfWeek (10623). A direct observation does not change day zero.
-            170 => self
-                .weekday
-                .map(|day| f32::from(day as u8))
-                .ok_or(UnknownReason::Function),
             // MenuMode (13129) has no reliable result even when a menu is visible.
             36 => Err(UnknownReason::Unsettled("what the MenuMode no-op returns")),
             // GetVATSValue (11623). Selector numbers from the converter's vats_function enum.
@@ -250,7 +296,10 @@ impl ConditionScenario {
                     && !query.uses_aliases
                     && !query.uses_package_data
                 {
-                    self.camera.target.ok_or(missing)?
+                    self.camera
+                        .target
+                        .or_else(|| facts.camera_target())
+                        .ok_or(missing)?
                 } else {
                     facts.observed_reference(query)?
                 };
@@ -451,7 +500,11 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                     "3" => Relation::Friend,
                     _ => return Err(bad()),
                 };
-                let pair = state.pairs.entry((id(from)?, id(to)?)).or_default();
+                let pair = state
+                    .interactions
+                    .pairs
+                    .entry((id(from)?, id(to)?))
+                    .or_default();
                 pair.relation.replace(relation).is_some()
             }
             ["range", from, to] => {
@@ -498,11 +551,17 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                     "right" => 1,
                     _ => return Err(bad()),
                 };
-                state.actors.entry(id(who)?).or_default().previous_hands[index]
+                state
+                    .interactions
+                    .actors
+                    .entry(id(who)?)
+                    .or_default()
+                    .previous_hands[index]
                     .replace(value.parse().map_err(|_| bad())?)
                     .is_some()
             }
             ["intimidatable", who] => state
+                .interactions
                 .actors
                 .entry(id(who)?)
                 .or_default()
@@ -543,20 +602,25 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                 };
                 state.weekday.replace(day).is_some()
             }
-            ["camera"] => state.camera.target.replace(id(value)?).is_some(),
+            ["camera"] => state
+                .interactions
+                .camera
+                .target
+                .replace(id(value)?)
+                .is_some(),
             ["distance"] => {
                 let number: f32 = value.parse().map_err(|_| bad())?;
                 if !number.is_finite() || number < 0.0 {
                     return Err(bad());
                 }
-                state.camera.distance.replace(number).is_some()
+                state.interactions.camera.distance.replace(number).is_some()
             }
             [name @ ("camera-action" | "projectile" | "delivery" | "casting")] => {
                 let field = match *name {
-                    "camera-action" => &mut state.camera.action,
-                    "projectile" => &mut state.camera.projectile,
-                    "delivery" => &mut state.camera.delivery,
-                    _ => &mut state.camera.casting,
+                    "camera-action" => &mut state.interactions.camera.action,
+                    "projectile" => &mut state.interactions.camera.projectile,
+                    "delivery" => &mut state.interactions.camera.delivery,
+                    _ => &mut state.interactions.camera.casting,
                 };
                 field.replace(value.parse().map_err(|_| bad())?).is_some()
             }
@@ -576,7 +640,11 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                 if values.next().is_some() {
                     return Err(bad());
                 }
-                state.clearance.insert(id(who)?, distances).is_some()
+                state
+                    .interactions
+                    .clearance
+                    .insert(id(who)?, distances)
+                    .is_some()
             }
             ["combat", who] => {
                 let actor = id(who)?;
@@ -592,6 +660,7 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                 .insert(arg.parse().map_err(|_| bad())?, id(value)?)
                 .is_some(),
             ["crime-faction", actor] => state
+                .interactions
                 .actors
                 .entry(id(actor)?)
                 .or_default()
@@ -606,6 +675,7 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                     .filter(|v| v.is_finite() && *v >= 0.0)
                     .ok_or_else(bad)?;
                 state
+                    .interactions
                     .pairs
                     .entry((id(from)?, id(to)?))
                     .or_default()
@@ -618,11 +688,19 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                 if !value.is_finite() {
                     return Err(bad());
                 }
-                let pair = state.pairs.entry((id(from)?, id(to)?)).or_default();
+                let pair = state
+                    .interactions
+                    .pairs
+                    .entry((id(from)?, id(to)?))
+                    .or_default();
                 pair.attack_desire.replace(value).is_some()
             }
             ["detected" | "hostile", from, to] => {
-                let pair = state.pairs.entry((id(from)?, id(to)?)).or_default();
+                let pair = state
+                    .interactions
+                    .pairs
+                    .entry((id(from)?, id(to)?))
+                    .or_default();
                 let field = if parts[0] == "detected" {
                     &mut pair.detected
                 } else {
@@ -631,6 +709,7 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                 field.replace(flag()?).is_some()
             }
             ["injured", who] => state
+                .interactions
                 .actors
                 .entry(id(who)?)
                 .or_default()
@@ -638,6 +717,7 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                 .replace(flag()?)
                 .is_some(),
             ["diseased", who] => state
+                .interactions
                 .actors
                 .entry(id(who)?)
                 .or_default()
@@ -650,6 +730,7 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                     return Err(bad());
                 }
                 state
+                    .interactions
                     .actors
                     .entry(id(who)?)
                     .or_default()
@@ -663,6 +744,7 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                     return Err(bad());
                 }
                 state
+                    .interactions
                     .actors
                     .entry(id(who)?)
                     .or_default()
@@ -678,6 +760,7 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                     return Err(bad());
                 }
                 state
+                    .interactions
                     .actors
                     .entry(id(who)?)
                     .or_default()
@@ -686,21 +769,40 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
                     .is_some()
             }
             ["speaking", who] => state
+                .interactions
                 .actors
                 .entry(id(who)?)
                 .or_default()
                 .speaking
                 .replace(flag()?)
                 .is_some(),
-            ["greeter"] => state.player_greeter.replace(id(value)?).is_some(),
-            ["survives", target] => state.physical_hit.replace((id(target)?, flag()?)).is_some(),
-            ["last-hostile"] => state.last_hostile.replace(id(value)?).is_some(),
+            ["greeter"] => state
+                .interactions
+                .player_greeter
+                .replace(id(value)?)
+                .is_some(),
+            ["survives", target] => state
+                .interactions
+                .physical_hit
+                .replace((id(target)?, flag()?))
+                .is_some(),
+            ["last-hostile"] => state
+                .interactions
+                .last_hostile
+                .replace(id(value)?)
+                .is_some(),
             ["last-hostile-match", who] => state
+                .interactions
                 .last_hostile_matches
                 .insert(id(who)?, flag()?)
                 .is_some(),
-            ["dual", who] => state.effect.replace((id(who)?, flag()?)).is_some(),
+            ["dual", who] => state
+                .interactions
+                .effect
+                .replace((id(who)?, flag()?))
+                .is_some(),
             ["action", who] => state
+                .interactions
                 .actors
                 .entry(id(who)?)
                 .or_default()
@@ -720,8 +822,9 @@ pub(super) fn console_scenario(args: &[&str]) -> Result<Option<ConditionScenario
             return Err(bad());
         }
     }
-    for (&actor, &matches) in &state.last_hostile_matches {
+    for (&actor, &matches) in &state.interactions.last_hostile_matches {
         if state
+            .interactions
             .last_hostile
             .is_some_and(|id| (id == actor) != matches)
         {

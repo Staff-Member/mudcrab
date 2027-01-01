@@ -36,11 +36,18 @@ async fn staged_vfs_entries_are_one_file_with_their_cache_blobs() {
     std::fs::create_dir_all(&backup).unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    let failure = converter::AssetPipeline::run_async(common::cpu_lod_config(&data, &output), tx)
+    let mut config = common::cpu_lod_config(&data, &output);
+    // The fixture archives hold textures, which a conversion leaves there otherwise.
+    config.extract_all_archive_files = true;
+    let failure = converter::AssetPipeline::run_async(config, tx)
         .await
         .unwrap_err();
     drain.await.unwrap();
-    assert!(format!("{:?}", failure.error).contains("stale backup"));
+    assert!(
+        format!("{:?}", failure.error).contains("stale backup"),
+        "{:?}",
+        failure.error
+    );
     let staging = failure.staging.expect("the staging folder was kept");
 
     let manifest: serde_json::Value =

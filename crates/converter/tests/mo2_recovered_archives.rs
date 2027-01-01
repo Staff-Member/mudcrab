@@ -116,6 +116,8 @@ impl Fixture {
     /// Configure CPU-only synthetic conversion; no retail assets or graphics device are used.
     fn config(&self) -> PipelineConfig {
         let mut config = PipelineConfig::new(&self.data, &self.output);
+        // The samples are textures, which a conversion leaves in their archives otherwise.
+        config.extract_all_archive_files = true;
         config.mo2 = Some(mo2::Selection {
             instance_path: self.instance.clone(),
             profile: "Default".into(),
