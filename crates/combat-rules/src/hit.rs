@@ -127,6 +127,12 @@ pub fn armor(rating: f32, skill: f32, is_player: bool, settings: &Settings) -> f
     rating * between(min, max, skill)
 }
 
+/// The health that the player loses after a fall of this many units.
+pub fn fall(height: f32, settings: &Settings) -> f32 {
+    let too_far = (height - settings.fall_harmless).max(0.0);
+    (too_far * settings.fall_mult).powf(settings.fall_exponent)
+}
+
 fn blocked((guard, skill): (Guard, f32), is_power: bool, settings: &Settings) -> f32 {
     let skill = between(settings.armor_min, settings.armor_max, skill);
     let (value, scaling, base) = match guard {
@@ -300,5 +306,14 @@ mod tests {
         assert_eq!([hurt(true, 0), hurt(true, 5)], [5.0, 30.0]);
         assert_eq!([hurt(false, 0), hurt(false, 5)], [20.0, 2.5]);
         assert_eq!(hurt(false, 99), 2.5);
+    }
+
+    #[test]
+    fn only_a_deep_fall_hurts() {
+        let settings = Settings::default();
+        assert_eq!(fall(-50.0, &settings), 0.0);
+        assert_eq!(fall(600.0, &settings), 0.0);
+        let harm = fall(1_000.0, &settings);
+        assert!((harm - 210.4).abs() < 0.5, "{harm}");
     }
 }

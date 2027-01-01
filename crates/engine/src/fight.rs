@@ -11,8 +11,9 @@ use crate::{
     actor_behavior::{Behaving, Lives, OwnArms},
     actor_drive::ActorDrive,
     actors::Actor,
+    door_crossing::DoorCrossing,
     papyrus_host::PLAYER_REFERENCE,
-    physics::{PlayerBody, PlayerInput},
+    physics::{PlayerBody, PlayerInput, WalkState},
     routines::{Hunts, RoutineSet},
     streaming::PendingAssetProfile,
     things::{Holders, Things},
@@ -22,7 +23,7 @@ use crate::{
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 use combat_rules::{
-    hit::{Blow, Difficulty, Striker, Target, strike},
+    hit::{Blow, Difficulty, Striker, Target, fall, strike},
     weapon::{Attack, Hold},
 };
 use std::f32::consts::PI;
@@ -87,10 +88,11 @@ impl Plugin for FightPlugin {
                 Update,
                 (
                     use_hands,
+                    hit_the_ground,
                     (player_strikes, others_strike),
                     suffer,
                     fight,
-                    fall,
+                    fall_down,
                     lie,
                     end,
                 )
@@ -145,6 +147,35 @@ fn use_hands(
         arms.send(if hands.drawn { "WeapEquip" } else { "Unequip" });
     } else if strikes {
         arms.send("attackStart");
+    }
+}
+
+/// Takes health for a fall, counted from where the player lost the ground.
+///
+/// STAND-IN(#1321): water does not soften a fall yet.
+fn hit_the_ground(
+    players: Query<(&Transform, &WalkState), With<PlayerBody>>,
+    crossing: Option<Res<DoorCrossing>>,
+    things: Res<Things>,
+    mut vitals: ResMut<Vitals>,
+    mut falls: Local<bool>,
+) {
+    let Ok((place, state)) = players.single() else {
+        return;
+    };
+    // Whoever is set down somewhere else did not fall there.
+    if crossing.is_some_and(|crossing| crossing.is_active()) {
+        *falls = false;
+        return;
+    }
+    if std::mem::replace(&mut *falls, state.airborne) && !state.airborne {
+        let height = state.fall_start_height - place.translation.y;
+        let harm = fall(height, things.fight_settings());
+        if harm > 0.0 {
+            debug!("the player falls {height:.0} units and loses {harm:.1}");
+            let player = (PLAYER_REFERENCE, PLAYER_BASE);
+            vitals.take(&things, player, Vital::Health, harm);
+        }
     }
 }
 
@@ -452,7 +483,7 @@ fn fight(
 }
 
 /// The dead lie as they fell, and can be searched.
-fn fall(
+fn fall_down(
     mut commands: Commands,
     time: Res<Time>,
     mut falling: Query<(Entity, &Actor, &FormId, &mut Falls, Option<&mut ActorDrive>)>,

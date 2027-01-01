@@ -16,7 +16,7 @@ fn app(flags: u32) -> (App, Entity, Entity) {
         .init_resource::<Vitals>()
         .init_resource::<Holders>()
         .init_resource::<Time>()
-        .add_systems(Update, (suffer, fall).chain());
+        .add_systems(Update, (suffer, fall_down).chain());
     let player = app.world_mut().spawn(PlayerBody).id();
     let actor = Actor::new(BASE, 0xA0, ActorSex::Male, ActorResolution::Body);
     let one = app.world_mut().spawn((actor, FormId(ONE), Lives)).id();
@@ -107,4 +107,25 @@ fn the_systems_of_the_fight_can_run() {
         .add_plugins((FightPlugin, crate::held::HeldPlugin));
     app.world_mut().spawn(PlayerBody);
     app.update();
+}
+
+#[test]
+fn a_deep_fall_hurts_once() {
+    let (mut app, player, _) = app(0);
+    app.add_systems(Update, hit_the_ground);
+    let mut state = |airborne: bool, height: f32| {
+        let mut state = WalkState::default();
+        (state.airborne, state.fall_start_height) = (airborne, 1_000.0);
+        let place = Transform::from_xyz(0.0, height, 0.0);
+        app.world_mut().entity_mut(player).insert((state, place));
+        app.update();
+        let health = app.world().resource::<Vitals>().of(0x14, Vital::Health);
+        health.map(|pool| pool.left())
+    };
+    assert_eq!(state(true, 900.0), None);
+    assert_eq!(state(false, 500.0), None, "not deep enough");
+    state(true, 900.0);
+    let left = state(false, 340.0).unwrap();
+    assert!((35.0..38.0).contains(&left), "{left}");
+    assert_eq!(state(false, 340.0), Some(left));
 }

@@ -67,6 +67,10 @@ settings! {
     health_wait = "fDamagedHealthRegenDelay", 0.5;
     magicka_wait = "fDamagedMagickaRegenDelay", 0.5;
     stamina_wait = "fDamagedStaminaRegenDelay", 0.5;
+    /// Units that the player falls without harm.
+    fall_harmless = "fJumpFallHeightMin", 600.0;
+    fall_mult = "fJumpFallHeightMult", 0.1;
+    fall_exponent = "fJumpFallHeightExponent", 1.45;
     /// How fast they come back in a fight, as a part of the usual.
     fight_health = "fCombatHealthRegenRateMult", 0.0;
     fight_magicka = "fCombatMagickaRegenRateMult", 0.33;

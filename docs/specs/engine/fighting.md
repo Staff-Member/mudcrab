@@ -18,6 +18,7 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
   their cell comes back, and in a saved game.
 - Nobody kills an essential one. Only the player kills a protected one. Both are whole again and
   give up instead of falling.
+- A fall from more than 600 units hurts the player, more with each unit.
 - Five seconds after the player's death the game that was saved last begins again. A dead player
   cannot save.
 
@@ -33,4 +34,4 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
 Each has a stand-in comment in the code: the player always has the bare arms of a
 man of the north, nobody starts a fight or
 calls for help, nobody blocks, flees or shoots, and there are no attacks
-with power. Magic and damage from falls are missing too.
+with power. Magic is missing too.
