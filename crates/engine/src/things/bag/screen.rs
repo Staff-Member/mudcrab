@@ -131,7 +131,12 @@ pub(super) fn draw(
     fill_state(layer, &things, &holders, &view);
     fill_health(layer, vitals.as_deref());
     let keys = match shows.craft {
-        Some(_) => vec![["E".to_owned(), things.word("sCreate").to_owned()]],
+        Some(_) => {
+            let create = ["E", things.word("sCreate")];
+            [create, ["Tab", "$Exit"]]
+                .map(|key| key.map(str::to_owned))
+                .to_vec()
+        }
         None => keys_of(&things, &view, view.shelves.contains(&None)),
     };
     fill_bar(layer, &library, &things, &holders, keys);

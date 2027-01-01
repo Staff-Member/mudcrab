@@ -27,6 +27,17 @@ use inventory_rules::crime::{Bounty, Crime, Record};
 #[derive(Component)]
 pub(super) struct Wronged;
 
+/// A new attack after the end of a fight is a new crime. The dead keep the mark for [`kill`].
+pub(super) fn forget(
+    mut commands: Commands,
+    mut ended: RemovedComponents<Fighter>,
+    wronged: Query<(), (With<Wronged>, Standing)>,
+) {
+    for entity in ended.read().filter(|entity| wronged.contains(*entity)) {
+        commands.entity(entity).remove::<Wronged>();
+    }
+}
+
 /// The first blow against somebody peaceful is an assault.
 pub(super) fn strike(
     mut commands: Commands,

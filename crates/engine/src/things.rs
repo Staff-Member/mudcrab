@@ -155,6 +155,7 @@ fn is_bed(marks: u32) -> bool {
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
 const WORDS: &[(&str, &str)] = &[
+    ("sActivate", "Activate"),
     (
         "sNoSleepHostileActorsNear",
         "You cannot sleep with enemies nearby.",

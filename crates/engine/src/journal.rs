@@ -250,6 +250,8 @@ fn draw(
         for (tab, words) in TABS {
             layer.say(&format!("{FRAME}.{tab}.textField"), words);
         }
+        // It shows the keys of a controller, and there is only one page so far.
+        layer.set_visible(&format!("{FRAME}.TabButtonHelp"), false);
         for button in BUTTONS {
             layer.set_visible(&format!("{FRAME}.BottomBar.ButtonRect.{button}"), false);
         }

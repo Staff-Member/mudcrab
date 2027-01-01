@@ -237,6 +237,9 @@ pub struct WorldState {
     pub crimes: Record,
     #[serde(skip)]
     pub law_by_person: Arc<HashMap<u32, u32>>,
+    /// Gold for bounties that the player still has, but that is already spent.
+    #[serde(skip)]
+    pub owed_gold: i64,
     /// The numbers that scripts stored on a keyword of a location.
     #[serde(with = "crate::saving::pairs")]
     keyword_data: HashMap<(u32, u32), f32>,
@@ -276,6 +279,7 @@ impl WorldState {
     fn judge(&mut self, justice: Justice) {
         match justice {
             Justice::Pay { law, .. } => {
+                self.owed_gold += i64::from(self.crimes.of(law).sum());
                 self.crimes.clear(law);
             }
             Justice::Gold {
@@ -2087,7 +2091,7 @@ fn bind_crimes(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<()
             let added = world.items.get(&(PLAYER_REFERENCE, GOLD)).copied();
             let start = source.start_items(PLAYER_REFERENCE, GOLD).map(i64::from);
             // silent-ok: the player begins without gold, and without changes has what there was then.
-            let has = start.unwrap_or(0) + added.unwrap_or(0);
+            let has = start.unwrap_or(0) + added.unwrap_or(0) - world.owed_gold;
             Ok(Value::Boolean(has >= owes))
         },
     )?;

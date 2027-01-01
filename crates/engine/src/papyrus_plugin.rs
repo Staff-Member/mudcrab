@@ -152,9 +152,10 @@ pub fn install(app: &mut App, host: PapyrusHost) {
             Update,
             (
                 note_player,
-                begin_script_frame,
                 note_items,
+                // What scripts change after this is newer.
                 note_crimes,
+                begin_script_frame,
                 dispatch_story,
                 attach_scripts,
                 activate_scripted_reference,
@@ -180,6 +181,8 @@ fn note_player(world: &mut World) {
 }
 
 fn note_items(host: NonSend<PapyrusHostResource>, mut moved: MessageReader<PlayerMoved>) {
+    // What was promised before has been paid by now.
+    host.0.world().owed_gold = 0;
     for PlayerMoved(moved) in moved.read() {
         host.0.note_items(*moved);
     }
@@ -193,8 +196,10 @@ fn note_crimes(
     let (Some(things), Some(holders)) = (things, holders) else {
         return;
     };
-    if things.is_added() {
-        host.0.world().law_by_person = things.law_by_person();
+    // A loaded game does not have them.
+    let laws = things.law_by_person();
+    if !Arc::ptr_eq(&host.0.world().law_by_person, &laws) {
+        host.0.world().law_by_person = laws;
     }
     if holders.is_changed() {
         host.0.world().crimes.clone_from(&holders.crimes);

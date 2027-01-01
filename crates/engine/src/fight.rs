@@ -227,7 +227,7 @@ impl Plugin for FightPlugin {
                     name_foe,
                     hold_off,
                     (
-                        crime::strike,
+                        (crime::forget, crime::strike).chain(),
                         crime::kill,
                         crime::intrude,
                         crime::judge,

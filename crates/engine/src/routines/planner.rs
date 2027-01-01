@@ -636,12 +636,16 @@ impl Planner {
     /// STAND-IN(#1321): who comes to the end of a chain begins again at its start, also where the
     /// game ends the patrol there. Waiting times of markers and their gestures are left out.
     fn patrol(&self, first: Stand) -> Arc<Patrol> {
+        // A place without a marker is that of one person only, and there is no chain.
+        if first.reference == 0 {
+            return Arc::new(Patrol::new(&[first]));
+        }
         if let Some(patrol) = self.patrols.borrow().get(&first.reference) {
             return patrol.clone();
         }
         let mut markers = vec![first];
         let mut last = first.reference;
-        while last != 0 && markers.len() < MOST_MARKERS {
+        while markers.len() < MOST_MARKERS {
             let records = self.facts.records();
             let next = known(records.link(last, None)).and_then(|link| link.linked);
             let Some(next) = next.filter(|next| markers.iter().all(|it| it.reference != *next))

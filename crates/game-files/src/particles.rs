@@ -211,7 +211,11 @@ fn emitter(model: &Model<'_>, places: &[Option<Place>], data: &[u8]) -> Result<O
     };
 
     let mut rate = None;
-    while let Some((kind, data)) = model.block(controller) {
+    // More links than blocks are a ring.
+    for _ in 0..model.blocks.len() {
+        let Some((kind, data)) = model.block(controller) else {
+            break;
+        };
         let mut block = Bytes(data);
         controller = block.u32()?;
         block.take(22)?;
