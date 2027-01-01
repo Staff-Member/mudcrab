@@ -126,8 +126,13 @@ impl Game {
             .init_resource::<ThingTarget>()
             .init_resource::<Holders>()
             .add_message::<Hear>()
+            .add_message::<PlayerMoved>()
+            .add_message::<ScriptMoved>()
             .add_plugins(BagPlugin)
-            .add_systems(Update, (mark, keep_taken_away, look, use_thing).chain());
+            .add_systems(
+                Update,
+                (follow_scripts, mark, keep_taken_away, look, use_thing).chain(),
+            );
         app.world_mut()
             .spawn((StreamingCamera, GlobalTransform::default()));
         let bounds = ExpectedModelBounds::new(Vec3::splat(-10.0), Vec3::splat(10.0)).unwrap();
@@ -197,6 +202,43 @@ fn a_chest_keeps_what_is_left_and_what_is_put_in() {
     game.press(KeyCode::KeyE);
     assert_eq!(game.holders().containers[&2].count(SWORD), 1);
     assert_eq!(game.holders().containers[&2].count(0xF), 0);
+}
+
+#[test]
+fn scripts_and_the_player_move_the_same_things() {
+    let (mut game, _) = Game::before(2);
+    let give = |game: &mut Game, from, to, item, count| {
+        let moved = ItemsMoved {
+            from,
+            to,
+            item,
+            count,
+        };
+        game.app.world_mut().write_message(ScriptMoved(moved));
+        game.app.update();
+    };
+    // The player gets the two swords that lie as reference 1.
+    give(&mut game, None, Some(PLAYER_REFERENCE), 1, 2);
+    assert_eq!(game.holders().player.count(SWORD), 2);
+    give(&mut game, Some(PLAYER_REFERENCE), Some(2), SWORD, 1);
+    assert_eq!(game.holders().player.count(SWORD), 1);
+    assert_eq!(game.holders().containers[&2].count(SWORD), 2, "on top");
+    give(&mut game, Some(0x999), None, SWORD, 1);
+
+    game.press(KeyCode::KeyE);
+    game.press(KeyCode::KeyR);
+    let moved = game.app.world().resource::<Messages<PlayerMoved>>();
+    let moved: Vec<_> = moved.get_cursor().read(moved).copied().collect();
+    let all = |item, count| {
+        PlayerMoved(ItemsMoved {
+            from: Some(2),
+            to: Some(PLAYER_REFERENCE),
+            item,
+            count,
+        })
+    };
+    assert_eq!(moved, [all(SWORD, 2), all(0xF, 20)]);
+    assert_eq!(game.holders().player.count(SWORD), 3);
 }
 
 #[test]

@@ -101,6 +101,18 @@ pub enum Effect {
         number: i64,
         change: ObjectiveChange,
     },
+    /// A script gave or took things.
+    Items(ItemsMoved),
+}
+
+/// Things that go from one holder to another. `None` is out of the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bevy::prelude::Message)]
+pub struct ItemsMoved {
+    pub from: Option<u32>,
+    pub to: Option<u32>,
+    /// A form, or a reference that lies in the world.
+    pub item: u32,
+    pub count: u32,
 }
 
 /// Per-quest state the stage natives read and write.
@@ -856,6 +868,29 @@ impl PapyrusHost {
     }
 
     /// Dispatch one selected candidate. Rejection leaves all quest state untouched.
+    /// Tells the scripts and the story what the player took or put away.
+    pub fn note_items(&self, moved: ItemsMoved) {
+        let ItemsMoved {
+            from,
+            to,
+            item,
+            count,
+        } = moved;
+        let count = i64::from(count);
+        let mut world = self.world();
+        if let Some(from) = from {
+            *world.items.entry((from, item)).or_insert(0) -= count;
+        }
+        if let Some(to) = to {
+            *world.items.entry((to, item)).or_insert(0) += count;
+        }
+        if to == Some(PLAYER_REFERENCE) {
+            world.inventory_story(&*self.forms, item, true, from);
+        } else if from == Some(PLAYER_REFERENCE) {
+            world.inventory_story(&*self.forms, item, false, None);
+        }
+    }
+
     pub fn dispatch_story(&self, request: &StoryDispatch) -> bool {
         self.try_story(request, &mut HashMap::new())
     }
@@ -2506,15 +2541,18 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
                 return Err(mlua::Error::runtime("AddItem needs an item form"));
             };
             let count = int_arg(args.get(1)).unwrap_or(1);
-            *state
-                .borrow_mut()
-                .items
-                .entry((container, item))
-                .or_insert(0) += count;
+            let mut world = state.borrow_mut();
+            *world.items.entry((container, item)).or_insert(0) += count;
             if container == PLAYER_REFERENCE && count > 0 {
-                state
-                    .borrow_mut()
-                    .inventory_story(&*added_forms, item, true, None);
+                world.inventory_story(&*added_forms, item, true, None);
+            }
+            if let Some(count) = u32::try_from(count).ok().filter(|count| *count > 0) {
+                world.effects.push(Effect::Items(ItemsMoved {
+                    from: None,
+                    to: Some(container),
+                    item,
+                    count,
+                }));
             }
             Ok(Value::Nil)
         },
@@ -2548,6 +2586,14 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
             let receiver = form_arg(args.get(3));
             if let Some(receiver) = receiver {
                 *world.items.entry((receiver, item)).or_insert(0) += removed;
+            }
+            if let Some(count) = u32::try_from(removed).ok().filter(|count| *count > 0) {
+                world.effects.push(Effect::Items(ItemsMoved {
+                    from: Some(container),
+                    to: receiver,
+                    item,
+                    count,
+                }));
             }
             if removed > 0 && receiver != Some(container) {
                 if container == PLAYER_REFERENCE {

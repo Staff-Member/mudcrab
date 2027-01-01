@@ -2,9 +2,13 @@
 //!
 //! STAND-IN(#563): a plain panel. The look of the game's own menus comes with them.
 
-use super::{Holders, Things};
+use super::{Holders, PlayerMoved, Things};
 use crate::{
-    console::ConsoleState, physics::PlayerInput, settings_ui::SettingsMenuState, sound::Hear,
+    console::ConsoleState,
+    papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
+    physics::PlayerInput,
+    settings_ui::SettingsMenuState,
+    sound::Hear,
 };
 use bevy::{input::InputSystems, prelude::*};
 use inventory_rules::{
@@ -68,7 +72,7 @@ impl Plugin for BagPlugin {
             .add_systems(
                 PostUpdate,
                 draw.run_if(resource_exists::<Things>)
-                    .run_if(resource_changed::<Bag>.or(resource_changed::<Holders>))
+                    .run_if(resource_changed::<Bag>.or_else(resource_changed::<Holders>))
                     .before(bevy::ui::UiSystems::Content),
             );
     }
@@ -102,23 +106,30 @@ impl Shows {
 
     /// Moves `count` of a stack to the other side. What the player puts away stays the property of
     /// whom it was stolen from.
-    fn give(&self, holders: &mut Holders, stack: Stack, count: u32) {
-        let Some((reference, ..)) = &self.container else {
-            return;
-        };
+    fn give(&self, holders: &mut Holders, stack: Stack, count: u32) -> Option<PlayerMoved> {
+        let (reference, ..) = self.container.as_ref()?;
         let Holders {
             player, containers, ..
         } = holders;
-        let Some(container) = containers.get_mut(reference) else {
-            return;
-        };
+        let container = containers.get_mut(reference)?;
         let (from, to) = if self.own {
             (player, container)
         } else {
             (container, player)
         };
-        let moved = from.take(stack.form, count, stack.owner);
-        to.add(stack.form, moved, stack.owner);
+        let count = from.take(stack.form, count, stack.owner);
+        to.add(stack.form, count, stack.owner);
+        let (from, to) = if self.own {
+            (PLAYER_REFERENCE, *reference)
+        } else {
+            (*reference, PLAYER_REFERENCE)
+        };
+        Some(PlayerMoved(ItemsMoved {
+            from: Some(from),
+            to: Some(to),
+            item: stack.form,
+            count,
+        }))
     }
 }
 
@@ -131,7 +142,7 @@ fn keys(
     mut input: PlayerInput,
     things: Res<Things>,
     (console, menu): (Option<Res<ConsoleState>>, Option<Res<SettingsMenuState>>),
-    mut hear: MessageWriter<Hear>,
+    (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
 ) {
     if console.is_some_and(|console| console.has_keys())
         || menu.is_some_and(|menu| menu.blocks_gameplay())
@@ -172,7 +183,7 @@ fn keys(
     let (own, marked) = (shows.own, shows.marked.min(stacks.len().saturating_sub(1)));
     if keys.just_pressed(KeyCode::KeyR) && !own {
         for stack in &stacks {
-            shows.give(&mut holders, *stack, stack.count);
+            moved.write_batch(shows.give(&mut holders, *stack, stack.count));
         }
         let first = stacks.first().and_then(|stack| things.item(stack.form));
         hear.write_batch(first.and_then(|item| item.taken).map(Hear::near));
@@ -183,7 +194,8 @@ fn keys(
         let all = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         // Gold never moves piece by piece.
         let all = all || stack.form == inventory_rules::inventory::GOLD;
-        shows.give(&mut holders, *stack, if all { stack.count } else { 1 });
+        let count = if all { stack.count } else { 1 };
+        moved.write_batch(shows.give(&mut holders, *stack, count));
         let item = things.item(stack.form);
         let sound = item.and_then(|item| if own { item.put } else { item.taken });
         hear.write_batch(sound.map(Hear::near));
@@ -195,17 +207,17 @@ fn keys(
             KeyCode::KeyA,
             KeyCode::KeyD,
         ]);
-    let moved = if pressed([KeyCode::ArrowDown, KeyCode::KeyS]) {
+    let line = if pressed([KeyCode::ArrowDown, KeyCode::KeyS]) {
         (marked + 1).min(stacks.len().saturating_sub(1))
     } else if pressed([KeyCode::ArrowUp, KeyCode::KeyW]) {
         marked.saturating_sub(1)
     } else {
         marked
     };
-    if (turns || moved != shows.marked)
+    if (turns || line != shows.marked)
         && let Some(shows) = &mut bag.shows
     {
-        shows.marked = if turns { 0 } else { moved };
+        shows.marked = if turns { 0 } else { line };
         shows.own ^= turns;
     }
 }

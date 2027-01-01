@@ -29,6 +29,7 @@ use crate::{
         Effect, HostConfig, PLAYER_REFERENCE, PackedForms, PapyrusHost, SLICE_SCRIPTS, WorldState,
     },
     physics::{CursorCapture, PlayerBody},
+    things::{PlayerMoved, ScriptMoved},
     world::components::{ExpectedModelBounds, FormId, StreamingCamera},
 };
 use bevy::prelude::*;
@@ -117,12 +118,15 @@ pub fn install(app: &mut App, host: PapyrusHost) {
         .add_message::<crate::conditions::StoryEvent>()
         .add_message::<LineSaid>()
         .add_message::<ObjectiveNotice>()
+        .add_message::<ScriptMoved>()
+        .add_message::<PlayerMoved>()
         .add_systems(Update, run_line_scripts.after(begin_script_frame))
         .add_systems(
             Update,
             (
                 note_player,
                 begin_script_frame,
+                note_items,
                 dispatch_story,
                 attach_scripts,
                 activate_scripted_reference,
@@ -142,6 +146,12 @@ fn note_player(world: &mut World) {
     let player = crate::conditions::player_place(world);
     if let Some(host) = world.get_non_send::<PapyrusHostResource>() {
         host.0.observe_player(player);
+    }
+}
+
+fn note_items(host: NonSend<PapyrusHostResource>, mut moved: MessageReader<PlayerMoved>) {
+    for PlayerMoved(moved) in moved.read() {
+        host.0.note_items(*moved);
     }
 }
 
@@ -411,6 +421,9 @@ fn apply_effects(
                     "objective {number} of {quest:08X} is {change:?}, but it has no text"
                 ),
             },
+            Effect::Items(moved) => {
+                commands.write_message(ScriptMoved(moved));
+            }
             Effect::AddToMap { reference } => debug!(
                 target: "papyrus",
                 "map marker {reference:08X} discovered; there is no map to show it on yet"

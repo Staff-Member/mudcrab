@@ -14,6 +14,7 @@ use crate::{
     config::EngineConfig,
     conversation::ConversationStartSet,
     door_crossing::{DoorTarget, no_door_crossing, ray_hits_door},
+    papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     papyrus_plugin::ScriptDisabled,
     physics::{GROUP_WORLD, PlayerInput},
     sound::Hear,
@@ -42,6 +43,8 @@ const NEAR: f32 = 600.0;
 const SLACK: f32 = 12.0;
 /// STAND-IN(#597): nobody has a level yet, so lists give what they give a beginner.
 const PLAYER_LEVEL: u16 = 1;
+/// The record of the player.
+const PLAYER: u32 = 0x7;
 
 /// A thing or a container in its place.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,6 +64,8 @@ pub struct Things {
     lists: HashMap<u32, LeveledList>,
     /// By their references.
     placed: HashMap<u32, Lies>,
+    /// What the player has at the start.
+    start: Inventory,
 }
 
 #[derive(Resource)]
@@ -75,6 +80,14 @@ pub struct Holders {
     /// The references of things that are no longer where they were.
     taken: HashSet<u32>,
 }
+
+/// What the player took or put away, for the scripts.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerMoved(pub ItemsMoved);
+
+/// What a script gave or took.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptMoved(pub ItemsMoved);
 
 /// What the player can take or open.
 #[derive(Component, Debug)]
@@ -121,12 +134,16 @@ impl Plugin for ThingsPlugin {
         app.insert_resource(Reading(reading))
             .init_resource::<ThingTarget>()
             .init_resource::<Holders>()
+            .add_message::<PlayerMoved>()
+            .add_message::<ScriptMoved>()
             .add_plugins(BagPlugin)
             .add_systems(
                 Update,
                 (
                     receive.run_if(resource_exists::<Reading>),
                     (
+                        begin.run_if(resource_added::<Things>),
+                        follow_scripts,
                         mark,
                         keep_taken_away,
                         look,
@@ -193,6 +210,12 @@ impl Things {
             let list = LeveledList::read(fields(record), |id| globals.get(&id).copied());
             things.lists.insert(id, list);
         })?;
+        // silent-ok: a world without the record of the player gives nothing.
+        if let Some(row) = records.first("form_id", PLAYER)? {
+            let player = Container::read(fields(&decode(row.get("data")?)?));
+            let lists = |id| things.lists.get(&id).cloned();
+            things.start = player.fill(PLAYER, PLAYER_LEVEL, None, lists);
+        }
         things.read_places(tables)?;
         Ok(things)
     }
@@ -308,6 +331,46 @@ fn receive(mut commands: Commands, reading: Res<Reading>) {
     }
 }
 
+/// A new game begins with what the record of the player has.
+fn begin(things: Res<Things>, mut holders: ResMut<Holders>) {
+    for stack in things.start.stacks() {
+        holders.player.add(stack.form, stack.count, None);
+    }
+}
+
+impl Holders {
+    /// What a holder has now. A container is filled the first time.
+    fn of(&mut self, things: &Things, holder: u32) -> Option<&mut Inventory> {
+        if holder == PLAYER_REFERENCE {
+            return Some(&mut self.player);
+        }
+        let lies = things.placed.get(&holder)?;
+        things.containers.get(&lies.base)?;
+        let held = self.containers.entry(holder);
+        Some(held.or_insert_with(|| things.fill(holder)))
+    }
+}
+
+/// STAND-IN(#563): what scripts give to or take from people other than the player is only known to
+/// the scripts.
+fn follow_scripts(
+    things: Res<Things>,
+    mut holders: ResMut<Holders>,
+    mut moved: MessageReader<ScriptMoved>,
+) {
+    for ScriptMoved(moved) in moved.read() {
+        // A script can also name a thing that lies somewhere.
+        let lies = things.placed.get(&moved.item);
+        let form = lies.map_or(moved.item, |lies| lies.base);
+        if let Some(from) = moved.from.and_then(|from| holders.of(&things, from)) {
+            from.remove(form, moved.count);
+        }
+        if let Some(to) = moved.to.and_then(|to| holders.of(&things, to)) {
+            to.add(form, moved.count, None);
+        }
+    }
+}
+
 /// Finds the usable ones among the references that came.
 fn mark(
     mut commands: Commands,
@@ -416,7 +479,7 @@ fn use_thing(
     target: Res<ThingTarget>,
     mut holders: ResMut<Holders>,
     mut bag: ResMut<bag::Bag>,
-    mut hear: MessageWriter<Hear>,
+    (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
 ) {
     if time.is_paused() || !keyboard.just_pressed(KeyCode::KeyE) || !input.moves_player() {
         return;
@@ -432,8 +495,7 @@ fn use_thing(
             info!("the container {:08X} is locked", looked.reference);
             return;
         }
-        let holds = holders.containers.entry(looked.reference);
-        holds.or_insert_with(|| things.fill(looked.reference));
+        holders.of(&things, looked.reference);
         bag.open(looked.reference, container);
         input.take();
         hear.write_batch(container.opens.map(Hear::near));
@@ -446,6 +508,12 @@ fn use_thing(
         .insert((Taken, Visibility::Hidden));
     let sound = things.item(lies.base).and_then(|item| item.taken);
     hear.write_batch(sound.map(Hear::near));
+    moved.write(PlayerMoved(ItemsMoved {
+        from: None,
+        to: Some(PLAYER_REFERENCE),
+        item: lies.base,
+        count: lies.count,
+    }));
     info!("took {} x {:08X}", lies.count, lies.base);
 }
 
