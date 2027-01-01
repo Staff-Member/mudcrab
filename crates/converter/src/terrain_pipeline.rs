@@ -313,6 +313,30 @@ pub(crate) fn default_land_sources(config: &PipelineConfig) -> Result<Vec<PathBu
         .collect())
 }
 
+/// A cell that needs no default ground, because each quadrant has a texture of its own.
+#[cfg(test)]
+pub(crate) fn fully_painted_cell() -> shared::CachedLand {
+    shared::CachedLand {
+        cell_id: 17,
+        width: 33,
+        height: 33,
+        heights: vec![0.0; 33 * 33],
+        normals: [0, 0, 127].repeat(33 * 33),
+        vertex_colors: Vec::new(),
+        layers: (0..4)
+            .map(|quadrant| shared::TerrainLayer {
+                texture_form_id: 19,
+                quadrant,
+                layer: 0,
+                is_base: true,
+                weights: Vec::new(),
+            })
+            .collect(),
+        water_height: None,
+        water_type_form_id: None,
+    }
+}
+
 /// The built-in `[Landscape]` default diffuse of Skyrim: what a `skyrim-ini` conversion names when
 /// it has no Skyrim.ini, or the ini names no diffuse.
 #[cfg(test)]
@@ -1200,25 +1224,7 @@ mod tests {
         let mut report = PipelineReport::default();
         for populated in [false, true] {
             if populated {
-                cache.cells.push(shared::CachedLand {
-                    cell_id: 17,
-                    width: 33,
-                    height: 33,
-                    heights: vec![0.0; 33 * 33],
-                    normals: [0, 0, 127].repeat(33 * 33),
-                    vertex_colors: Vec::new(),
-                    layers: (0..4)
-                        .map(|quadrant| shared::TerrainLayer {
-                            texture_form_id: 19,
-                            quadrant,
-                            layer: 0,
-                            is_base: true,
-                            weights: Vec::new(),
-                        })
-                        .collect(),
-                    water_height: None,
-                    water_type_form_id: None,
-                });
+                cache.cells.push(super::fully_painted_cell());
             }
             fs::write(
                 root.path().join("cell_cache.rkyv"),

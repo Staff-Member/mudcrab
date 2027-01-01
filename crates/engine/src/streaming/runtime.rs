@@ -45,6 +45,9 @@ use std::{any::TypeId, collections::VecDeque};
 
 const MIB: u64 = 1024 * 1024;
 const UNKNOWN_BYTES: u64 = 64 * MIB;
+/// How long nothing may be in progress behind a full allowance before it grows, and by how much.
+const STUCK_FRAMES: u32 = 30;
+const ALLOWANCE_STEP: u64 = 1024 * MIB;
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct RuntimeSnapshot {
@@ -154,6 +157,9 @@ pub(crate) struct StreamingRuntime {
     pressure_blocked: bool,
     previous_denied_total: u64,
     memory_limit: Option<u64>,
+    /// The engine chose the limit itself.
+    automatic_limit: bool,
+    stuck_frames: u32,
     pub deferred_responses: VecDeque<DatabaseResponse>,
 }
 
@@ -257,6 +263,8 @@ impl FromWorld for StreamingRuntime {
             pressure_blocked: false,
             previous_denied_total: 0,
             memory_limit: automatic_memory_limit(config, world),
+            automatic_limit: config.chooses_memory_allowance(),
+            stuck_frames: 0,
             deferred_responses: default(),
         }
     }
@@ -293,7 +301,7 @@ fn physical_memory_bytes(world: &World) -> Option<u64> {
 }
 
 fn automatic_memory_limit(config: &EngineConfig, world: &World) -> Option<u64> {
-    if !config.adaptive_streaming || config.streaming_memory_mib != 0 {
+    if !config.chooses_memory_allowance() {
         return config.memory_budget_bytes();
     }
     physical_memory_bytes(world)
@@ -951,6 +959,7 @@ pub(super) fn update_streaming_control(world: &mut World) {
         ),
     };
     let admission = world.resource::<SceneAdmission>();
+    let admission_idle = admission.active_jobs() == 0;
     let metrics = world.resource::<StreamingMetrics>();
     let settled = admission.active_jobs() == 0
         && admission.queued_jobs() == 0
@@ -1029,6 +1038,32 @@ pub(super) fn update_streaming_control(world: &mut World) {
         .denied_total
         .saturating_sub(runtime.previous_denied_total);
     runtime.previous_denied_total = totals.denied_total;
+    // The reservations are estimates, and the real memory is watched above. With nothing in progress
+    // that could free any, a full allowance would keep the rest of the world out for good.
+    let idle = admission_idle && backlog.spawned_instances == 0 && backlog.gpu_assets == 0;
+    // Without a headroom, a PC with no free memory at all does not count as under pressure.
+    let some_free = free.is_some_and(|free| free > 0);
+    let full = runtime.automatic_limit && idle && some_free && !runtime.pressure_blocked;
+    // While the controller pauses loading after a slow frame, nobody asks for memory. Such a frame
+    // says nothing about the allowance.
+    let paused = runtime
+        .decision
+        .is_some_and(|decision| !decision.allow_scene_intake || !decision.allow_cell_requests);
+    runtime.stuck_frames = match (full, denied != 0) {
+        (true, true) => runtime.stuck_frames + 1,
+        (true, false) if paused => runtime.stuck_frames,
+        _ => 0,
+    };
+    if runtime.stuck_frames >= STUCK_FRAMES {
+        runtime.stuck_frames = 0;
+        if let Some(limit) = &mut runtime.memory_limit {
+            *limit = limit.saturating_add(ALLOWANCE_STEP);
+            info!(
+                allowance_mib = *limit / MIB,
+                "estimated memory is full and the real memory is not; the allowance grows"
+            );
+        }
+    }
     runtime.snapshot = Some(RuntimeSnapshot {
         frame: runtime.frame,
         control: decision,

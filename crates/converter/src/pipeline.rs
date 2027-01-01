@@ -1928,6 +1928,19 @@ impl AssetPipeline {
             "the default land texture input could not be replaced by its winning copy; \
              no white texture is generated in its place. See the notices for the file"
         );
+        if !plugins.is_empty() {
+            for (path, error) in stage_land_textures(
+                config,
+                staging,
+                &enabled_archives,
+                &blocked_control_prefixes,
+            )? {
+                if config.fail_fast {
+                    return Err(error);
+                }
+                record_input_failure(&mut report, &mut manifest, &path, error);
+            }
+        }
         let terrain_config = config;
         let lod_started = Instant::now();
         compile_lod_chunks_with_cancel(
@@ -4162,6 +4175,84 @@ fn stage_mo2_lod_inputs(
         link_or_copy(source, &destination)?;
     }
     Ok(())
+}
+
+/// Fetches the ground textures that the stages after this one read as files. The loose ones are in
+/// the VFS already. Returns those that cannot be read.
+fn stage_land_textures(
+    config: &PipelineConfig,
+    staging: &Path,
+    archives: &[PathBuf],
+    blocked: &BTreeSet<PathBuf>,
+) -> Result<Vec<(PathBuf, color_eyre::Report)>> {
+    let mut wanted = BTreeSet::new();
+    if !config.no_lod || config.merged_terrain {
+        let connection = Connection::open(staging.join("skyrim_world.db"))?;
+        wanted.extend(crate::lod::albedo::terrain_diffuse_paths(&connection)?);
+        if config.merged_terrain {
+            wanted.extend(crate::lod::albedo::terrain_normal_paths(&connection)?);
+        }
+    }
+    // Merged terrain reads the default even when every quadrant has a texture of its own.
+    if config.merged_terrain || crate::terrain_pipeline::default_land_is_needed(staging)? {
+        wanted.extend(crate::terrain_pipeline::default_land_sources(config)?);
+    }
+    let vfs = staging.join("vfs");
+    wanted.retain(|path| {
+        !vfs.join(path).is_file() && !blocked.iter().any(|prefix| path.starts_with(prefix))
+    });
+    let Some(sources) = TextureSources::of_pack(staging)?.filter(|_| !wanted.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut failed = Vec::new();
+    let mut fetch = |wanted: &mut BTreeSet<PathBuf>, sources: &TextureSources| -> Result<()> {
+        let textures = GameTextures::open(sources)?;
+        for path in std::mem::take(wanted) {
+            match textures.read(&normalize_separators(&path)) {
+                Some(Ok(bytes)) => {
+                    let file = vfs.join(&path);
+                    if let Some(folder) = file.parent() {
+                        fs::create_dir_all(folder)?;
+                    }
+                    fs::write(file, bytes)?;
+                }
+                Some(Err(error)) => failed.push((path, error)),
+                None => {
+                    wanted.insert(path);
+                }
+            }
+        }
+        Ok(())
+    };
+    // What no source has is missing, and the stage that wants it says so.
+    if !archives.iter().any(|path| extension(path, &["ba2"])) {
+        fetch(&mut wanted, &sources)?;
+        return Ok(failed);
+    }
+    // The engine's reader knows only BSA archives. So that the last archive wins whatever its
+    // format, the archives take turns from the last to the first, after the loose files.
+    let from = |archives: Vec<PathBuf>, loose| TextureSources {
+        archives,
+        loose,
+        data: sources.data.clone(),
+    };
+    fetch(&mut wanted, &from(Vec::new(), sources.loose.clone()))?;
+    let mut unread = Vec::new();
+    for archive in archives.iter().rev() {
+        if wanted.is_empty() {
+            break;
+        }
+        if extension(archive, &["ba2"]) {
+            if let Err(error) = ArchiveExtractor::extract_runtime_paths(archive, &vfs, &wanted) {
+                unread.push((archive.clone(), error));
+            }
+            wanted.retain(|path| !vfs.join(path).is_file());
+        } else {
+            fetch(&mut wanted, &from(vec![archive.clone()], Vec::new()))?;
+        }
+    }
+    failed.extend(unread);
+    Ok(failed)
 }
 
 /// Links the winning MO2 animation inputs into the staged VFS, where the animation pass reads
@@ -16763,7 +16854,7 @@ mod tests {
             .unwrap();
         }
         let config = cpu_lod_config(&data, &output);
-        // Seed exactly the pre-feature v4 coverage: controls are absent from its inventory.
+        // Seed exactly the coverage without them: controls are absent from its inventory.
         let cache = config.ingestion_cache_dir().join(".ingestion-cache");
         let mut options = ExtractOptions::converter(1, 1, None);
         options.selection = IngestionSelection::RuntimeEnglishV1;
@@ -16780,7 +16871,7 @@ mod tests {
                 None,
             )
             .unwrap();
-            assert_eq!(seeded.cache_entry.recipe, "runtime-english-v4");
+            assert_eq!(seeded.cache_entry.recipe, "runtime-english-v5");
             assert!(
                 seeded
                     .files
@@ -16871,7 +16962,167 @@ mod tests {
         );
     }
 
-    /// Valid controls survive a corrupt compressed texture in the same enabled archive.
+    #[test]
+    fn ground_textures_come_out_of_the_archives_one_by_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let (data, staging) = (temp.path().join("Data"), temp.path().join("staging"));
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(staging.join("vfs/textures/land")).unwrap();
+        fs::write(staging.join("vfs/textures/land/loose.dds"), b"loose").unwrap();
+        let entry = dummy_content::Entry::new;
+        let archive = dummy_content::bsa::v105(
+            &[
+                entry("textures/land/grass.dds", b"grass"),
+                entry("textures/land/loose.dds", b"archived"),
+                entry("textures/land/hidden.dds", b"hidden"),
+                entry("textures/armor/iron.dds", b"iron"),
+            ],
+            dummy_content::bsa::Compression::None,
+        );
+        fs::write(data.join("a.bsa"), archive.unwrap()).unwrap();
+        texture_sources(
+            &[data.join("a.bsa")],
+            &BTreeMap::new(),
+            &staging.join("vfs"),
+            &[],
+            &data,
+        )
+        .write_to_pack(&staging)
+        .unwrap();
+        Connection::open(staging.join("skyrim_world.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE landscape_textures (id INTEGER, texture_set_id INTEGER);
+                 CREATE TABLE texture_sets (id INTEGER, diffuse_path TEXT, normal_path TEXT);
+                 INSERT INTO landscape_textures VALUES (1, 1), (2, 2), (3, 3), (4, 4);
+                 INSERT INTO texture_sets VALUES (1, 'land/grass.dds', NULL),
+                    (2, 'land/loose.dds', NULL), (3, 'land/hidden.dds', NULL),
+                    (4, 'land/nowhere.dds', NULL);",
+            )
+            .unwrap();
+        let mut config = PipelineConfig::new(data, temp.path().join("modern"));
+        config.no_lod = false;
+        config.terrain_default_texture = crate::config::TerrainDefaultTexture::White;
+        let blocked = BTreeSet::from([PathBuf::from("textures/land/hidden.dds")]);
+        assert!(
+            stage_land_textures(&config, &staging, &[], &blocked)
+                .unwrap()
+                .is_empty()
+        );
+        let read = |name: &str| fs::read(staging.join("vfs/textures").join(name)).ok();
+        assert_eq!(read("land/grass.dds").unwrap(), b"grass");
+        assert_eq!(read("land/loose.dds").unwrap(), b"loose");
+        assert_eq!(read("land/hidden.dds"), None);
+        assert_eq!(read("armor/iron.dds"), None);
+    }
+
+    #[test]
+    fn merged_terrain_gets_the_default_ground_even_when_all_ground_is_painted() {
+        let temp = tempfile::tempdir().unwrap();
+        let (data, staging) = (temp.path().join("Data"), temp.path().join("staging"));
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(staging.join("vfs")).unwrap();
+        let default = crate::terrain_pipeline::builtin_default_diffuse().unwrap();
+        let archive = dummy_content::bsa::v105(
+            &[dummy_content::Entry::new(&default, b"default")],
+            dummy_content::bsa::Compression::None,
+        );
+        let archives = [data.join("a.bsa")];
+        fs::write(&archives[0], archive.unwrap()).unwrap();
+        texture_sources(
+            &archives,
+            &BTreeMap::new(),
+            &staging.join("vfs"),
+            &[],
+            &data,
+        )
+        .write_to_pack(&staging)
+        .unwrap();
+        let cache = shared::CellCache {
+            version: shared::CELL_CACHE_VERSION,
+            cells: vec![crate::terrain_pipeline::fully_painted_cell()],
+        };
+        let cache = rkyv::to_bytes::<rkyv::rancor::Error>(&cache).unwrap();
+        fs::write(staging.join("cell_cache.rkyv"), cache).unwrap();
+        assert!(!crate::terrain_pipeline::default_land_is_needed(&staging).unwrap());
+        Connection::open(staging.join("skyrim_world.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE landscape_textures (id INTEGER, texture_set_id INTEGER);
+                 CREATE TABLE texture_sets (id INTEGER, diffuse_path TEXT, normal_path TEXT);",
+            )
+            .unwrap();
+        let mut config = PipelineConfig::new(data, temp.path().join("modern"));
+        config.merged_terrain = true;
+        config.terrain_default_texture = crate::config::TerrainDefaultTexture::SkyrimIni;
+        stage_land_textures(&config, &staging, &archives, &BTreeSet::new()).unwrap();
+        assert_eq!(
+            fs::read(staging.join("vfs").join(default)).unwrap(),
+            b"default"
+        );
+    }
+
+    #[test]
+    fn the_last_archive_gives_the_ground_texture_whatever_its_format() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("Data");
+        fs::create_dir_all(&data).unwrap();
+        let archives = ["a.bsa", "b.ba2", "c.bsa"].map(|name| data.join(name));
+        let entry = dummy_content::Entry::new;
+        // Each texture is in all archives from the first one to the one that its name says.
+        let bsa = |entries: &[dummy_content::Entry]| {
+            dummy_content::bsa::v105(entries, dummy_content::bsa::Compression::None).unwrap()
+        };
+        let first = [
+            entry("textures/land/a.dds", b"from a"),
+            entry("textures/land/b.dds", b"from a"),
+            entry("textures/land/c.dds", b"from a"),
+        ];
+        let second = [
+            entry("textures/land/b.dds", b"from b"),
+            entry("textures/land/c.dds", b"from b"),
+        ];
+        fs::write(&archives[0], bsa(&first)).unwrap();
+        let ba2 = dummy_content::ba2::general(&second, dummy_content::ba2::Compression::None);
+        fs::write(&archives[1], ba2.unwrap()).unwrap();
+        fs::write(
+            &archives[2],
+            bsa(&[entry("textures/land/c.dds", b"from c")]),
+        )
+        .unwrap();
+        let staging = temp.path().join("staging");
+        fs::create_dir_all(staging.join("vfs")).unwrap();
+        texture_sources(
+            &archives,
+            &BTreeMap::new(),
+            &staging.join("vfs"),
+            &[],
+            &data,
+        )
+        .write_to_pack(&staging)
+        .unwrap();
+        Connection::open(staging.join("skyrim_world.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE landscape_textures (id INTEGER, texture_set_id INTEGER);
+                 CREATE TABLE texture_sets (id INTEGER, diffuse_path TEXT, normal_path TEXT);
+                 INSERT INTO landscape_textures VALUES (1, 1), (2, 2), (3, 3);
+                 INSERT INTO texture_sets VALUES (1, 'land/a.dds', NULL),
+                    (2, 'land/b.dds', NULL), (3, 'land/c.dds', NULL);",
+            )
+            .unwrap();
+        let mut config = PipelineConfig::new(data, temp.path().join("modern"));
+        config.no_lod = false;
+        config.terrain_default_texture = crate::config::TerrainDefaultTexture::White;
+        let failed = stage_land_textures(&config, &staging, &archives, &BTreeSet::new()).unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        for name in ["a", "b", "c"] {
+            let file = staging.join(format!("vfs/textures/land/{name}.dds"));
+            assert_eq!(fs::read_to_string(file).unwrap(), format!("from {name}"));
+        }
+    }
+
+    /// Valid controls survive a corrupt compressed model in the same enabled archive.
     #[tokio::test]
     async fn review_741_controls_survive_unrelated_archive_decompression_failure() {
         let temp = tempfile::tempdir().unwrap();
@@ -16883,7 +17134,7 @@ mod tests {
         let gamepad = b"Button\t0x1000\n";
         let mut archive = dummy_content::ba2::general(
             &[
-                dummy_content::Entry::new("textures/broken.dds", b"synthetic texture payload"),
+                dummy_content::Entry::new("meshes/broken.nif", b"synthetic model payload"),
                 dummy_content::Entry::new(path, controls),
                 dummy_content::Entry::new("interface/controls/pc/gamepad.txt", gamepad),
             ],
@@ -16903,7 +17154,7 @@ mod tests {
                 .warnings
                 .iter()
                 .any(|warning| warning
-                    .contains("failed to decompress BA2 payload: textures/broken.dds")),
+                    .contains("failed to decompress BA2 payload: meshes/broken.nif")),
             "{:?}",
             report.warnings
         );
