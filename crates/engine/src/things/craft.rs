@@ -127,3 +127,46 @@ impl Things {
         Made::Thing(words, moved, learns)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BENCH: u32 = 1;
+    const INGOT: u32 = 7;
+    const DAGGER: u32 = 8;
+
+    fn recipe(makes: u32, bench: u32) -> Recipe {
+        let need = [INGOT.to_le_bytes(), 2_u32.to_le_bytes()].concat();
+        let (makes, bench) = (makes.to_le_bytes(), bench.to_le_bytes());
+        let fields: [(&[u8], &[u8]); 3] = [(b"CNTO", &need), (b"CNAM", &makes), (b"BNAM", &bench)];
+        Recipe::read(fields).unwrap()
+    }
+
+    #[test]
+    fn a_forge_turns_ingots_into_a_dagger() {
+        let mut things = Things::default();
+        things.recipes = vec![recipe(DAGGER, FORGES[0]), recipe(9, IMPROVES[0])];
+        let bench = |keyword| Bench {
+            name: "Bench".into(),
+            keywords: vec![keyword],
+        };
+        things.add_bench(BENCH, bench(FORGES[0]));
+        things.add_bench(2, bench(IMPROVES[0]));
+        assert!(!things.benches.contains_key(&2), "nothing is made there");
+
+        let mut holders = Holders::default();
+        holders.player.add(INGOT, 3, None);
+        let list = things.makeable(BENCH, &holders.player);
+        assert_eq!((list.count(DAGGER), list.count(9)), (1, 0));
+        let made = things.make(&mut holders, BENCH, DAGGER);
+        assert!(matches!(made, Made::Thing(_, moved, Some(_)) if moved.len() == 2));
+        assert_eq!(holders.player.count(DAGGER), 1);
+        // One ingot is not enough for another one.
+        assert!(matches!(
+            things.make(&mut holders, BENCH, DAGGER),
+            Made::Lacks
+        ));
+        assert_eq!(holders.player.count(INGOT), 1);
+    }
+}
