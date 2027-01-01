@@ -6,6 +6,7 @@
 //! compass wait for what they show. The distance between the key and the words is this
 //! engine's own, and the compass takes the north of the world inside houses too.
 
+mod meters;
 mod notices;
 
 use crate::{
@@ -34,7 +35,7 @@ const COMPASS: &str = "CompassShoutMeterHolder.Compass";
 const STRIP: &str = "DirectionRect";
 const SUBTITLE: &str = "SubtitleTextHolder";
 /// What has nothing to show yet. Most of it is only seen for a moment in the game too.
-const HIDDEN: [&str; 21] = [
+const HIDDEN: [&str; 18] = [
     "TutorialLockInstance",
     "LocationLockBase",
     "CompassShoutMeterHolder.ShoutMeterInstance",
@@ -48,9 +49,6 @@ const HIDDEN: [&str; 21] = [
     "ValueTranslated",
     "FloatingQuestMarkerInstance",
     "FavorBackButtonBase",
-    "Health",
-    "Magica",
-    "Stamina",
     "BottomLeftLockInstance",
     "BottomRightLockInstance",
     "ArrowInfoInstance",
@@ -78,6 +76,7 @@ impl Plugin for HudPlugin {
                     fill,
                     turn,
                     show_subtitle,
+                    meters::show,
                     notices::take,
                     notices::show,
                 )
@@ -113,6 +112,7 @@ fn open(mut hud: ResMut<Hud>, mut screen: ResMut<Screen>) {
             debug!("the movie of the HUD has no {part}");
         }
     }
+    meters::prepare(layer);
     layer.show(false);
     let player = layer.change();
     player.go_to(&path(CROSSHAIR), "NoTarget", false);

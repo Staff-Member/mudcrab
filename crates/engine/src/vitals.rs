@@ -1,0 +1,186 @@
+//! Health, magicka and stamina of the player and of everybody who has been hurt.
+//!
+//! STAND-IN(#1321): effects, perks and what is worn do not change them yet, and scripts and
+//! conditions still see whole ones.
+
+use crate::{
+    console::{AppConsoleExt, ConsoleCommand},
+    papyrus_host::PLAYER_REFERENCE,
+    saving::AppSavingExt,
+    things::Things,
+};
+use bevy::prelude::*;
+use combat_rules::{
+    actor::{self, SKILLS, Three},
+    pool::Pool,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// The record of the player.
+pub const PLAYER_BASE: u32 = 7;
+
+/// One of the three values that go down and come back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vital {
+    Health,
+    Magicka,
+    Stamina,
+}
+
+impl Vital {
+    pub const ALL: [Self; 3] = [Self::Health, Self::Magicka, Self::Stamina];
+
+    fn named(name: &str) -> Option<Self> {
+        let all = Self::ALL.iter().copied();
+        all.zip(["health", "magicka", "stamina"])
+            .find_map(|(vital, known)| known.eq_ignore_ascii_case(name).then_some(vital))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct Body {
+    pools: [Pool; 3],
+    /// The part of each, in hundredths, that comes back in a second.
+    heals: Three,
+}
+
+/// By the references of those who are not whole. The player is always among them.
+#[derive(Resource, Debug, Default, Clone, Serialize, Deserialize)]
+pub struct Vitals(HashMap<u32, Body>);
+
+impl Vitals {
+    /// What somebody has at most and has left. `None` for who has not been hurt yet.
+    pub fn of(&self, reference: u32, vital: Vital) -> Option<&Pool> {
+        let body = self.0.get(&reference)?;
+        body.pools.get(vital as usize)
+    }
+
+    fn body(&mut self, things: &Things, reference: u32, base: u32) -> Option<&mut Body> {
+        if !self.0.contains_key(&reference) {
+            let (most, _) = things.strength(base)?;
+            let heals = things.heals(base)?;
+            let pools = most.map(Pool::full);
+            self.0.insert(reference, Body { pools, heals });
+        }
+        self.0.get_mut(&reference)
+    }
+
+    /// Takes something away from somebody. Answers what is left, or `None` for somebody unknown.
+    pub fn take(
+        &mut self,
+        things: &Things,
+        (reference, base): (u32, u32),
+        vital: Vital,
+        amount: f32,
+    ) -> Option<f32> {
+        let settings = things.fight_settings();
+        let waits = [
+            settings.health_wait,
+            settings.magicka_wait,
+            settings.stamina_wait,
+        ];
+        let at = vital as usize;
+        let pool = self.body(things, reference, base)?.pools.get_mut(at)?;
+        pool.take(amount, *waits.get(at)?);
+        Some(pool.left())
+    }
+
+    fn give(&mut self, reference: u32, vital: Vital, amount: f32) -> Option<f32> {
+        let pool = self.0.get_mut(&reference)?.pools.get_mut(vital as usize)?;
+        pool.give(amount);
+        Some(pool.left())
+    }
+
+    fn pass(&mut self, seconds: f32) {
+        self.0.retain(|reference, body| {
+            let is_dead = body.pools[0].is_empty();
+            if !is_dead {
+                for (pool, heals) in body.pools.iter_mut().zip(body.heals) {
+                    pool.pass(seconds, heals);
+                }
+            }
+            let is_whole = body.pools.iter().all(|pool| pool.part() >= 1.0);
+            *reference == PLAYER_REFERENCE || !is_whole
+        });
+    }
+}
+
+pub struct VitalsPlugin;
+
+impl Plugin for VitalsPlugin {
+    fn build(&self, app: &mut App) {
+        let change = |name, usage, help, sign: f32| {
+            ConsoleCommand::new(
+                name,
+                usage,
+                help,
+                move |world: &mut World, args: &[&str]| {
+                    let [value, amount] = args else {
+                        return Err(format!("usage: {usage}"));
+                    };
+                    let vital = Vital::named(value).ok_or("health, magicka or stamina")?;
+                    let amount: f32 = amount.parse().map_err(|_| "the amount is no number")?;
+                    change_player(world, vital, amount * sign)
+                },
+            )
+        };
+        app.init_resource::<Vitals>()
+            .add_saved(
+                "vitals",
+                |world| world.resource::<Vitals>().clone(),
+                |world, vitals: Vitals| world.insert_resource(vitals),
+            )
+            .add_console_command(change(
+                "DamageActorValue",
+                "DamageActorValue <health|magicka|stamina> <amount>",
+                "hurt the player",
+                -1.0,
+            ))
+            .add_console_command(change(
+                "RestoreActorValue",
+                "RestoreActorValue <health|magicka|stamina> <amount>",
+                "heal the player",
+                1.0,
+            ))
+            .add_systems(Update, pass.run_if(resource_exists::<Things>));
+    }
+}
+
+fn change_player(world: &mut World, vital: Vital, amount: f32) -> Result<String, String> {
+    world.resource_scope(|world, mut vitals: Mut<Vitals>| {
+        let things = world.get_resource::<Things>();
+        let things = things.ok_or("the things of the game are still read")?;
+        let player = (PLAYER_REFERENCE, PLAYER_BASE);
+        let left = vitals.take(things, player, vital, (-amount).max(0.0));
+        let left = match amount > 0.0 {
+            true => vitals.give(PLAYER_REFERENCE, vital, amount),
+            false => left,
+        };
+        let left = left.ok_or("the record of the player is missing")?;
+        Ok(format!("{vital:?}: {left:.1}"))
+    })
+}
+
+fn pass(things: Res<Things>, mut vitals: ResMut<Vitals>, time: Res<Time<Virtual>>) {
+    // Nobody looks at this for changes: it is different in nearly every frame.
+    vitals.body(&things, PLAYER_REFERENCE, PLAYER_BASE);
+    vitals.pass(time.delta_secs());
+}
+
+/// What a record says about the strength of somebody: the three values and the skills.
+pub fn strength(
+    stats: &inventory_rules::person::Stats,
+    race: &actor::Race,
+    class: Option<&actor::Class>,
+    is_player: bool,
+    settings: &combat_rules::Settings,
+) -> (Three, [f32; SKILLS]) {
+    if let Some((three, skills)) = stats.own {
+        return (three.map(f32::from), skills.map(f32::from));
+    }
+    let nobody = actor::Class::default();
+    let class = class.unwrap_or(&nobody);
+    let three = actor::three(race, class, stats.offsets, stats.level, is_player, settings);
+    (three, actor::skills(race, class, stats.level, settings))
+}

@@ -107,6 +107,13 @@ impl Layer {
         })
     }
 
+    /// Lets a clip stand between two labels, as a meter between empty and full.
+    pub fn set_part(&mut self, path: &str, labels: [&str; 2], part: f32) -> bool {
+        let is_new = self.player.go_between(path, labels, part);
+        self.has_changed |= is_new;
+        is_new
+    }
+
     /// Puts a part that the movie knows by name into a clip, over all that is there.
     pub fn attach(&mut self, path: &str, part: &str, name: &str) -> bool {
         self.change().attach(path, part, name).is_some()

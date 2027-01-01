@@ -294,6 +294,15 @@ impl Player {
 
     /// Let a clip go to a label and play or stop there. `false` if there is no such place.
     pub fn go_to(&mut self, path: &str, label: &str, plays: bool) -> bool {
+        self.jump_to(path, plays, |timeline| timeline.frame(label))
+    }
+
+    fn jump_to(
+        &mut self,
+        path: &str,
+        plays: bool,
+        frame: impl FnOnce(&Timeline) -> Option<usize>,
+    ) -> bool {
         let library = self.library.clone();
         let Some(node) = self.find_mut(path) else {
             return false;
@@ -304,11 +313,30 @@ impl Player {
         let Some(Part::Clip(timeline)) = what.part() else {
             return false;
         };
-        let Some(frame) = timeline.frame(label) else {
+        let Some(frame) = frame(timeline) else {
             return false;
         };
         jump(&library, node, timeline, frame, plays);
         true
+    }
+
+    /// The same by the number of the frame, counted from 0.
+    pub fn go_to_frame(&mut self, path: &str, frame: usize, plays: bool) -> bool {
+        self.jump_to(path, plays, |timeline| {
+            (frame < timeline.frames.len()).then_some(frame)
+        })
+    }
+
+    /// Lets a clip stand between two labels, at `part` of the way from the first to the second.
+    /// `false` if it stands there already or has no such labels.
+    pub fn go_between(&mut self, path: &str, [from, to]: [&str; 2], part: f32) -> bool {
+        let now = self.find(path).and_then(Node::frame);
+        self.jump_to(path, false, |timeline| {
+            let (from, to) = (timeline.frame(from)?, timeline.frame(to)?);
+            let way = (to as f32 - from as f32) * part.clamp(0.0, 1.0);
+            let frame = (from as f32 + way).round() as usize;
+            (now != Some(frame)).then_some(frame)
+        })
     }
 
     /// Let one thing in a clip be seen only where another in the same clip is.

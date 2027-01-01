@@ -1,0 +1,69 @@
+//! The meters of the player's health, magicka and stamina. The movie brings each in and out.
+
+use super::{MOVIE, path};
+use crate::{
+    papyrus_host::PLAYER_REFERENCE,
+    vitals::{Vital, Vitals},
+};
+use bevy::prelude::*;
+use ui::{Layer, Screen};
+
+/// Each meter with the clip in it that is emptied, and what stays hidden.
+const METERS: [(&str, &str, &str); 3] = [
+    (
+        "Health",
+        "Health.HealthMeter_mc.HealthLeft",
+        "Health.HealthPenaltyMeter_mc",
+    ),
+    (
+        "Magica",
+        "Magica.MagickaMeter_mc",
+        "Magica.MagickaPenaltyMeter_mc",
+    ),
+    (
+        "Stamina",
+        "Stamina.StaminaMeter_mc",
+        "Stamina.StaminaPenaltyMeter_mc",
+    ),
+];
+/// Where the movie waits with a meter that is seen.
+const SEEN: usize = 39;
+
+/// Hides them until they are needed.
+pub(super) fn prepare(layer: &mut Layer) {
+    for (meter, _, penalty) in METERS {
+        layer.set_visible(&path(meter), false);
+        layer.set_visible(&path(penalty), false);
+    }
+}
+
+pub(super) fn show(vitals: Option<Res<Vitals>>, mut screen: ResMut<Screen>) {
+    let Some(vitals) = vitals else { return };
+    let Some(layer) = screen.bypass_change_detection().layer_mut(MOVIE) else {
+        return;
+    };
+    for ((meter, level, _), vital) in METERS.into_iter().zip(Vital::ALL) {
+        // silent-ok: until the records are read there is nothing to show.
+        let part = vitals
+            .of(PLAYER_REFERENCE, vital)
+            .map_or(1.0, |pool| pool.part());
+        let meter = path(meter);
+        let Some(clip) = layer.player().find(&meter) else {
+            continue;
+        };
+        let (is_seen, plays, frame) = (clip.is_visible, clip.plays(), clip.frame());
+        if part < 1.0 {
+            if !is_seen || frame.is_some_and(|frame| frame > SEEN) {
+                layer.change().go_to_frame(&meter, 0, true);
+                layer.set_visible(&meter, true);
+            }
+            layer.set_part(&path(level), ["Empty", "Full"], part);
+        } else if is_seen && frame == Some(SEEN) && !plays {
+            layer.set_part(&path(level), ["Empty", "Full"], part);
+            layer.change().go_to_frame(&meter, SEEN + 1, true);
+        } else if is_seen && frame == Some(0) {
+            // It has played to its end.
+            layer.set_visible(&meter, false);
+        }
+    }
+}

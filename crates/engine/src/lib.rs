@@ -138,6 +138,7 @@ mod vendored_morph_shader;
 mod vendored_shadow_shader;
 pub mod visibility_optimization;
 pub mod visual_profile;
+pub mod vitals;
 mod water_depth;
 pub mod weather;
 pub mod weather_sky;

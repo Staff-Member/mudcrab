@@ -23,6 +23,7 @@ use crate::{
     saving::AppSavingExt,
     sound::Hear,
     swing_doors::SwingTarget,
+    vitals::strength,
     world::{
         components::{ExpectedModelBounds, FormId, StreamingCamera},
         database::ACTOR_STARTS_DEAD,
@@ -33,6 +34,7 @@ use bevy_rapier3d::prelude::{
     Collider, ColliderDisabled, CollisionGroups, Group, QueryFilter, ReadRapierContext,
 };
 use color_eyre::eyre::{Result, eyre};
+use combat_rules::actor::{Class, Race, SKILLS, Three};
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use inventory_rules::{
     book::Book,
@@ -160,6 +162,9 @@ pub struct Things {
     books: HashMap<u32, Book>,
     people_lists: HashMap<u32, LeveledList>,
     outfits: HashMap<u32, Vec<u32>>,
+    races: HashMap<u32, Race>,
+    classes: HashMap<u32, Class>,
+    fight: combat_rules::Settings,
     /// By their references.
     placed: HashMap<u32, Lies>,
     /// Also those of doors.
@@ -355,6 +360,16 @@ impl Things {
             let ids = ids.iter().map(|id| u32::from_le_bytes(*id));
             things.outfits.insert(id, ids.collect());
         })?;
+        each("RACE", &mut |id, record| {
+            let data = fields(record).find(|(tag, _)| *tag == b"DATA");
+            let race = data.and_then(|(_, data)| Race::read(data));
+            things.races.extend(race.map(|race| (id, race)));
+        })?;
+        each("CLAS", &mut |id, record| {
+            let data = fields(record).find(|(tag, _)| *tag == b"DATA");
+            let class = data.and_then(|(_, data)| Class::read(data));
+            things.classes.extend(class.map(|class| (id, class)));
+        })?;
         each("NPC_", &mut |id, record| {
             things.people.insert(id, Person::read(fields(record)));
         })?;
@@ -382,6 +397,14 @@ impl Things {
                 Some(String::from_utf8_lossy(data).into_owned())
             };
             let name = text(b"EDID");
+            if let (Some(name), Some(value)) = (&name, number(record, b"DATA")) {
+                // The first letter of the name says what the value is.
+                match name.as_bytes().first() {
+                    Some(b'f') => things.fight.set(name, f32::from_bits(value)),
+                    Some(b'i') => things.fight.set(name, value.cast_signed() as f32),
+                    _ => false,
+                };
+            }
             let known = WORDS
                 .iter()
                 .find(|(known, _)| Some(*known) == name.as_deref());
@@ -484,6 +507,25 @@ impl Things {
         };
         let lists = |id| self.lists.get(&id).cloned();
         container.fill(reference, PLAYER_LEVEL, lies.owner, lists)
+    }
+
+    /// Health, magicka, stamina and the skills of somebody by their record.
+    pub fn strength(&self, base: u32) -> Option<(Three, [f32; SKILLS])> {
+        let stats = person::stats(self, base)?;
+        let race = self.races.get(&stats.race?)?;
+        let class = stats.class.and_then(|class| self.classes.get(&class));
+        let is_player = base == PLAYER;
+        Some(strength(&stats, race, class, is_player, &self.fight))
+    }
+
+    /// The parts of these three, in hundredths, that come back in a second.
+    pub fn heals(&self, base: u32) -> Option<Three> {
+        let race = person::stats(self, base)?.race?;
+        self.races.get(&race).map(|race| race.heals)
+    }
+
+    pub fn fight_settings(&self) -> &combat_rules::Settings {
+        &self.fight
     }
 
     /// The words of one of the settings that are known here.
