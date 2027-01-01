@@ -17,6 +17,7 @@ mod skills;
 
 pub use bag::Bag;
 pub use bag::BagPlugin;
+pub use levels::LevelGained;
 use picks::{Picks, PicksPlugin};
 pub use shop::WantsTrade;
 pub use skills::{Learned, Learns};

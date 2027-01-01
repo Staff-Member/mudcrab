@@ -7,7 +7,7 @@ use crate::{
     console::{AppConsoleExt, ConsoleCommand},
     papyrus_host::PLAYER_REFERENCE,
     saving::AppSavingExt,
-    things::Things,
+    things::{LevelGained, Things},
 };
 use bevy::prelude::*;
 use combat_rules::{
@@ -81,11 +81,6 @@ impl Vitals {
             }
         };
         Some(body)
-    }
-
-    /// Somebody has full strength again, as their record and skills have it now.
-    pub fn renew(&mut self, reference: u32) {
-        self.0.remove(&reference);
     }
 
     /// Takes something away from somebody. Answers what is left, or `None` for somebody unknown.
@@ -225,7 +220,11 @@ impl Plugin for VitalsPlugin {
                 "heal the player",
                 1.0,
             ))
-            .add_systems(Update, pass.run_if(resource_exists::<Things>));
+            .add_message::<LevelGained>()
+            .add_systems(
+                Update,
+                (renew, pass.run_if(resource_exists::<Things>)).chain(),
+            );
     }
 }
 
@@ -242,6 +241,14 @@ fn change_player(world: &mut World, vital: Vital, amount: f32) -> Result<String,
         let left = left.ok_or("the record of the player is missing")?;
         Ok(format!("{vital:?}: {left:.1}"))
     })
+}
+
+/// A new level gives the player full strength, as it is from now on.
+fn renew(mut gained: MessageReader<LevelGained>, mut vitals: ResMut<Vitals>) {
+    if gained.read().count() > 0 {
+        // Whoever is not listed has lost nothing.
+        vitals.0.remove(&PLAYER_REFERENCE);
+    }
 }
 
 fn pass(things: Res<Things>, mut vitals: ResMut<Vitals>, time: Res<Time<Virtual>>) {

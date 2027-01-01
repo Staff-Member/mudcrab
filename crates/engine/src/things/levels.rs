@@ -4,9 +4,8 @@
 
 use super::{Learned, Things, bag::BagInputSet};
 use crate::{
-    console::ConsoleState, conversation::Conversation, interface::LEVEL_UP,
-    papyrus_host::PLAYER_REFERENCE, physics::PlayerInput, settings_ui::SettingsMenuState,
-    vitals::Vitals,
+    console::ConsoleState, conversation::Conversation, interface::LEVEL_UP, physics::PlayerInput,
+    settings_ui::SettingsMenuState,
 };
 use bevy::{input::InputSystems, prelude::*};
 use ui::{Screen, ShowInterface};
@@ -28,11 +27,16 @@ pub struct LevelUp {
     closing: bool,
 }
 
+/// The player chose what a new level brings.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct LevelGained;
+
 pub struct LevelsPlugin;
 
 impl Plugin for LevelsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LevelUp>()
+            .add_message::<LevelGained>()
             .add_systems(
                 PreUpdate,
                 choose
@@ -61,7 +65,7 @@ fn choose(
     mut level: ResMut<LevelUp>,
     mut learned: ResMut<Learned>,
     mut things: ResMut<Things>,
-    mut vitals: Option<ResMut<Vitals>>,
+    mut gained: MessageWriter<LevelGained>,
     mut input: PlayerInput,
 ) {
     if level.closing {
@@ -85,9 +89,7 @@ fn choose(
     if keys.any_just_pressed([KeyCode::KeyE, KeyCode::Enter]) {
         if learned.0.rise(marked) {
             things.growth = learned.0;
-            if let Some(vitals) = &mut vitals {
-                vitals.renew(PLAYER_REFERENCE);
-            }
+            gained.write(LevelGained);
             info!("the player has reached level {}", learned.0.level);
         }
         // Several levels ask one after the other.
