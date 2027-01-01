@@ -109,6 +109,52 @@ fn going_to_a_label_and_back_places_what_belongs_there() {
     assert_eq!(node.frame(), Some(3));
 }
 
+/// A movie whose stage has these frames, with a shape as part 1.
+fn staged(frames: Vec<Frame>) -> Player {
+    let mut movie = empty();
+    movie.parts.insert(1, Part::Shape(Shape::default()));
+    movie.main = Timeline { frames };
+    let mut library = Library::default();
+    let movie = library.add("test.swf", movie);
+    Player::new(Arc::new(library), &movie)
+}
+
+#[test]
+fn what_later_frames_hid_is_seen_when_the_clip_begins_again() {
+    let hides = Place {
+        is_visible: Some(false),
+        ..Place::default()
+    };
+    let mut player = staged(vec![
+        frame(vec![add(1, 1, "Box", 0.0)], vec![]),
+        frame(vec![Change::Alter(1, hides)], vec![]),
+    ]);
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        seen.push(places(&player).len());
+        player.advance();
+    }
+    assert_eq!(seen, [1, 0, 1, 0]);
+}
+
+#[test]
+fn a_script_can_go_somewhere_and_play_on() {
+    let box_at = |x| vec![add(1, 1, "Box", x)];
+    for (commands, last) in [
+        (vec![Command::GoTo(1), Command::Play], 20.0),
+        (vec![Command::Play, Command::GoTo(1)], 10.0),
+    ] {
+        let mut player = staged(vec![
+            frame(box_at(0.0), commands),
+            frame(vec![shift(1, 10.0)], vec![]),
+            frame(vec![shift(1, 20.0)], vec![Command::Stop]),
+        ]);
+        player.advance();
+        player.advance();
+        assert_eq!(places(&player), [last]);
+    }
+}
+
 #[test]
 fn a_clip_begins_again_after_its_last_frame() {
     let mut movie = empty();

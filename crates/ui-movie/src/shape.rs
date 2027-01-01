@@ -142,9 +142,14 @@ fn paint(style: &FillStyle) -> Paint {
             is_smoothed,
             is_repeating,
         } => {
+            // One pixel of a picture is a pixel of the stage at a scale of 20 twips.
+            let mut matrix = matrix(from);
+            for scale in &mut matrix.0[..4] {
+                *scale /= 20.0;
+            }
             return Paint::Picture {
                 part: *id,
-                matrix: matrix(from),
+                matrix,
                 is_smooth: *is_smoothed,
                 repeats: *is_repeating,
             };
@@ -171,6 +176,24 @@ fn paint(style: &FillStyle) -> Paint {
     }
 }
 
+impl Edge {
+    /// The farthest place of a curve on each axis, where it lies beyond both ends. Otherwise its end.
+    fn turn(&self, from: Point) -> Point {
+        let Some(bend) = self.bend else {
+            return self.to;
+        };
+        [0, 1].map(|axis| {
+            let (a, b, c) = (from[axis], bend[axis], self.to[axis]);
+            let along = (a - b) / (a - 2.0 * b + c);
+            if !(along > 0.0 && along < 1.0) {
+                return c;
+            }
+            let rest = 1.0 - along;
+            rest * rest * a + 2.0 * rest * along * b + along * along * c
+        })
+    }
+}
+
 impl Shape {
     /// The lowest and the highest corner of each filled outline.
     pub fn extents(&self) -> Vec<[Point; 2]> {
@@ -179,8 +202,12 @@ impl Shape {
             Layer::Stroke { .. } => None,
         });
         let extents = fills.flatten().map(|path| {
-            let ends = path.edges.iter().map(|edge| edge.to);
-            ends.fold([path.from; 2], |[low, high], at| {
+            let mut from = path.from;
+            let reached = path.edges.iter().flat_map(|edge| {
+                let begins = std::mem::replace(&mut from, edge.to);
+                [edge.to, edge.turn(begins)]
+            });
+            reached.fold([path.from; 2], |[low, high], at| {
                 [
                     [low[0].min(at[0]), low[1].min(at[1])],
                     [high[0].max(at[0]), high[1].max(at[1])],

@@ -166,12 +166,18 @@ fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
         Kind::Key | Kind::SoulGem | Kind::Light | Kind::Misc => "Misc_reg",
     };
     layer.change().go_to(CARD, label, false);
-    let strength = match item.strength {
-        Some(Strength::Damage(damage)) => Some(("WeaponDamageValue", damage)),
-        Some(Strength::Armor(armor)) => Some(("ApparelArmorValue", armor)),
-        None => None,
+    let strength = match (item.strength, item.kind) {
+        (Some(Strength::Damage(damage)), _) => Some(("WeaponDamageValue", Some(damage))),
+        (Some(Strength::Armor(armor)), _) => Some(("ApparelArmorValue", Some(armor))),
+        // The card still has the number of the one before.
+        (None, Kind::Weapon | Kind::Ammo) => Some(("WeaponDamageValue", None)),
+        (None, Kind::Armor) => Some(("ApparelArmorValue", None)),
+        (None, _) => None,
     };
-    let strength = strength.map(|(field, value)| (field, number(value.round())));
+    let strength = strength.map(|(field, value)| {
+        let words = value.map(|value| number(value.round()));
+        (field, words.unwrap_or_default()) // silent-ok: nothing is known, so nothing is said.
+    });
     let texts = [
         ("ItemText.ItemTextField", called(things, &stack)),
         ("ItemWeightText", number(item.weight)),

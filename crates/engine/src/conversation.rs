@@ -22,6 +22,7 @@ use crate::dialogue_memory::DialogueMemory;
 use crate::door_crossing::{
     DOOR_BLOCKER_SLACK, DOOR_REACH, DoorCrossing, no_door_crossing, ray_hits_door,
 };
+use crate::interface::MoviesAreHere;
 use crate::line_scripts::LineSaid;
 use crate::physics::{PlayerBody, PlayerInput};
 use crate::saving::AppSavingExt;
@@ -407,7 +408,9 @@ impl Plugin for ConversationPlugin {
                     send_question,
                     receive_replies.in_set(ConversationReplySet),
                     fade_last_words,
-                    screen::draw.run_if(resource_changed::<Conversation>),
+                    screen::draw.run_if(
+                        resource_changed::<Conversation>.or_else(resource_added::<MoviesAreHere>),
+                    ),
                 )
                     .chain(),
             );

@@ -464,9 +464,12 @@ pub struct Painter<'a> {
     size: [usize; 2],
 }
 
-/// A picture in the making, with what it is cut to.
+/// A picture in the making.
 struct Sheet<'a> {
     canvas: Canvas,
+    /// Each cut is the part of this picture that is still seen. The cuts around it count once, when
+    /// it is put together with the picture below.
+    cuts: Vec<Vec<f32>>,
     group: Option<(&'a [Filter], BlendMode, Tint)>,
 }
 
@@ -493,11 +496,10 @@ impl<'a> Painter<'a> {
     pub fn paint(&self, draws: &[Draw<'a>]) -> Canvas {
         let sheet = |group| Sheet {
             canvas: Canvas::new(self.size),
+            cuts: Vec::new(),
             group,
         };
         let mut sheets = vec![sheet(None)];
-        // Each cut is the part of the picture that is still seen.
-        let mut cuts: Vec<Vec<f32>> = Vec::new();
         for draw in draws {
             match draw {
                 Draw::Mask => sheets.push(sheet(None)),
@@ -506,14 +508,19 @@ impl<'a> Painter<'a> {
                         let pixels = sheet.canvas.pixels.iter();
                         pixels.map(|pixel| pixel[3]).collect::<Vec<_>>()
                     });
-                    let whole = match cuts.last() {
+                    let Some(under) = sheets.last_mut() else {
+                        continue;
+                    };
+                    let whole = match under.cuts.last() {
                         Some(last) => (last.iter().zip(&mask)).map(|(a, b)| a * b).collect(),
                         None => mask,
                     };
-                    cuts.push(whole);
+                    under.cuts.push(whole);
                 }
                 Draw::CutEnds => {
-                    cuts.pop();
+                    if let Some(top) = sheets.last_mut() {
+                        top.cuts.pop();
+                    }
                 }
                 Draw::Group {
                     filters,
@@ -529,7 +536,7 @@ impl<'a> Painter<'a> {
                     let Some(under) = sheets.last_mut() else {
                         continue;
                     };
-                    let cut = cuts.last();
+                    let cut = under.cuts.last();
                     for (index, pixel) in picture.pixels.iter().enumerate() {
                         let [r, g, b, a] = *pixel;
                         if a <= 0.0 && tint.plus[3] <= 0.0 {
@@ -555,7 +562,7 @@ impl<'a> Painter<'a> {
                     let Some(top) = sheets.last_mut() else {
                         continue;
                     };
-                    let cut = cuts.last().map(Vec::as_slice);
+                    let cut = top.cuts.last().map(Vec::as_slice);
                     self.part(&mut top.canvas, cut, what, matrix, tint, *turned);
                 }
                 Draw::Field {
@@ -568,7 +575,7 @@ impl<'a> Painter<'a> {
                     let Some(top) = sheets.last_mut() else {
                         continue;
                     };
-                    let cut = cuts.last().map(Vec::as_slice);
+                    let cut = top.cuts.last().map(Vec::as_slice);
                     let words = text.unwrap_or(&field.text);
                     let letters = text::lay_out(self.library, &what.movie, field, words);
                     self.letters(&mut top.canvas, cut, &letters, matrix, tint);
