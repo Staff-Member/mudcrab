@@ -9,6 +9,7 @@ shared = { path = "../shared/" }
 color-eyre.workspace = true
 flate2 = "1.1.9"
 lz4_flex.workspace = true
+memmap2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # Reads the block formats whose image sides are not a multiple of four.
@@ -20,7 +21,6 @@ winreg = "0.55"
 [dev-dependencies]
 dummy-content = { path = "../dummy-content" }
 ktx2.workspace = true
-memmap2.workspace = true
 proptest = { version = "1.11", default-features = false, features = ["std"] }
 tempfile = "3.20"
 
