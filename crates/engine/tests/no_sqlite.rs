@@ -4,6 +4,9 @@
 //! Without the crate no query can be written, so the dependencies are all there is to check. Tests
 //! still make small worlds as databases, which is why `rusqlite` is a development dependency.
 //!
+//! This is about the engine that is built on its own, as players get it. A build of the whole workspace
+//! shares features, so there the converter brings its SQLite into the engine as well.
+//!
 //! Only the packages of the system that runs this are listed. Those of others need not be downloaded.
 
 use std::process::Command;
