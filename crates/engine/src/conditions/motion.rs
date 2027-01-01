@@ -4,7 +4,7 @@ use bevy::prelude::{Component, Entity, Has, With, World};
 use condition_rules::FormId;
 use std::collections::HashMap;
 
-use super::{PLAYER_REFERENCE, RuntimeInputs};
+use super::{PLAYER_REFERENCE, RuntimeConditions, RuntimeInputs};
 use crate::physics::{MoveMode, PlayerBody, WalkIntent, WalkState};
 use crate::world::components::FormId as PlacedId;
 
@@ -84,6 +84,17 @@ impl RuntimeInputs {
                 .or_insert(target);
         }
         for (actor, target) in targets {
+            // The snapshot shares provider data until the first write. Retire superseded
+            // selections in the publisher too, or a later return can restore old readings.
+            let previous = self.activity().and_then(|c| c.selection(actor));
+            if previous.is_some() && previous == target {
+                continue;
+            }
+            if previous.is_some()
+                && let Some(mut stored) = world.get_resource_mut::<RuntimeConditions>()
+            {
+                stored.inputs_mut().activity_mut().forget_opponent(actor);
+            }
             let context = self.activity_mut();
             if let Some(opponent) = target {
                 context.set_opponent(actor, opponent);

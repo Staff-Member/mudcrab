@@ -4468,6 +4468,60 @@ mod motion_snapshots {
     }
 
     #[test]
+    fn returning_to_an_opponent_requires_new_readings() {
+        let mut world = World::new();
+        let a = FormId(INSIDE);
+        let b = FormId(OUTSIDE);
+        let keyword = FormId(7);
+        let first_target = world.spawn(PlacedId(b.0)).id();
+        let second_target = world.spawn(PlacedId(0x333)).id();
+        let owner = world
+            .spawn((PlacedId(a.0), CombatFocus(Some(first_target))))
+            .id();
+        let publish = |runtime: &mut RuntimeConditions, value| {
+            let c = runtime.inputs_mut().activity_mut();
+            c.set_opponent(a, Some(b));
+            c.combat_keywords.insert((a, keyword), value);
+            c.combat_matches.insert((a, b), value);
+            c.references.entry(a).or_default().combat_members = Some(2);
+        };
+        let mut runtime = RuntimeConditions::default();
+        publish(&mut runtime, true);
+        world.insert_resource(runtime);
+        let first = Moment::now(&mut world);
+        world
+            .entity_mut(owner)
+            .insert(CombatFocus(Some(second_target)));
+        let changed = Moment::now(&mut world);
+        world
+            .entity_mut(owner)
+            .insert(CombatFocus(Some(first_target)));
+        let returned = Moment::now(&mut world);
+        let before = first.providers.inputs.activity().unwrap();
+        assert_eq!(before.combat_keywords.get(&(a, keyword)), Some(&true));
+        for moment in [&changed, &returned] {
+            let c = moment.providers.inputs.activity().unwrap();
+            assert!(c.combat_keywords.is_empty());
+            assert!(c.combat_matches.is_empty());
+            assert_eq!(c.references[&a].combat_members, None);
+        }
+        let c = returned.providers.inputs.activity().unwrap();
+        assert_eq!(c.selection(a), Some(Some(b)));
+        publish(&mut world.resource_mut::<RuntimeConditions>(), false);
+        let next = Moment::now(&mut world);
+        assert_eq!(
+            next.providers
+                .inputs
+                .activity()
+                .unwrap()
+                .combat_keywords
+                .get(&(a, keyword)),
+            Some(&false)
+        );
+        assert!(c.combat_keywords.is_empty());
+    }
+
+    #[test]
     fn combat_focus_distinguishes_empty_stale_duplicate_and_selected() {
         let sources = sources();
         let mut world = World::new();

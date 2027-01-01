@@ -2239,7 +2239,7 @@ impl EngineFacts<'_> {
         self.scenario
             .as_ref()
             .and_then(|s| read(&s.opponents, &s.no_opponent))
-            .or_else(|| self.binding(|c| read(&c.opponents, &c.no_opponent)))
+            .or_else(|| self.binding(|c| c.selection(actor)))
     }
 
     /// Whether it is certain that no event started this quest. An event belongs to a quest from its

@@ -407,6 +407,14 @@ impl EngineFacts<'_> {
 }
 
 impl ActivityContext {
+    pub(super) fn selection(&self, actor: FormId) -> Option<Option<FormId>> {
+        if self.no_opponent.contains(&actor) {
+            Some(None)
+        } else {
+            self.opponents.get(&actor).copied().map(Some)
+        }
+    }
+
     pub(super) fn forget_opponent(&mut self, actor: FormId) {
         self.opponents.remove(&actor);
         self.no_opponent.remove(&actor);
@@ -419,9 +427,7 @@ impl ActivityContext {
 
     /// Record a target change or a confirmed absence without keeping the previous state.
     pub fn set_opponent(&mut self, actor: FormId, opponent: Option<FormId>) {
-        if self.opponents.get(&actor).copied() != opponent
-            || (opponent.is_none() && !self.no_opponent.contains(&actor))
-        {
+        if self.selection(actor) != Some(opponent) {
             self.forget_opponent(actor);
         }
         if let Some(target) = opponent {
