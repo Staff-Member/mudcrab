@@ -13,11 +13,13 @@ use ui::{Screen, ShowInterface};
 /// Over the HUD and below the console.
 const DEPTH: i32 = 3;
 const MENU: &str = "LevelUpMenu_mc";
-const BUTTONS: [(&str, &str); 3] = [
-    ("HealthButton", "sHealth"),
-    ("MagickaButton", "sMagicka"),
-    ("StaminaButton", "sStamina"),
+/// From left to right, and which of the three values each one brings.
+const BUTTONS: [(&str, &str, usize); 3] = [
+    ("MagickaButton", "sMagicka", 1),
+    ("HealthButton", "sHealth", 0),
+    ("StaminaButton", "sStamina", 2),
 ];
+const MIDDLE: usize = 1;
 
 #[derive(Resource, Debug, Default)]
 pub struct LevelUp {
@@ -81,13 +83,13 @@ fn choose(
     let Some(marked) = level.shows else {
         let wants = keys.just_pressed(KeyCode::KeyK) && input.moves_player();
         if wants && learned.0.can_rise() && !time.is_paused() {
-            level.shows = Some(0);
+            level.shows = Some(MIDDLE);
             input.take();
         }
         return;
     };
     if keys.any_just_pressed([KeyCode::KeyE, KeyCode::Enter]) {
-        if learned.0.rise(marked) {
+        if learned.0.rise(BUTTONS[marked].2) {
             things.growth = learned.0;
             gained.write(LevelGained);
             info!("the player has reached level {}", learned.0.level);
@@ -130,7 +132,7 @@ fn draw(
     };
     let title = things.word("sChooseLevel");
     layer.say(&format!("{MENU}.ItemTextField"), title);
-    for (at, (button, word)) in BUTTONS.into_iter().enumerate() {
+    for (at, (button, word, _)) in BUTTONS.into_iter().enumerate() {
         let path = format!("{MENU}.{button}");
         let label = if at == marked { "over" } else { "up" };
         layer.change().go_to(&path, label, false);
