@@ -22,6 +22,8 @@ const SPECIAL: [&str; 2] = ["FurnitureSpecial", "isCartTravelPlayer"];
 /// What an actor does to take a place, and to leave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Use {
+    /// The furniture, and the number of the seat.
+    pub place: (u32, u8),
     /// To be there at once, for somebody who appears.
     pub at_once: Arc<str>,
     pub enter: Arc<str>,
@@ -31,8 +33,6 @@ pub struct Use {
 /// One place at one piece of furniture.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Taken {
-    pub furniture: u32,
-    pub seat: u8,
     /// Where the body is, with its feet on the floor.
     pub stand: Stand,
     pub how: Use,
@@ -260,14 +260,12 @@ impl Furniture {
             .seats
             .iter()
             .find(|(seat, _)| free(furniture, *seat))?;
-        let how = self.how(base, known, seat, folk)?;
+        let how = self.how(base, known, seat, folk, (furniture, *number))?;
         let turn = stand.heading.unwrap_or(0.0); // silent-ok: furniture that nobody turned
         // Angles of the game go clockwise, seen from above.
         let (sin, cos) = turn.sin_cos();
         let [x, y, _] = seat.at;
         Some(Taken {
-            furniture,
-            seat: *number,
             stand: Stand {
                 at: [
                     stand.at[0] + x * cos + y * sin,
@@ -281,7 +279,14 @@ impl Furniture {
         })
     }
 
-    fn how(&self, base: u32, known: &Base, seat: &Seat, folk: Folk) -> Option<Use> {
+    fn how(
+        &self,
+        base: u32,
+        known: &Base,
+        seat: &Seat,
+        folk: Folk,
+        place: (u32, u8),
+    ) -> Option<Use> {
         let root = self.people.filter(|_| folk.person)?;
         let side = [Sides::FRONT, Sides::LEFT, Sides::RIGHT, Sides::BEHIND];
         let side = side
@@ -310,6 +315,7 @@ impl Furniture {
             self.idles.event(root, &answer).map(Arc::from)
         };
         Some(Use {
+            place,
             at_once: event(0.0, true)?,
             enter: event(2.0, false)?,
             leave: event(3.0, false)?,

@@ -205,15 +205,15 @@ impl Package {
                     values.push(None);
                 }
                 b"UNAM" => numbers.push(byte(value, 0)?),
+                // The name of an input, and whether the editor shows it.
+                b"BNAM" | b"PNAM" => {}
                 b"XNAM" => break,
                 _ => {
                     let (Some(kind_of_input), Some(last)) = (&kind_of_input, values.last_mut())
                     else {
                         bail!("{} stands before the inputs", name(&kind));
                     };
-                    if let Some(input) = Input::read(kind_of_input, &kind, value, forms)? {
-                        *last = Some(input);
-                    }
+                    *last = Some(Input::read(kind_of_input, &kind, value, forms)?);
                 }
             }
         }
@@ -261,9 +261,9 @@ impl Schedule {
 }
 
 impl Input {
-    fn read(input: &str, field: &[u8; 4], value: &[u8], forms: Forms) -> Result<Option<Self>> {
+    fn read(input: &str, field: &[u8; 4], value: &[u8], forms: Forms) -> Result<Self> {
         let number = || u32_at(value, 0);
-        Ok(Some(match (input, field) {
+        Ok(match (input, field) {
             ("Bool", b"CNAM") => Self::Bool(byte(value, 0)? != 0),
             ("Int", b"CNAM") => Self::Int(number()? as i32),
             ("Float", b"CNAM") => Self::Float(f32::from_bits(number()?)),
@@ -271,10 +271,8 @@ impl Input {
             (_, b"PLDT") => Self::Place(Place::read(value, forms)?),
             (_, b"PTDA") => Self::Target(Target::read(value, forms)?),
             ("Topic", _) => Self::Topic,
-            // Some packages give the same value again in this field (unverified).
-            (_, b"BNAM") => return Ok(None),
             _ => bail!("the input {input} is given by {}", name(field)),
-        }))
+        })
     }
 }
 
@@ -473,7 +471,9 @@ mod tests {
             (b"ANAM", b"Bool\0"),
             (b"CNAM", &[1]),
             (b"UNAM", &[4]),
+            (b"BNAM", b"Where\0"),
             (b"UNAM", &[2]),
+            (b"PNAM", &[1, 0, 0, 0]),
             (b"XNAM", &[5]),
             (b"POBA", b""),
         ])
