@@ -279,12 +279,16 @@ pbr_input.material.uv_transform = uv_transform;
     pbr_input.material.flags = flags;
     pbr_input.material.alpha_cutoff = alpha_cutoff;
 
-    // mudcrab: the retail specular colour and glossiness (`RetailSurface`).
+    // mudcrab: the retail specular colour and glossiness, and the width of the soft light
+    // (`RetailSurface`).
 #ifdef BINDLESS
     pbr_input.material.retail_specular =
         pbr_bindings::material_array[material_indices[slot].material].retail_specular;
+    pbr_input.material.retail_environment =
+        pbr_bindings::material_array[material_indices[slot].material].retail_environment;
 #else   // BINDLESS
     pbr_input.material.retail_specular = pbr_bindings::material.retail_specular;
+    pbr_input.material.retail_environment = pbr_bindings::material.retail_environment;
 #endif  // BINDLESS
 
     // NOTE: Unlit bit not set means == 0 is true, so the true case is if lit

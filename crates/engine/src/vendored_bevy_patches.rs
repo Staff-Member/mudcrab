@@ -79,6 +79,15 @@ const RETAIL_SURFACE_LINKS: [(&str, &str); 36] = [
         "src/render/pbr_fragment.wgsl",
         "pbr_input.retail_environment = cube * environment_mask * environment_scale;",
     ),
+    // Without these the soft light has the width 0 and adds nothing.
+    (
+        "src/render/pbr_fragment.wgsl",
+        "pbr_input.material.retail_environment = pbr_bindings::material_array[material_indices[slot].material].retail_environment;",
+    ),
+    (
+        "src/render/pbr_fragment.wgsl",
+        "pbr_input.material.retail_environment = pbr_bindings::material.retail_environment;",
+    ),
     (
         "src/render/pbr_fragment.wgsl",
         "uv += model_view.xy * (0.08 * height - 0.04);",

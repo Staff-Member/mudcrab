@@ -298,14 +298,6 @@ impl Plugin for PrecipitationPlugin {
     }
 }
 
-/// A square of the map for every place: the map repeats itself like the box.
-fn entry(square: IVec2) -> usize {
-    let at = square.rem_euclid(IVec2::splat(ROOFS));
-    #[allow(clippy::cast_sign_loss, reason = "both are at least 0")]
-    let entry = (at.y * ROOFS + at.x) as usize;
-    entry
-}
-
 /// The square around `middle` that an entry stands for.
 fn square_of(entry: usize, middle: IVec2) -> IVec2 {
     let entry = i32::try_from(entry).unwrap_or(0);
@@ -556,6 +548,14 @@ fn uniform(fall: &Fall, state: &Drawn, camera: &GlobalTransform, light: Vec3) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A square of the map for every place: the map repeats itself like the box.
+    fn entry(square: IVec2) -> usize {
+        let at = square.rem_euclid(IVec2::splat(ROOFS));
+        #[allow(clippy::cast_sign_loss, reason = "both are at least 0")]
+        let entry = (at.y * ROOFS + at.x) as usize;
+        entry
+    }
 
     /// The rain of a storm as `Skyrim.esm` has it (`RainStormParticles`).
     fn storm() -> Particles {
