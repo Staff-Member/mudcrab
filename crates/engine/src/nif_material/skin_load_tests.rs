@@ -1522,3 +1522,36 @@ fn shared_greyscale_texture_loads_as_unorm_under_skyrim() {
         assert_eq!(palette_texture, shared_texture);
     }
 }
+
+#[test]
+#[ignore = "needs converted data; run with MUDCRAB_LEAF_ASSETS=<folder> and --ignored"]
+fn leaves_of_the_converted_data_take_their_soft_light() {
+    let directory = std::env::var_os("MUDCRAB_LEAF_ASSETS").expect("MUDCRAB_LEAF_ASSETS is set");
+    for model in [
+        "meshes/landscape/plants/thicket01.glb",
+        "meshes/landscape/plants/deadshrub01.glb",
+    ] {
+        let mut app = loader_app_with_profile(
+            Path::new(&directory),
+            CompressedImageFormats::BC,
+            crate::visual_profile::VisualProfile::Skyrim,
+        );
+        load_scene_world_from(&mut app, model);
+        let server = app.world().resource::<AssetServer>();
+        let show = |kind: &str, material: &StandardMaterial| {
+            println!(
+                "{model} {kind}: soft {:?}, width {:?}",
+                (material.retail_soft_map.as_ref()).map(|map| server.get_path(map.id())),
+                material.retail_surface.map(|surface| surface.soft_width)
+            );
+        };
+        for (_, material) in app.world().resource::<Assets<StandardMaterial>>().iter() {
+            show("standard", material);
+        }
+        if let Some(materials) = app.world().get_resource::<Assets<NifDepthMaterial>>() {
+            for (_, material) in materials.iter() {
+                show("depth", &material.base);
+            }
+        }
+    }
+}

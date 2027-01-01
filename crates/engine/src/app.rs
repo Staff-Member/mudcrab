@@ -3055,7 +3055,7 @@ fn setup_world(
         perspective.fov =
             crate::shots::vertical_fov_degrees(pose.shot.hfov, pose.aspect).to_radians();
     }
-    let smooth = start_camera.is_some_and(|pose| pose.shot.smooth_edges);
+    let smooth = start_camera.is_some_and(|pose| pose.shot.has_smooth_edges());
     let mut camera = commands.spawn((
         Camera3d::default(),
         crate::color_pipeline::SceneColorPipeline::default(),

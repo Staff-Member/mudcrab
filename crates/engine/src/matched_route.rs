@@ -95,24 +95,18 @@ impl MatchedRoute {
         let shots = relative
             .into_iter()
             .enumerate()
-            .map(|(step, x)| Shot {
-                grass: true,
-                name: format!("route-{step:06}"),
-                worldspace_id: Some(self.worldspace_id),
-                interior_cell_id: None,
-                position: [
+            .map(|(step, x)| {
+                let position = [
                     (i64::from(self.start_creation[0]) + i64::from(x)) as f32,
                     self.start_creation[1] as f32,
                     self.start_creation[2] as f32,
-                ],
-                yaw: self.yaw_degrees,
-                pitch: self.pitch_degrees,
-                hfov: self.hfov_degrees,
-                reference: None,
-                note: None,
-                probes: Vec::new(),
-                sequence: 0,
-                smooth_edges: false,
+                ];
+                Shot {
+                    yaw: self.yaw_degrees,
+                    pitch: self.pitch_degrees,
+                    hfov: self.hfov_degrees,
+                    ..Shot::of_world(format!("route-{step:06}"), self.worldspace_id, position)
+                }
             })
             .collect();
         let file = ShotsFile {

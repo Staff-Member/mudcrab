@@ -1679,7 +1679,10 @@ pub(crate) fn apply_render_settings(
                 .visual_profile
                 .display_tonemapping(TONE_MAPS[settings.tone_map]);
         }
-        *msaa = MSAA_MODES[settings.msaa];
+        // The shots file says whether its pictures are smoothed.
+        if !shot_driven {
+            *msaa = MSAA_MODES[settings.msaa];
+        }
         // A shots or matched-route run frames each pose itself, from that pose's own angle.
         if !shot_driven && let Projection::Perspective(p) = &mut *projection {
             p.fov = retail_vertical_fov_radians(settings.horizontal_fov_degrees);

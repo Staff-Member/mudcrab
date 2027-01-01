@@ -219,6 +219,7 @@ impl Plugin for StreamingPlugin {
             .add_observer(mark_world_instance_ready)
             .add_observer(lod::mark_lod_world_instance_ready)
             .add_observer(lod_objects::mark_object_scene_ready)
+            .add_message::<crate::routines::Arrival>()
             .add_systems(
                 PostUpdate,
                 (
@@ -1563,25 +1564,30 @@ fn despawn_subtree(world: &mut World, root: Entity) -> usize {
 }
 
 /// Collect database responses, reject stale generations and commit cells within the shared budget.
+fn draws_lights(config: &EngineConfig) -> bool {
+    config.lights
+}
+
 /// Lets people come into cells that are loaded already.
 #[allow(clippy::too_many_arguments)]
 fn admit_arrivals(
     mut commands: Commands,
-    routines: Option<ResMut<crate::routines::Routines>>,
+    mut arrivals: MessageReader<crate::routines::Arrival>,
+    routines: Option<Res<crate::routines::Routines>>,
     asset_server: Res<AssetServer>,
     catalog: Res<AssetCatalog>,
     actor_catalog: Res<ActorCatalog>,
     config: Res<EngineConfig>,
     profile: Res<crate::visual_profile::VisualProfile>,
     mut streaming: ResMut<StreamingWorld>,
-    mut profiler: ResMut<ProfilingState>,
     camera: Query<&GlobalTransform, With<StreamingCamera>>,
     origin: Res<RenderOrigin>,
 ) {
-    let Some(mut routines) = routines else {
+    let Some(routines) = routines else {
         return;
     };
-    for (id, place) in routines.take_arrivals() {
+    for place in arrivals.read() {
+        let id = place.id;
         let root = |key| match streaming.cells.get(&key) {
             Some(CellStatus::Resident { root }) => Some((key, *root)),
             _ => None,
@@ -1594,7 +1600,10 @@ fn admit_arrivals(
                 .all(|camera| camera.translation().distance(place) > 2_500.0)
         };
         let door = place.door.and_then(|door| Some((root(door.cell())?, door)));
-        let goal = || Some((root(place.goal.cell())?, place.goal)).filter(|_| unseen(&place.goal));
+        let goal = || {
+            let root = root(place.goal.cell())?;
+            unseen(&place.goal).then_some((root, place.goal))
+        };
         let Some(((key, root), stand)) = door.or_else(goal) else {
             continue;
         };
@@ -1608,13 +1617,13 @@ fn admit_arrivals(
             actor_catalog: &actor_catalog,
             key,
             root,
-            lights: config.lights,
+            lights: draws_lights(&config),
             terrain_physics: config.interactive_world_physics(),
             schedule_scenes: requests::enabled(&config),
             colour_srgb: profile.decodes_colour_srgb(),
             large_members: None,
             model_sequence: &mut streaming.next_model_sequence,
-            profiler: &mut profiler,
+            profiler: None,
         };
         commands.entity(root).with_children(|parent| {
             spawner.spawn(parent, vec![row]);
@@ -1896,7 +1905,7 @@ fn collect_cells(
                     &mut assets.terrain_materials,
                     &mut assets.water_materials,
                     origin.0,
-                    config.lights,
+                    draws_lights(&config),
                     config.interactive_world_physics(),
                     requests::enabled(&config),
                     large_references::window_enabled(
@@ -2510,7 +2519,7 @@ fn spawn_cell(
             colour_srgb,
             large_members,
             model_sequence,
-            profiler,
+            profiler: Some(&mut *profiler),
         }
         .spawn(parent, payload.references);
         profiler.record_elapsed("streaming/spawn_references", references_started);
@@ -2541,7 +2550,7 @@ pub(crate) struct ReferenceSpawner<'a> {
     pub colour_srgb: bool,
     pub large_members: Option<&'a HashSet<u32>>,
     pub model_sequence: &'a mut u64,
-    pub profiler: &'a mut ProfilingState,
+    pub profiler: Option<&'a mut ProfilingState>,
 }
 
 impl ReferenceSpawner<'_> {
@@ -2559,7 +2568,7 @@ impl ReferenceSpawner<'_> {
             colour_srgb,
             large_members,
             model_sequence,
-            profiler,
+            mut profiler,
         } = self;
         let mut model_loads = 0u64;
         for reference in references {
@@ -2820,7 +2829,9 @@ impl ReferenceSpawner<'_> {
                 } else {
                     let handle =
                         asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.clone()));
-                    profiler.observe_scene(handle.id(), asset_server);
+                    if let Some(profiler) = &mut profiler {
+                        profiler.observe_scene(handle.id(), asset_server);
+                    }
                     entity.insert(PendingModel { handle, sequence });
                 }
                 entity.insert((

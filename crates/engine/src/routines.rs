@@ -83,8 +83,6 @@ pub struct Routines {
     inside: bool,
     /// Nobody has looked at the list yet.
     is_new: bool,
-    /// The arrivals of the last list are in the world already.
-    arrivals_of_last_list: bool,
     /// The thread has ended, and there will be no list.
     ended: bool,
     /// The people move; in a run for pictures they do not.
@@ -113,8 +111,10 @@ struct Walking {
 #[derive(Component)]
 struct Vanishes;
 
-/// Where somebody comes in.
+/// Somebody comes in.
+#[derive(Message)]
 pub struct Arrival {
+    pub id: u32,
     /// Where they come out of a door, if they do.
     pub door: Option<Stand>,
     pub goal: Stand,
@@ -170,7 +170,6 @@ impl Plugin for RoutinesPlugin {
             inside: false,
             is_new: false,
             ended: false,
-            arrivals_of_last_list: true,
             walks,
             present: HashSet::new(),
         })
@@ -258,18 +257,18 @@ impl Routines {
     }
 
     /// Who has gone to another place since the last list and is not in the world.
-    pub fn take_arrivals(&mut self) -> Vec<(u32, Arrival)> {
-        if !self.walks || self.arrivals_of_last_list {
-            return Vec::new();
-        }
-        self.arrivals_of_last_list = true;
-        let Some(table) = &self.table else {
+    fn arrivals(&self) -> Vec<Arrival> {
+        let Some(table) = self.table.as_ref().filter(|_| self.walks) else {
             return Vec::new();
         };
         let absent = (table.arrivals.iter()).filter(|(id, _)| !self.present.contains(id));
         let arrivals = absent.filter_map(|(id, door)| {
             let goal = table.people.get(id)?.stand;
-            Some((*id, Arrival { door: *door, goal }))
+            Some(Arrival {
+                id: *id,
+                door: *door,
+                goal,
+            })
         });
         arrivals.collect()
     }
@@ -322,6 +321,7 @@ fn look_at_the_clock(world: &mut World) {
 fn hear(
     mut commands: Commands,
     mut routines: ResMut<Routines>,
+    mut arrivals: MessageWriter<Arrival>,
     origin: Res<RenderOrigin>,
     mut people: Query<(&Transform, &ChildOf, &mut ActorDrive, Option<&Seated>), With<Lives>>,
     roots: Query<&GlobalTransform, With<StreamedCellRoot>>,
@@ -332,7 +332,7 @@ fn hear(
                 debug!("{} people have something to do", table.people.len());
                 routines.table = Some(Arc::new(table));
                 routines.is_new = true;
-                routines.arrivals_of_last_list = false;
+                arrivals.write_batch(routines.arrivals());
                 routines.waits = false;
                 routines.next_look = LOOK;
             }
@@ -656,12 +656,12 @@ mod tests {
             next_look: 0.0,
             inside: true,
             is_new: false,
-            arrivals_of_last_list: true,
             ended: false,
             walks: true,
             present: HashSet::new(),
         })
         .init_resource::<Time>()
+        .add_message::<Arrival>()
         .insert_resource(RenderOrigin(IVec2::ZERO))
         .insert_resource(ActiveSpace {
             interior: Some(1),
