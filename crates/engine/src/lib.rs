@@ -46,6 +46,7 @@ pub mod hdr_probe;
 pub mod hud;
 pub mod indirect_metrics;
 pub mod interface;
+pub mod late_commands;
 pub mod light_dynamics;
 pub mod lights;
 pub mod line_scripts;
