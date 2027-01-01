@@ -694,6 +694,21 @@ impl Things {
         }
     }
 
+    /// Adds a spell that takes this much of an actor value at once.
+    #[cfg(test)]
+    pub(crate) fn add_harmful_spell(&mut self, form: u32, value: u32, amount: f32) {
+        // The effect does harm.
+        let mut data = vec![0; 0x98];
+        data[..4].copy_from_slice(&0x4u32.to_le_bytes());
+        data[0x44..0x48].copy_from_slice(&value.to_le_bytes());
+        let fields: [(&[u8], &[u8]); 1] = [(b"DATA", &data)];
+        self.magic.insert(form, MagicEffect::read(fields));
+        let numbers = [amount.to_bits(), 0, 0].map(u32::to_le_bytes).concat();
+        let kind = form.to_le_bytes();
+        let fields: [(&[u8], &[u8]); 2] = [(b"EFID", &kind), (b"EFIT", &numbers)];
+        self.spells.insert(form, Spell::read(fields));
+    }
+
     /// How fast somebody is in a state of the animations. `None` for the usual state.
     pub(crate) fn speeds_of(&self, state: &str) -> Option<Speeds> {
         if state == "NPCDefault" {
