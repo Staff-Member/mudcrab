@@ -241,9 +241,10 @@ pub(super) fn specialize_nif_depth_descriptor(
             // into `AlphaMask3d`) is not a masked hair cutout and must not enable hair MSAA
             // alpha-to-coverage.
             descriptor.multisample.alpha_to_coverage_enabled = false;
-            fragment
-                .shader_defs
-                .retain(|def| shader_def_name(def) != "SKYRIM_HAIR_ALPHA_TO_COVERAGE");
+            fragment.shader_defs.retain(|def| {
+                !["SKYRIM_HAIR_ALPHA_TO_COVERAGE", "MASK_TO_COVERAGE"]
+                    .contains(&shader_def_name(def))
+            });
         }
         if let Some(mode) = state.retail_blend_mode {
             if state.first_stage {

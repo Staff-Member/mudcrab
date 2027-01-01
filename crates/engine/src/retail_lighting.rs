@@ -151,6 +151,15 @@ pub fn point_attenuation(distance: f32, radius: f32) -> f32 {
     1.0 - ratio * ratio
 }
 
+/// The share of a light that reaches around the edge of a soft surface (`retail_soft_light`).
+pub fn soft_light(n_dot_l: f32, width: f32) -> f32 {
+    let ease = |x: f32| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    (ease((n_dot_l + width) / (1.0 + width)) - ease(n_dot_l)).clamp(0.0, 1.0)
+}
+
 /// Section 6.2: `sat(N . normalize(E + l)) ^ g`.
 pub fn specular_lobe(n: Vec3, e: Vec3, l: Vec3, glossiness: f32) -> f32 {
     let base = n.dot((e + l).normalize()).clamp(0.0, 1.0);

@@ -1,5 +1,5 @@
 {
   "format_version": 1,
-  "dropped_plus_partial": 296,
-  "raise_reason": "Near-lighting reclassification (#435): SLSF1 bit 30 and SLSF2 bit 28 were listed as not implemented and not applicable. The skyrim profile reads both for the object snow rule, whose rim and composite term are not drawn, so they are partial."
+  "dropped_plus_partial": 297,
+  "raise_reason": "Soft light of leaves (#362): SLSF2 bit 25 was listed as not implemented. The engine now reads it for leaves, but not for surfaces with model-space normals, so it is partial."
 }

@@ -54,7 +54,7 @@ const EXTENSION_ALPHA_LINKS: [(&str, &str); 2] = [
 /// The links of the retail Lighting path (`RetailSurface`): the file and the code it must hold.
 /// Every link has to hold. A lost link draws the surface with Bevy's light model, whose picture
 /// looks plausible, so only this check fails.
-const RETAIL_SURFACE_LINKS: [(&str, &str); 36] = [
+const RETAIL_SURFACE_LINKS: [(&str, &str); 38] = [
     (
         "src/pbr_material.rs",
         "#[texture(31, dimension = \"cube\")] #[dependency] pub retail_environment_cube: Option<Handle<Image>>,",
@@ -78,6 +78,15 @@ const RETAIL_SURFACE_LINKS: [(&str, &str); 36] = [
     (
         "src/render/pbr_fragment.wgsl",
         "pbr_input.retail_environment = cube * environment_mask * environment_scale;",
+    ),
+    // Without these the soft light has the width 0 and adds nothing.
+    (
+        "src/render/pbr_fragment.wgsl",
+        "pbr_input.material.retail_environment = pbr_bindings::material_array[material_indices[slot].material].retail_environment;",
+    ),
+    (
+        "src/render/pbr_fragment.wgsl",
+        "pbr_input.material.retail_environment = pbr_bindings::material.retail_environment;",
     ),
     (
         "src/render/pbr_fragment.wgsl",
@@ -172,7 +181,7 @@ const RETAIL_SURFACE_LINKS: [(&str, &str); 36] = [
     ),
     (
         "src/render/pbr_retail.wgsl",
-        "let sum = diffuse + ambient + in.material.emissive.rgb; let lit = in.material.base_color.rgb * sum + in.retail_environment * sum;",
+        "let sum = diffuse + soft * in.retail_soft + ambient + in.material.emissive.rgb; let lit = in.material.base_color.rgb * sum + in.retail_environment * sum;",
     ),
     (
         "src/render/pbr_retail.wgsl",

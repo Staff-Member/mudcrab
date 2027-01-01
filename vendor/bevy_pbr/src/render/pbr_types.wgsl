@@ -66,6 +66,8 @@ const STANDARD_MATERIAL_FLAGS_RETAIL_ALPHA_TEST_BIT: u32             = 1u << 22u
 // mudcrab: a retail surface with a bound environment cube, and with a bound mask.
 const STANDARD_MATERIAL_FLAGS_RETAIL_ENVIRONMENT_BIT: u32            = 1u << 23u;
 const STANDARD_MATERIAL_FLAGS_RETAIL_ENVIRONMENT_MASK_BIT: u32       = 1u << 24u;
+// mudcrab: a retail surface with a bound soft map.
+const STANDARD_MATERIAL_FLAGS_RETAIL_SOFT_BIT: u32                   = 1u << 25u;
 const STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS: u32          = 7u << 29u; // (0b111u << 29u)
 const STANDARD_MATERIAL_FLAGS_ALPHA_MODE_OPAQUE: u32                 = 0u << 29u;
 const STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MASK: u32                   = 1u << 29u;
@@ -137,6 +139,8 @@ struct PbrInput {
     retail_specular_mask: f32,
     // mudcrab: the retail environment colour `E`, which adds to the light sum's product.
     retail_environment: vec3<f32>,
+    // mudcrab: the soft map, which takes the light that reaches around the surface.
+    retail_soft: vec3<f32>,
 };
 
 // Creates a PbrInput with default values
@@ -167,6 +171,7 @@ fn pbr_input_new() -> PbrInput {
     // mudcrab: an empty normal slot has alpha 255.
     pbr_input.retail_specular_mask = 1.0;
     pbr_input.retail_environment = vec3<f32>(0.0);
+    pbr_input.retail_soft = vec3<f32>(0.0);
 
     return pbr_input;
 }

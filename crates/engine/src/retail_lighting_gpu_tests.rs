@@ -203,6 +203,7 @@ fn spawn_surface(app: &mut App, specular: bool, alpha_mode: AlphaMode) -> Entity
                 emissive_multiple: 0.0,
                 alpha_reference: None,
                 environment_scale: 0.0,
+                soft_width: 0.0,
             }),
             ..default()
         });
@@ -452,6 +453,48 @@ fn retail_pixel_environment_reflection() {
         plain.to_array(),
         "environment with the normal alpha",
     );
+}
+
+/// A sun behind a leaf lights it through its soft map, by the width of its material: the share of
+/// the sun that a plain surface facing it takes.
+#[test]
+#[ignore = "needs a GPU adapter; run with MUDCRAB_RETAIL_PIXEL=1 and --ignored"]
+fn retail_pixel_soft_light() {
+    let scene = |toward: Vec3, soft: Option<f32>| {
+        let mut app = app();
+        let entity = spawn_surface(&mut app, false, AlphaMode::Opaque);
+        if let Some(width) = soft {
+            let map = texel(&mut app, [255; 4]);
+            let material = app
+                .world()
+                .get::<MeshMaterial3d<StandardMaterial>>(entity)
+                .unwrap()
+                .0
+                .clone();
+            let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            let mut material = materials.get_mut(&material).unwrap();
+            material.retail_soft_map = Some(map);
+            material.retail_surface.as_mut().unwrap().soft_width = width;
+        }
+        spawn_sun(&mut app, [80, 90, 110], 2.0, toward);
+        set_ambient(&mut app, [[0; 3]; 6]);
+        let target = target(&mut app);
+        spawn_camera(&mut app, &target, overhead(500.0));
+        read_pixel(&mut app, &target, 12)
+    };
+    let facing = scene(Vec3::Z, None);
+    assert!(facing.min_element() > 0.02, "the scene is lit: {facing}");
+    let behind = Vec3::new(0.8, 0.0, -0.6);
+    close(scene(behind, None), [0.0; 3], "a plain surface from behind");
+    for width in [5.0, 1.0] {
+        let share = crate::retail_lighting::soft_light(-0.6, width);
+        assert!(share > 0.05);
+        close(
+            scene(behind, Some(width)),
+            (facing * share).to_array(),
+            &format!("a leaf of width {width}"),
+        );
+    }
 }
 
 /// Example B's scene at one hour: `(sun bytes' mix, SunlightScale, direction, DALC faces, fog

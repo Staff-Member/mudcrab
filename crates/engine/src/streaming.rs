@@ -225,6 +225,7 @@ impl Plugin for StreamingPlugin {
             .add_observer(mark_world_instance_ready)
             .add_observer(lod::mark_lod_world_instance_ready)
             .add_observer(lod_objects::mark_object_scene_ready)
+            .add_message::<crate::routines::Arrival>()
             .add_systems(
                 PostUpdate,
                 (
@@ -274,7 +275,12 @@ impl Plugin for StreamingPlugin {
                         plan_cells,
                         despawn_cells,
                         lod::plan_lod_chunks,
-                        (collect_cells.in_set(CellsArrive), large_references::update).chain(),
+                        (
+                            collect_cells.in_set(CellsArrive),
+                            admit_arrivals,
+                            large_references::update,
+                        )
+                            .chain(),
                         lod::collect_lod_chunks,
                         requests::dispatch_scene_requests,
                         arm_pending_models,
@@ -1569,6 +1575,98 @@ fn despawn_subtree(world: &mut World, root: Entity) -> usize {
 }
 
 /// Collect database responses, reject stale generations and commit cells within the shared budget.
+fn draws_lights(config: &EngineConfig) -> bool {
+    config.lights
+}
+
+/// Seconds between two looks for a moment in which somebody can come unseen.
+const ARRIVALS_LOOK: f32 = 1.0;
+
+/// Lets people come into cells that are loaded already. They wait until nobody sees them appear.
+#[allow(clippy::too_many_arguments)]
+fn admit_arrivals(
+    mut commands: Commands,
+    mut arrivals: MessageReader<crate::routines::Arrival>,
+    mut waiting: Local<HashMap<u32, crate::routines::Arrival>>,
+    (time, mut next_look): (Res<Time>, Local<f32>),
+    people: Query<&FormId, With<crate::actors::Actor>>,
+    routines: Option<Res<crate::routines::Routines>>,
+    asset_server: Res<AssetServer>,
+    catalog: Res<AssetCatalog>,
+    actor_catalog: Res<ActorCatalog>,
+    config: Res<EngineConfig>,
+    profile: Res<crate::visual_profile::VisualProfile>,
+    mut streaming: ResMut<StreamingWorld>,
+    camera: Query<&GlobalTransform, With<StreamingCamera>>,
+    origin: Res<RenderOrigin>,
+) {
+    let Some(routines) = routines else {
+        return;
+    };
+    *next_look -= time.delta_secs();
+    if !arrivals.is_empty() {
+        *next_look = 0.0;
+    }
+    waiting.extend(arrivals.read().map(|arrival| (arrival.id, *arrival)));
+    if waiting.is_empty() || *next_look > 0.0 {
+        return;
+    }
+    *next_look = ARRIVALS_LOOK;
+    let present: HashSet<u32> = people.iter().map(|id| id.0).collect();
+    waiting.retain(|id, place| {
+        // Somebody who is here walks there, and somebody else may have other plans by now.
+        if present.contains(id) || !routines.goes_to(*id, &place.goal) {
+            return false;
+        }
+        let id = *id;
+        let root = |key| match streaming.cells.get(&key) {
+            Some(CellStatus::Resident { root }) => Some((key, *root)),
+            _ => None,
+        };
+        // Somebody who did not come through a loaded door appears only where nobody looks.
+        let unseen = |place: &crate::routines::Stand| {
+            let place = place.in_render_space(&origin);
+            camera
+                .iter()
+                .all(|camera| camera.translation().distance(place) > 2_500.0)
+        };
+        // Later nobody saw them come through the door.
+        let door = place
+            .door
+            .take()
+            .and_then(|door| Some((root(door.cell())?, door)));
+        let goal = || {
+            let root = root(place.goal.cell())?;
+            unseen(&place.goal).then_some((root, place.goal))
+        };
+        let Some(((key, root), stand)) = door.or_else(goal) else {
+            return true;
+        };
+        let Some(row) = routines.row(id, &stand) else {
+            return false;
+        };
+        debug!("{id:08X} comes into {key:?}");
+        let spawner = ReferenceSpawner {
+            asset_server: &asset_server,
+            catalog: &catalog,
+            actor_catalog: &actor_catalog,
+            key,
+            root,
+            lights: draws_lights(&config),
+            terrain_physics: config.interactive_world_physics(),
+            schedule_scenes: requests::enabled(&config),
+            colour_srgb: profile.decodes_colour_srgb(),
+            large_members: None,
+            model_sequence: &mut streaming.next_model_sequence,
+            profiler: None,
+        };
+        commands.entity(root).with_children(|parent| {
+            spawner.spawn(parent, vec![row]);
+        });
+        false
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_cells(
     mut commands: Commands,
@@ -1844,7 +1942,7 @@ fn collect_cells(
                     &mut assets.terrain_materials,
                     &mut assets.water_materials,
                     origin.0,
-                    config.lights,
+                    draws_lights(&config),
                     config.interactive_world_physics(),
                     requests::enabled(&config),
                     large_references::window_enabled(
@@ -2446,22 +2544,85 @@ fn spawn_cell(
             }
         }
         let references_started = Instant::now();
+        let model_loads = ReferenceSpawner {
+            asset_server,
+            catalog,
+            actor_catalog,
+            key: payload.key,
+            root,
+            lights,
+            terrain_physics,
+            schedule_scenes,
+            colour_srgb,
+            large_members,
+            model_sequence,
+            profiler: Some(&mut *profiler),
+        }
+        .spawn(parent, payload.references);
+        profiler.record_elapsed("streaming/spawn_references", references_started);
+        // Per committed cell: what it carried and what it asked the loaders for; the cell's whole
+        // commit time follows in the "committed" event.
+        profiler.event(
+            format!("{:?}", payload.key),
+            format!("spawned references={reference_count} model_loads={model_loads}"),
+            Some(references_started.elapsed().as_secs_f64() * 1000.0),
+        );
+    });
+    profiler.increment("streaming/references_spawned", reference_count as u64);
+    profiler.increment("streaming/references_suppressed", suppressed_count as u64);
+    profiler.record_elapsed("streaming/spawn_cell", spawn_started);
+    Ok(root)
+}
+
+/// Creates the references of a cell below its root.
+pub(crate) struct ReferenceSpawner<'a> {
+    pub asset_server: &'a AssetServer,
+    pub catalog: &'a AssetCatalog,
+    pub actor_catalog: &'a ActorCatalog,
+    pub key: CellKey,
+    pub root: Entity,
+    pub lights: bool,
+    pub terrain_physics: bool,
+    pub schedule_scenes: bool,
+    pub colour_srgb: bool,
+    pub large_members: Option<&'a HashSet<u32>>,
+    pub model_sequence: &'a mut u64,
+    pub profiler: Option<&'a mut ProfilingState>,
+}
+
+impl ReferenceSpawner<'_> {
+    /// Returns how many models were asked for.
+    pub fn spawn(self, parent: &mut ChildSpawnerCommands, references: Vec<ReferenceRow>) -> u64 {
+        let Self {
+            asset_server,
+            catalog,
+            actor_catalog,
+            key,
+            root,
+            lights,
+            terrain_physics,
+            schedule_scenes,
+            colour_srgb,
+            large_members,
+            model_sequence,
+            mut profiler,
+        } = self;
         let mut model_loads = 0u64;
-        for reference in payload.references {
+        for reference in references {
             if !reference.initially_enabled {
                 continue;
             }
             let large_member =
                 large_members.is_some_and(|members| members.contains(&reference.form_id));
             if large_member
-                && let CellKey::Exterior { grid_x, grid_y, .. } = payload.key
+                && let CellKey::Exterior { grid_x, grid_y, .. } = key
                 && !crate::world::database::large_reference_in_bucket(&reference, grid_x, grid_y)
             {
                 continue;
             }
             let actor_model = actor_catalog.get(reference.base_form_id);
             let (world_position, transform, model_bounds, bounds) =
-                reference_placement(payload.key, &reference, actor_model);
+                reference_placement(key, &reference, actor_model);
             // A referenced `NPC_` with a catalog row becomes one actor entity. A row the catalog
             // could not resolve, or one with no body to draw, skips the reference entirely: no
             // placeholder, no static mesh, and exactly one diagnostic naming the base FormID.
@@ -2686,7 +2847,7 @@ fn spawn_cell(
                         requests::reference_geometry(world_position, &transform, bounds);
                     entity.insert(requests::SceneRequest {
                         path: path.clone(),
-                        cell: Some(payload.key),
+                        cell: Some(key),
                         coarse_terrain: false,
                         retry_cleanup: None,
                         content_identity: None,
@@ -2705,7 +2866,9 @@ fn spawn_cell(
                 } else {
                     let handle =
                         asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.clone()));
-                    profiler.observe_scene(handle.id(), asset_server);
+                    if let Some(profiler) = &mut profiler {
+                        profiler.observe_scene(handle.id(), asset_server);
+                    }
                     entity.insert(PendingModel { handle, sequence });
                 }
                 entity.insert((
@@ -2724,19 +2887,8 @@ fn spawn_cell(
                 ));
             }
         }
-        profiler.record_elapsed("streaming/spawn_references", references_started);
-        // Per committed cell: what it carried and what it asked the loaders for; the cell's whole
-        // commit time follows in the "committed" event.
-        profiler.event(
-            format!("{:?}", payload.key),
-            format!("spawned references={reference_count} model_loads={model_loads}"),
-            Some(references_started.elapsed().as_secs_f64() * 1000.0),
-        );
-    });
-    profiler.increment("streaming/references_spawned", reference_count as u64);
-    profiler.increment("streaming/references_suppressed", suppressed_count as u64);
-    profiler.record_elapsed("streaming/spawn_cell", spawn_started);
-    Ok(root)
+        model_loads
+    }
 }
 
 /// Rapier consumes the exact vertex and triangle buffers rendered by this quadrant, or by this

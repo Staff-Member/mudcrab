@@ -3016,7 +3016,7 @@ fn setup_world(
     config: Res<EngineConfig>,
     ground_height: Option<Res<InitialCameraGroundHeight>>,
     tuning: Option<Res<MovementTuning>>,
-    start_camera: Option<Res<InitialWorldCameraPose>>,
+    (start_camera, shots): (Option<Res<InitialWorldCameraPose>>, Option<Res<ShotsRun>>),
     environment: Option<Res<crate::world::environment::EnvironmentCatalog>>,
 ) {
     let ground_height = ground_height.as_deref().map_or(0.0, |height| height.0);
@@ -3045,7 +3045,7 @@ fn setup_world(
         near: config.near_distance,
         ..default()
     };
-    if let Some(pose) = start_camera {
+    if let Some(pose) = &start_camera {
         camera_transform.translation = crate::shots::shot_camera_translation(
             pose.shot.position,
             IVec2::new(config.start_grid.0, config.start_grid.1),
@@ -3055,6 +3055,10 @@ fn setup_world(
         perspective.fov =
             crate::shots::vertical_fov_degrees(pose.shot.hfov, pose.aspect).to_radians();
     }
+    // The samples of a pixel are fixed at the start, so the first picture decides for a run.
+    let first = shots.as_deref().and_then(|run| run.file.shots.first());
+    let first = first.or(start_camera.as_deref().map(|pose| &pose.shot));
+    let smooth = first.is_some_and(|shot| shot.has_smooth_edges());
     let mut camera = commands.spawn((
         Camera3d::default(),
         crate::color_pipeline::SceneColorPipeline::default(),
@@ -3067,7 +3071,7 @@ fn setup_world(
         FogCamera,
         // The sky draws a dome around this camera and clears it to the weather's fog colour.
         SkyCamera,
-        Msaa::Off,
+        if smooth { Msaa::Sample4 } else { Msaa::Off },
         DepthPrepass,
         OcclusionCulling,
         RenderLayers::from_layers(MAIN_VIEW_LAYERS),
@@ -6326,6 +6330,7 @@ mod tests {
             note: None,
             probes: Vec::new(),
             sequence: 0,
+            smooth_edges: false,
         };
 
         assert_eq!(

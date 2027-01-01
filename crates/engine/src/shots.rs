@@ -194,6 +194,10 @@ pub struct Shot {
     /// and fails on a solid or flashing frame ([`crate::frame_sequence`]).
     #[serde(default)]
     pub sequence: u32,
+    /// Smooth the edges as in play. The first shot decides for all. Pictures whose exact colours
+    /// are compared leave it out.
+    #[serde(default)]
+    pub smooth_edges: bool,
 }
 
 /// Preserve grass for existing shot files regardless of their names.
@@ -202,6 +206,29 @@ fn grass_enabled_by_default() -> bool {
 }
 
 impl Shot {
+    /// A view of the world, for a run that makes up its own shots.
+    pub fn of_world(name: String, worldspace_id: u32, position: [f32; 3]) -> Self {
+        Self {
+            grass: true,
+            name,
+            worldspace_id: Some(worldspace_id),
+            interior_cell_id: None,
+            position,
+            yaw: 0.0,
+            pitch: 0.0,
+            hfov: 0.0,
+            reference: None,
+            note: None,
+            probes: Vec::new(),
+            sequence: 0,
+            smooth_edges: false,
+        }
+    }
+
+    pub fn has_smooth_edges(&self) -> bool {
+        self.smooth_edges
+    }
+
     /// Whether this is an exterior pose.
     pub fn is_exterior(&self) -> bool {
         self.interior_cell_id.is_none()

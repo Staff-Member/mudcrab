@@ -3443,6 +3443,11 @@ impl SpecializedMeshPipeline for MeshPipeline {
             // depth buffer
             depth_write_enabled = true;
             is_opaque = !key.contains(MeshPipelineKey::READS_VIEW_TRANSMISSION_TEXTURE);
+            // mudcrab: with MSAA the edges of masks are smoothed too (`alpha_discard`).
+            if key.contains(MeshPipelineKey::MAY_DISCARD) && key.msaa_samples() > 1 {
+                alpha_to_coverage_enabled = true;
+                shader_defs.push("MASK_TO_COVERAGE".into());
+            }
         }
 
         if key.contains(MeshPipelineKey::NORMAL_PREPASS) {

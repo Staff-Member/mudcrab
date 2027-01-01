@@ -73,6 +73,8 @@ enum SwapKind {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct RetailSlots<T> {
     glow: Option<T>,
+    /// The glow slot of a surface with soft light, which reads it as the map of that light.
+    soft: Option<T>,
     height: Option<T>,
     environment: Option<T>,
     mask: Option<T>,
@@ -82,6 +84,7 @@ impl RetailSlots<String> {
     fn borrowed(&self) -> RetailSlots<&str> {
         RetailSlots {
             glow: self.glow.as_deref(),
+            soft: self.soft.as_deref(),
             height: self.height.as_deref(),
             environment: self.environment.as_deref(),
             mask: self.mask.as_deref(),
@@ -94,6 +97,7 @@ impl<T: Copy> RetailSlots<T> {
     fn filled(&self) -> impl Iterator<Item = (&'static str, T)> {
         [
             ("glow", self.glow),
+            ("soft", self.soft),
             ("height", self.height),
             ("environment", self.environment),
             ("mask", self.mask),
@@ -266,6 +270,7 @@ fn set_kind(slots: &[Option<String>]) -> SwapKind {
         normal,
         retail: RetailSlots {
             glow,
+            soft: None,
             height,
             environment,
             mask,
@@ -526,8 +531,8 @@ struct SwapPaths<'a> {
 }
 
 impl RetailSlots<&str> {
-    /// The slots a surface of `model` reads: the glow map with a model glow map, the height map
-    /// on a parallax surface, and the cube and its mask on a surface that reflects. A swap does
+    /// The slots a surface of `model` reads: the glow map with a model glow map or as the map of a
+    /// model's soft light, the height map on a parallax surface, and the cube and its mask on a surface that reflects. A swap does
     /// not request another slot, so a missing file there cannot fail it.
     fn read_by(self, model: &StandardMaterial) -> Self {
         let parallax = model.retail_surface.is_some() && model.depth_map.is_some();
@@ -535,8 +540,11 @@ impl RetailSlots<&str> {
             && model
                 .retail_surface
                 .is_some_and(|surface| surface.environment_scale != 0.0);
+        // A model can leave the map of its soft light to the texture set that replaces its own.
+        let is_soft = (model.retail_surface).is_some_and(|surface| surface.soft_width > 0.0);
         Self {
             glow: self.glow.filter(|_| model.emissive_texture.is_some()),
+            soft: self.glow.filter(|_| is_soft),
             height: self.height.filter(|_| parallax),
             environment: self.environment.filter(|_| reflects),
             mask: self.mask.filter(|_| reflects),
@@ -549,6 +557,7 @@ struct SwapTextures {
     diffuse: Option<Handle<Image>>,
     normal: Option<Handle<Image>>,
     glow: Option<Handle<Image>>,
+    soft: Option<Handle<Image>>,
 }
 
 /// Replaces the texture set of the material `binding` draws with. `None` when the model's
@@ -592,6 +601,7 @@ fn bind_swapped<M: SwappedMaterial>(
                 standard.base_color_texture.as_ref(),
                 standard.normal_map_texture.as_ref(),
                 standard.emissive_texture.as_ref(),
+                standard.retail_soft_map.as_ref(),
                 model_height,
             ]
             .into_iter()
@@ -626,6 +636,7 @@ fn bind_swapped<M: SwappedMaterial>(
             }
             standard.normal_map_texture = textures.normal;
             standard.emissive_texture = textures.glow;
+            standard.retail_soft_map = textures.soft;
             standard.specular_texture = None;
             standard.metallic_roughness_texture = None;
             standard.occlusion_texture = None;
@@ -707,6 +718,7 @@ fn swap_textures(
     let diffuse_sampler = sampler_of(&model.base_color_texture);
     let normal_sampler = sampler_of(&model.normal_map_texture).or_else(|| diffuse_sampler.clone());
     let glow_sampler = sampler_of(&model.emissive_texture);
+    let soft_sampler = sampler_of(&model.retail_soft_map);
     use crate::texture_binding::{TextureSlotExpectation, check_image, report_mismatch};
     let model_label = format!("base {base:08X}");
     let mut build = |slot: &str,
@@ -746,6 +758,7 @@ fn swap_textures(
         diffuse: build("swap.base_color", diffuse, colour_srgb, diffuse_sampler)?,
         normal: build("swap.normal_map", normal, false, normal_sampler)?,
         glow: build("swap.emissive", retail.glow, colour_srgb, glow_sampler)?,
+        soft: build("swap.soft", retail.soft, colour_srgb, soft_sampler)?,
     })
 }
 

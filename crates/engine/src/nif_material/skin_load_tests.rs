@@ -1522,3 +1522,65 @@ fn shared_greyscale_texture_loads_as_unorm_under_skyrim() {
         assert_eq!(palette_texture, shared_texture);
     }
 }
+
+/// Copies a converted model and gives it small textures, because the engine reads the real ones
+/// from the game and not from the converted data.
+fn model_with_small_textures(assets: &Path, model: &str) -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let to = directory.path().join(model);
+    let folder = to.parent().unwrap();
+    fs::create_dir_all(folder).unwrap();
+    let bytes = fs::read(assets.join(model)).unwrap();
+    let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let content: serde_json::Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+    for image in content["images"].as_array().unwrap() {
+        let texture = folder.join(image["uri"].as_str().unwrap());
+        // Windows does not go up from a folder that is not there.
+        fs::create_dir_all(texture.parent().unwrap()).unwrap();
+        fs::write(texture, bc3_unorm_ktx2(8)).unwrap();
+    }
+    fs::write(to, bytes).unwrap();
+    directory
+}
+
+#[test]
+#[ignore = "needs an installed Skyrim; run with MUDCRAB_LEAF_ASSETS=<converted data> and --ignored"]
+fn leaves_of_the_converted_data_take_their_soft_light() {
+    let assets = std::env::var_os("MUDCRAB_LEAF_ASSETS").expect("MUDCRAB_LEAF_ASSETS is set");
+    for (model, map, width) in [
+        (
+            "meshes/landscape/plants/thicket01.glb",
+            "textures/plants/thicket01.ktx2",
+            0.2,
+        ),
+        (
+            "meshes/landscape/plants/deadshrub01.glb",
+            "textures/plants/deadshrub01.ktx2",
+            5.0,
+        ),
+    ] {
+        let directory = model_with_small_textures(Path::new(&assets), model);
+        let mut app = loader_app_with_profile(
+            directory.path(),
+            CompressedImageFormats::BC,
+            crate::visual_profile::VisualProfile::Skyrim,
+        );
+        load_scene_world_from(&mut app, model);
+        let server = app.world().resource::<AssetServer>();
+        let soft = |material: &StandardMaterial| {
+            let path = server.get_path(material.retail_soft_map.as_ref()?.id())?;
+            let path = path.path().to_string_lossy().replace('\\', "/");
+            Some((path, material.retail_surface?.soft_width))
+        };
+        let world = app.world();
+        let plain = world.resource::<Assets<StandardMaterial>>().iter();
+        let mut found: Vec<_> = plain.filter_map(|(_, material)| soft(material)).collect();
+        if let Some(materials) = world.get_resource::<Assets<NifDepthMaterial>>() {
+            found.extend(materials.iter().filter_map(|(_, it)| soft(&it.base)));
+        }
+        assert!(!found.is_empty(), "{model}: no leaf has soft light");
+        for found in found {
+            assert_eq!(found, (map.to_owned(), width), "{model}");
+        }
+    }
+}

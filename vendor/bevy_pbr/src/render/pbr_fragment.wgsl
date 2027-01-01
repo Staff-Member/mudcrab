@@ -279,12 +279,16 @@ pbr_input.material.uv_transform = uv_transform;
     pbr_input.material.flags = flags;
     pbr_input.material.alpha_cutoff = alpha_cutoff;
 
-    // mudcrab: the retail specular colour and glossiness (`RetailSurface`).
+    // mudcrab: the retail specular colour and glossiness, and the width of the soft light
+    // (`RetailSurface`).
 #ifdef BINDLESS
     pbr_input.material.retail_specular =
         pbr_bindings::material_array[material_indices[slot].material].retail_specular;
+    pbr_input.material.retail_environment =
+        pbr_bindings::material_array[material_indices[slot].material].retail_environment;
 #else   // BINDLESS
     pbr_input.material.retail_specular = pbr_bindings::material.retail_specular;
+    pbr_input.material.retail_environment = pbr_bindings::material.retail_environment;
 #endif  // BINDLESS
 
     // NOTE: Unlit bit not set means == 0 is true, so the true case is if lit
@@ -916,6 +920,20 @@ pbr_input.material.uv_transform = uv_transform;
             let environment_scale = pbr_bindings::material.retail_environment.x;
 #endif  // BINDLESS
             pbr_input.retail_environment = cube * environment_mask * environment_scale;
+        }
+        // mudcrab: the soft map of a leaf (`retail_soft_light` in pbr_retail.wgsl).
+        if ((flags & pbr_types::STANDARD_MATERIAL_FLAGS_RETAIL_SOFT_BIT) != 0u) {
+            pbr_input.retail_soft = textureSampleBias(
+#ifdef BINDLESS
+                bindless_textures_2d[material_indices[slot].retail_soft_texture],
+                bindless_samplers_filtering[material_indices[slot].base_color_sampler],
+#else   // BINDLESS
+                pbr_bindings::retail_soft_texture,
+                pbr_bindings::base_color_sampler,
+#endif  // BINDLESS
+                uv,
+                bias.mip_bias,
+            ).rgb;
         }
 #endif  // MESHLET_MESH_MATERIAL_PASS
 #endif  // VERTEX_UVS

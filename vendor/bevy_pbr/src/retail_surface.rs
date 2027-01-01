@@ -40,6 +40,9 @@ pub struct RetailSurface {
     /// The environment map scale (retail `cb1[2].x`) of an environment surface. The shader
     /// draws the reflection only with a [`crate::StandardMaterial::retail_environment_cube`].
     pub environment_scale: f32,
+    /// How far light reaches around the edge of a soft surface, such as a leaf (the NIF's lighting
+    /// effect 1). The shader draws it only with a [`crate::StandardMaterial::retail_soft_map`].
+    pub soft_width: f32,
 }
 
 impl RetailSurface {
@@ -51,5 +54,6 @@ impl RetailSurface {
         emissive_multiple: 0.0,
         alpha_reference: None,
         environment_scale: 0.0,
+        soft_width: 0.0,
     };
 }
