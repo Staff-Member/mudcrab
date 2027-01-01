@@ -7,6 +7,7 @@ pub mod container;
 pub mod effect;
 pub mod inventory;
 pub mod item;
+pub mod lock;
 pub mod person;
 pub mod plant;
 pub mod worn;
