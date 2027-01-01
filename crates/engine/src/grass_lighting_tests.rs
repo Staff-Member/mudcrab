@@ -139,13 +139,16 @@ fn lighting_fixture_expression(
                     assert_eq!(a.len(), b.len());
                     vec![a.iter().zip(b).map(|(a, b)| a * b).sum()]
                 }
-                M::Max => {
-                    let b = eval(arg1.expect("max second operand"));
+                M::Max | M::Min => {
+                    let b = eval(arg1.expect("second operand"));
                     let lanes = a.len().max(b.len());
                     assert!(a.len() == lanes || a.len() == 1);
                     assert!(b.len() == lanes || b.len() == 1);
                     (0..lanes)
-                        .map(|i| a[i % a.len()].max(b[i % b.len()]))
+                        .map(|i| {
+                            let (x, y) = (a[i % a.len()], b[i % b.len()]);
+                            if *fun == M::Max { x.max(y) } else { x.min(y) }
+                        })
                         .collect()
                 }
                 _ => panic!("unsupported lighting math: {fun:?}"),

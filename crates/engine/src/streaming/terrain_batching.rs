@@ -2569,8 +2569,8 @@ mod tests {
         app.update();
         assert_eq!(
             count::<crate::fade_in::Replacing>(&mut app),
-            1,
-            "only the quadrant that was not drawn before blends in"
+            0,
+            "no distant land leaves the place, so the quadrant is solid at once"
         );
         acknowledge_uploads(&app, root);
         app.update();

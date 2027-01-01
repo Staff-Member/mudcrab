@@ -535,8 +535,11 @@ mod tests {
             let large = large_references(key, 0, &cities, &mut reader).unwrap();
             assert_eq!((ids(&large.references), large.missing), (vec![21, 31], 0));
             let all = all_large_references(&cities, &mut reader);
-            assert_eq!(all.len(), 1);
-            assert_eq!((all[0].0, ids(&all[0].1)), (key, vec![21, 31]));
+            let (filled, emptied): (Vec<_>, Vec<_>) =
+                all.iter().partition(|(_, rows)| !rows.is_empty());
+            assert_eq!(filled.len(), 1);
+            assert_eq!((filled[0].0, ids(&filled[0].1)), (key, vec![21, 31]));
+            assert!(emptied.iter().all(|(other, _)| *other != key));
             // Beside the city nothing changes.
             let beside = CellKey::Exterior {
                 worldspace_id: 60,

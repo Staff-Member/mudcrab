@@ -3467,7 +3467,10 @@ mod tests {
     /// and the menu's cascade count and distance multiplier change them as asked.
     #[test]
     fn menu_apply_gives_the_start_up_cascade_bounds() {
-        let config = EngineConfig::default();
+        let config = EngineConfig {
+            far_view: FarView::SKYRIM,
+            ..EngineConfig::default()
+        };
         let startup = crate::sun::sun_shadow_cascades(&config);
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
