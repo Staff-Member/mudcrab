@@ -708,6 +708,7 @@ mod tests {
             ahead: 0.0,
             clocks: HashMap::new(),
             moments: Vec::new(),
+            sent: Vec::new(),
         };
         let thigh = |side: &str| {
             let bone = kind

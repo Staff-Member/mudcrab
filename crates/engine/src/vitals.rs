@@ -86,6 +86,11 @@ impl Vitals {
         Some(pool.left())
     }
 
+    pub fn player_is_dead(&self) -> bool {
+        let health = self.of(PLAYER_REFERENCE, Vital::Health);
+        health.is_some_and(Pool::is_empty)
+    }
+
     /// Makes somebody whole again.
     pub fn heal(&mut self, reference: u32) {
         for vital in Vital::ALL {

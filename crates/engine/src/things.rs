@@ -36,7 +36,7 @@ use bevy_rapier3d::prelude::{
 use color_eyre::eyre::{Result, eyre};
 use combat_rules::{
     actor::{Class, Race, SKILLS, Three},
-    weapon::{Attack, Weapon},
+    weapon::{Attack, Hold, Weapon},
 };
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use inventory_rules::{
@@ -219,7 +219,7 @@ pub struct ScriptMoved(pub ItemsMoved);
 
 /// What the player can take or open.
 #[derive(Component, Debug)]
-pub(crate) struct Usable;
+struct Usable;
 
 /// Whether the player carries too much to run.
 #[derive(Resource, Debug, Default, PartialEq, Eq)]
@@ -555,6 +555,29 @@ impl Things {
         self.races.get(&race).map(|race| race.heals)
     }
 
+    /// The player and somebody else of one race, for tests. `flags` are those of the other one.
+    #[cfg(test)]
+    pub(crate) fn two_people(other: u32, flags: u32) -> Self {
+        const RACE: u32 = 0xA0;
+        let mut race = vec![0; 104];
+        for (at, number) in [(36, 50.0_f32), (96, 4.0), (100, 77.0)] {
+            race[at..at + 4].copy_from_slice(&number.to_le_bytes());
+        }
+        let mut stats = vec![0; 24];
+        stats[..4].copy_from_slice(&flags.to_le_bytes());
+        stats[8] = 1;
+        let fields: [(&[u8], &[u8]); 2] = [(b"ACBS", &stats), (b"RNAM", &RACE.to_le_bytes())];
+        let people = [PLAYER, other].map(|id| (id, Person::read(fields.into_iter())));
+        Self {
+            races: Race::read(&race)
+                .map(|race| (RACE, race))
+                .into_iter()
+                .collect(),
+            people: people.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
     /// The skills of somebody, and how their bare hands strike.
     pub fn fight_skills(&self, base: u32) -> Option<([f32; SKILLS], Unarmed)> {
         let (_, skills) = self.strength(base)?;
@@ -578,7 +601,12 @@ impl Things {
 
     /// The best weapon among some things.
     pub fn best_weapon(&self, holds: &Inventory) -> Option<(u32, Weapon)> {
-        crate::fight::best(self, holds.stacks().iter().map(|stack| stack.form))
+        let weapons = holds.stacks().iter();
+        let weapons =
+            weapons.filter_map(|stack| Some((stack.form, *self.weapons.get(&stack.form)?)));
+        weapons
+            .filter(|(_, weapon)| !weapon.hold.shoots() && weapon.hold != Hold::Hands)
+            .max_by(|(_, a), (_, b)| a.damage.total_cmp(&b.damage))
     }
 
     /// The weapon that somebody fights with.
@@ -607,7 +635,13 @@ impl Things {
     }
 
     /// Lets somebody who died just now be searched.
-    pub fn lay_down(&mut self, reference: u32, base: u32) {
+    pub fn lay_down(
+        &mut self,
+        commands: &mut Commands,
+        entity: Entity,
+        (reference, base): (u32, u32),
+    ) {
+        commands.entity(entity).insert(Usable);
         let lies = Lies {
             base,
             count: 1,

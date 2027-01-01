@@ -83,6 +83,7 @@ impl Person {
                 b"INAM" => person.death_list = long(data, 0).filter(|id| *id != 0),
                 b"ACBS" => {
                     let offsets = three(data, [20, 4, 6]);
+                    // silent-ok: a record that is cut short adds nothing.
                     person.offsets = offsets.unwrap_or_default().map(u16::cast_signed);
                     if let (Some(flags), Some([a, b, c, d, e, f])) =
                         (long(data, 0), data.get(8..14))

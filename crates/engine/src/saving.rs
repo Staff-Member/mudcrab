@@ -17,6 +17,7 @@ use crate::{
     physics::{CursorCapture, LookIntent},
     sun::{GameClock, is_frozen_run},
     things::Things,
+    vitals::Vitals,
 };
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -164,6 +165,8 @@ enum Slot {
     Quick,
     Automatic,
     Named(String),
+    /// The game that was saved last, whatever its name.
+    Newest,
 }
 
 /// What is to be saved or loaded as soon as that can be.
@@ -213,7 +216,22 @@ impl Folder {
             Slot::Quick => self.file("quicksave"),
             Slot::Automatic => self.next_automatic(),
             Slot::Named(name) => self.file(&format!("save-{name}")),
+            // silent-ok: without any, the quick save is told to be missing.
+            Slot::Newest => self.newest().unwrap_or_else(|| self.file("quicksave")),
         }
+    }
+
+    fn newest(&self) -> Option<PathBuf> {
+        // silent-ok: without the folder nothing has been saved.
+        let files = fs::read_dir(&self.path).ok()?.filter_map(Result::ok);
+        let saves = files.filter_map(|file| {
+            let path = file.path();
+            let is_save = path.extension().is_some_and(|ending| ending == EXTENSION);
+            // silent-ok: a file without a time cannot be the newest.
+            let time = file.metadata().and_then(|data| data.modified()).ok()?;
+            is_save.then_some((time, path))
+        });
+        saves.max().map(|(_, path)| path)
     }
 }
 
@@ -314,6 +332,23 @@ fn save_after_travel(
     }
 }
 
+/// Loads the game that was saved last. Answers `false` if there is none.
+pub fn load_newest(world: &mut World) -> bool {
+    let newest = world.get_resource_mut::<Folder>().and_then(|mut folder| {
+        if let Err(error) = folder.finish() {
+            warn!("the game before is not saved: {error}");
+        }
+        folder.newest()
+    });
+    let Some(mut wishes) = world.get_resource_mut::<Wishes>() else {
+        return false;
+    };
+    if newest.is_some() {
+        wishes.load = Some(Slot::Newest);
+    }
+    newest.is_some()
+}
+
 fn has_wish(wishes: Res<Wishes>) -> bool {
     wishes.save.is_some() || wishes.load.is_some()
 }
@@ -363,12 +398,13 @@ fn carry_out(world: &mut World) {
         }
         return;
     }
+    let is_dead = (world.get_resource::<Vitals>()).is_some_and(Vitals::player_is_dead);
     let seconds = world.resource::<Time<Real>>().delta_secs();
     let mut wishes = world.resource_mut::<Wishes>();
     let Some(slot) = wishes.save.clone() else {
         return;
     };
-    if talks {
+    if is_dead || talks {
         if slot != Slot::Automatic {
             wishes.save = None;
             say(world, "sCantSaveNow");

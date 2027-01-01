@@ -12,7 +12,6 @@ use crate::{
     actor_behavior::{Behaving, Lives, OwnArms},
     actor_drive::ActorDrive,
     actors::Actor,
-    objectives::ObjectiveNotice,
     papyrus_host::PLAYER_REFERENCE,
     physics::{PlayerBody, PlayerInput},
     routines::{Hunts, RoutineSet},
@@ -25,7 +24,7 @@ use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 use combat_rules::{
     hit::{Blow, Difficulty, Striker, Target, strike},
-    weapon::{Attack, Hold, Weapon},
+    weapon::{Attack, Hold},
 };
 use std::f32::consts::PI;
 
@@ -39,6 +38,11 @@ const USUAL_WIDTH: f32 = 35.0;
 const PAUSE: [f32; 2] = [0.4, 1.6];
 /// Seconds that somebody takes to fall.
 const FALLS: f32 = 1.3;
+
+/// `fPlayerDeathReloadTime`, in seconds.
+const UNTIL_RELOAD: f32 = 5.0;
+/// Seconds that the last saved game has to come back.
+const PATIENCE: f32 = 10.0;
 
 /// What the player has in the hands.
 #[derive(Resource, Debug, Default)]
@@ -78,7 +82,6 @@ impl Plugin for FightPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Hands>()
             .add_message::<Struck>()
-            .add_message::<ObjectiveNotice>()
             .add_systems(
                 Update,
                 (
@@ -88,6 +91,7 @@ impl Plugin for FightPlugin {
                     fight,
                     fall,
                     lie,
+                    end,
                 )
                     .chain()
                     .before(RoutineSet)
@@ -160,7 +164,10 @@ fn player_strikes(
     let weapon = things
         .best_weapon(&holders.player)
         .map(|(_, weapon)| weapon);
-    let (skills, unarmed) = things.fight_skills(PLAYER_BASE).unwrap_or_default();
+    let Some((skills, unarmed)) = things.fight_skills(PLAYER_BASE) else {
+        debug!("the player cannot strike: the strength is not known");
+        return;
+    };
     let (from, ahead) = (view.translation(), view.forward().as_vec3());
     let reach = match &weapon {
         Some(weapon) => weapon.reach * settings.reach,
@@ -228,7 +235,13 @@ fn others_strike(
             continue;
         };
         let settings = things.fight_settings();
-        let (skills, unarmed) = things.fight_skills(actor.base_form_id).unwrap_or_default();
+        let Some((skills, unarmed)) = things.fight_skills(actor.base_form_id) else {
+            debug!(
+                "{:08X} cannot strike: its strength is not known",
+                actor.base_form_id
+            );
+            continue;
+        };
         let weapon = fighter.weapon.and_then(|form| things.weapon(form)).copied();
         let reach = weapon.map_or(unarmed.reach, |weapon| weapon.reach * settings.reach);
         let attack = fighter.attack.as_ref();
@@ -273,7 +286,7 @@ type Sufferers<'w, 's> = Query<
         Option<&'static mut Behaving>,
         Has<Fighter>,
     ),
-    Without<Dead>,
+    (Without<Dead>, Without<Falls>),
 >;
 
 /// Takes the health away, and lets whoever is struck answer.
@@ -371,10 +384,7 @@ fn fight(
         let gone = places.get(fighter.foe).map_or(true, |foe| {
             foe.translation().distance(at.translation()) > LOST
         });
-        let beaten = vitals
-            .of(PLAYER_REFERENCE, Vital::Health)
-            .is_some_and(|health| health.is_empty());
-        if gone || beaten {
+        if gone || vitals.player_is_dead() {
             behaving.send("Unequip");
             commands.entity(entity).remove::<(Fighter, Hunts)>();
             continue;
@@ -427,13 +437,13 @@ fn fall(
         }
         falls.0 -= time.delta_secs();
         if falls.0 <= 0.0 {
-            things
-                .bypass_change_detection()
-                .lay_down(id.0, actor.base_form_id);
+            let who = (id.0, actor.base_form_id);
+            let things = things.bypass_change_detection();
+            things.lay_down(&mut commands, entity, who);
             commands
                 .entity(entity)
                 .remove::<(Falls, Lives)>()
-                .insert((Dead, crate::things::Usable));
+                .insert(Dead);
         }
     }
 }
@@ -459,10 +469,33 @@ fn lie(
     }
 }
 
-/// The weapon that somebody takes out of what they have.
-pub(crate) fn best(things: &Things, forms: impl Iterator<Item = u32>) -> Option<(u32, Weapon)> {
-    let weapons = forms.filter_map(|form| Some((form, *things.weapon(form)?)));
-    weapons
-        .filter(|(_, weapon)| !weapon.hold.shoots() && weapon.hold != Hold::Hands)
-        .max_by(|(_, a), (_, b)| a.damage.total_cmp(&b.damage))
+/// The last saved game begins again some seconds after the player's death.
+///
+/// STAND-IN(#1321): the player can still walk in this time. The game goes to its main menu if
+/// nothing was ever saved; here the player lives on.
+fn end(mut commands: Commands, time: Res<Time>, vitals: Res<Vitals>, mut passed: Local<f32>) {
+    if !vitals.player_is_dead() {
+        *passed = 0.0;
+        return;
+    }
+    let before = *passed;
+    *passed += time.delta_secs();
+    let is_past = |moment| before < moment && *passed >= moment;
+    if is_past(UNTIL_RELOAD) {
+        commands.queue(|world: &mut World| {
+            if !crate::saving::load_newest(world) {
+                live_on(world);
+            }
+        });
+    } else if is_past(UNTIL_RELOAD + PATIENCE) {
+        // The game could not be loaded.
+        commands.queue(live_on);
+    }
 }
+
+fn live_on(world: &mut World) {
+    world.resource_mut::<Vitals>().heal(PLAYER_REFERENCE);
+}
+
+#[cfg(test)]
+mod tests;

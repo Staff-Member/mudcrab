@@ -1,0 +1,91 @@
+use super::*;
+use crate::actors::{ActorResolution, ActorSex};
+
+const BASE: u32 = 0x80;
+const ONE: u32 = 0x900;
+const ESSENTIAL: u32 = 0x2;
+const PROTECTED: u32 = 0x800;
+
+fn app(flags: u32) -> (App, Entity, Entity) {
+    let mut app = App::new();
+    app.add_message::<Struck>()
+        .insert_resource(Things::two_people(BASE, flags))
+        .init_resource::<Vitals>()
+        .init_resource::<Holders>()
+        .init_resource::<Time>()
+        .add_systems(Update, (suffer, fall).chain());
+    let player = app.world_mut().spawn(PlayerBody).id();
+    let actor = Actor::new(BASE, 0xA0, ActorSex::Male, ActorResolution::Body);
+    let one = app.world_mut().spawn((actor, FormId(ONE), Lives)).id();
+    (app, player, one)
+}
+
+fn blow(app: &mut App, who: Entity, by: Entity, health: f32) {
+    app.world_mut().write_message(Struck { who, by, health });
+    app.update();
+}
+
+fn left(app: &App, who: u32) -> Option<f32> {
+    let health = app.world().resource::<Vitals>().of(who, Vital::Health);
+    health.map(|pool| pool.left())
+}
+
+#[test]
+fn whoever_is_struck_strikes_back_and_dies_at_no_health() {
+    let (mut app, player, one) = app(0);
+    blow(&mut app, one, player, 20.0);
+    assert_eq!(left(&app, ONE), Some(30.0));
+    assert_eq!(app.world().get::<Fighter>(one).unwrap().foe, player);
+    assert_eq!(app.world().get::<Hunts>(one).unwrap().whom, player);
+    blow(&mut app, one, player, 40.0);
+    assert!(app.world().get::<Fighter>(one).is_none());
+    assert!(app.world().get::<Lives>(one).is_some(), "they still fall");
+    let time = std::time::Duration::from_secs_f32(FALLS + 0.1);
+    app.world_mut().resource_mut::<Time>().advance_by(time);
+    app.update();
+    assert!(app.world().get::<Dead>(one).is_some());
+    assert!(app.world().get::<Lives>(one).is_none());
+    blow(&mut app, one, player, 40.0);
+    assert!(app.world().get::<Falls>(one).is_none(), "nobody dies twice");
+}
+
+#[test]
+fn some_people_cannot_be_killed() {
+    let (mut app, player, one) = app(ESSENTIAL);
+    blow(&mut app, one, player, 500.0);
+    assert!(app.world().get::<Falls>(one).is_none());
+    assert_eq!(left(&app, ONE), Some(50.0));
+    // Only the player may kill a protected one.
+    let (mut app, player, one) = self::app(PROTECTED);
+    let other = app.world_mut().spawn_empty().id();
+    blow(&mut app, one, other, 500.0);
+    assert!(app.world().get::<Falls>(one).is_none());
+    blow(&mut app, one, player, 500.0);
+    assert!(app.world().get::<Falls>(one).is_some());
+}
+
+#[test]
+fn a_dead_player_lives_on_if_nothing_was_saved() {
+    let (mut app, player, one) = app(0);
+    app.add_systems(Update, end);
+    app.world_mut().write_message(Struck {
+        who: player,
+        by: one,
+        health: 500.0,
+    });
+    app.update();
+    assert!(app.world().resource::<Vitals>().player_is_dead());
+    let time = std::time::Duration::from_secs_f32(UNTIL_RELOAD + 0.1);
+    app.world_mut().resource_mut::<Time>().advance_by(time);
+    app.update();
+    assert!(!app.world().resource::<Vitals>().player_is_dead());
+}
+
+#[test]
+fn a_blow_reaches_what_is_near_and_ahead() {
+    let ahead = Vec3::NEG_Z;
+    assert!(reaches(Vec3::new(0.0, -60.0, -100.0), ahead, 100.0, 35.0));
+    assert!(!reaches(Vec3::new(0.0, 0.0, -130.0), ahead, 100.0, 35.0));
+    assert!(!reaches(Vec3::new(0.0, 0.0, 50.0), ahead, 100.0, 35.0));
+    assert!(!reaches(Vec3::new(80.0, 0.0, -50.0), ahead, 100.0, 35.0));
+}

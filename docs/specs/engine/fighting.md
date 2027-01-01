@@ -1,0 +1,27 @@
+# Fighting
+
+`crates/combat-rules` has the numbers: what somebody is made of, what a weapon does, how much a blow
+hurts. It knows nothing of the engine. `vitals.rs` keeps health, magicka and stamina. `fight.rs`
+makes blows out of both.
+
+## What happens
+
+- R draws and puts away. The left mouse button draws if nothing is drawn, and strikes after that.
+- The player strikes with the strongest melee weapon that they carry, or with bare hands.
+- The animation graph decides when a blow lands. It sends `HitFrame` in the middle of each blow.
+  People have their own graph, and the player has the one of the first person.
+- A blow reaches the nearest one who stands close enough and ahead, with nothing solid between.
+- Whoever is struck forgets their daily routine, draws, comes after the other one and strikes back.
+  They find their way as in the daily routines.
+- At no health somebody falls, lies as they fell and can be searched. They still lie there when
+  their cell comes back, and in a saved game.
+- Nobody kills an essential one. Only the player kills a protected one. Both are whole again and
+  give up instead of falling.
+- Five seconds after the player's death the game that was saved last begins again. A dead player
+  cannot save.
+
+## What is missing
+
+Each has a stand-in comment in the code: the player's arms are not drawn, nobody starts a fight or
+calls for help, nobody blocks, flees or shoots, there are no attacks with power, and what somebody
+wears does not protect them. Magic and damage from falls are missing too.

@@ -319,6 +319,19 @@
       "enforce_api": false,
       "allowed_deps": ["*"]
     },
+    "fighting": {
+      "layer": 2,
+      "owner": "fighting",
+      "modules": ["fight", "vitals"],
+      "paths": [
+        "crates/engine/src/fight.rs",
+        "crates/engine/src/fight/tests.rs",
+        "crates/engine/src/vitals.rs"
+      ],
+      "api": [],
+      "enforce_api": false,
+      "allowed_deps": ["*"]
+    },
     "things": {
       "layer": 2,
       "owner": "things",
