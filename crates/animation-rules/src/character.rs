@@ -88,8 +88,8 @@ fn properties(packfile: &Packfile, strings: Reader) -> Result<HashMap<String, Pr
             0..=3 => Property::Number(number as f32),
             4 => Property::Number(f32::from_le_bytes(*word)),
             5 => {
-                let at = u32::try_from(number).ok().filter(|at| *at < count);
-                let at = at.ok_or_else(|| eyre!("{name} has no object {number}"))?;
+                let at = number.cast_unsigned();
+                ensure!(at < count, "{name} has no object {number}");
                 // silent-ok: a property can be left without an object.
                 let Some(bones) = packfile.reader(objects + at * 8).ptr(0)? else {
                     continue;
