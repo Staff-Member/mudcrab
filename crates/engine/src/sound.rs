@@ -59,8 +59,17 @@ pub struct Hear {
 /// Plays a sound once by the name of its record, as the models of the game name it.
 #[derive(Message, Debug, Clone)]
 pub struct HearNamed {
-    pub sound: String,
-    pub at: Vec3,
+    sound: String,
+    at: Vec3,
+}
+
+impl HearNamed {
+    pub fn new(sound: &str, at: Vec3) -> Self {
+        Self {
+            sound: sound.to_owned(),
+            at,
+        }
+    }
 }
 
 /// What is heard as long as it is asked for.

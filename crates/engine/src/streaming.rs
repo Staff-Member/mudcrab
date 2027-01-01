@@ -1060,14 +1060,14 @@ fn see_through_shapes(asset: &CollisionAsset) -> Vec<bool> {
 }
 
 /// A shape of a door, and the part of the model that it belongs to.
-pub(crate) struct DoorShape {
+pub struct DoorShape {
     pub part: Option<String>,
     pub at: Vec3,
     pub collider: Collider,
 }
 
 /// The shapes of a door whose model has come. `None` while it has not, or when it has none.
-pub(crate) fn door_shapes(
+pub fn door_shapes(
     door: Entity,
     children: &Query<&Children>,
     extras: &Query<&GltfSceneExtras>,

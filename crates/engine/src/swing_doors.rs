@@ -12,7 +12,6 @@ use crate::{
     actor_drive::ActorDrive,
     config::EngineConfig,
     door_crossing::{DoorTarget, no_door_crossing, ray_hits_door},
-    doors::LoadDoor,
     physics::{GROUP_WORLD, world_collision_groups},
     sound::HearNamed,
     streaming::{PendingAssetProfile, door_shapes},
@@ -382,7 +381,10 @@ fn use_door(
     if time.is_paused() || !keyboard.just_pressed(KeyCode::KeyE) {
         return;
     }
-    let Some((mut door, id)) = target.0.and_then(|door| doors.get_mut(door).ok()) else {
+    let Some((mut door, id)) = target.0.and_then(|door| {
+        // silent-ok: a door that is gone since the look cannot be used.
+        doors.get_mut(door).ok()
+    }) else {
         return;
     };
     let Some(fact) = facts.0.get_mut(&id.0) else {
@@ -457,10 +459,7 @@ fn swing(
         for (at, word) in &motion.words {
             let passed = (before < *at || (before == 0.0 && *at == 0.0)) && *at <= now;
             if let Some(name) = passed.then(|| sound_of(word)).flatten() {
-                hear.write(HearNamed {
-                    sound: name.to_owned(),
-                    at: place.translation(),
-                });
+                hear.write(HearNamed::new(name, place.translation()));
             }
         }
         for leaf in &door.swings {
