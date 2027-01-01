@@ -9,6 +9,7 @@ pub mod detection;
 pub mod furniture;
 pub mod lighting;
 pub mod load_order;
+pub mod music;
 mod nif;
 pub mod plugin;
 pub mod skeleton;

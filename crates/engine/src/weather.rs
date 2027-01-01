@@ -224,6 +224,13 @@ pub struct Airing {
     pub struck: bool,
 }
 
+impl Airing {
+    /// Whether rain or snow falls.
+    pub fn falls(&self) -> bool {
+        self.weathers.iter().any(|air| air.falling > 0.0)
+    }
+}
+
 /// Hours of the game since the start.
 fn hours(clock: &GameClock) -> f64 {
     clock.days() * 24.0 + clock.hour()

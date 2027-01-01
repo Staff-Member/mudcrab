@@ -40,7 +40,7 @@ pub struct Condition {
 }
 
 impl Condition {
-    fn read(data: &[u8]) -> Option<Self> {
+    pub(crate) fn read(data: &[u8]) -> Option<Self> {
         Some(Self {
             function: u16::from_le_bytes(*data.get(8..)?.first_chunk()?),
             value: f32::from_le_bytes(*data.get(4..)?.first_chunk()?),
@@ -65,18 +65,23 @@ impl Sound {
     /// Whether it may be played. `value` gives the value of a function, or `None` for one that it
     /// does not know: such a condition is taken as met.
     pub fn may_play(&self, value: impl Fn(u16) -> Option<f32>) -> bool {
-        let mut met = false;
-        for condition in &self.conditions {
-            met |= value(condition.function).is_none_or(|value| condition.holds(value));
-            if !condition.or_next {
-                if !met {
-                    return false;
-                }
-                met = false;
-            }
-        }
-        true
+        all_hold(&self.conditions, value)
     }
+}
+
+/// Whether conditions hold together. Those that are two ways to the same end need only one.
+pub(crate) fn all_hold(conditions: &[Condition], value: impl Fn(u16) -> Option<f32>) -> bool {
+    let mut met = false;
+    for condition in conditions {
+        met |= value(condition.function).is_none_or(|value| condition.holds(value));
+        if !condition.or_next {
+            if !met {
+                return false;
+            }
+            met = false;
+        }
+    }
+    true
 }
 
 /// How a sound is heard over a distance (`SOPM`).
@@ -129,6 +134,8 @@ pub struct Sounds {
     categories: HashMap<u32, Category>,
     /// Sounds by their names in lowercase, as animations name them.
     names: HashMap<String, u32>,
+    /// The same for categories.
+    groups: HashMap<String, u32>,
 }
 
 impl Sounds {
@@ -208,6 +215,9 @@ impl Sounds {
                 let (mut parent, mut loudness) = (None, 1.0);
                 for field in fields(&body) {
                     match field? {
+                        (kind, data) if kind == *b"EDID" => {
+                            self.groups.insert(text(data).to_lowercase(), id);
+                        }
                         (kind, data) if kind == *b"PNAM" => parent = link(data),
                         (kind, data) if kind == *b"VNAM" => {
                             if let Some(value) = data.first_chunk() {
@@ -246,8 +256,17 @@ impl Sounds {
 
     /// The loudness that a sound has from its own record and its categories, from 0 to 1.
     pub fn loudness(&self, sound: &Sound) -> f32 {
-        let mut loudness = 10.0_f32.powf(-sound.quieter / 20.0);
-        let mut group = sound.category;
+        10.0_f32.powf(-sound.quieter / 20.0) * self.loudness_of_group(sound.category)
+    }
+
+    /// The loudness of a category by its name, whatever its case. One that is not known is as loud
+    /// as it can be.
+    pub fn group_loudness(&self, name: &str) -> f32 {
+        self.loudness_of_group(self.groups.get(&name.to_lowercase()).copied())
+    }
+
+    fn loudness_of_group(&self, mut group: Option<u32>) -> f32 {
+        let mut loudness = 1.0;
         // A circle of categories must not hang the game.
         for _ in 0..8 {
             let Some(category) = group.and_then(|id| self.categories.get(&id)) else {
@@ -268,7 +287,7 @@ impl Sounds {
     }
 }
 
-fn text(data: &[u8]) -> String {
+pub(crate) fn text(data: &[u8]) -> String {
     let data = data.strip_suffix(&[0]).unwrap_or(data);
     String::from_utf8_lossy(data).into_owned()
 }

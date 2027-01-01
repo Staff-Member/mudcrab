@@ -20,6 +20,7 @@ use crate::{
 use bevy::prelude::*;
 use color_eyre::eyre::{Result, eyre};
 use game_files::{
+    music::Music,
     plugin::{Plugins, Record, fields},
     sounds::{SoundFiles, Sounds},
 };
@@ -61,6 +62,7 @@ struct RegionSound {
 #[derive(Debug, Default, PartialEq)]
 struct Region {
     rank: (bool, u8),
+    music: Option<u32>,
     sounds: Vec<RegionSound>,
 }
 
@@ -102,6 +104,10 @@ pub(super) struct Library {
     gates: HashMap<u32, u32>,
     pub steps: Steps,
     pub land: Land,
+    pub music: Music,
+    /// The music of cells and of worlds.
+    cell_music: HashMap<Cell, u32>,
+    world_music: HashMap<u32, u32>,
 }
 
 impl Display for Library {
@@ -133,6 +139,7 @@ impl Library {
         let mut kinds = Sounds::KINDS.to_vec();
         kinds.extend([*b"WTHR", *b"REGN", *b"ASPC", *b"DOOR"]);
         kinds.extend(Steps::KINDS);
+        kinds.extend(Music::KINDS);
         for (id, record) in plugins.records(&kinds)? {
             if let Err(error) = library.take(id, &record) {
                 warn!("the sound record {id:08X} is not understood: {error:#}");
@@ -179,6 +186,10 @@ impl Library {
                                 region.rank = (flags & 1 != 0, *rank);
                             }
                         }
+                        b"RDMO" if block == Some(REGION_SOUND) => {
+                            let music = word(data, 0).filter(|id| *id != 0);
+                            region.music = music.map(|id| record.form(id));
+                        }
                         b"RDSA" if block == Some(REGION_SOUND) => {
                             for [sound, weathers, chance] in words(data) {
                                 region.sounds.push(RegionSound {
@@ -191,7 +202,7 @@ impl Library {
                         _ => {}
                     }
                 }
-                if !region.sounds.is_empty() {
+                if !region.sounds.is_empty() || region.music.is_some() {
                     self.regions.insert(id, region);
                 }
             }
@@ -224,6 +235,7 @@ impl Library {
                 self.doors.insert(id, sounds);
             }
             kind if Steps::KINDS.contains(kind) => self.steps.read(id, record)?,
+            kind if Music::KINDS.contains(kind) => self.music.read(id, record)?,
             _ => self.sounds.read(id, record)?,
         }
         Ok(())
@@ -257,6 +269,25 @@ impl Library {
             {
                 self.cells.entry(cell).or_default().1.push(region);
             }
+        }
+        let mut rows = connection.prepare(
+            "SELECT c.id, c.worldspace_id, c.grid_x, c.grid_y, e.music_id
+             FROM cells c JOIN cell_environment e ON e.cell_id = c.id
+             WHERE e.music_id IS NOT NULL AND e.music_id != 0",
+        )?;
+        let mut rows = rows.query([])?;
+        while let Some(row) = rows.next()? {
+            if let Some(cell) = cell(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?) {
+                self.cell_music.insert(cell, row.get(4)?);
+            }
+        }
+        let mut rows = connection.prepare(
+            "SELECT worldspace_id, music_id FROM worldspace_environment
+             WHERE music_id IS NOT NULL AND music_id != 0",
+        )?;
+        let mut rows = rows.query([])?;
+        while let Some(row) = rows.next()? {
+            self.world_music.insert(row.get(0)?, row.get(1)?);
         }
         // STAND-IN(#891): a reference that scripts let appear or that hangs on another one is
         // taken as its record has it.
@@ -302,7 +333,25 @@ impl Library {
         let regions = regions.iter().chain(room.as_ref());
         regions
             .filter_map(|id| self.regions.get(id))
+            .filter(|region| !region.sounds.is_empty())
             .max_by_key(|region| region.rank)
+    }
+
+    /// The list of music (`MUSC`) of a building, or of a place of a world.
+    pub fn music_at(&self, building: Option<u32>, world: u32, at: [f32; 3]) -> Option<u32> {
+        let cell = building.map_or_else(|| square(world, at), Cell::Building);
+        let own = self.cell_music.get(&cell).copied();
+        let of_region = || {
+            let (_, regions) = self.cells.get(&cell)?;
+            let regions = regions.iter().filter_map(|id| self.regions.get(id));
+            let named = regions.filter(|region| region.music.is_some());
+            named.max_by_key(|region| region.rank)?.music
+        };
+        let of_world = || {
+            let world = building.is_none().then_some(world)?;
+            self.world_music.get(&world).copied()
+        };
+        own.or_else(of_region).or_else(of_world)
     }
 }
 
@@ -328,6 +377,25 @@ fn square(world: u32, at: [f32; 3]) -> Cell {
 pub(super) struct Ambience {
     look: f32,
     chance: f32,
+}
+
+/// The value of a function of a condition, as far as sounds need it.
+pub(super) fn value_of(
+    function: u16,
+    hour: Option<f64>,
+    airing: Option<&Airing>,
+    outside: bool,
+) -> Option<f32> {
+    match function {
+        #[allow(clippy::cast_possible_truncation, reason = "an hour is below 24")]
+        HOUR => hour.map(|hour| hour as f32),
+        RAINS => {
+            let rains = outside && airing.is_some_and(Airing::falls);
+            Some(f32::from(u8::from(rains)))
+        }
+        INSIDE => Some(f32::from(u8::from(!outside))),
+        _ => None,
+    }
 }
 
 /// Lets the doors be heard that the player goes through.
@@ -391,16 +459,7 @@ pub(super) fn listen(
     let weathers = airing
         .filter(|_| outside)
         .map_or(&[][..], |air| &air.weathers);
-    let value = |function| match function {
-        #[allow(clippy::cast_possible_truncation, reason = "an hour is below 24")]
-        HOUR => Some(clock.hour() as f32),
-        RAINS => {
-            let rains = weathers.iter().any(|air| air.falling > 0.0);
-            Some(f32::from(u8::from(rains)))
-        }
-        INSIDE => Some(f32::from(u8::from(!outside))),
-        _ => None,
-    };
+    let value = |function| value_of(function, Some(clock.hour()), airing, outside);
     let plays = |sound: u32| {
         let sound = library.sounds.sound(sound)?;
         sound.may_play(value).then_some(sound.loops)
@@ -538,6 +597,7 @@ mod tests {
     fn a_region_that_overrides_is_heard() {
         let region = |overrides, rank, sound| Region {
             rank: (overrides, rank),
+            music: None,
             sounds: vec![RegionSound {
                 sound,
                 weathers: 15,
@@ -565,6 +625,33 @@ mod tests {
             .insert(Cell::Building(7), (Some(5), Vec::new()));
         let room = library.region(Cell::Building(7)).unwrap();
         assert_eq!(room.sounds[0].sound, 30);
+    }
+
+    #[test]
+    fn the_nearest_thing_names_the_music() {
+        let mut library = Library::default();
+        let region = |music, rank| Region {
+            rank: (false, rank),
+            music,
+            ..Region::default()
+        };
+        library.regions.insert(1, region(Some(11), 10));
+        library.regions.insert(2, region(None, 90));
+        library
+            .cells
+            .insert(Cell::Square(60, 0, 0), (None, vec![1, 2]));
+        library
+            .cells
+            .insert(Cell::Square(60, 1, 0), (None, vec![1]));
+        library.cell_music.insert(Cell::Square(60, 1, 0), 21);
+        library.cell_music.insert(Cell::Building(5), 22);
+        library.world_music.insert(60, 31);
+        let at = |x: f32| library.music_at(None, 60, [x * 4096.0 + 1.0, 1.0, 0.0]);
+        assert_eq!(at(0.0), Some(11));
+        assert_eq!(at(1.0), Some(21));
+        assert_eq!(at(2.0), Some(31));
+        assert_eq!(library.music_at(Some(5), 60, [1.0; 3]), Some(22));
+        assert_eq!(library.music_at(Some(6), 60, [1.0; 3]), None);
     }
 
     #[test]

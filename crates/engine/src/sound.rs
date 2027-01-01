@@ -7,12 +7,14 @@
 //! The files are read from the game's archives on a thread of their own. A sound that is nowhere
 //! near is never started, so a world full of them costs nothing.
 //!
-//! STAND-IN(#891): echoes of rooms, music, voices and the turns of a sound's output over several
+//! STAND-IN(#891): echoes of rooms, voices and the turns of a sound's output over several
 //! speakers are not done.
 
 mod ambience;
 mod ground;
+mod music;
 mod steps;
+mod xwma;
 
 use crate::{config::EngineConfig, sun::is_frozen_run, world::components::StreamingCamera};
 use ambience::{Ambience, Library};
@@ -111,7 +113,7 @@ struct Files {
 }
 
 impl Files {
-    fn start(files: SoundFiles) -> std::io::Result<Self> {
+    fn start(files: Arc<SoundFiles>) -> std::io::Result<Self> {
         let (ask, asked) = unbounded::<String>();
         let (answer, answers) = unbounded();
         std::thread::Builder::new()
@@ -206,6 +208,7 @@ impl Plugin for SoundPlugin {
                     start,
                     last,
                     mix,
+                    music::play.run_if(resource_exists::<music::Player>),
                 )
                     .chain()
                     .run_if(resource_exists::<Library>)
@@ -221,10 +224,17 @@ fn receive(mut commands: Commands, reading: Res<Reading>) {
         Ok(read) => read,
     };
     commands.remove_resource::<Reading>();
-    let started = read.and_then(|(library, files)| Ok((library, Files::start(files)?)));
+    let started = read.and_then(|(library, files)| {
+        let files = Arc::new(files);
+        Ok((library, Files::start(files.clone())?, files))
+    });
     match started {
-        Ok((library, files)) => {
+        Ok((library, files, all)) => {
             info!("{library}");
+            match music::Player::start(all) {
+                Ok(player) => commands.insert_resource(player),
+                Err(error) => warn!("there is no music: {error}"),
+            }
             commands.insert_resource(library);
             commands.insert_resource(files);
         }
