@@ -622,17 +622,14 @@ impl<'a> Dialogue<'a> {
         };
         let quest = self.record(topic, "DIAL")?.link(b"QNAM");
         // Many topics have no name, and their files show that.
+        // silent-ok: so it is here, too.
         let quest = quest.and_then(|id| name(id, "QUST")).unwrap_or_default();
+        // silent-ok: as above.
         let topic = name(topic, "DIAL").unwrap_or_default();
         let numbers = fields.all(b"TRDT").filter_map(|data| data.get(12));
-        let sentence = |number: &u8| Sentence {
-            voice: voice.clone(),
-            quest: quest.clone(),
-            topic: topic.clone(),
-            line,
-            number: *number,
-        };
-        Ok(numbers.map(sentence).collect())
+        let names = [voice.as_str(), &quest, &topic];
+        let sentences = numbers.map(|number| Sentence::new(names, line, *number));
+        Ok(sentences.collect())
     }
 
     /// What an actor says in a line, and what can follow.

@@ -20,16 +20,27 @@ const GROUP: &str = "AudioCategoryVOC";
 /// A sentence, as the files of the game are named after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sentence {
-    /// The name of the voice.
-    pub voice: String,
-    pub quest: String,
-    pub topic: String,
+    /// The names of the voice, the quest and the topic.
+    voice: String,
+    quest: String,
+    topic: String,
     /// The line, and the number of the sentence in it.
-    pub line: u32,
-    pub number: u8,
+    line: u32,
+    number: u8,
 }
 
 impl Sentence {
+    /// A sentence of a line, by the names of its voice, its quest and its topic.
+    pub fn new([voice, quest, topic]: [&str; 3], line: u32, number: u8) -> Self {
+        Self {
+            voice: voice.to_owned(),
+            quest: quest.to_owned(),
+            topic: topic.to_owned(),
+            line,
+            number,
+        }
+    }
+
     /// The file, below the plugin that brings the line.
     fn file(&self, plugins: &[String]) -> Option<String> {
         let plugin = plugins.get((self.line >> 24) as usize)?;
@@ -91,7 +102,7 @@ pub(super) fn talk(
     };
     let name = speech.next.pop_front();
     let Some(file) = file else { return };
-    debug!("somebody says {}", name.as_deref().unwrap_or_default()); // silent-ok: it is there.
+    debug!("somebody says {name:?}");
     let voice = Voice {
         sound: 0,
         source: None,
@@ -124,13 +135,7 @@ mod tests {
     use super::*;
 
     fn name(quest: &str, topic: &str) -> Option<String> {
-        let sentence = Sentence {
-            voice: "FemaleNord".into(),
-            quest: quest.into(),
-            topic: topic.into(),
-            line: 0x0003_30AB,
-            number: 1,
-        };
+        let sentence = Sentence::new(["FemaleNord", quest, topic], 0x0003_30AB, 1);
         sentence.file(&["Skyrim.esm".to_owned()])
     }
 
