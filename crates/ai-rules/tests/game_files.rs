@@ -1,6 +1,7 @@
 //! Reads the packages of an installed Skyrim: `cargo test -p ai-rules -- --ignored --nocapture`
 
 use ai_rules::{
+    choice::{Now, Person, choose, packages_of},
     package::{At, Input, Package, Place},
     walk_map::{Beyond, How, Place as Ground, WalkMap},
     way::{Maps, Spot, find, nearest},
@@ -22,6 +23,21 @@ const PLUGINS: [&str; 5] = [
 fn plugins() -> Plugins {
     let data = detection::find_skyrim_data_dir().expect("the game is installed");
     Plugins::open(&data, &PLUGINS.map(str::to_owned)).unwrap()
+}
+
+fn packages(plugins: &Plugins) -> HashMap<u32, Package> {
+    let records = plugins.records(&[*b"PACK"]).unwrap();
+    records
+        .iter()
+        .map(|(id, record)| {
+            let body = record.body().unwrap();
+            let package = Package::read(fields(&body), &|id| record.form(id));
+            (
+                *id,
+                package.unwrap_or_else(|error| panic!("{id:08X}: {error:#}")),
+            )
+        })
+        .collect()
 }
 
 fn walk_maps(plugins: &Plugins) -> HashMap<u32, Arc<WalkMap>> {
@@ -52,18 +68,7 @@ impl Maps for All {
 fn every_package_of_the_game_leads_to_its_steps() {
     let start = Instant::now();
     let plugins = plugins();
-    let records = plugins.records(&[*b"PACK"]).unwrap();
-    let packages: HashMap<_, _> = records
-        .iter()
-        .map(|(id, record)| {
-            let body = record.body().unwrap();
-            let package = Package::read(fields(&body), &|id| record.form(id));
-            (
-                *id,
-                package.unwrap_or_else(|error| panic!("{id:08X}: {error:#}")),
-            )
-        })
-        .collect();
+    let packages = packages(&plugins);
     println!("{} packages in {:?}", packages.len(), start.elapsed());
     assert!(packages.len() > 7_000);
     for (id, package) in &packages {
@@ -265,4 +270,73 @@ fn ways_lead_over_walkable_ground() {
     );
     assert!(longer.len() > 500 && missed * 20 < longer.len());
     assert!(off[off.len() - 1] < 60.0);
+}
+
+#[test]
+#[ignore = "needs an installed Skyrim"]
+fn people_of_whiterun_have_their_day() {
+    let plugins = plugins();
+    let packages = packages(&plugins);
+    let records = plugins.records(&[*b"NPC_", *b"FLST"]).unwrap();
+    let (mut people, mut lists, mut names) = (HashMap::new(), HashMap::new(), HashMap::new());
+    for (id, record) in &records {
+        let body = record.body().unwrap();
+        let form = |id| record.form(id);
+        if record.kind == *b"NPC_" {
+            people.insert(*id, Person::read(fields(&body), &form).unwrap());
+            let (_, name) = fields(&body).next().unwrap().unwrap();
+            names.insert(
+                String::from_utf8_lossy(name).trim_matches('\0').to_owned(),
+                *id,
+            );
+        } else {
+            let members = fields(&body)
+                .map(Result::unwrap)
+                .filter(|(kind, _)| kind == b"LNAM");
+            let id_of = |value: &[u8]| form(u32::from_le_bytes(value.try_into().unwrap()));
+            lists.insert(
+                *id,
+                members.map(|(_, value)| id_of(value)).collect::<Vec<_>>(),
+            );
+        }
+    }
+    let day = |name: &str| -> Vec<(u32, String)> {
+        let list = |id| lists.get(&id).cloned().unwrap_or_default();
+        let all = packages_of(names[name], &people, list, |_| None);
+        let mut day: Vec<(u32, String)> = Vec::new();
+        for hour in 0..24 {
+            let now = Now {
+                month: 7,
+                date: 17,
+                weekday: 2,
+                minute: hour * 60,
+                last_month: 31,
+            };
+            let chosen = choose(&all, &packages, now, |_| false).expect("something to do");
+            let chosen = packages[&chosen].name.clone();
+            if day.last().is_none_or(|last| last.1 != chosen) {
+                day.push((hour, chosen));
+            }
+        }
+        day
+    };
+    let expected = [
+        // Her supper goes on until ten past twelve.
+        (0, "WhiterunYsoldaBanneredMarePackage20x4"),
+        (1, "DefaultSleepEditorLoc24x8"),
+        (8, "WhiterunYsoldaMarket8x7"),
+        (15, "DefaultSandboxHomeowner"),
+        (16, "WhiterunYsoldaCarryBasketPatrol16x4"),
+        (20, "DefaultSandboxHomeowner"),
+        (21, "WhiterunYsoldaBanneredMarePackage20x4"),
+    ];
+    assert_eq!(
+        day("Ysolda"),
+        expected.map(|(hour, name)| (hour, name.to_owned()))
+    );
+    let idle = people.keys().filter(|npc| {
+        let list = |id| lists.get(&id).cloned().unwrap_or_default();
+        packages_of(**npc, &people, list, |_| None).is_empty()
+    });
+    println!("{} of {} people have no list", idle.count(), people.len());
 }
