@@ -1,6 +1,9 @@
 //! Turns the clips that play into one position for each bone.
 
-use crate::clip::{AnimationClip, TransformSample};
+use crate::{
+    clip::{AnimationClip, TransformSample},
+    player::Share,
+};
 
 /// One clip that counts towards the pose.
 pub struct Layer<'a> {
@@ -8,8 +11,8 @@ pub struct Layer<'a> {
     /// Seconds from the start of the clip's file.
     pub time: f32,
     pub weight: f32,
-    /// Weights for each bone, one list for each blend above the clip that has them.
-    pub masks: Vec<&'a [f32]>,
+    /// What counts on each bone, from each blend above the clip that has such weights.
+    pub masks: Vec<&'a Share>,
 }
 
 /// The bones by their number in the skeleton. A bone that no clip moves has no answer. The weights
@@ -29,7 +32,7 @@ pub fn pose(layers: &[Layer], bones: usize) -> Vec<Option<TransformSample>> {
         let share = if to > from { frame - from as f32 } else { 0.0 };
         for track in &layer.clip.tracks {
             let bone = usize::from(track.bone_index);
-            let mask = |mask: &&[f32]| mask.get(bone).copied().unwrap_or(1.0);
+            let mask = |mask: &&Share| mask.of(bone);
             let weight = layer.weight * layer.masks.iter().map(mask).product::<f32>();
             if weight <= 0.0 {
                 continue;
@@ -137,9 +140,13 @@ mod tests {
         assert_eq!(x(&both, 1), Some(77.5));
         assert_eq!(x(&both, 2), None);
         assert_eq!(pose(&both, 3)[1].unwrap().rotation, [0.0, 0.0, 0.0, 1.0]);
+        let share = Share {
+            bones: vec![1.0, 0.0],
+            rest: 1.0,
+        };
         let masked = [
             Layer {
-                masks: vec![&[1.0, 0.0]],
+                masks: vec![&share],
                 ..layer(&a, 1.0, 0.5)
             },
             layer(&b, 0.0, 0.5),

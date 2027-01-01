@@ -2,8 +2,9 @@
 //!
 //! A file can hand a part of the work to another file. Each file numbers its events, variables and
 //! nodes itself, so joining gives them common numbers: the same name is the same event or variable
-//! everywhere. Where two files start a variable with different values, the one that refers to the
-//! other wins. That is an assumption; no source for it is known yet.
+//! everywhere. Where files start a variable with different values, the one that is met first wins:
+//! a file is met before the files that it names, and those in their order. That is an assumption;
+//! no source for it is known yet.
 
 use crate::behavior::{
     Behavior, Binding, Blend, Clip, Node, NodeId, Notice, Part, Source, StateMachine, Transition,
