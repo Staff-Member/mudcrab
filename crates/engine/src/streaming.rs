@@ -2678,7 +2678,7 @@ impl ReferenceSpawner<'_> {
                 // instead of inserted here; see `render::add_placed_object_layer_propagation`.
                 Propagate(PLACED_OBJECT_RENDER_LAYERS),
             ));
-            if terrain_grid.is_some()
+            if matches!(key, CellKey::Exterior { .. })
                 && actor_plan.is_none()
                 // Takes over from the promoted copy, which is already on screen.
                 && !large_member
