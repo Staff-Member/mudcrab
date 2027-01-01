@@ -434,7 +434,7 @@ fn draw(
     );
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
-    let attachments = [Some(attachment(frame.destination))];
+    let attachments = [Some(attachment(frame.destination, LinearRgba::NONE))];
     let descriptor = describe("interface_over", &attachments);
     let mut pass = ctx.command_encoder().begin_render_pass(&descriptor);
     let span = diagnostics.pass_span(&mut pass, "interface");
