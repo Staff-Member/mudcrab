@@ -43,12 +43,14 @@ const STEP_LENGTH: f32 = 1.0e9;
 /// range: it has to be submitted for its pipeline to be made. Rounding gives the same steps.
 const RANGE_LENGTH: f32 = 16.4 * STEP_LENGTH;
 
-/// A placed reference whose meshes blend in.
+/// A placed reference whose meshes blend in. It counts as [`Arriving`] from birth: its distant
+/// version may look at it before [`hold_new_meshes`] does, and would leave one frame too early.
 #[derive(Component)]
+#[require(Arriving)]
 pub(crate) struct FadesIn;
 
 /// A reference with a mesh that is not solid yet. Its distant version has to stay.
-#[derive(Component)]
+#[derive(Component, Default)]
 pub(crate) struct Arriving;
 
 /// An entity that blends out with every mesh below it, and is then despawned. Whatever replaces it

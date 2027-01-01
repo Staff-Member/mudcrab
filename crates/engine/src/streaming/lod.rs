@@ -8987,10 +8987,18 @@ mod shadow_policy_tests {
             Some(&Visibility::Inherited)
         );
 
-        // Ready near water (Visibility::Inherited, no PendingWaterProfile) suppresses the LOD segment.
+        // Near water that is ready in the frame it arrives still has to blend in.
         app.world_mut()
             .entity_mut(near_water)
-            .insert(Visibility::Inherited);
+            .insert((Visibility::Inherited, crate::fade_in::FadesIn));
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(seg),
+            Some(&Visibility::Inherited)
+        );
+
+        // Ready and solid near water suppresses the LOD segment.
+        app.world_mut().entity_mut(near_water).remove::<Arriving>();
         app.update();
         assert_eq!(
             app.world().get::<Visibility>(seg),

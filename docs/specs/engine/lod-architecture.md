@@ -354,6 +354,8 @@ drawn, then fills it in over 0.4 s with Bevy's crossfade pattern. The object LOD
 solid, so nothing is missing between the two. Behind the loading screen objects appear at once. A
 mesh that is out of sight when it is ready does not fade. This is a Mudcrab addition: retail blends
 only trees.
+Such an object, and near water, counts as `Arriving` from the moment it is spawned, so its distant
+version stays drawn until it is solid.
 
 ### Tree LOD at run time
 

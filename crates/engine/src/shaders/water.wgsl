@@ -552,7 +552,7 @@ fn vertex(in: Vertex) -> VertexOutput {
     return out;
 }
 
-// One highlight of the sun: sat(base)^power * magnitude, as in retail, widened by how much its
+// One highlight of the sun, sat(base)^power * magnitude (RF-WATER-010), widened by how much its
 // direction turns inside the pixel. Retail's highlights are far narrower than a pixel of distant
 // water, so they blinked as the camera moved. `variance` is the squared turn in radians; the widened
 // lobe keeps its light, and with no turn this is the retail term (`water_highlight` in `render.rs`).
