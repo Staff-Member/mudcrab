@@ -172,7 +172,7 @@ const RETAIL_SURFACE_LINKS: [(&str, &str); 36] = [
     ),
     (
         "src/render/pbr_retail.wgsl",
-        "let sum = diffuse + ambient + in.material.emissive.rgb; let lit = in.material.base_color.rgb * sum + in.retail_environment * sum;",
+        "let sum = diffuse + soft * in.retail_soft + ambient + in.material.emissive.rgb; let lit = in.material.base_color.rgb * sum + in.retail_environment * sum;",
     ),
     (
         "src/render/pbr_retail.wgsl",
