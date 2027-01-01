@@ -389,7 +389,8 @@ pub static SETTING_SPECS: &[SettingSpec] = &[
     // Keep menu coverage at the default window under G4's per-cell budgets.
     // Larger deliberate launch radii remain available through the CLI.
     number!(Graphics, "Grass (applies on next start)", "Grass radius", grass_radius; 1.0, 2.0, 1.0),
-    number!(Graphics, "Distance (applies on next start)", "Distant grass (cells, 0 is Skyrim's)", far_view.distant_grass_radius; 0.0, 8.0, 1.0)
+    number!(Graphics, "Distance (applies on next start)", "Distant grass (cells, 0 is Skyrim's)", far_view.distant_grass_radius; 0.0, 8.0, 1.0),
+    number!(Graphics, "Distance (applies on next start)", "Grass clumps on distant land (cells, 0 is Skyrim's)", far_view.grass_clump_radius; 0.0, 24.0, 2.0)
         .when(|s| s.grass),
     number!(Graphics, "Distance (applies on next start)", "Distant trees and plants (cells, 0 is Skyrim's)", far_view.distant_flora_radius; 0.0, 8.0, 1.0),
     number!(Graphics, "Distance (applies on next start)", "Mountains in full detail (cells, 0 is Skyrim's)", far_view.mountain_radius; 0.0, 60.0, 5.0),

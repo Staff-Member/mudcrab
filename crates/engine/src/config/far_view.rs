@@ -11,10 +11,14 @@ pub const MAX_SUN_SHADOW_RADIUS: i32 = 32;
 /// The distant land ends before this.
 pub const MAX_MOUNTAIN_RADIUS: i32 = 60;
 
+/// Grass is less than a pixel high beyond this.
+pub const MAX_GRASS_CLUMP_RADIUS: i32 = 24;
+
 /// The launch flags that set a part of [`FarView`].
-pub const FAR_VIEW_FLAGS: [&str; 10] = [
+pub const FAR_VIEW_FLAGS: [&str; 11] = [
     "--detailed-ground-radius",
     "--distant-grass-radius",
+    "--grass-clump-radius",
     "--distant-flora-radius",
     "--full-detail-radius",
     "--mountain-radius",
@@ -34,6 +38,9 @@ pub struct FarView {
     /// Cells around the camera with grass, thinning out from Skyrim's fade start on. 0 restores
     /// Skyrim's own distance. Applies on the next start.
     pub distant_grass_radius: i32,
+    /// Cells around the camera with a few wide clumps of grass on the distant land, beyond the grass
+    /// on real ground. 0 draws none. Applies on the next start.
+    pub grass_clump_radius: i32,
     /// Cells around the camera with real trees, bushes and plants. 0 restores Skyrim's own distance:
     /// the loaded cells only, with flat pictures of trees beyond. Applies on the next start.
     pub distant_flora_radius: i32,
@@ -61,6 +68,7 @@ impl Default for FarView {
         Self {
             detailed_ground_radius: 4,
             distant_grass_radius: 4,
+            grass_clump_radius: 12,
             distant_flora_radius: 4,
             full_detail_radius: 8,
             mountain_radius: 30,
@@ -77,6 +85,7 @@ impl FarView {
     pub const SKYRIM: Self = Self {
         detailed_ground_radius: 0,
         distant_grass_radius: 0,
+        grass_clump_radius: 0,
         distant_flora_radius: 0,
         full_detail_radius: 0,
         mountain_radius: 0,
@@ -99,6 +108,7 @@ impl FarView {
         Self {
             detailed_ground_radius: cells(self.detailed_ground_radius),
             distant_grass_radius: cells(self.distant_grass_radius),
+            grass_clump_radius: self.grass_clump_radius.clamp(0, MAX_GRASS_CLUMP_RADIUS),
             distant_flora_radius: cells(self.distant_flora_radius),
             full_detail_radius: self.full_detail_radius.clamp(0, MAX_FULL_DETAIL_RADIUS),
             mountain_radius: self.mountain_radius.clamp(0, MAX_MOUNTAIN_RADIUS),
@@ -121,6 +131,7 @@ impl FarView {
                 self.detailed_ground_radius = source.detailed_ground_radius;
             }
             "--distant-grass-radius" => self.distant_grass_radius = source.distant_grass_radius,
+            "--grass-clump-radius" => self.grass_clump_radius = source.grass_clump_radius,
             "--distant-flora-radius" => self.distant_flora_radius = source.distant_flora_radius,
             "--full-detail-radius" => self.full_detail_radius = source.full_detail_radius,
             "--mountain-radius" => self.mountain_radius = source.mountain_radius,
@@ -142,6 +153,7 @@ mod tests {
         let source = FarView {
             detailed_ground_radius: 7,
             distant_grass_radius: 6,
+            grass_clump_radius: 10,
             distant_flora_radius: 5,
             full_detail_radius: 9,
             mountain_radius: 20,
@@ -161,6 +173,7 @@ mod tests {
         let bad = FarView {
             detailed_ground_radius: 99,
             distant_grass_radius: -3,
+            grass_clump_radius: 99,
             distant_flora_radius: 9,
             full_detail_radius: 99,
             mountain_radius: 99,
@@ -172,6 +185,7 @@ mod tests {
         let wanted = FarView {
             detailed_ground_radius: 8,
             distant_grass_radius: 0,
+            grass_clump_radius: 24,
             distant_flora_radius: 8,
             full_detail_radius: 16,
             mountain_radius: 60,

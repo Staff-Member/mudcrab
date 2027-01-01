@@ -749,6 +749,25 @@ fn grass_tuning_final_color_controls() {
 }
 
 #[test]
+fn the_steep_fade_thins_the_tufts_as_the_cpu_does_and_widens_them() {
+    let fade = crate::grass::GrassFade {
+        enabled: true,
+        start: 7000.0,
+        end: 49_152.0,
+        steep: true,
+    };
+    for distance in [0.0, 7000.0, 14_000.0, 40_000.0, 49_152.0] {
+        let arguments = [vec![distance], vec![fade.start], vec![fade.end]];
+        let share = tuning_helper("steep_share", &arguments)[0];
+        assert!((share - fade.share(distance)).abs() < 1e-5, "{distance}");
+    }
+    let width = |distance: f32| tuning_helper("tuft_width", &[vec![distance], vec![7000.0]])[0];
+    assert_eq!(width(0.0), 1.0);
+    assert_eq!(width(14_000.0), 2.0);
+    assert_eq!(width(1e6), crate::grass::GRASS_WIDEST);
+}
+
+#[test]
 /// The shader grows a tuft from nothing to full size, never past the instances the CPU submits.
 fn tufts_grow_over_the_band_and_stay_within_the_submitted_prefix() {
     let size = |fraction: f32, rank: u32| {

@@ -1040,7 +1040,7 @@ impl ShotsRun {
 /// Frustum counts refer to projected roots, not occlusion-tested pixels or primitive draws.
 fn grass_capture_counts(
     run: &ShotsRun,
-    batches: &Query<&crate::grass::GrassBatch>,
+    batches: &Query<&crate::grass::GrassBatch, Without<crate::grass::GrassClumps>>,
     config: &crate::config::EngineConfig,
     phase: &str,
 ) -> Result<(), String> {
@@ -1064,6 +1064,7 @@ fn grass_capture_counts(
                 &batch.instances,
                 batch.slot_count,
                 local_eye,
+                4096.0,
                 &fade,
             ) as u64;
         }
@@ -1113,7 +1114,7 @@ type GrassShotReadiness<'w, 's> = (
     Res<'w, crate::config::EngineConfig>,
     Option<Res<'w, crate::grass::GrassMetrics>>,
     Option<Res<'w, crate::grass_render::GrassRenderMetrics>>,
-    Query<'w, 's, &'static crate::grass::GrassBatch>,
+    Query<'w, 's, &'static crate::grass::GrassBatch, Without<crate::grass::GrassClumps>>,
     Option<Res<'w, crate::grass_render::GrassCaptureControls>>,
     Option<Res<'w, crate::streaming::lod_trees::LodTrees>>,
     Option<Res<'w, crate::clouds::CloudReadiness>>,

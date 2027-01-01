@@ -325,8 +325,9 @@ Mudcrab adds this; retail draws nothing there.
 ### Real ground and grass beyond the loaded cells
 
 `streaming/far_ground.rs` draws the game's real ground out to `--detailed-ground-radius` cells (4),
-and grass grows on it out to `--distant-grass-radius` cells (4), with fewer blades the further out it
-stands. 0 puts either back to Skyrim's own distance. Where near ground arrives below distant land, the
+and grass grows on it out to `--distant-grass-radius` cells (4), with fewer but wider tufts the further
+out it stands. `grass/clumps.rs` carries the same tufts on over distant land out to
+`--grass-clump-radius` cells (12), in blocks of 4 by 4 cells. 0 puts any of them back to Skyrim's own distance. Where near ground arrives below distant land, the
 distant land steps back in depth, so the near ground fills in instead of switching on.
 
 ### Real trees, plants and mountains further out

@@ -1,6 +1,6 @@
 pub use far_view::{
-    FAR_VIEW_FLAGS, FarView, MAX_DISTANT_OBJECT_SCALE, MAX_FULL_DETAIL_RADIUS, MAX_MOUNTAIN_RADIUS,
-    MAX_SUN_SHADOW_RADIUS,
+    FAR_VIEW_FLAGS, FarView, MAX_DISTANT_OBJECT_SCALE, MAX_FULL_DETAIL_RADIUS,
+    MAX_GRASS_CLUMP_RADIUS, MAX_MOUNTAIN_RADIUS, MAX_SUN_SHADOW_RADIUS,
 };
 
 use crate::{
@@ -779,7 +779,7 @@ pub struct EngineConfig {
     /// (`--terrain-water-fixture-msaa`). Off by default, so the fixture renders as it always has.
     pub terrain_water_fixture_msaa: Msaa,
     /// MSAA samples of flights and picture runs (`--msaa`), which read no settings.
-    measured_msaa: Option<Msaa>,
+    pub measured_msaa: Option<Msaa>,
     pub transform_bounds_fixture: bool,
     pub renderer_fixture: bool,
     pub streaming_fixture: bool,
@@ -1140,6 +1140,8 @@ Grass (enabled by default with a valid cache):
                                        0 is Skyrim's own: the loaded cells only
   --distant-grass-radius <cells>       thin the grass out to this cell (default: 4, maximum: 8);
                                        0 is Skyrim's own distance
+  --grass-clump-radius <cells>         draw a few wide clumps of grass on the distant land out to this
+                                       cell (default: 12, maximum: 24); 0 draws none, as Skyrim does
   --distant-flora-radius <cells>       draw real trees, bushes and plants out to this cell
                                        (default: 4, maximum: 8); 0 is Skyrim's own distance
   --full-detail-radius <cells>         keep the real models of rocks, houses and other big objects out
@@ -1682,12 +1684,25 @@ impl EngineConfig {
         near.max(self.far_view.distant_grass_radius.min(ground))
     }
 
-    /// The fade that fills [`Self::grass_reach`]. It starts where Skyrim's own fade starts.
+    /// Cells around the camera with clumps of grass on the distant land, or none.
+    pub fn grass_clump_reach(&self) -> Option<i32> {
+        let reach = self.far_view.grass_clump_radius;
+        (self.grass
+            && self.grass_enable_fade
+            && self.stream_radius >= 0
+            && reach > self.grass_reach()
+            && self.grass_reach() > self.effective_grass_radius()
+            && !self.is_acceptance_picture())
+        .then_some(reach)
+    }
+
+    /// The fade that fills [`Self::grass_reach`], or the clumps beyond it. It starts where Skyrim's own fade starts.
     pub fn grass_reach_fade(&self) -> (f32, f32) {
         if self.grass_reach() <= self.effective_grass_radius() {
             return self.effective_grass_fade();
         }
-        let end = self.grass_reach() as f32 * shared::grass::GRASS_CELL_SIZE;
+        let reach = self.grass_clump_reach().unwrap_or(self.grass_reach());
+        let end = reach as f32 * shared::grass::GRASS_CELL_SIZE;
         let start = self.grass_fade_start * (end / self.grass_fade_end).min(1.0);
         (start, end)
     }
@@ -2008,6 +2023,10 @@ impl EngineConfig {
                 "--full-detail-radius" => {
                     config.far_view.full_detail_radius =
                         cell_count("--full-detail-radius", MAX_FULL_DETAIL_RADIUS, args.next())?;
+                }
+                "--grass-clump-radius" => {
+                    config.far_view.grass_clump_radius =
+                        cell_count("--grass-clump-radius", MAX_GRASS_CLUMP_RADIUS, args.next())?;
                 }
                 "--sun-shadow-radius" => {
                     config.far_view.sun_shadow_radius =
@@ -2754,6 +2773,7 @@ fn detail_radius(flag: &'static str, value: Option<String>) -> Result<i32, Confi
 /// A number of cells up to `most`.
 fn cell_count(flag: &'static str, most: i32, value: Option<String>) -> Result<i32, ConfigError> {
     let expected = match most {
+        MAX_GRASS_CLUMP_RADIUS => "a whole number of cells from 0 to 24",
         MAX_MOUNTAIN_RADIUS => "a whole number of cells from 0 to 60",
         MAX_SUN_SHADOW_RADIUS => "a whole number of cells from 0 to 32",
         MAX_FULL_DETAIL_RADIUS => "a whole number of cells from 0 to 16",
@@ -3566,7 +3586,9 @@ mod tests {
 
     #[test]
     fn distant_grass_needs_real_ground_and_zero_is_skyrims_own_distance() {
-        let config = |flags: &[&str]| run_config(&[&["--grass"], flags].concat());
+        let config = |flags: &[&str]| {
+            run_config(&[&["--grass", "--grass-clump-radius", "0"], flags].concat())
+        };
         let wide = config(&[]);
         assert_eq!(wide.grass_reach(), 4);
         assert_eq!(wide.grass_reach_fade(), (7000.0, 16384.0));
@@ -3577,6 +3599,12 @@ mod tests {
         let own = config(&["--distant-grass-radius", "0"]);
         assert_eq!(own.grass_reach(), own.effective_grass_radius());
         assert_eq!(own.grass_reach_fade(), own.effective_grass_fade());
+        let clumps = config(&["--grass-clump-radius", "12"]);
+        assert_eq!(
+            (clumps.grass_reach(), clumps.grass_clump_reach()),
+            (4, Some(12))
+        );
+        assert_eq!(clumps.grass_reach_fade(), (7000.0, 49152.0));
     }
 
     #[test]

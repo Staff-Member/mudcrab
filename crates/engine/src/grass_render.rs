@@ -3,7 +3,7 @@
 //! The low-level draw follows Bevy's `custom_shader_instancing` example. Both
 //! passes use our own shader and bindings; no Bevy shader source is patched.
 use crate::{
-    grass::{GrassBatch, GrassFade, GrassInstance, GrassStreaming},
+    grass::{GRASS_WIDEST, GrassBatch, GrassClumps, GrassFade, GrassInstance, GrassStreaming},
     world::components::StreamingCamera,
 };
 use bevy::{
@@ -313,7 +313,8 @@ struct GrassUniform {
     tuning_surface: Vec4,
     tuning_color: Vec4,
     tuning_specular: Vec4,
-    /// `x`: how far the batch has grown since it arrived, 0 to 1. `y`: [`GrassFade::steep`].
+    /// `x`: how far the batch has grown since it arrived, 0 to 1. `y`: [`GrassFade::steep`]. `z` and
+    /// `w`: [`GrassClumps`], or one cell.
     growth: Vec4,
 }
 
@@ -513,7 +514,15 @@ fn fail_model(
 #[allow(clippy::too_many_arguments)]
 fn attach_grass_primitives(
     mut commands: Commands,
-    batches: Query<(Entity, &GrassBatch, Option<&GrassAttachmentProgress>), Without<GrassAttached>>,
+    batches: Query<
+        (
+            Entity,
+            &GrassBatch,
+            Option<&GrassAttachmentProgress>,
+            Option<&GrassClumps>,
+        ),
+        Without<GrassAttached>,
+    >,
     mut models: ResMut<GrassModels>,
     gltfs: Res<Assets<Gltf>>,
     nodes: Res<Assets<GltfNode>>,
@@ -525,6 +534,11 @@ fn attach_grass_primitives(
     mut metrics: ResMut<GrassRenderMetrics>,
 ) {
     let mut budget = FrameBudget::new(config.grass_uploads_per_frame);
+    let widest = if GrassFade::of(&config).steep {
+        GRASS_WIDEST
+    } else {
+        1.0
+    };
     for (path, model) in &mut models.0 {
         if model.failed || model.templates.is_some() {
             continue;
@@ -559,7 +573,7 @@ fn attach_grass_primitives(
             Err(reason) => fail_model(model, path, reason, &mut metrics),
         }
     }
-    for (entity, batch, progress) in &batches {
+    for (entity, batch, progress, clumps) in &batches {
         let Some(templates) = models
             .0
             .get(&batch.model_path)
@@ -588,6 +602,7 @@ fn attach_grass_primitives(
                                     .transform_point3(Vec3::from_array(*position))
                                     .length()
                                     * 2.3
+                                    * widest
                             })
                             .fold(0.0_f32, f32::max)
                     }),
@@ -627,7 +642,10 @@ fn attach_grass_primitives(
                     tuning_surface: crate::grass_tuning::GrassTuning::default().as_uniforms()[1],
                     tuning_color: crate::grass_tuning::GrassTuning::default().as_uniforms()[2],
                     tuning_specular: crate::grass_tuning::GrassTuning::default().as_uniforms()[3],
-                    growth: Vec4::ZERO,
+                    growth: match clumps {
+                        Some(clumps) => Vec4::new(0.0, 0.0, clumps.side, clumps.nearest),
+                        None => Vec4::Z,
+                    },
                 },
             };
             commands.entity(entity).with_children(|parent| {
@@ -1312,7 +1330,7 @@ pub(crate) fn spawn_grass_primitive_for_binding_test(
                 tuning_surface: crate::grass_tuning::GrassTuning::default().as_uniforms()[1],
                 tuning_color: crate::grass_tuning::GrassTuning::default().as_uniforms()[2],
                 tuning_specular: crate::grass_tuning::GrassTuning::default().as_uniforms()[3],
-                growth: Vec4::X,
+                growth: Vec4::new(1.0, 0.0, 1.0, 0.0),
             },
         })
         .id()
@@ -1606,9 +1624,10 @@ fn grass_in_frustum(data: &GrassPrimitive, clip_from_world: Mat4) -> bool {
     if !reach.is_finite() {
         return true;
     }
-    let low = Vec3::new(-reach, data.uniform.height_wind.x - reach, -4096.0 - reach);
+    let side = data.side();
+    let low = Vec3::new(-reach, data.uniform.height_wind.x - reach, -side - reach);
     let high = Vec3::new(
-        4096.0 + reach,
+        side + reach,
         data.uniform.height_wind.x + data.uniform.height_wind.y + reach,
         reach,
     );
@@ -1659,6 +1678,13 @@ fn clear_queued_grass(
 
 type DrawGrass = (SetItemPipeline, DrawGrassInstances);
 
+impl GrassPrimitive {
+    /// Units per side of the square that the tufts stand in.
+    fn side(&self) -> f32 {
+        self.uniform.growth.z.max(1.0) * 4096.0
+    }
+}
+
 /// Conservative cell-distance bound; the shader applies per-instance distance thinning.
 fn visible_instance_count(data: &GrassPrimitive, eye_world: Vec3) -> usize {
     if data.uniform.fade.w != 0.0 {
@@ -1673,6 +1699,7 @@ fn visible_instance_count(data: &GrassPrimitive, eye_world: Vec3) -> usize {
         &data.instances,
         data.slot_count,
         eye,
+        data.side(),
         &GrassFade {
             enabled: true,
             start: data.uniform.fade.x,
@@ -3269,7 +3296,7 @@ mod tests {
                 tuning_surface: crate::grass_tuning::GrassTuning::default().as_uniforms()[1],
                 tuning_color: crate::grass_tuning::GrassTuning::default().as_uniforms()[2],
                 tuning_specular: crate::grass_tuning::GrassTuning::default().as_uniforms()[3],
-                growth: Vec4::X,
+                growth: Vec4::new(1.0, 0.0, 1.0, 0.0),
             },
         }
     }
