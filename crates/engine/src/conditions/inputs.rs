@@ -3,11 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::motion::{Motion, PathingAngles};
 use bevy::prelude::World;
 use condition_rules::{FormId, RuntimeQuery, UnknownReason};
 
-use crate::actor_drive::ActorDrive;
-use crate::world::components::FormId as PlacedId;
+use crate::actor_drive::visit_drive_speeds;
 
 use super::single;
 
@@ -144,7 +144,9 @@ pub struct RuntimeInputs {
     graphs: Arc<Graphs>,
     inventories: Arc<HashMap<FormId, Vec<InventoryStack>>>,
     calendar: Option<(Weekday, f64)>,
-    speeds: HashMap<FormId, Option<f32>>,
+    pub(super) speeds: HashMap<FormId, Option<Motion>>,
+    pub(super) player_motion: Option<Motion>,
+    pub(super) pathing: HashMap<FormId, Option<PathingAngles>>,
 }
 
 impl RuntimeInputs {
@@ -239,6 +241,10 @@ impl RuntimeInputs {
         Arc::make_mut(&mut self.graphs).remove(&id);
         Arc::make_mut(&mut self.inventories).remove(&id);
         self.speeds.remove(&id);
+        self.pathing.remove(&id);
+        if id.0 == super::PLAYER_REFERENCE {
+            self.player_motion = None;
+        }
     }
 
     /// Set the starting weekday and the number of midnights since then. A live GameClock
@@ -260,13 +266,13 @@ impl RuntimeInputs {
                 (source.weather_share(), source.wind())
             });
         // Speed is a graph input in this engine. Duplicate live references are ambiguous.
-        let mut drives = world.query::<(&PlacedId, &ActorDrive)>();
-        for (id, drive) in drives.iter(world) {
+        visit_drive_speeds(world, |id, target, current| {
             self.speeds
-                .entry(FormId(id.0))
+                .entry(FormId(id))
                 .and_modify(|speed| *speed = None)
-                .or_insert_with(|| drive.animation_speed());
-        }
+                .or_insert(Some(Motion { target, current }));
+        });
+        self.capture_motion(world);
     }
 
     fn variable(&self, id: FormId, name: &str) -> Option<AnimationValue> {
@@ -280,6 +286,7 @@ impl RuntimeInputs {
                 .get(&id)
                 .copied()
                 .flatten()
+                .and_then(|motion| motion.target)
                 .map(AnimationValue::Float);
         }
         None
