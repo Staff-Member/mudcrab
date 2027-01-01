@@ -115,6 +115,13 @@ impl<const N: usize> Track<N> {
         Ok(Self { way, keys })
     }
 
+    /// Counts the time from `start` on.
+    fn begin_at(&mut self, start: f32) {
+        for key in &mut self.keys {
+            key.time -= start;
+        }
+    }
+
     fn at(&self, time: f32) -> Option<[f32; N]> {
         let after = self.keys.partition_point(|key| key.time <= time);
         let Some(before) = after.checked_sub(1).and_then(|at| self.keys.get(at)) else {
@@ -212,6 +219,16 @@ impl Turn {
 }
 
 impl Part {
+    /// Counts the time from `start` on.
+    fn begin_at(&mut self, start: f32) {
+        match &mut self.turn {
+            Turn::Whole(keys) => keys.iter_mut().for_each(|(time, _)| *time -= start),
+            Turn::Axes(axes) => axes.iter_mut().for_each(|axis| axis.begin_at(start)),
+        }
+        self.place.begin_at(start);
+        self.size.begin_at(start);
+    }
+
     /// Where it is after so many seconds.
     pub fn at(&self, time: f32) -> Pose {
         Pose {
@@ -257,11 +274,18 @@ pub fn motions(file: &[u8]) -> Result<Vec<Motion>> {
             start.is_finite() && stop.is_finite() && stop >= start,
             "the movement {name} lasts from {start} to {stop}"
         );
+        let mut words = read_words(&model, words)?;
+        for part in &mut parts {
+            part.begin_at(start);
+        }
+        for (time, _) in &mut words {
+            *time -= start;
+        }
         motions.push(Motion {
             name,
-            seconds: stop,
+            seconds: stop - start,
             parts,
-            words: read_words(&model, words)?,
+            words,
         });
     }
     Ok(motions)
@@ -325,6 +349,22 @@ fn read_words(model: &Model<'_>, number: u32) -> Result<Vec<(f32, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_movement_counts_from_its_start() {
+        let mut part = Part {
+            node: String::new(),
+            turn: Turn::Whole(vec![(10.0, [0.0, 0.0, 0.0, 1.0])]),
+            place: Track::still([5.0; 3]),
+            size: Track::default(),
+        };
+        let mut end = part.place.keys[0];
+        (part.place.keys[0].time, end.time, end.value) = (10.0, 12.0, [7.0; 3]);
+        part.place.keys.push(end);
+        part.begin_at(10.0);
+        assert_eq!(part.at(1.0).place, Some([6.0; 3]));
+        assert_eq!(part.at(1.0).turn, Some([0.0, 0.0, 0.0, 1.0]));
+    }
 
     fn close(a: &[f32], b: &[f32]) {
         let near = a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0e-5);
