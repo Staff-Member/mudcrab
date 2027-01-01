@@ -19,7 +19,9 @@ use crate::{
     physics::{MovementTuning, PlayerBody, ViewFollowsBody, walk_movement_system},
 };
 use bevy::prelude::*;
-use bevy_rapier3d::prelude::{KinematicCharacterController, PhysicsSet};
+use bevy_rapier3d::prelude::{
+    KinematicCharacterController, KinematicCharacterControllerOutput, PhysicsSet,
+};
 use color_eyre::eyre::{Result, eyre};
 use game_files::{
     bsa::{BsaEntry, read_entries},
@@ -273,8 +275,17 @@ struct Held {
 
 /// A wall can turn the step of the player towards a body. The part of it that is left then ends
 /// before that body, on the line between two places that are both free.
-fn hold_after_walls(mut held: ResMut<Held>, mut player: Query<&mut Transform, With<PlayerBody>>) {
-    let (Some(from), Ok(mut place)) = (held.from.take(), player.single_mut()) else {
+fn hold_after_walls(
+    mut held: ResMut<Held>,
+    mut player: Query<
+        (
+            &mut Transform,
+            Option<&mut KinematicCharacterControllerOutput>,
+        ),
+        With<PlayerBody>,
+    >,
+) {
+    let (Some(from), Ok((mut place, output))) = (held.from.take(), player.single_mut()) else {
         return;
     };
     let step = (place.translation - from).xz();
@@ -286,6 +297,11 @@ fn hold_after_walls(mut held: ResMut<Held>, mut player: Query<&mut Transform, Wi
     if short != step {
         place.translation.x = from.x + short.x;
         place.translation.z = from.z + short.y;
+        // Whoever asks for the speed of the player must not count what was taken back.
+        if let Some(mut output) = output {
+            output.effective_translation.x += short.x - step.x;
+            output.effective_translation.z += short.y - step.y;
+        }
     }
 }
 
@@ -469,6 +485,14 @@ mod tests {
             app.update();
             let closest = closest(&mut app, actor, Vec3::X, speed);
             let moved = headless::player_pose(&mut app).0 - at;
+            // The speed on the screen comes from the output of the last step.
+            let before = headless::player_pose(&mut app).0;
+            app.update();
+            let step = headless::player_pose(&mut app).0 - before;
+            let world = app.world_mut();
+            let mut outputs = world.query::<&KinematicCharacterControllerOutput>();
+            let told = outputs.single(world).unwrap().effective_translation;
+            assert!((told - step).xz().length() < 0.01, "{told} {step}");
             assert!(closest > HELD.start, "{speed}: {closest}");
             assert!(moved.z > 10.0, "{speed}: {moved}");
         }
