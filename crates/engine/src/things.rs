@@ -221,7 +221,7 @@ impl Plugin for ThingsPlugin {
     }
 }
 
-fn fields(record: &ArchivedRecordData) -> impl Iterator<Item = (&[u8], &[u8])> {
+fn fields(record: &ArchivedRecordData) -> impl Iterator<Item = (&[u8], &[u8])> + Clone {
     let fields = record.subrecords.iter();
     fields.map(|field| (field.tag.as_slice(), field.data.as_slice()))
 }
