@@ -44,6 +44,13 @@ fn key(name: &str) -> String {
     name.to_ascii_lowercase()
 }
 
+/// A file below the `interface` folder. Movies name others from there, and the list of fonts names
+/// them with the folder. The movies of some parts are in a folder of their own.
+fn place(path: &str) -> String {
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    path.strip_prefix("interface/").unwrap_or(&path).to_owned()
+}
+
 impl Library {
     /// Reads movies with the fonts and other movies that they need. `read` answers a file of the
     /// game's `interface` folder. What could not be read is told and left out.
@@ -68,9 +75,7 @@ impl Library {
             if !asked.insert(name.clone()) {
                 continue;
             }
-            // The movies of some parts are in a folder of their own.
-            let path = path.replace('\\', "/").to_ascii_lowercase();
-            let movie = read(&path)
+            let movie = read(&place(&path))
                 .and_then(|bytes| Movie::read(&bytes).map_err(|error| format!("{name}: {error}")));
             match movie {
                 Ok(movie) => {
@@ -193,5 +198,17 @@ impl Library {
         let mut imported = movie.imports.iter().flat_map(|import| &import.parts);
         let (id, _) = imported.find(|(_, known)| known == name)?;
         self.part(movie, *id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place;
+
+    #[test]
+    fn files_are_found_from_the_interface_folder() {
+        assert_eq!(place("Interface\\Fonts_EN.swf"), "fonts_en.swf");
+        let parts = "inventory components/lists.swf";
+        assert_eq!(place("Inventory Components\\Lists.swf"), parts);
     }
 }

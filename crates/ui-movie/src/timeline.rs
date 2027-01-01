@@ -114,10 +114,13 @@ pub(crate) fn read(
             }
             Tag::PlaceObject(place) => frame.changes.extend(change(place, words)),
             Tag::RemoveObject(remove) => frame.changes.push(Change::Remove(remove.depth)),
-            Tag::DoAction(script) => match commands(script, version, words) {
-                Some(some) => frame.commands.extend(some),
-                None => frame.script += script.len(),
-            },
+            Tag::DoAction(script) => {
+                let (some, is_all) = commands(script, version, words);
+                frame.commands.extend(some);
+                if !is_all {
+                    frame.script += script.len();
+                }
+            }
             Tag::StartSound(_) | Tag::SoundStreamHead(_) | Tag::SoundStreamBlock(_) => {
                 *unread.entry(crate::kind(tag)).or_default() += 1;
             }
