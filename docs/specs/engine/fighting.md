@@ -66,8 +66,28 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
 - The display shows the name and the health of the last foe for ten seconds after each blow. How long
   the game does that is unverified.
 
+## Magic
+
+- A spell takes the place of the weapon in the right hand. P opens the list of spells, sorted by school.
+  The player has the spells of their record and their race, and learns others from books, which are used
+  up by it.
+- The button charges a spell for its time, and letting it go casts it. Without enough magicka nothing
+  begins. A lasting spell, such as flames, works four times a second while the button is down, costs
+  magicka for each second and goes out without it.
+- The cost of an effect is its base cost times (strength times duration) to the power of 1.1, rounded
+  down. Strength counts as 1 at least. Duration is a tenth of the seconds, also 1 at least, and does not
+  count for lasting spells. A spell can have a cost of its own instead. Practice in the school of the
+  costliest effect makes it cheaper: at 100 the player pays about 59%.
+- Of harm, (1 - resistance to magic) times (1 - resistance to its kind) gets through. Resistance comes
+  from the abilities of a person and their race; that of the player ends at 85%.
+- Harm by a spell counts as a blow: whoever is hit fights back.
+
 ## What is missing
 
-Each has a stand-in comment in the code: the player always has the bare arms of a man of the north,
-the player does not reel, others do not shoot, and nobody strikes with the shield. Also, only the player is attacked by
-somebody who was not struck. Magic is missing too.
+Each has a stand-in comment in the code: the player always has the bare arms of a man of the north, the
+player does not reel, others do not shoot, and nobody strikes with the shield. Also, only the player is
+attacked by somebody who was not struck.
+
+Of magic: others do not cast, the left hand has no spells, and only effects on health, magicka and
+stamina work. Effects with conditions are left out, since most ask for perks. Spells have no looks or
+sounds, and no skill grows.
