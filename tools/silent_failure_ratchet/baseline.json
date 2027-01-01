@@ -1,14 +1,18 @@
 {
   "counts": {
+    "ai-rules": 2,
+    "animation-rules": 18,
     "condition-rules": 0,
-    "converter": 250,
+    "converter": 241,
     "dummy-content": 3,
-    "engine": 188,
-    "game-files": 11,
+    "engine": 184,
+    "game-files": 10,
     "launcher": 4,
     "mo2": 2,
     "retail-rules": 0,
-    "shared": 13
+    "shared": 12,
+    "world-data": 6,
+    "world-tables": 3
   },
-  "revision": 6
+  "revision": 7
 }

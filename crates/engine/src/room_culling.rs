@@ -1297,7 +1297,7 @@ fn sort_by_id(rows: &mut Vec<Row<'_>>) -> TableResult<()> {
     Ok(())
 }
 
-/// The place of each portal in the registration order of one retail load, if they are a complete
+/// The place of each portal in the registration order of the recorded load, if they are a complete
 /// permutation of portals that differ.
 fn captured_order(portals: &[Row<'_>]) -> TableResult<Option<Vec<usize>>> {
     let (mut ids, mut seen) = (HashSet::new(), vec![false; portals.len()]);

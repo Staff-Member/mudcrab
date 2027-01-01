@@ -116,7 +116,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -143,7 +143,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -170,7 +170,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -193,7 +193,7 @@
           "anchor": "pub fn parse_script_entry("
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name, property_index, name, property_type, status, value_count"
         }
       ],
@@ -221,7 +221,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -248,7 +248,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -306,7 +306,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -333,7 +333,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -360,7 +360,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -387,7 +387,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -414,7 +414,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -441,7 +441,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -468,7 +468,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -495,7 +495,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -522,7 +522,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -549,7 +549,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -576,7 +576,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -603,7 +603,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -630,7 +630,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -681,7 +681,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -743,7 +743,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -781,7 +781,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -808,7 +808,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -835,7 +835,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -862,7 +862,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -889,7 +889,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -916,7 +916,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -943,7 +943,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -994,7 +994,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -1056,7 +1056,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -1094,7 +1094,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -1121,7 +1121,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -1148,7 +1148,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -1311,7 +1311,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -1326,7 +1326,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -1364,7 +1364,7 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         }
       ]
     },
@@ -1489,7 +1489,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -3204,7 +3204,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -3688,7 +3688,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -5064,7 +5064,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -6418,7 +6418,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -8763,7 +8763,7 @@
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
-          "anchor": "match connection.prepare(\"SELECT npc_id, slot, model_path FROM actor_model_parts\") {"
+          "anchor": "let parts = tables.table(\"actor_model_parts\").and_then(|parts| {"
         },
         {
           "path": "crates/converter/src/esm/mod.rs",
@@ -8791,7 +8791,7 @@
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
-          "anchor": "match connection.prepare(\"SELECT npc_id, slot, model_path FROM actor_model_parts\") {"
+          "anchor": "let parts = tables.table(\"actor_model_parts\").and_then(|parts| {"
         },
         {
           "path": "crates/converter/src/esm/mod.rs",
@@ -9881,7 +9881,7 @@
           "anchor": "pub fn parse_script_entry("
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ],
@@ -10878,7 +10878,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -11384,7 +11384,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -12775,7 +12775,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "let full_name = if has_column(connection, \"cells\", \"full_name\")? {"
+          "anchor": "full_name: if tables.has_column(\"cells\", \"full_name\") {"
         }
       ],
       "issue": "#1079"
@@ -12881,7 +12881,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT cell_id, image_space_id FROM cell_environment\","
+          "anchor": ".read(\"cell_id, image_space_id\", |row| {"
         }
       ],
       "spec": "SPEC-4 2.2-a, 4.2-b, 4.4-a; SPEC-1 2.6-b"
@@ -12897,7 +12897,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT cell_id, image_space_id FROM cell_environment\","
+          "anchor": ".read(\"cell_id, image_space_id\", |row| {"
         }
       ]
     },
@@ -12937,7 +12937,7 @@
           "anchor": "let (grid_x, grid_y, interior_name) = extract_cell_info(projected_subrecords);"
         },
         {
-          "path": "crates/world-data/src/areas.rs",
+          "path": "crates/world-data/src/database.rs",
           "anchor": "pub const EXTERIOR_CELL_ID_SQL: &str = \"SELECT c.id FROM cells c"
         }
       ]
@@ -12956,7 +12956,7 @@
           "anchor": "let (grid_x, grid_y, interior_name) = extract_cell_info(projected_subrecords);"
         },
         {
-          "path": "crates/world-data/src/areas.rs",
+          "path": "crates/world-data/src/database.rs",
           "anchor": "pub const EXTERIOR_CELL_ID_SQL: &str = \"SELECT c.id FROM cells c"
         }
       ]
@@ -14201,7 +14201,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "spec": "SPEC-4 2.2-a, 4.2-b, 4.4-a; SPEC-1 2.6-b"
@@ -14217,7 +14217,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "spec": "SPEC-4 2.2-a, 4.2-b, 4.4-a; SPEC-1 2.6-b"
@@ -14775,7 +14775,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -16636,7 +16636,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -18732,7 +18732,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -20675,7 +20675,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -22434,7 +22434,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "\"SELECT id,value,load_order FROM movement_game_settings WHERE editor_id='fJumpHeightMin' COLLATE NOCASE\""
+          "anchor": ".table(\"movement_game_settings\")"
         },
         {
           "path": "crates/engine/src/world/environment.rs",
@@ -22469,7 +22469,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "\"SELECT id,value,load_order FROM movement_game_settings WHERE editor_id='fJumpHeightMin' COLLATE NOCASE\""
+          "anchor": ".table(\"movement_game_settings\")"
         },
         {
           "path": "crates/engine/src/world/environment.rs",
@@ -22709,7 +22709,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -23173,7 +23173,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -23909,7 +23909,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT id, eye_adaptation_speed, bloom_blur_radius, bloom_threshold, bloom_scale, \\"
+          "anchor": "\"id, eye_adaptation_speed, bloom_blur_radius, bloom_threshold, bloom_scale, receive_bloom_threshold,"
         }
       ]
     },
@@ -24662,7 +24662,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -26079,7 +26079,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -29351,7 +29351,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT id, {}, {} FROM lighting_templates\","
+          "anchor": "\"lighting_templates\","
         }
       ]
     },
@@ -29652,7 +29652,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -31530,7 +31530,7 @@
         },
         {
           "path": "crates/engine/src/world/database.rs",
-          "anchor": "\"SELECT l.id,t.diffuse_path FROM landscape_textures l JOIN texture_sets t ON t.id=l.texture_set_id WHERE t.diffuse_path IS NOT NULL\","
+          "anchor": "let rows = tables.table(\"landscape_textures\")?.rows();"
         }
       ]
     },
@@ -31637,7 +31637,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -32984,7 +32984,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "\"SELECT m.editor_id, m.left_walk, m.left_run, m.right_walk, m.right_run, \\"
+          "anchor": ".table(\"movement_types\")?"
         },
         {
           "path": "crates/engine/src/physics.rs",
@@ -33011,11 +33011,11 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "fn load_movement_profile(conn: &Connection, form_id: u32, via: &str) -> Result<MovementProfile> {"
+          "anchor": "fn load_movement_profile(tables: &WorldTables, form_id: u32, via: &str) -> Result<MovementProfile> {"
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let walk = load_race_movement_type(conn, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
+          "anchor": "let walk = load_race_movement_type(tables, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
         },
         {
           "path": "crates/engine/src/movement_speeds.rs",
@@ -33039,11 +33039,11 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "fn load_movement_profile(conn: &Connection, form_id: u32, via: &str) -> Result<MovementProfile> {"
+          "anchor": "fn load_movement_profile(tables: &WorldTables, form_id: u32, via: &str) -> Result<MovementProfile> {"
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let walk = load_race_movement_type(conn, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
+          "anchor": "let walk = load_race_movement_type(tables, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
         },
         {
           "path": "crates/engine/src/movement_speeds.rs",
@@ -33067,11 +33067,11 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "fn load_movement_profile(conn: &Connection, form_id: u32, via: &str) -> Result<MovementProfile> {"
+          "anchor": "fn load_movement_profile(tables: &WorldTables, form_id: u32, via: &str) -> Result<MovementProfile> {"
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let walk = load_race_movement_type(conn, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
+          "anchor": "let walk = load_race_movement_type(tables, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
         },
         {
           "path": "crates/engine/src/movement_speeds.rs",
@@ -33095,11 +33095,11 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "fn load_movement_profile(conn: &Connection, form_id: u32, via: &str) -> Result<MovementProfile> {"
+          "anchor": "fn load_movement_profile(tables: &WorldTables, form_id: u32, via: &str) -> Result<MovementProfile> {"
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let walk = load_race_movement_type(conn, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
+          "anchor": "let walk = load_race_movement_type(tables, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
         },
         {
           "path": "crates/engine/src/movement_speeds.rs",
@@ -33123,11 +33123,11 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "fn load_movement_profile(conn: &Connection, form_id: u32, via: &str) -> Result<MovementProfile> {"
+          "anchor": "fn load_movement_profile(tables: &WorldTables, form_id: u32, via: &str) -> Result<MovementProfile> {"
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let walk = load_race_movement_type(conn, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
+          "anchor": "let walk = load_race_movement_type(tables, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
         },
         {
           "path": "crates/engine/src/movement_speeds.rs",
@@ -33151,11 +33151,11 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "fn load_movement_profile(conn: &Connection, form_id: u32, via: &str) -> Result<MovementProfile> {"
+          "anchor": "fn load_movement_profile(tables: &WorldTables, form_id: u32, via: &str) -> Result<MovementProfile> {"
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let walk = load_race_movement_type(conn, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
+          "anchor": "let walk = load_race_movement_type(tables, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
         },
         {
           "path": "crates/engine/src/movement_speeds.rs",
@@ -33179,11 +33179,11 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "fn load_movement_profile(conn: &Connection, form_id: u32, via: &str) -> Result<MovementProfile> {"
+          "anchor": "fn load_movement_profile(tables: &WorldTables, form_id: u32, via: &str) -> Result<MovementProfile> {"
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let walk = load_race_movement_type(conn, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
+          "anchor": "let walk = load_race_movement_type(tables, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
         },
         {
           "path": "crates/engine/src/movement_speeds.rs",
@@ -33207,11 +33207,11 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "fn load_movement_profile(conn: &Connection, form_id: u32, via: &str) -> Result<MovementProfile> {"
+          "anchor": "fn load_movement_profile(tables: &WorldTables, form_id: u32, via: &str) -> Result<MovementProfile> {"
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let walk = load_race_movement_type(conn, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
+          "anchor": "let walk = load_race_movement_type(tables, walk_link, \"WKMV\", &defaults, FORWARD_WALK)?;"
         },
         {
           "path": "crates/engine/src/movement_speeds.rs",
@@ -33275,7 +33275,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -47145,7 +47145,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "fn player_speed_multiplier(conn: &Connection) -> Result<SpeedMultiplier> {"
+          "anchor": "fn player_speed_multiplier(tables: &WorldTables) -> Result<SpeedMultiplier> {"
         },
         {
           "path": "crates/engine/src/physics.rs",
@@ -47784,7 +47784,7 @@
           "anchor": "pub fn parse_script_entry("
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ],
@@ -49007,7 +49007,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49034,7 +49034,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49061,7 +49061,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49084,7 +49084,7 @@
           "anchor": "pub fn parse_script_entry("
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name, property_index, name, property_type, status, value_count"
         }
       ],
@@ -49112,7 +49112,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49139,7 +49139,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49197,7 +49197,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49224,7 +49224,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49251,7 +49251,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49278,7 +49278,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49305,7 +49305,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49332,7 +49332,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49359,7 +49359,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49386,7 +49386,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49413,7 +49413,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49440,7 +49440,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49467,7 +49467,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49494,7 +49494,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49521,7 +49521,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49572,7 +49572,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49634,7 +49634,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49672,7 +49672,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49699,7 +49699,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49726,7 +49726,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49753,7 +49753,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49780,7 +49780,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49807,7 +49807,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49834,7 +49834,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49885,7 +49885,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49947,7 +49947,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -49985,7 +49985,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50012,7 +50012,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50039,7 +50039,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50114,7 +50114,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -50129,7 +50129,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -50167,7 +50167,7 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         }
       ]
     },
@@ -50261,7 +50261,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50288,7 +50288,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50315,7 +50315,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50338,7 +50338,7 @@
           "anchor": "pub fn parse_script_entry("
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name, property_index, name, property_type, status, value_count"
         }
       ],
@@ -50366,7 +50366,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50393,7 +50393,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50451,7 +50451,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50478,7 +50478,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50505,7 +50505,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50532,7 +50532,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50559,7 +50559,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50586,7 +50586,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50613,7 +50613,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50640,7 +50640,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50667,7 +50667,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50694,7 +50694,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50721,7 +50721,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50748,7 +50748,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50775,7 +50775,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50826,7 +50826,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50888,7 +50888,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50926,7 +50926,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50953,7 +50953,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -50980,7 +50980,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51007,7 +51007,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51034,7 +51034,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51061,7 +51061,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51088,7 +51088,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51139,7 +51139,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51201,7 +51201,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51239,7 +51239,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51266,7 +51266,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51293,7 +51293,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51368,7 +51368,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -51383,7 +51383,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -51421,7 +51421,7 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         }
       ]
     },
@@ -51515,7 +51515,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51542,7 +51542,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51569,7 +51569,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51592,7 +51592,7 @@
           "anchor": "pub fn parse_script_entry("
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name, property_index, name, property_type, status, value_count"
         }
       ],
@@ -51620,7 +51620,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51647,7 +51647,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51705,7 +51705,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51732,7 +51732,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51759,7 +51759,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51786,7 +51786,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51813,7 +51813,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51840,7 +51840,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51867,7 +51867,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51894,7 +51894,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51921,7 +51921,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51948,7 +51948,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -51975,7 +51975,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52002,7 +52002,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52029,7 +52029,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52080,7 +52080,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52142,7 +52142,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52180,7 +52180,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52207,7 +52207,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52234,7 +52234,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52261,7 +52261,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52288,7 +52288,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52315,7 +52315,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52342,7 +52342,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52393,7 +52393,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52455,7 +52455,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52493,7 +52493,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52520,7 +52520,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52547,7 +52547,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52622,7 +52622,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -52637,7 +52637,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -52675,7 +52675,7 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         }
       ]
     },
@@ -52769,7 +52769,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52796,7 +52796,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52823,7 +52823,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52846,7 +52846,7 @@
           "anchor": "pub fn parse_script_entry("
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name, property_index, name, property_type, status, value_count"
         }
       ],
@@ -52874,7 +52874,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52901,7 +52901,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52959,7 +52959,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -52986,7 +52986,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53013,7 +53013,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53040,7 +53040,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53067,7 +53067,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53094,7 +53094,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53121,7 +53121,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53148,7 +53148,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53175,7 +53175,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53202,7 +53202,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53229,7 +53229,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53256,7 +53256,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53283,7 +53283,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53334,7 +53334,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53396,7 +53396,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53434,7 +53434,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53461,7 +53461,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53488,7 +53488,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53515,7 +53515,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53542,7 +53542,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53569,7 +53569,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53596,7 +53596,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53647,7 +53647,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53709,7 +53709,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53747,7 +53747,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53774,7 +53774,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53801,7 +53801,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -53876,7 +53876,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -53891,7 +53891,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -53929,7 +53929,7 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         }
       ]
     },
@@ -54034,7 +54034,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54061,7 +54061,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54088,7 +54088,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54111,7 +54111,7 @@
           "anchor": "pub fn parse_script_entry("
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name, property_index, name, property_type, status, value_count"
         }
       ],
@@ -54139,7 +54139,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54166,7 +54166,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54224,7 +54224,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54251,7 +54251,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54278,7 +54278,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54305,7 +54305,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54332,7 +54332,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54359,7 +54359,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54386,7 +54386,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54413,7 +54413,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54440,7 +54440,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54467,7 +54467,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54494,7 +54494,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54521,7 +54521,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54548,7 +54548,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54599,7 +54599,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54661,7 +54661,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54699,7 +54699,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54726,7 +54726,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54753,7 +54753,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54780,7 +54780,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54807,7 +54807,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54834,7 +54834,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54861,7 +54861,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54912,7 +54912,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -54974,7 +54974,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55012,7 +55012,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55039,7 +55039,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55066,7 +55066,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55141,7 +55141,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -55156,7 +55156,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -55194,7 +55194,7 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         }
       ]
     },
@@ -55288,7 +55288,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55315,7 +55315,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55342,7 +55342,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55365,7 +55365,7 @@
           "anchor": "pub fn parse_script_entry("
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name, property_index, name, property_type, status, value_count"
         }
       ],
@@ -55393,7 +55393,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55420,7 +55420,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55478,7 +55478,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55505,7 +55505,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55532,7 +55532,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55559,7 +55559,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55586,7 +55586,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55613,7 +55613,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55640,7 +55640,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55667,7 +55667,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55694,7 +55694,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55721,7 +55721,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55748,7 +55748,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55775,7 +55775,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55802,7 +55802,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55853,7 +55853,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55915,7 +55915,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55953,7 +55953,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -55980,7 +55980,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56007,7 +56007,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56034,7 +56034,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56061,7 +56061,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56088,7 +56088,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56115,7 +56115,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56166,7 +56166,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56228,7 +56228,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56266,7 +56266,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56293,7 +56293,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56320,7 +56320,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56395,7 +56395,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -56410,7 +56410,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -56448,7 +56448,7 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         }
       ]
     },
@@ -56542,7 +56542,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56569,7 +56569,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56596,7 +56596,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56619,7 +56619,7 @@
           "anchor": "pub fn parse_script_entry("
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name, property_index, name, property_type, status, value_count"
         }
       ],
@@ -56647,7 +56647,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56674,7 +56674,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56732,7 +56732,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56759,7 +56759,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56786,7 +56786,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56813,7 +56813,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56840,7 +56840,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56867,7 +56867,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56894,7 +56894,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56921,7 +56921,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56948,7 +56948,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -56975,7 +56975,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57002,7 +57002,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57029,7 +57029,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57056,7 +57056,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57107,7 +57107,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57169,7 +57169,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57207,7 +57207,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57234,7 +57234,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57261,7 +57261,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57288,7 +57288,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57315,7 +57315,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57342,7 +57342,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57369,7 +57369,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57420,7 +57420,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57482,7 +57482,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57520,7 +57520,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57547,7 +57547,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57574,7 +57574,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57649,7 +57649,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -57664,7 +57664,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -57702,7 +57702,7 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         }
       ]
     },
@@ -57796,7 +57796,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57823,7 +57823,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57850,7 +57850,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57873,7 +57873,7 @@
           "anchor": "pub fn parse_script_entry("
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name, property_index, name, property_type, status, value_count"
         }
       ],
@@ -57901,7 +57901,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57928,7 +57928,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -57986,7 +57986,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58013,7 +58013,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58040,7 +58040,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58067,7 +58067,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58094,7 +58094,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58121,7 +58121,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58148,7 +58148,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58175,7 +58175,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58202,7 +58202,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58229,7 +58229,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58256,7 +58256,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58283,7 +58283,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58310,7 +58310,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58361,7 +58361,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58423,7 +58423,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58461,7 +58461,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58488,7 +58488,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58515,7 +58515,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58542,7 +58542,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58569,7 +58569,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58596,7 +58596,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58623,7 +58623,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58674,7 +58674,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58736,7 +58736,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58774,7 +58774,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58801,7 +58801,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58828,7 +58828,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -58903,7 +58903,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -58918,7 +58918,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -58956,7 +58956,7 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         }
       ]
     },
@@ -59045,7 +59045,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -59735,7 +59735,7 @@
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
-          "anchor": ".prepare(\"SELECT race_id,sex,skeleton_nif,project_hkx FROM race_animation_sources\")"
+          "anchor": "let rows = tables.table(\"race_animation_sources\").and_then(|races| {"
         }
       ]
     },
@@ -59758,7 +59758,7 @@
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
-          "anchor": ".prepare(\"SELECT race_id,sex,skeleton_nif,project_hkx FROM race_animation_sources\")"
+          "anchor": "let rows = tables.table(\"race_animation_sources\").and_then(|races| {"
         }
       ]
     },
@@ -60004,7 +60004,7 @@
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
-          "anchor": ".prepare(\"SELECT race_id,sex,skeleton_nif,project_hkx FROM race_animation_sources\")"
+          "anchor": "let rows = tables.table(\"race_animation_sources\").and_then(|races| {"
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
@@ -60031,7 +60031,7 @@
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
-          "anchor": ".prepare(\"SELECT race_id,sex,skeleton_nif,project_hkx FROM race_animation_sources\")"
+          "anchor": "let rows = tables.table(\"race_animation_sources\").and_then(|races| {"
         }
       ]
     },
@@ -60076,7 +60076,7 @@
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
-          "anchor": ".prepare(\"SELECT race_id,sex,skeleton_nif,project_hkx FROM race_animation_sources\")"
+          "anchor": "let rows = tables.table(\"race_animation_sources\").and_then(|races| {"
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
@@ -60103,7 +60103,7 @@
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
-          "anchor": ".prepare(\"SELECT race_id,sex,skeleton_nif,project_hkx FROM race_animation_sources\")"
+          "anchor": "let rows = tables.table(\"race_animation_sources\").and_then(|races| {"
         }
       ]
     },
@@ -60126,7 +60126,7 @@
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
-          "anchor": ".prepare(\"SELECT race_id,sex,skeleton_nif,project_hkx FROM race_animation_sources\")"
+          "anchor": "let rows = tables.table(\"race_animation_sources\").and_then(|races| {"
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
@@ -60153,7 +60153,7 @@
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
-          "anchor": ".prepare(\"SELECT race_id,sex,skeleton_nif,project_hkx FROM race_animation_sources\")"
+          "anchor": "let rows = tables.table(\"race_animation_sources\").and_then(|races| {"
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
@@ -62218,7 +62218,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) = conn"
+          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) ="
         }
       ],
       "issue": "#1080"
@@ -62297,7 +62297,7 @@
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
-          "anchor": ".prepare(\"SELECT race_id,sex,skeleton_nif,project_hkx FROM race_animation_sources\")"
+          "anchor": "let rows = tables.table(\"race_animation_sources\").and_then(|races| {"
         },
         {
           "path": "crates/engine/src/world/actor_catalog.rs",
@@ -62344,7 +62344,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) = conn"
+          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) ="
         },
         {
           "path": "crates/engine/src/movement_speeds.rs",
@@ -62367,7 +62367,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) = conn"
+          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) ="
         }
       ],
       "issue": "#1080"
@@ -62383,7 +62383,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) = conn"
+          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) ="
         }
       ],
       "issue": "#1080"
@@ -62399,7 +62399,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) = conn"
+          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) ="
         }
       ],
       "issue": "#1080"
@@ -62415,7 +62415,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) = conn"
+          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) ="
         }
       ],
       "issue": "#1080"
@@ -62431,7 +62431,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) = conn"
+          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) ="
         }
       ],
       "issue": "#1080"
@@ -62447,7 +62447,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) = conn"
+          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) ="
         }
       ],
       "issue": "#1080"
@@ -62463,7 +62463,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) = conn"
+          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) ="
         }
       ],
       "issue": "#1080"
@@ -62479,7 +62479,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) = conn"
+          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) ="
         }
       ],
       "issue": "#1080"
@@ -62553,7 +62553,7 @@
         },
         {
           "path": "crates/engine/src/physics.rs",
-          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) = conn"
+          "anchor": "let (walk_link, run_link): (Option<u32>, Option<u32>) ="
         },
         {
           "path": "crates/engine/src/movement_speeds.rs",
@@ -62626,7 +62626,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "half_z, lighting_template_id, {room_image_space_column} FROM room_bounds"
+          "anchor": "half_z, lighting_template_id, {room_image_space_column}\""
         }
       ],
       "spec": "SPEC-1 10-b; SPEC-2 2.2-f"
@@ -62646,7 +62646,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "half_z, lighting_template_id, {room_image_space_column} FROM room_bounds"
+          "anchor": "half_z, lighting_template_id, {room_image_space_column}\""
         },
         {
           "path": "crates/engine/src/world/environment/interior.rs",
@@ -62736,7 +62736,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -62763,7 +62763,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -62790,7 +62790,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -62813,7 +62813,7 @@
           "anchor": "pub fn parse_script_entry("
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name, property_index, name, property_type, status, value_count"
         }
       ],
@@ -62841,7 +62841,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -62868,7 +62868,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -62926,7 +62926,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -62953,7 +62953,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -62980,7 +62980,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63007,7 +63007,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63034,7 +63034,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63061,7 +63061,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63088,7 +63088,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63115,7 +63115,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63142,7 +63142,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63169,7 +63169,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63196,7 +63196,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63223,7 +63223,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63250,7 +63250,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63301,7 +63301,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63363,7 +63363,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63401,7 +63401,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63428,7 +63428,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63455,7 +63455,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63482,7 +63482,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63509,7 +63509,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63536,7 +63536,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63563,7 +63563,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63614,7 +63614,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63676,7 +63676,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63714,7 +63714,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63741,7 +63741,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63768,7 +63768,7 @@
           "anchor": "PropertyValue::None => Value::Nil,"
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT form_id, script_name FROM scripts ORDER BY form_id, script_name\","
         }
       ]
@@ -63956,7 +63956,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -63971,7 +63971,7 @@
           "anchor": "b\"PFLA\","
         },
         {
-          "path": "crates/world-data/src/records.rs",
+          "path": "crates/world-data/src/records/write.rs",
           "anchor": "\"SELECT reference_id, keyword_id, linked_ref_id FROM reference_linked_refs"
         }
       ]
@@ -64057,7 +64057,7 @@
         },
         {
           "path": "crates/engine/src/room_culling/assignment.rs",
-          "anchor": "\"SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='room_reference_rules') AND EXISTS(SELECT 1 FROM sqlite_master WHERE name='room_model_bounds') AND EXISTS(SELECT 1 FROM sqlite_master WHERE name='room_graph_cells') AND EXISTS(SELECT 1 FROM pragma_table_info('room_links') WHERE name='link_index')\","
+          "anchor": "tables.optional(\"room_reference_rules\"),"
         }
       ]
     },
@@ -64099,7 +64099,7 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         }
       ]
     },
@@ -64155,7 +64155,7 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "\"SELECT ref_id,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,half_x,half_z,room_a,room_b,{provenance} FROM room_portals WHERE cell_id=?1 ORDER BY {order}\"))?;"
+          "anchor": "let doorways = tables.table(\"room_portals\")?;"
         }
       ]
     },
@@ -64170,7 +64170,7 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "\"SELECT ref_id,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,half_x,half_z,room_a,room_b,{provenance} FROM room_portals WHERE cell_id=?1 ORDER BY {order}\"))?;"
+          "anchor": "let doorways = tables.table(\"room_portals\")?;"
         }
       ]
     },
@@ -64185,7 +64185,7 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "\"SELECT ref_id,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,half_x,half_z,room_a,room_b,{provenance} FROM room_portals WHERE cell_id=?1 ORDER BY {order}\"))?;"
+          "anchor": "let doorways = tables.table(\"room_portals\")?;"
         }
       ]
     },
@@ -64226,11 +64226,11 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_portals WHERE cell_id=?1\","
+          "anchor": "let doorways = tables.table(\"room_portals\")?;"
         }
       ]
     },
@@ -64249,11 +64249,11 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_portals WHERE cell_id=?1\","
+          "anchor": "let doorways = tables.table(\"room_portals\")?;"
         }
       ]
     },
@@ -64272,11 +64272,11 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_portals WHERE cell_id=?1\","
+          "anchor": "let doorways = tables.table(\"room_portals\")?;"
         }
       ]
     },
@@ -64317,11 +64317,11 @@
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id\","
+          "anchor": "let bounds = tables.table(\"room_bounds\")?;"
         },
         {
           "path": "crates/engine/src/room_culling.rs",
-          "anchor": "FROM room_portals WHERE cell_id=?1\","
+          "anchor": "let doorways = tables.table(\"room_portals\")?;"
         }
       ]
     },
@@ -64403,7 +64403,7 @@
         },
         {
           "path": "crates/engine/src/room_culling/assignment.rs",
-          "anchor": "let mut flags = conn.prepare_cached(\"SELECT flags FROM room_bounds WHERE ref_id=?1\")?;"
+          "anchor": "let flags: u32 = bounds.only(\"ref_id\", room.ref_id)?.get(\"flags\")?;"
         }
       ]
     },
@@ -64479,7 +64479,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "spec": "SPEC-4 2.2-a, 4.2-b, 4.4-a; SPEC-1 2.6-b"
@@ -64495,7 +64495,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "spec": "SPEC-4 2.2-a, 4.2-b, 4.4-a; SPEC-1 2.6-b"
@@ -64511,7 +64511,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "spec": "SPEC-4 2.2-a, 4.2-b, 4.4-a; SPEC-1 2.6-b"
@@ -64881,7 +64881,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "spec": "SPEC-4 2.2-a, 4.2-b, 4.4-a; SPEC-1 2.6-b"
@@ -64897,7 +64897,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "spec": "SPEC-4 2.2-a, 4.2-b, 4.4-a; SPEC-1 2.6-b"
@@ -64913,7 +64913,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "spec": "SPEC-4 2.2-a, 4.2-b, 4.4-a; SPEC-1 2.6-b"
@@ -64929,7 +64929,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "spec": "SPEC-4 2.2-a, 4.2-b, 4.4-a; SPEC-1 2.6-b"
@@ -64945,7 +64945,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "spec": "SPEC-4 2.2-a, 4.2-b, 4.4-a; SPEC-1 2.6-b"
@@ -65075,7 +65075,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -66440,7 +66440,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -66937,7 +66937,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -67417,7 +67417,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -69018,7 +69018,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -70766,7 +70766,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -71146,7 +71146,7 @@
         },
         {
           "path": "crates/engine/src/world/database.rs",
-          "anchor": "\"SELECT id,shallow_color,deep_color,reflection_color,fresnel,reflectivity,{opacity_column},{record_column} FROM waters\""
+          "anchor": "let has_color_columns = ["
         },
         {
           "path": "docs/research/water.md",
@@ -72901,7 +72901,7 @@
         },
         {
           "path": "crates/engine/src/world/database.rs",
-          "anchor": "\"SELECT id,flow_normal_path FROM waters WHERE flow_normal_path IS NOT NULL AND flow_normal_path <> ''\","
+          "anchor": "let flow = waters.column(\"flow_normal_path\")?;"
         },
         {
           "path": "crates/engine/src/streaming.rs",
@@ -73002,7 +73002,7 @@
         },
         {
           "path": "crates/engine/src/bin/world-inspect.rs",
-          "anchor": "\"SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,"
+          "anchor": "for row in references.rows_where(\"cell_id\", cell_id)? {"
         }
       ]
     },
@@ -74345,11 +74345,11 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT climate_id, weather_id, chance, chance_global_id FROM climate_weathers \\"
+          "anchor": "\"climate_id, weather_id, chance, chance_global_id\","
         },
         {
           "path": "crates/engine/src/world/environment.rs",
@@ -74410,7 +74410,7 @@
         },
         {
           "path": "crates/engine/src/streaming/lod_object_material.rs",
-          "anchor": "\"SELECT editor_id FROM worldspaces WHERE id=?1\","
+          "anchor": ".table(\"worldspaces\")?"
         }
       ]
     },
@@ -74441,7 +74441,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "JOIN worldspace_environment w ON w.worldspace_id = c.worldspace_id \\"
+          "anchor": "let worlds = tables.table(\"worldspace_environment\")?;"
         }
       ]
     },
@@ -74627,7 +74627,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "issue": "#1079"
@@ -74643,7 +74643,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "issue": "#1079"
@@ -74674,7 +74674,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "issue": "#1079"
@@ -74690,7 +74690,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "issue": "#1079"
@@ -74780,7 +74780,7 @@
         },
         {
           "path": "crates/engine/src/world/database.rs",
-          "anchor": "FROM large_references l LEFT JOIN worldspace_environment e ON e.worldspace_id=l.worldspace_id\","
+          "anchor": "let members = tables.optional(\"large_references\");"
         },
         {
           "path": "crates/world-data/src/database.rs",
@@ -74799,7 +74799,7 @@
         },
         {
           "path": "crates/engine/src/world/database.rs",
-          "anchor": "FROM large_references l LEFT JOIN worldspace_environment e ON e.worldspace_id=l.worldspace_id\","
+          "anchor": "let members = tables.optional(\"large_references\");"
         },
         {
           "path": "crates/world-data/src/database.rs",
@@ -74818,7 +74818,7 @@
         },
         {
           "path": "crates/engine/src/world/database.rs",
-          "anchor": "FROM large_references l LEFT JOIN worldspace_environment e ON e.worldspace_id=l.worldspace_id\","
+          "anchor": "let members = tables.optional(\"large_references\");"
         },
         {
           "path": "crates/world-data/src/database.rs",
@@ -74837,7 +74837,7 @@
         },
         {
           "path": "crates/engine/src/world/database.rs",
-          "anchor": "FROM large_references l LEFT JOIN worldspace_environment e ON e.worldspace_id=l.worldspace_id\","
+          "anchor": "let members = tables.optional(\"large_references\");"
         },
         {
           "path": "crates/world-data/src/database.rs",
@@ -74856,7 +74856,7 @@
         },
         {
           "path": "crates/engine/src/world/database.rs",
-          "anchor": "FROM large_references l LEFT JOIN worldspace_environment e ON e.worldspace_id=l.worldspace_id\","
+          "anchor": "let members = tables.optional(\"large_references\");"
         },
         {
           "path": "crates/world-data/src/database.rs",
@@ -74875,7 +74875,7 @@
         },
         {
           "path": "crates/engine/src/world/database.rs",
-          "anchor": "FROM large_references l LEFT JOIN worldspace_environment e ON e.worldspace_id=l.worldspace_id\","
+          "anchor": "let members = tables.optional(\"large_references\");"
         },
         {
           "path": "crates/world-data/src/database.rs",
@@ -74894,7 +74894,7 @@
         },
         {
           "path": "crates/engine/src/world/database.rs",
-          "anchor": "FROM large_references l LEFT JOIN worldspace_environment e ON e.worldspace_id=l.worldspace_id\","
+          "anchor": "let members = tables.optional(\"large_references\");"
         },
         {
           "path": "crates/world-data/src/database.rs",
@@ -74945,7 +74945,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT id, parent_world FROM worldspaces WHERE parent_world IS NOT NULL\","
+          "anchor": "\"id, parent_world\","
         }
       ]
     },
@@ -82879,7 +82879,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT climate_id, weather_id, chance, chance_global_id FROM climate_weathers \\"
+          "anchor": "\"climate_id, weather_id, chance, chance_global_id\","
         },
         {
           "path": "crates/engine/src/papyrus_host.rs",
@@ -85469,7 +85469,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "lighting_template_id, music_id FROM worldspace_environment\","
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         }
       ],
       "field_ids": [
@@ -92770,7 +92770,7 @@
         },
         {
           "path": "crates/engine/src/world/environment.rs",
-          "anchor": "\"SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \\"
+          "anchor": "\"worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id\","
         },
         {
           "path": "crates/converter/src/esm/environment.rs",
