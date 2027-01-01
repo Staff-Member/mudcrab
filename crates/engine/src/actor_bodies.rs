@@ -237,7 +237,7 @@ fn hold_player_back(
         return;
     };
     let at = place.translation;
-    let half_height = tuning.capsule_half_height() + tuning.capsule_radius;
+    let (radius, half_height) = tuning.body_size();
     let mut near = Vec::new();
     for (actor, place) in &actors {
         let Some(size) = sizes.0.get(&(actor.race_id, actor.sex)) else {
@@ -249,7 +249,7 @@ fn hold_player_back(
         if (at.y - center.y).abs() >= size.half[2] * scale.y + half_height {
             continue;
         }
-        let outline = Outline::new(size, scale.x, tuning.capsule_radius);
+        let outline = Outline::new(size, scale.x, radius);
         let inward = turn.inverse();
         let place = (inward * (at - center)).xz();
         let most = outline.half.length() + outline.reach + wanted.length();
@@ -309,15 +309,7 @@ mod tests {
         }
         let (at, grounded) = headless::player_pose(&mut app);
         assert!(grounded, "{at}");
-        let ground = at.y
-            - app
-                .world()
-                .resource::<crate::physics::MovementTuning>()
-                .capsule_half_height()
-            - app
-                .world()
-                .resource::<crate::physics::MovementTuning>()
-                .capsule_radius;
+        let ground = at.y - app.world().resource::<MovementTuning>().body_size().1;
         let actor = app
             .world_mut()
             .spawn((

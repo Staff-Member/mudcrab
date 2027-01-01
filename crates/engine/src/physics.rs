@@ -456,6 +456,12 @@ impl MovementTuning {
         (self.capsule_standing_height * 0.5 - self.capsule_radius).max(1.0)
     }
 
+    /// The radius of the player's body, and half of its whole height.
+    pub fn body_size(&self) -> (f32, f32) {
+        let radius = self.capsule_radius;
+        (radius, self.capsule_half_height() + radius)
+    }
+
     /// Legacy packages lack `movement_types`. A package with the table must contain valid
     /// profiles for the Player race's walk and run slots; otherwise it cannot claim record
     /// speeds. A slot that the race leaves unset takes its default object's movement type.
