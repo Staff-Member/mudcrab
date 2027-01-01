@@ -390,14 +390,17 @@ pub static SETTING_SPECS: &[SettingSpec] = &[
     // Larger deliberate launch radii remain available through the CLI.
     number!(Graphics, "Grass (applies on next start)", "Grass radius", grass_radius; 1.0, 2.0, 1.0),
     number!(Graphics, "Distance (applies on next start)", "Distant grass (cells, 0 is Skyrim's)", far_view.distant_grass_radius; 0.0, 8.0, 1.0),
-    number!(Graphics, "Distance (applies on next start)", "Grass clumps on distant land (cells, 0 is Skyrim's)", far_view.grass_clump_radius; 0.0, 24.0, 2.0)
-        .when(|s| s.grass),
     number!(Graphics, "Distance (applies on next start)", "Distant trees and plants (cells, 0 is Skyrim's)", far_view.distant_flora_radius; 0.0, 8.0, 1.0),
     number!(Graphics, "Distance (applies on next start)", "Mountains in full detail (cells, 0 is Skyrim's)", far_view.mountain_radius; 0.0, 60.0, 5.0),
     number!(Graphics, "Distance (applies on next start)", "Rocks and houses in full detail (cells, 0 is Skyrim's)", far_view.full_detail_radius; 0.0, 16.0, 1.0),
     number!(Graphics, "Distance (applies on next start)", "Detailed ground (cells, 0 is Skyrim's)", far_view.detailed_ground_radius; 0.0, 8.0, 1.0),
     number!(Graphics, "Distance (applies on next start)", "Sun shadows (cells, 0 is Skyrim's)", far_view.sun_shadow_radius; 0.0, 32.0, 2.0),
-    toggle!("Distance (applies on next start)", "Real Whiterun from outside", far_view.real_cities),
+    // What Skyrim does not do at all. A raised limit of its own stays in its group.
+    number!(Graphics, "Extras, not in Skyrim (apply on next start)", "Grass clumps on distant land (cells, 0 is off)", far_view.grass_clump_radius; 0.0, 24.0, 2.0)
+        .when(|s| s.grass),
+    toggle!("Extras, not in Skyrim (apply on next start)", "Distant land in the colour of its grass", far_view.grass_colour)
+        .when(|s| s.grass),
+    toggle!("Extras, not in Skyrim (apply on next start)", "Real Whiterun from outside", far_view.real_cities),
     toggle!("Sun and ambient light", "Sun lighting", sun),
     number!(Graphics, "Sun and ambient light", "Sun illuminance (lux)", sun_illuminance; 0.0, 100_000.0, 1000.0)
         .when(|s| s.sun),

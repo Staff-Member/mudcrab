@@ -1142,6 +1142,8 @@ Grass (enabled by default with a valid cache):
                                        0 is Skyrim's own distance
   --grass-clump-radius <cells>         draw a few wide clumps of grass on the distant land out to this
                                        cell (default: 12, maximum: 24); 0 draws none, as Skyrim does
+  --grass-colour                       give the distant land the colour of its grass (the default)
+  --no-grass-colour                    leave the distant land as Skyrim colours it
   --distant-flora-radius <cells>       draw real trees, bushes and plants out to this cell
                                        (default: 4, maximum: 8); 0 is Skyrim's own distance
   --full-detail-radius <cells>         keep the real models of rocks, houses and other big objects out
@@ -1696,6 +1698,14 @@ impl EngineConfig {
         .then_some(reach)
     }
 
+    /// Whether the distant land takes the colour of its grass.
+    pub fn colours_distant_land(&self) -> bool {
+        self.grass
+            && self.far_view.grass_colour
+            && self.stream_radius >= 0
+            && !self.is_acceptance_picture()
+    }
+
     /// The fade that fills [`Self::grass_reach`], or the clumps beyond it. It starts where Skyrim's own fade starts.
     pub fn grass_reach_fade(&self) -> (f32, f32) {
         if self.grass_reach() <= self.effective_grass_radius() {
@@ -2052,6 +2062,8 @@ impl EngineConfig {
                         args.next(),
                     )?;
                 }
+                "--grass-colour" => config.far_view.grass_colour = true,
+                "--no-grass-colour" => config.far_view.grass_colour = false,
                 "--real-cities" => config.far_view.real_cities = true,
                 "--no-real-cities" => config.far_view.real_cities = false,
                 "--distant-grass-radius" => {
@@ -3605,6 +3617,9 @@ mod tests {
             (4, Some(12))
         );
         assert_eq!(clumps.grass_reach_fade(), (7000.0, 49152.0));
+        assert!(clumps.colours_distant_land());
+        assert!(!config(&["--no-grass-colour"]).colours_distant_land());
+        assert!(!config(&["--no-grass"]).colours_distant_land());
     }
 
     #[test]

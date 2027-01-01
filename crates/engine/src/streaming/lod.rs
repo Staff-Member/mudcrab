@@ -1465,6 +1465,12 @@ pub(super) fn track_lod_readiness(
                                 extension: LandNoise {
                                     image: noise_image.clone(),
                                     overlap: overlap.0.clone(),
+                                    grass_tint: noise
+                                        .grass_tint
+                                        .as_deref()
+                                        .map(|tint| tint.handle.clone())
+                                        // silent-ok: the plugin that draws these materials makes the buffer.
+                                        .unwrap_or_default(),
                                     settings: TerrainLodSettings {
                                         flags: Vec4::new(
                                             noise_enabled,

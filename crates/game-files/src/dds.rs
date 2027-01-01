@@ -57,7 +57,8 @@ pub enum Block {
 }
 
 impl Block {
-    const fn bytes(self) -> usize {
+    /// Bytes of four by four pixels.
+    pub const fn bytes(self) -> usize {
         match self {
             Self::Bc1 | Self::Bc4 | Self::Bc4Signed => 8,
             _ => 16,
@@ -535,6 +536,13 @@ fn channel(word: u32, mask: u32) -> u8 {
     let most = u64::from(mask >> shift);
     let value = u64::from((word & mask) >> shift);
     ((value * 255 + most / 2) / most) as u8
+}
+
+/// The pixels of one image that is stored in blocks, as four bytes each.
+pub fn read_blocks(stored: &[u8], block: Block, width: usize, height: usize) -> Result<Vec<u8>> {
+    let mut pixels = Vec::new();
+    unpack_blocks(stored, block, width, height, &mut pixels)?;
+    Ok(pixels)
 }
 
 /// Reads blocks into pixels, for the images whose sides the graphics card refuses as blocks.

@@ -19,6 +19,7 @@ use crate::{
     },
 };
 use bevy::{
+    ecs::system::SystemParam,
     prelude::*,
     tasks::{Task, block_on, poll_once},
 };
@@ -53,7 +54,7 @@ pub(super) struct FarClumps {
 }
 
 /// Distance in cells from `center` to the nearest and to the farthest cell of a block.
-fn reach(block: IVec2, center: IVec2) -> (i32, i32) {
+pub(super) fn reach(block: IVec2, center: IVec2) -> (i32, i32) {
     let low = block * SIDE - center;
     let high = low + IVec2::splat(SIDE - 1);
     let nearest = low.max(-high).max(IVec2::ZERO).max_element();
@@ -130,37 +131,54 @@ fn packed(share: f32) -> u16 {
     (share * f32::from(u16::MAX)).round() as u16
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Where the distant grass belongs.
+#[derive(SystemParam)]
+pub(super) struct FarGrassPlace<'w, 's> {
+    environment: Option<Res<'w, EnvironmentCatalog>>,
+    space: Option<Res<'w, ActiveSpace>>,
+    origin: Res<'w, RenderOrigin>,
+    camera: Query<'w, 's, &'static Transform, With<StreamingCamera>>,
+}
+
+impl FarGrassPlace<'_, '_> {
+    /// The worldspace whose distant land has grass, the cell of the camera, and the cell of the
+    /// render origin. `None` without a camera.
+    pub(super) fn find(&self, config: &EngineConfig) -> Option<(Option<u32>, IVec2, IVec2)> {
+        // silent-ok: without a camera nothing is drawn.
+        let camera = self.camera.single().ok()?;
+        let worldspace = match self.space.as_deref() {
+            Some(space) if space.interior.is_some() => None,
+            Some(space) => Some(space.exterior_worldspace(config.worldspace_id())),
+            None => Some(config.worldspace_id()),
+        };
+        let worldspace = worldspace.filter(|&world| {
+            !self
+                .environment
+                .as_deref()
+                .is_some_and(|catalog| catalog.worldspace_no_grass(world))
+        });
+        let center = self.origin.0
+            + IVec2::new(
+                (camera.translation.x / CELL_SIZE).floor() as i32,
+                (-camera.translation.z / CELL_SIZE).floor() as i32,
+            );
+        Some((worldspace, center, self.origin.0))
+    }
+}
+
 pub(super) fn stream_clumps(
     mut commands: Commands,
     config: Res<EngineConfig>,
     cache: Res<GrassCache>,
-    environment: Option<Res<EnvironmentCatalog>>,
-    space: Option<Res<ActiveSpace>>,
-    origin: Res<RenderOrigin>,
-    camera: Query<&Transform, With<StreamingCamera>>,
+    place: FarGrassPlace,
     mut far: ResMut<FarClumps>,
     mut metrics: ResMut<GrassMetrics>,
 ) {
-    // silent-ok: without a camera nothing is drawn.
-    let Ok(camera) = camera.single() else {
+    let Some((worldspace, center, origin)) = place.find(&config) else {
         return;
     };
     let radius = config.grass_clump_reach();
-    let worldspace = space
-        .as_ref()
-        .map_or(Some(config.worldspace_id()), |space| {
-            space
-                .interior
-                .is_none()
-                .then(|| space.exterior_worldspace(config.worldspace_id()))
-        });
-    let worldspace = worldspace.filter(|&world| {
-        radius.is_some()
-            && !environment
-                .as_deref()
-                .is_some_and(|catalog| catalog.worldspace_no_grass(world))
-    });
+    let worldspace = worldspace.filter(|_| radius.is_some());
     if far.worldspace != worldspace {
         debug!(?worldspace, ?radius, "grass clumps start over");
         for (_, block) in far.blocks.drain() {
@@ -173,11 +191,6 @@ pub(super) fn stream_clumps(
     let (Some(worldspace), Some(radius)) = (worldspace, radius) else {
         return;
     };
-    let center = origin.0
-        + IVec2::new(
-            (camera.translation.x / CELL_SIZE).floor() as i32,
-            (-camera.translation.z / CELL_SIZE).floor() as i32,
-        );
     // Real ground has its grass out to here in every direction.
     let inner = config.grass_reach();
     let wanted = |block: IVec2, slack: i32| {
@@ -207,7 +220,7 @@ pub(super) fn stream_clumps(
         let tufts: usize = batches.iter().map(|batch| batch.instances.len()).sum();
         debug!(%block, kinds = batches.len(), tufts, "grass clumps placed");
         let grid = block * SIDE;
-        let from_origin = (grid - origin.0).as_vec2() * CELL_SIZE;
+        let from_origin = (grid - origin).as_vec2() * CELL_SIZE;
         let root = commands
             .spawn((
                 Name::new(format!("Grass clumps {},{}", grid.x, grid.y)),

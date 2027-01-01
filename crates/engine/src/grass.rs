@@ -1,9 +1,11 @@
 //! CPU grass streaming observes committed cells after streaming has finished.
 mod clumps;
 pub mod generation;
+mod tint;
 pub mod wind;
 
 pub use clumps::GrassClumps;
+pub(crate) use tint::FarTint;
 
 #[cfg(test)]
 use bevy::tasks::AsyncComputeTaskPool;
@@ -275,9 +277,10 @@ impl Plugin for GrassPlugin {
             .init_resource::<GrassState>()
             .init_resource::<GrassMetrics>()
             .init_resource::<clumps::FarClumps>()
+            .init_resource::<FarTint>()
             .add_systems(
                 PostUpdate,
-                (stream_grass, clumps::stream_clumps)
+                (stream_grass, clumps::stream_clumps, tint::stream_tint)
                     .chain()
                     .in_set(GrassStreaming),
             )
@@ -863,6 +866,9 @@ mod tests {
                 "{block}: {kinds} kinds, {tufts} tufts, {:?}",
                 start.elapsed()
             );
+            let start = Instant::now();
+            let covered = tint::cover(&cache, 60, block, &config).len();
+            println!("{block}: colour of {covered} kinds, {:?}", start.elapsed());
         }
     }
 

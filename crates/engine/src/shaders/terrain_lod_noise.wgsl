@@ -4,6 +4,7 @@
     forward_io::{Vertex, VertexOutput, FragmentOutput},
     mesh_bindings::mesh,
     mesh_functions,
+    mesh_view_bindings::view,
     pbr_bindings,
     pbr_types::{
         STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT,
@@ -23,6 +24,37 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var land_noise_sampler: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> lod_settings: TerrainLodSettings;
 @group(#{MATERIAL_BIND_GROUP}) @binding(103) var<storage, read> lod_overlap: LodOverlap;
+
+struct GrassTint {
+    // xy: the point of the map at the render origin. z: points per unit. w: where the colour ends,
+    // in units from the eye; 0 without a map.
+    place: vec4<f32>,
+    // The colour times the share of the ground that it covers, and that share. 512 points a row.
+    texels: array<u32>,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(104) var<storage, read> grass_tint: GrassTint;
+
+fn grass_tint_point(at: vec2<i32>) -> vec4<f32> {
+    let wrapped = vec2<u32>(at & vec2<i32>(511));
+    return unpack4x8unorm(grass_tint.texels[wrapped.y * 512u + wrapped.x]);
+}
+
+// The land with the grass that grows there (`grass/tint.rs`), which is too far away to be drawn.
+fn grassy_land(base: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    let end = grass_tint.place.w;
+    let distance = length(world.xz - view.world_position.xz);
+    if distance >= end {
+        return base;
+    }
+    let point = grass_tint.place.xy + vec2<f32>(world.x, -world.z) * grass_tint.place.z - 0.5;
+    let low = floor(point);
+    let part = point - low;
+    let at = vec2<i32>(low);
+    let south = mix(grass_tint_point(at), grass_tint_point(at + vec2<i32>(1, 0)), part.x);
+    let north = mix(grass_tint_point(at + vec2<i32>(0, 1)), grass_tint_point(at + vec2<i32>(1, 1)), part.x);
+    let grass = mix(south, north, part.y) * clamp((end - distance) / (0.25 * end), 0.0, 1.0);
+    return base * (1.0 - grass.a) + grass.rgb;
+}
 
 // Whether the point, with the 15 units around it, touches a cell whose near land is not drawn yet.
 fn over_undrawn_land(creation_xy: vec2<f32>) -> bool {
@@ -125,6 +157,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         input.material.base_color = pbr_bindings::material.base_color * textureSampleLevel(
             pbr_bindings::base_color_texture, pbr_bindings::base_color_sampler, base_uv, 0.0);
     }
+    input.material.base_color = vec4<f32>(
+        grassy_land(input.material.base_color.rgb, in.world_position.xyz),
+        input.material.base_color.a,
+    );
     if lod_settings.flags.x > 0.5 {
         let base = input.material.base_color;
         input.material.base_color = vec4<f32>(noisy_land_colour(base.rgb, land_noise, land_noise_sampler, base_uv), base.a);

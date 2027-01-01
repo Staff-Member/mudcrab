@@ -1,5 +1,5 @@
 use bevy::{
-    asset::{LoadState, embedded_asset},
+    asset::{LoadState, RenderAssetUsages, embedded_asset},
     ecs::system::SystemParam,
     image::{
         ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler,
@@ -87,6 +87,66 @@ fn create_overlap_buffer(mut commands: Commands, mut buffers: ResMut<Assets<Shad
     commands.insert_resource(LodOverlapBuffer(buffers.add(buffer)));
 }
 
+/// Points per side of the map with the colour of the grass. It repeats beyond its edge.
+pub const GRASS_TINT_SIDE: i32 = 512;
+/// Bytes before the points: `GrassTint::place` in `terrain_lod_noise.wgsl`.
+const GRASS_TINT_HEAD: usize = 16;
+
+/// The buffer with the colour of the grass on the distant land (`GrassTint` in
+/// `terrain_lod_noise.wgsl`), shared by every LOD land material as [`LodOverlapBuffer`] is.
+#[derive(Resource, Clone)]
+pub struct GrassTintBuffer {
+    pub handle: Handle<ShaderBuffer>,
+    /// Without the colour the buffer has no room for the map.
+    has_map: bool,
+}
+
+/// Writes [`GrassTintBuffer`].
+#[derive(SystemParam)]
+pub struct GrassTintUpload<'w> {
+    tint: Option<Res<'w, GrassTintBuffer>>,
+    buffers: Option<ResMut<'w, Assets<ShaderBuffer>>>,
+}
+
+impl GrassTintUpload<'_> {
+    pub fn ready(&self) -> bool {
+        self.buffers.is_some() && self.tint.as_deref().is_some_and(|tint| tint.has_map)
+    }
+
+    /// `offset` is the point of the map at the render origin, and the colour ends at `reach` units.
+    pub fn write(&mut self, offset: IVec2, points_per_unit: f32, reach: f32, texels: &[u32]) {
+        let (Some(tint), Some(buffers)) = (&self.tint, self.buffers.as_deref_mut()) else {
+            return;
+        };
+        let Some(mut buffer) = buffers.get_mut(&tint.handle) else {
+            return;
+        };
+        let place = [offset.x as f32, offset.y as f32, points_per_unit, reach];
+        let mut data = Vec::with_capacity(GRASS_TINT_HEAD + size_of_val(texels));
+        data.extend_from_slice(bytemuck::cast_slice(&place));
+        data.extend_from_slice(bytemuck::cast_slice(texels));
+        buffer.data = Some(data);
+    }
+}
+
+fn create_tint_buffer(
+    mut commands: Commands,
+    config: Res<EngineConfig>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    let has_map = config.colours_distant_land();
+    let points = if has_map {
+        (GRASS_TINT_SIDE * GRASS_TINT_SIDE) as usize
+    } else {
+        1
+    };
+    let empty = vec![0; GRASS_TINT_HEAD + points * size_of::<u32>()];
+    commands.insert_resource(GrassTintBuffer {
+        handle: buffers.add(ShaderBuffer::new(&empty, RenderAssetUsages::default())),
+        has_map,
+    });
+}
+
 #[derive(Asset, TypePath, Clone, Default, bevy::render::render_resource::AsBindGroup)]
 pub(crate) struct LandNoise {
     #[texture(100)]
@@ -97,6 +157,9 @@ pub(crate) struct LandNoise {
     /// [`LodOverlapBuffer`].
     #[storage(103, read_only)]
     pub overlap: Handle<ShaderBuffer>,
+    /// [`GrassTintBuffer`].
+    #[storage(104, read_only)]
+    pub grass_tint: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for LandNoise {
@@ -133,6 +196,7 @@ impl LandNoiseImage {
 pub(crate) struct LandNoiseMaterials<'w> {
     image: Option<Res<'w, LandNoiseImage>>,
     pub overlap: Option<Res<'w, LodOverlapBuffer>>,
+    pub grass_tint: Option<Res<'w, GrassTintBuffer>>,
     pub materials: Option<ResMut<'w, Assets<NoisyTerrainLodMaterial>>>,
 }
 
@@ -167,7 +231,10 @@ impl Plugin for TerrainLodNoisePlugin {
         embedded_asset!(app, "shaders/terrain_lod_noise.wgsl");
         embedded_asset!(app, "shaders/terrain_lod_prepass.wgsl");
         app.add_plugins(MaterialPlugin::<NoisyTerrainLodMaterial>::default())
-            .add_systems(Startup, (load_land_noise, create_overlap_buffer))
+            .add_systems(
+                Startup,
+                (load_land_noise, create_overlap_buffer, create_tint_buffer),
+            )
             .add_systems(Update, report_land_noise_load_failure);
     }
 }

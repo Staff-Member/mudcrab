@@ -17,7 +17,7 @@ use bevy::{
     },
     ecs::{
         query::QueryItem,
-        system::{SystemParamItem, lifetimeless::*},
+        system::{SystemParam, SystemParamItem, lifetimeless::*},
     },
     gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
     mesh::{MeshVertexBufferLayoutRef, VertexBufferLayout},
@@ -41,6 +41,7 @@ use bevy::{
         view::{ExtractedView, RetainedViewEntity, ViewUniform, ViewUniformOffset, ViewUniforms},
     },
 };
+use game_files::dds::Block;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -318,9 +319,86 @@ struct GrassUniform {
     growth: Vec4,
 }
 
+/// Mean colours of the loaded grass models.
+#[derive(SystemParam)]
+pub(crate) struct GrassColours<'w> {
+    models: Option<Res<'w, GrassModels>>,
+    images: Option<Res<'w, Assets<Image>>>,
+}
+
+impl GrassColours<'_> {
+    /// `None` while the model still loads, and `Some(None)` when it has no colour to read.
+    pub(crate) fn mean(&self, path: &str) -> Option<Option<Vec3>> {
+        let model = self.models.as_ref()?.0.get(path)?;
+        if model.failed {
+            return Some(None);
+        }
+        let template = model.templates.as_ref()?.first()?;
+        let image = self.images.as_ref()?.get(&template.texture)?;
+        Some(mean_colour(image).map(|mean| mean * template.color.truncate()))
+    }
+}
+
+/// The mean colour of the pixels of an image that are not see-through, as the shader samples it.
+fn mean_colour(image: &Image) -> Option<Vec3> {
+    let format = image.texture_descriptor.format;
+    let block = match format.remove_srgb_suffix() {
+        TextureFormat::Bc1RgbaUnorm => Some(Block::Bc1),
+        TextureFormat::Bc2RgbaUnorm => Some(Block::Bc2),
+        TextureFormat::Bc3RgbaUnorm => Some(Block::Bc3),
+        TextureFormat::Bc7RgbaUnorm => Some(Block::Bc7),
+        TextureFormat::Rgba8Unorm => None,
+        other => {
+            warn!("no mean colour for a grass texture of format {other:?}");
+            return None;
+        }
+    };
+    let Some(data) = image.data.as_deref() else {
+        warn!("no mean colour for a grass texture whose pixels are gone");
+        return None;
+    };
+    let (mut width, mut height) = (image.width() as usize, image.height() as usize);
+    let bytes = |width: usize, height: usize| match block {
+        Some(block) => width.div_ceil(4) * height.div_ceil(4) * block.bytes(),
+        None => width * height * 4,
+    };
+    // A smaller copy of the image has the same mean.
+    let mut start = 0;
+    for _ in 1..image.texture_descriptor.mip_level_count {
+        if width.max(height) <= 64 {
+            break;
+        }
+        start += bytes(width, height);
+        (width, height) = ((width / 2).max(1), (height / 2).max(1));
+    }
+    let level = data.get(start..start + bytes(width, height))?;
+    let pixels = match block {
+        Some(block) => game_files::dds::read_blocks(level, block, width, height)
+            .inspect_err(|error| warn!("no mean colour for a grass texture: {error:#}"))
+            // silent-ok: reported above.
+            .ok()?,
+        None => level.to_vec(),
+    };
+    let (mut sum, mut weight) = (Vec3::ZERO, 0.0);
+    for &[red, green, blue, alpha] in pixels.as_chunks::<4>().0 {
+        // colour-space: mudcrab-only, the bytes as the format says the shader reads them.
+        let stored = Color::srgb_u8(red, green, blue);
+        let colour = if format.is_srgb() {
+            // colour-space: mudcrab-only, as above.
+            stored.to_linear().to_vec3()
+        } else {
+            stored.to_srgba().to_vec3()
+        };
+        sum += colour * f32::from(alpha);
+        weight += f32::from(alpha);
+    }
+    (weight > 0.0).then(|| sum / weight)
+}
+
 /// Load requested grass species and release handles after their last batch leaves.
 fn load_grass_models(
     batches: Query<&GrassBatch>,
+    tint: Option<Res<crate::grass::FarTint>>,
     server: Res<AssetServer>,
     mut models: ResMut<GrassModels>,
     mut metrics: ResMut<GrassRenderMetrics>,
@@ -328,6 +406,7 @@ fn load_grass_models(
     let needed: HashSet<_> = batches
         .iter()
         .map(|batch| batch.model_path.as_str())
+        .chain(tint.iter().flat_map(|tint| tint.models_wanted()))
         .collect();
     models.0.retain(|path, model| {
         let keep = needed.contains(path.as_str());
@@ -336,12 +415,12 @@ fn load_grass_models(
         }
         keep
     });
-    for batch in &batches {
+    for path in needed {
         models
             .0
-            .entry(batch.model_path.clone())
+            .entry(path.to_owned())
             .or_insert_with(|| GrassModel {
-                handle: server.load(batch.model_path.clone()),
+                handle: server.load(path.to_owned()),
                 templates: None,
                 build: TemplateBuild::default(),
                 failed: false,
