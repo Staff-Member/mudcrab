@@ -145,6 +145,7 @@ impl Plugin {
     ) -> Result<()> {
         ensure!(depth < 16, "its groups are nested too deeply");
         while at < end {
+            ensure!(end - at >= HEADER, "it or a group ends in a header");
             let head = self
                 .map
                 .get(at..at + HEADER)
@@ -412,5 +413,9 @@ mod tests {
         body.pop();
         let cut = plugins(&[("A.esm", 0, &[], body)]).unwrap();
         assert!(cut.records(&[*b"PACK"]).is_err());
+        // A group with a single byte, which must not take its header from what follows.
+        let body = [group(b"PACK", 0, b"P"), record(b"PACK", 0, 1, &[])].concat();
+        let short = plugins(&[("A.esm", 0, &[], body)]).unwrap();
+        assert!(short.records(&[*b"PACK"]).is_err());
     }
 }

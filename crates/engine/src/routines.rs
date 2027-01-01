@@ -4,7 +4,8 @@
 //! be at this hour. A cell that loads gets its people from that list, so a trader stands at the
 //! market although she was placed in her home. Whoever is loaded when the hour comes walks there.
 //!
-//! Not done yet: doors, tools in the hands, patrols, routines that a quest gives to somebody, and people who arrive in a place that is loaded already.
+//! Not done yet: doors, tools in the hands, patrols, routines that a quest gives to somebody, people
+//! who arrive in a place that is loaded already, and plugins that a mod manager keeps elsewhere.
 
 mod planner;
 mod seats;
@@ -15,9 +16,12 @@ use crate::{
     conditions::Moment,
     config::EngineConfig,
     movement_speeds::ActorMovementSpeeds,
-    streaming::{ActiveSpace, RenderOrigin, creation_rotation_to_bevy, creation_to_bevy},
+    streaming::{
+        ActiveSpace, CellsArrive, PendingAssetProfile, RenderOrigin, creation_rotation_to_bevy,
+        creation_to_bevy,
+    },
     sun::{GameClock, is_frozen_run},
-    world::components::{CELL_SIZE, FormId, StreamedCellRoot, StreamingCamera},
+    world::components::{CELL_SIZE, ExteriorCellGrid, FormId, StreamedCellRoot, StreamingCamera},
 };
 use bevy::prelude::*;
 use color_eyre::eyre::{Result, eyre};
@@ -80,8 +84,6 @@ pub struct Routines {
     is_new: bool,
     /// The thread has ended, and there will be no list.
     ended: bool,
-    /// Everybody who is in the world now.
-    present: HashSet<u32>,
 }
 
 /// What somebody is about.
@@ -105,6 +107,8 @@ struct Sliding {
     to: Transform,
     seconds: f32,
     spent: f32,
+    /// The seat that is free once this is over.
+    leaves: Option<(u32, u8)>,
 }
 
 /// Is in a seat, or about to be.
@@ -147,7 +151,6 @@ impl Plugin for RoutinesPlugin {
             next_look: 0.0,
             is_new: false,
             ended: false,
-            present: HashSet::new(),
         })
         .add_systems(
             Update,
@@ -155,10 +158,12 @@ impl Plugin for RoutinesPlugin {
                 look_at_the_clock,
                 hear,
                 set_out,
-                (walk, slide).chain().run_if(move || walks),
+                (change_cells, walk, slide).chain().run_if(move || walks),
                 tell,
             )
-                .chain(),
+                .chain()
+                // A cell that loads asks who is alive, so whoever leaves has to be gone by then.
+                .before(CellsArrive),
         );
     }
 }
@@ -206,8 +211,9 @@ impl Routines {
         self.table.is_some() || self.ended
     }
 
-    /// Takes out of a cell who is elsewhere now, and adds who is there.
-    pub fn settle(&self, cell: &mut CellPayload) {
+    /// Takes out of a cell who is elsewhere now, and adds who is there. `present` is everybody who
+    /// is in the world already.
+    pub fn settle(&self, cell: &mut CellPayload, present: &HashSet<u32>) {
         let Some(table) = &self.table else {
             return;
         };
@@ -220,10 +226,10 @@ impl Routines {
                 return true;
             }
             put(row, &errand.stand);
-            errand.stand.cell() == key && !self.present.contains(&row.form_id)
+            errand.stand.cell() == key && !present.contains(&row.form_id)
         });
         let visitors = table.visitors.get(&key).into_iter().flatten();
-        let here = visitors.filter(|row| !row.starts_dead && !self.present.contains(&row.form_id));
+        let here = visitors.filter(|row| !row.starts_dead && !present.contains(&row.form_id));
         cell.references.extend(here.cloned());
     }
 }
@@ -231,10 +237,7 @@ impl Routines {
 /// Asks the planner for the list of this hour.
 fn look_at_the_clock(world: &mut World) {
     let seconds = world.resource::<Time<Real>>().delta_secs();
-    let mut people = world.query_filtered::<&FormId, With<Lives>>();
-    let present = people.iter(world).map(|id| id.0).collect();
     let mut routines = world.resource_mut::<Routines>();
-    routines.present = present;
     routines.next_look -= seconds;
     if routines.waits || routines.next_look > 0.0 {
         return;
@@ -262,7 +265,16 @@ fn hear(
     mut commands: Commands,
     mut routines: ResMut<Routines>,
     origin: Res<RenderOrigin>,
-    mut people: Query<(&Transform, &ChildOf, &mut ActorDrive, Option<&Seated>), With<Lives>>,
+    mut people: Query<
+        (
+            &Transform,
+            &ChildOf,
+            &mut ActorDrive,
+            Option<&Seated>,
+            &Doing,
+        ),
+        With<Lives>,
+    >,
     roots: Query<&GlobalTransform, With<StreamedCellRoot>>,
 ) {
     loop {
@@ -275,9 +287,13 @@ fn hear(
                 routines.next_look = LOOK;
             }
             Ok(Tell::Way { actor, to, way }) => {
-                let Ok((place, parent, mut drive, seated)) = people.get_mut(actor) else {
+                let Ok((place, parent, mut drive, seated, doing)) = people.get_mut(actor) else {
                     continue;
                 };
+                // They have been told something else since.
+                if doing.0.stand != to {
+                    continue;
+                }
                 drive.speed = 0.0;
                 let (Some(way), Ok(root)) = (way, roots.get(parent.parent())) else {
                     continue;
@@ -291,7 +307,10 @@ fn hear(
                     let first = way.first().copied().unwrap_or(place.translation);
                     let to = place.with_translation(first);
                     actor.insert((
-                        Sliding::new(*place, to, &how.leave),
+                        Sliding {
+                            leaves: Some(how.place),
+                            ..Sliding::new(*place, to, &how.leave)
+                        },
                         Tells(how.leave.clone()),
                     ));
                     actor.remove::<Seated>();
@@ -336,6 +355,7 @@ impl Sliding {
             to,
             seconds,
             spent: 0.0,
+            leaves: None,
         }
     }
 }
@@ -362,8 +382,11 @@ type People<'w, 's> = Query<
         &'static mut Transform,
         &'static GlobalTransform,
         Option<&'static Doing>,
+        Option<&'static mut ActorDrive>,
+        Has<Seated>,
     ),
-    With<Lives>,
+    // Nothing may move a body whose model is still being checked.
+    (With<Lives>, Without<PendingAssetProfile>),
 >;
 
 /// Sends off everybody whose place has changed.
@@ -385,7 +408,7 @@ fn set_out(
         None => Space::World(space.exterior_worldspace(config.worldspace_id())),
     };
     let inside = matches!(here, Space::Interior(_));
-    for (entity, id, mut place, global, doing) in &mut people {
+    for (entity, id, mut place, global, doing, drive, sits) in &mut people {
         // Who was there before the list only looks at it once it is new.
         if !is_new && doing.is_some() {
             continue;
@@ -418,6 +441,11 @@ fn set_out(
             }
             continue;
         }
+        // The old way ends here.
+        actor.remove::<Walking>();
+        if let Some(mut drive) = drive {
+            drive.speed = 0.0;
+        }
         let from = Stand {
             space: here,
             at: to_game(global.translation(), inside, &origin),
@@ -425,7 +453,7 @@ fn set_out(
             reference: 0,
         };
         let away = Vec3::from_array(from.at).distance(Vec3::from_array(errand.stand.at));
-        if away > THERE || errand.seat.is_some() {
+        if away > THERE || errand.seat.is_some() || sits {
             let to = errand.stand;
             let way = Ask::Way {
                 actor: entity,
@@ -450,12 +478,62 @@ type Walkers<'w, 's> = Query<
         Option<&'static ActorMovementSpeeds>,
         &'static Doing,
     ),
-    (With<Lives>, Without<Sliding>),
+    (With<Lives>, Without<Sliding>, Without<PendingAssetProfile>),
 >;
 
+type Movers<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut Walking,
+        &'static mut Transform,
+        &'static ChildOf,
+    ),
+    Without<StreamedCellRoot>,
+>;
+
+/// Gives whoever walks into another exterior cell to that one. An actor goes when its cell goes.
+fn change_cells(
+    mut commands: Commands,
+    mut movers: Movers,
+    roots: Query<(Entity, &ExteriorCellGrid, &Transform), With<StreamedCellRoot>>,
+) {
+    for (entity, mut walking, mut place, parent) in &mut movers {
+        let Ok((_, old, old_root)) = roots.get(parent.parent()) else {
+            continue;
+        };
+        let over = (place.translation.xz() / CELL_SIZE).floor().as_ivec2();
+        // North is the other way in the game.
+        let over = IVec2::new(over.x, -1 - over.y);
+        if over == IVec2::ZERO {
+            continue;
+        }
+        let Some((new, _, root)) = roots.iter().find(|(_, grid, _)| grid.0 == old.0 + over) else {
+            continue;
+        };
+        let moved = old_root.translation - root.translation;
+        place.translation += moved;
+        walking.end.translation += moved;
+        walking.way.iter_mut().for_each(|point| *point += moved);
+        commands.entity(entity).insert(ChildOf(new));
+    }
+}
+
 /// Turns everybody towards the next corner of their way. [`crate::actor_drive`] moves them on.
-fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers) {
-    let turn = TURN * time.delta_secs();
+fn walk(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut walkers: Walkers,
+    seats: Query<(Option<&Seated>, Option<&Sliding>), Or<(With<Seated>, With<Sliding>)>>,
+) {
+    let seconds = time.delta_secs();
+    let turn = TURN * seconds;
+    let taken = |(sits, slides): (Option<&Seated>, Option<&Sliding>)| {
+        let sits = sits.map(|seated| seated.0.place);
+        [sits, slides.and_then(|sliding| sliding.leaves)]
+    };
+    let mut taken: HashSet<_> = seats.iter().flat_map(taken).flatten().collect();
     for (entity, mut walking, mut place, mut drive, speeds, doing) in &mut walkers {
         let flat = |to: Vec3| (to - place.translation).with_y(0.0);
         while walking.next < walking.way.len()
@@ -467,6 +545,10 @@ fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers) {
             drive.speed = 0.0;
             let mut actor = commands.entity(entity);
             if let Some(how) = &doing.0.seat {
+                // Whoever still sits there gets up first.
+                if !taken.insert(how.place) {
+                    continue;
+                }
                 actor.insert((
                     Sliding::new(*place, walking.end, &how.enter),
                     Seated(how.clone()),
@@ -496,7 +578,9 @@ fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers) {
                 speeds.walk
             }
         });
-        drive.speed = if ahead { speed } else { 0.0 };
+        // No further than the corner in one step, however long a picture takes.
+        let most = to.length() / seconds.max(0.001);
+        drive.speed = if ahead { speed.min(most) } else { 0.0 };
         // Between two points of the way the ground is taken as even.
         let before = walking.way[walking.next - 1];
         let line = (corner - before).with_y(0.0);
@@ -508,7 +592,7 @@ fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers) {
 fn slide(
     mut commands: Commands,
     time: Res<Time>,
-    mut actors: Query<(Entity, &mut Sliding, &mut Transform)>,
+    mut actors: Query<(Entity, &mut Sliding, &mut Transform), Without<PendingAssetProfile>>,
 ) {
     for (entity, mut sliding, mut place) in &mut actors {
         sliding.spent += time.delta_secs();
@@ -527,5 +611,194 @@ fn tell(mut commands: Commands, mut actors: Query<(Entity, &Tells, &mut Behaving
     for (entity, tells, mut behaving) in &mut actors {
         behaving.send(&tells.0);
         commands.entity(entity).remove::<Tells>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{actor_drive::advance_actor, movement_speeds::SpeedMultiplier};
+
+    const HERE: Space = Space::World(0x3c);
+
+    fn drive(time: Res<Time>, mut actors: Query<(&ActorDrive, &mut Transform)>) {
+        for (drive, mut place) in &mut actors {
+            advance_actor(&mut place, drive.speed, time.delta_secs());
+        }
+    }
+
+    fn game() -> App {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .add_systems(Update, (change_cells, walk, slide, drive).chain());
+        app
+    }
+
+    fn errand(at: [f32; 3], seat: Option<Use>) -> Errand {
+        Errand {
+            package: 1,
+            stand: Stand {
+                space: HERE,
+                at,
+                heading: None,
+                reference: 0,
+            },
+            runs: true,
+            seat,
+        }
+    }
+
+    fn bench() -> Use {
+        Use {
+            place: (0x50, 1),
+            at_once: "there".into(),
+            enter: "enter".into(),
+            leave: "leave".into(),
+        }
+    }
+
+    fn walker(app: &mut App, way: Vec<Vec3>, seat: Option<Use>) -> Entity {
+        let end = Transform::from_translation(way[way.len() - 1]);
+        let from = Transform::from_translation(way[0]);
+        let speeds = ActorMovementSpeeds::new(80.0, 370.0, SpeedMultiplier::default());
+        let walking = Walking {
+            way,
+            next: 1,
+            end,
+            turns: false,
+        };
+        let doing = Doing(errand([0.0; 3], seat));
+        let actor = (Lives, from, ActorDrive { speed: 0.0 }, speeds, doing);
+        app.world_mut().spawn((actor, walking)).id()
+    }
+
+    fn run(app: &mut App, seconds: f32, pictures: u32) {
+        for _ in 0..pictures {
+            let mut time = app.world_mut().resource_mut::<Time>();
+            time.advance_by(std::time::Duration::from_secs_f32(seconds));
+            app.update();
+        }
+    }
+
+    #[test]
+    fn a_runner_arrives_however_few_pictures_there_are() {
+        for pictures in [5_u16, 10, 60, 240] {
+            let mut app = game();
+            let corner = |at: u8| Vec3::new(f32::from(at) * 64.0, 0.0, f32::from(at % 2) * 40.0);
+            let way: Vec<_> = (0..12).map(corner).collect();
+            let end = way[11];
+            let actor = walker(&mut app, way, None);
+            run(
+                &mut app,
+                1.0 / f32::from(pictures),
+                u32::from(pictures) * 12,
+            );
+            let actor = app.world().entity(actor);
+            let place = actor.get::<Transform>().unwrap().translation;
+            assert!(place.distance(end) < 13.0, "{pictures}: {place}");
+            assert!(!actor.contains::<Walking>(), "{pictures}");
+            assert_eq!(actor.get::<ActorDrive>().unwrap().speed, 0.0);
+        }
+    }
+
+    #[test]
+    fn nobody_sits_down_on_somebody_else() {
+        let mut app = game();
+        let sitting = app.world_mut().spawn(Seated(bench())).id();
+        let way = vec![Vec3::ZERO, Vec3::X * 60.0];
+        let one = walker(&mut app, way.clone(), Some(bench()));
+        let other = walker(&mut app, way, Some(bench()));
+        let sits = |app: &App| [one, other].map(|actor| app.world().get::<Seated>(actor).is_some());
+        run(&mut app, 0.05, 40);
+        assert_eq!(sits(&app), [false, false]);
+        // The seat is free once the one before has got up, and then for a single person.
+        let up = Sliding {
+            leaves: Some(bench().place),
+            ..Sliding::new(Transform::IDENTITY, Transform::IDENTITY, "leave")
+        };
+        let mut actor = app.world_mut().entity_mut(sitting);
+        actor.insert((up, Transform::IDENTITY)).remove::<Seated>();
+        run(&mut app, 0.05, 20);
+        assert_eq!(sits(&app), [false, false]);
+        run(&mut app, 0.05, 40);
+        assert_eq!(sits(&app).iter().filter(|sits| **sits).count(), 1);
+    }
+
+    #[test]
+    fn whoever_walks_into_another_cell_belongs_to_it() {
+        let mut app = game();
+        let mut root = |grid: IVec2| {
+            let at = Vec3::new(grid.x as f32 * CELL_SIZE, 0.0, -grid.y as f32 * CELL_SIZE);
+            let root = (
+                StreamedCellRoot,
+                ExteriorCellGrid(grid),
+                Transform::from_translation(at),
+            );
+            app.world_mut().spawn(root).id()
+        };
+        let (old, new) = (root(IVec2::new(2, 3)), root(IVec2::new(2, 4)));
+        // North over the border, where no cell is loaded to the east.
+        let way = vec![
+            Vec3::new(50.0, 7.0, 100.0 - CELL_SIZE),
+            Vec3::new(50.0, 7.0, -100.0 - CELL_SIZE),
+        ];
+        let end = way[1];
+        let actor = walker(&mut app, way, None);
+        app.world_mut().entity_mut(actor).insert(ChildOf(old));
+        run(&mut app, 0.02, 10);
+        assert_eq!(app.world().get::<ChildOf>(actor).unwrap().parent(), old);
+        run(&mut app, 0.02, 90);
+        assert_eq!(app.world().get::<ChildOf>(actor).unwrap().parent(), new);
+        let place = app.world().get::<Transform>(actor).unwrap().translation;
+        let there = end + Vec3::Z * CELL_SIZE;
+        assert!(place.distance(there) < 13.0, "{place}");
+        app.world_mut().entity_mut(old).despawn();
+        assert!(app.world().get_entity(actor).is_ok());
+    }
+
+    #[test]
+    fn who_is_told_something_else_forgets_the_old_way() {
+        let (asks, asked) = unbounded();
+        let (answers, tells) = unbounded();
+        let mut app = game();
+        let root = (StreamedCellRoot, GlobalTransform::IDENTITY);
+        let root = app.world_mut().spawn(root).id();
+        let actor = walker(&mut app, vec![Vec3::ZERO, Vec3::X * 900.0], None);
+        let near = errand([5.0, 0.0, 0.0], None);
+        let id = (FormId(7), GlobalTransform::IDENTITY, ChildOf(root));
+        app.world_mut()
+            .entity_mut(actor)
+            .insert((id, Seated(bench())));
+        let table = Table {
+            people: [(7, near.clone())].into(),
+            ..Default::default()
+        };
+        app.insert_resource(Routines {
+            asks,
+            tells,
+            table: Some(Arc::new(table)),
+            waits: false,
+            next_look: 0.0,
+            is_new: true,
+            ended: false,
+        })
+        .insert_resource(RenderOrigin(IVec2::ZERO))
+        .insert_resource(ActiveSpace::default())
+        .insert_resource(EngineConfig::default())
+        .add_systems(Update, (hear, set_out).chain().before(change_cells));
+        app.update();
+        assert!(!app.world().entity(actor).contains::<Walking>());
+        // The place is near, but whoever sits has to get up for it.
+        let Ok(Ask::Way { to, .. }) = asked.try_recv() else {
+            panic!("no way was asked for");
+        };
+        assert_eq!(to, near.stand);
+        // An answer to an older question is not followed.
+        for (to, follows) in [(errand([9.0; 3], None).stand, false), (near.stand, true)] {
+            let way = Some(vec![[0.0; 3], [5.0, 0.0, 0.0]]);
+            answers.send(Tell::Way { actor, to, way }).unwrap();
+            app.update();
+            assert_eq!(app.world().get::<Seated>(actor).is_none(), follows);
+        }
     }
 }

@@ -184,7 +184,10 @@ mod tests {
         value
     }
 
-    fn tree(nodes: &[(u32, u32, u32, &str, Vec<Vec<u8>>)]) -> Idles {
+    /// Number, parent, sibling before it, event and conditions.
+    type Node<'a> = (u32, u32, u32, &'a str, Vec<Vec<u8>>);
+
+    fn tree(nodes: &[Node<'_>]) -> Idles {
         let mut idles = Idles::default();
         for (id, parent, before, event, tests) in nodes {
             let mut fields = vec![(*b"EDID", format!("Idle{id}\0").into_bytes())];
