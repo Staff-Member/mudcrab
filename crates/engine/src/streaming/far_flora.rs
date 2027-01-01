@@ -1,9 +1,11 @@
-//! Real trees, bushes and plants beyond the loaded cells.
+//! Real trees, plants and other objects without a distant model beyond the loaded cells.
 //!
 //! Skyrim draws plants only in the loaded cells, two away from the camera, and trees further out as
 //! flat pictures. This places the real models, trees for [`crate::config::FarView::distant_tree_radius`]
-//! cells and the rest for [`crate::config::FarView::distant_flora_radius`]. They are for looks only. The picture of a tree leaves by itself when a tree with its
-//! FormID stands (`lod_trees.rs`), and a copy here goes when its loaded cell has blended in.
+//! cells and other plants for [`crate::config::FarView::distant_flora_radius`]. Rocks, banners and ruins
+//! that have no distant model follow [`crate::config::FarView::distant_detail_radius`]. They are for
+//! looks only. The picture of a tree leaves by itself when a tree with its FormID stands
+//! (`lod_trees.rs`), and a copy here goes when its loaded cell has blended in.
 
 use super::{
     ActiveSpace, CellStatus, PendingAssetProfile, PendingModel, RenderOrigin, StreamingCamera,
@@ -37,9 +39,13 @@ enum Cell {
     Without,
 }
 
-/// The cells with trees, or with all other plants.
+pub(super) const TREES: u8 = 0;
+pub(super) const PLANTS: u8 = 1;
+pub(super) const DETAILS: u8 = 2;
+
+/// The cells with trees, with all other plants, or with the details.
 #[derive(Resource, Default)]
-pub(super) struct FarFlora<const TREES: bool> {
+pub(super) struct FarFlora<const KIND: u8> {
     worldspace: Option<u32>,
     cells: HashMap<IVec2, Cell>,
 }
@@ -56,7 +62,7 @@ type Unfinished<'w, 's> = Query<
 >;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn update<const TREES: bool>(
+pub(super) fn update<const KIND: u8>(
     mut commands: Commands,
     config: Res<EngineConfig>,
     (database, catalog): (Res<WorldDatabase>, Res<AssetCatalog>),
@@ -68,17 +74,17 @@ pub(super) fn update<const TREES: bool>(
     children: Query<&Children>,
     unfinished: Unfinished,
     mut streaming: ResMut<StreamingWorld>,
-    mut flora: ResMut<FarFlora<TREES>>,
+    mut flora: ResMut<FarFlora<KIND>>,
 ) {
     // silent-ok: without a camera nothing is drawn.
     let Ok(camera) = camera.single() else {
         return;
     };
     let loaded = config.stream_radius();
-    let radius = if TREES {
-        config.far_view().distant_tree_radius
-    } else {
-        config.far_view().distant_flora_radius
+    let radius = match KIND {
+        TREES => config.far_view().distant_tree_radius,
+        PLANTS => config.far_view().distant_flora_radius,
+        _ => config.far_view().distant_detail_radius,
     };
     let worldspace = lod_worldspace(loaded, space.as_deref(), config.worldspace_id())
         .filter(|_| radius > loaded && !config.is_acceptance_picture());
@@ -143,7 +149,8 @@ pub(super) fn update<const TREES: bool>(
             Err(TryRecvError::Empty) => continue,
             Ok(Ok(mut rows)) => {
                 rows.retain(|row| {
-                    is_tree(row.base_record_type.as_deref(), row.model_path.as_deref()) == TREES
+                    let tree = is_tree(row.base_record_type.as_deref(), row.model_path.as_deref());
+                    KIND == DETAILS || tree == (KIND == TREES)
                 });
                 rows
             }
@@ -196,6 +203,7 @@ pub(super) fn update<const TREES: bool>(
         let (reply, response) = bounded(1);
         let request = DatabaseRequest::LoadFlora {
             key: key(cell),
+            details: KIND == DETAILS,
             reply,
         };
         if let Err(reason) = database.try_request(request) {

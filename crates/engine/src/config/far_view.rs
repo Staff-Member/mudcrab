@@ -17,13 +17,14 @@ pub const MAX_DISTANT_TREE_RADIUS: i32 = 20;
 pub const MAX_GRASS_CLUMP_RADIUS: i32 = 24;
 
 /// The launch flags that set a part of [`FarView`].
-pub const FAR_VIEW_FLAGS: [&str; 14] = [
+pub const FAR_VIEW_FLAGS: [&str; 15] = [
     "--detailed-ground-radius",
     "--distant-grass-radius",
     "--grass-clump-radius",
     "--grass-colour",
     "--no-grass-colour",
     "--distant-flora-radius",
+    "--distant-detail-radius",
     "--distant-tree-radius",
     "--full-detail-radius",
     "--mountain-radius",
@@ -52,6 +53,9 @@ pub struct FarView {
     /// Cells around the camera with real bushes and plants. 0 restores Skyrim's own distance:
     /// the loaded cells only. Applies on the next start.
     pub distant_flora_radius: i32,
+    /// Cells around the camera with the rocks, banners, carts and ruins that Skyrim has no distant
+    /// model for. 0 restores Skyrim's own distance: the loaded cells only. Applies on the next start.
+    pub distant_detail_radius: i32,
     /// Cells around the camera with real trees, and flat pictures of them beyond. 0 restores Skyrim's
     /// own distance: the loaded cells only. Applies on the next start.
     pub distant_tree_radius: i32,
@@ -82,6 +86,7 @@ impl Default for FarView {
             grass_clump_radius: 12,
             grass_colour: true,
             distant_flora_radius: 4,
+            distant_detail_radius: 6,
             distant_tree_radius: 8,
             full_detail_radius: 8,
             mountain_radius: 30,
@@ -101,6 +106,7 @@ impl FarView {
         grass_clump_radius: 0,
         grass_colour: false,
         distant_flora_radius: 0,
+        distant_detail_radius: 0,
         distant_tree_radius: 0,
         full_detail_radius: 0,
         mountain_radius: 0,
@@ -126,6 +132,7 @@ impl FarView {
             grass_clump_radius: self.grass_clump_radius.clamp(0, MAX_GRASS_CLUMP_RADIUS),
             grass_colour: self.grass_colour,
             distant_flora_radius: cells(self.distant_flora_radius),
+            distant_detail_radius: cells(self.distant_detail_radius),
             distant_tree_radius: self.distant_tree_radius.clamp(0, MAX_DISTANT_TREE_RADIUS),
             full_detail_radius: self.full_detail_radius.clamp(0, MAX_FULL_DETAIL_RADIUS),
             mountain_radius: self.mountain_radius.clamp(0, MAX_MOUNTAIN_RADIUS),
@@ -151,6 +158,7 @@ impl FarView {
             "--grass-clump-radius" => self.grass_clump_radius = source.grass_clump_radius,
             "--grass-colour" | "--no-grass-colour" => self.grass_colour = source.grass_colour,
             "--distant-flora-radius" => self.distant_flora_radius = source.distant_flora_radius,
+            "--distant-detail-radius" => self.distant_detail_radius = source.distant_detail_radius,
             "--distant-tree-radius" => self.distant_tree_radius = source.distant_tree_radius,
             "--full-detail-radius" => self.full_detail_radius = source.full_detail_radius,
             "--mountain-radius" => self.mountain_radius = source.mountain_radius,
@@ -175,6 +183,7 @@ mod tests {
             grass_clump_radius: 10,
             grass_colour: false,
             distant_flora_radius: 5,
+            distant_detail_radius: 7,
             distant_tree_radius: 11,
             full_detail_radius: 9,
             mountain_radius: 20,
@@ -197,6 +206,7 @@ mod tests {
             grass_clump_radius: 99,
             grass_colour: true,
             distant_flora_radius: 9,
+            distant_detail_radius: -2,
             distant_tree_radius: 99,
             full_detail_radius: 99,
             mountain_radius: 99,
@@ -211,6 +221,7 @@ mod tests {
             grass_clump_radius: 24,
             grass_colour: true,
             distant_flora_radius: 8,
+            distant_detail_radius: 0,
             distant_tree_radius: 20,
             full_detail_radius: 16,
             mountain_radius: 60,

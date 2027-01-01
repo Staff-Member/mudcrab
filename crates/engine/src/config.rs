@@ -1148,6 +1148,9 @@ Grass (enabled by default with a valid cache):
                                        (default: 8, maximum: 20); 0 is Skyrim's own distance
   --distant-flora-radius <cells>       draw real bushes and plants out to this cell
                                        (default: 4, maximum: 8); 0 is Skyrim's own distance
+  --distant-detail-radius <cells>      draw rocks, banners, carts and ruins that have no distant model
+                                       out to this cell (default: 6, maximum: 8); 0 is Skyrim's own
+                                       distance
   --full-detail-radius <cells>         keep the real models of rocks, houses and other big objects out
                                        to this cell (default: 8, maximum: 16); 0 is Skyrim's own
   --mountain-radius <cells>            keep the real models of peaks, cliffs and ridges out to this
@@ -2043,6 +2046,10 @@ impl EngineConfig {
                 "--distant-flora-radius" => {
                     config.far_view.distant_flora_radius =
                         detail_radius("--distant-flora-radius", args.next())?;
+                }
+                "--distant-detail-radius" => {
+                    config.far_view.distant_detail_radius =
+                        detail_radius("--distant-detail-radius", args.next())?;
                 }
                 "--full-detail-radius" => {
                     config.far_view.full_detail_radius =

@@ -276,11 +276,16 @@ impl Plugin for StreamingPlugin {
                 PostUpdate,
                 far_mountains::tag_rough_mountains.after(lod_objects::tag_object_cells),
             )
-            .init_resource::<far_flora::FarFlora<true>>()
-            .init_resource::<far_flora::FarFlora<false>>()
+            .init_resource::<far_flora::FarFlora<{ far_flora::TREES }>>()
+            .init_resource::<far_flora::FarFlora<{ far_flora::PLANTS }>>()
+            .init_resource::<far_flora::FarFlora<{ far_flora::DETAILS }>>()
             .add_systems(
                 Update,
-                (far_flora::update::<true>, far_flora::update::<false>)
+                (
+                    far_flora::update::<{ far_flora::TREES }>,
+                    far_flora::update::<{ far_flora::PLANTS }>,
+                    far_flora::update::<{ far_flora::DETAILS }>,
+                )
                     .after(collect_cells)
                     .before(requests::dispatch_scene_requests)
                     .before(update_render_origin),

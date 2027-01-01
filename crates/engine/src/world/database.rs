@@ -44,9 +44,10 @@ pub enum DatabaseRequest {
         cancelled: Arc<AtomicBool>,
         reply: Sender<std::result::Result<LargeReferenceRows, String>>,
     },
-    /// The trees, bushes and plants of an outside cell, without the rest of it.
+    /// The plants of an outside cell, or its [details](is_detail), without the rest of it.
     LoadFlora {
         key: CellKey,
+        details: bool,
         reply: Sender<std::result::Result<Vec<ReferenceRow>, String>>,
     },
     LoadLodChunks {
@@ -1342,6 +1343,46 @@ fn lod_worker(
     }
 }
 
+/// The record flag of an object with a distant model (`MNAM`).
+const HAS_DISTANT_MODEL: u32 = 0x8000;
+/// Smaller objects are a few pixels wide beyond the loaded cells.
+const DETAIL_SIZE: f32 = 200.0;
+
+/// Whether each static object has a distant model.
+fn with_distant_model(tables: &WorldTables) -> TableResult<HashMap<u32, bool>> {
+    let Some(statics) = tables.optional("statics") else {
+        return Ok(HashMap::new());
+    };
+    let [id, flags] = statics.columns(["id", "flags"])?;
+    statics
+        .rows()
+        .map(|row| {
+            let flags: Option<u32> = row.at(flags)?;
+            Ok((row.at(id)?, flags.unwrap_or(0) & HAS_DISTANT_MODEL != 0))
+        })
+        .collect()
+}
+
+/// Whether nothing stands for this object from afar, though it is big enough to be seen. Roads have
+/// copies of their own, and the large references are left out where these are placed.
+fn is_detail(row: &ReferenceRow, distant: &HashMap<u32, bool>) -> bool {
+    let size = (0..3)
+        .map(|axis| row.bounds_max[axis] - row.bounds_min[axis])
+        .fold(0.0, f32::max);
+    row.initially_enabled
+        && !row.enable_state_unresolved
+        && !row.base_is_marker
+        && matches!(row.base_record_type.as_deref(), Some("STAT" | "MSTT"))
+        && row.bounds_valid
+        && size * row.scale >= DETAIL_SIZE
+        && distant.get(&row.base_form_id) == Some(&false)
+        && !is_flora(row)
+        && row.model_path.as_deref().is_some_and(|path| {
+            let path = path.to_ascii_lowercase().replace('/', "\\");
+            !path.starts_with("landscape\\roads\\")
+        })
+}
+
 /// Whether a placed object is a tree, a bush or another plant that stands in the open.
 fn is_flora(row: &ReferenceRow) -> bool {
     row.initially_enabled
@@ -1510,6 +1551,16 @@ fn worker(
         cities: city::read_or_none(tables.as_deref().map_err(String::as_str)),
         real_cities,
     };
+    let distant = tables
+        .as_deref()
+        .ok() // silent-ok: every cell request reports files that do not open.
+        .map(|tables| {
+            with_distant_model(tables).unwrap_or_else(|error| {
+                bevy::log::warn!("no distant details, their records are unusable: {error}");
+                HashMap::new()
+            })
+        })
+        .unwrap_or_default();
     while let Ok(request) = requests.recv() {
         match request {
             DatabaseRequest::Shutdown => break,
@@ -1563,9 +1614,21 @@ fn worker(
                     bevy::log::warn!(?key, %error, "large-reference request failed after cancellation");
                 }
             }
-            DatabaseRequest::LoadFlora { key, reply } => {
+            DatabaseRequest::LoadFlora {
+                key,
+                details,
+                reply,
+            } => {
                 let result = reader.cell(0, key).map(|mut payload| {
-                    payload.references.retain(is_flora);
+                    let for_looks = payload.for_looks;
+                    payload.references.retain(|row| {
+                        if details {
+                            // The walls hide what stands in the streets of a city.
+                            !for_looks.contains(&row.form_id) && is_detail(row, &distant)
+                        } else {
+                            is_flora(row)
+                        }
+                    });
                     payload.references
                 });
                 // silent-ok: nobody waits for a cell that is out of sight again.
@@ -2599,6 +2662,60 @@ pub(crate) mod tests {
                 ("sparse", IVec2::new(-2, -5))
             ]
         );
+    }
+
+    #[test]
+    fn a_detail_is_big_enough_and_has_nothing_that_stands_for_it_from_afar() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE statics(id INTEGER PRIMARY KEY,flags INTEGER);
+                 INSERT INTO statics VALUES(1,0),(2,32768),(3,NULL);",
+            )
+            .unwrap();
+        let distant = with_distant_model(&crate::test_tables(&connection)).unwrap();
+        let row = |base_form_id, kind: &str, model: &str, width| ReferenceRow {
+            form_id: 9,
+            initially_enabled: true,
+            enable_state_unresolved: false,
+            has_multibound_override: false,
+            named_room_target: false,
+            starts_dead: false,
+            cell_id: 1,
+            base_form_id,
+            base_record_type: Some(kind.into()),
+            base_is_marker: false,
+            model_path: Some(model.into()),
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: 2.0,
+            bounds_min: [0.0; 3],
+            bounds_max: [width, 1.0, 1.0],
+            bounds_valid: true,
+            light: None,
+            light_radius_override: None,
+            emittance: None,
+            emittance_day_parts: None,
+            door: None,
+        };
+        let detail = |row: &ReferenceRow| is_detail(row, &distant);
+        let rock = row(1, "STAT", "Landscape\\Rocks\\RockL01.nif", 100.0);
+        assert!(detail(&rock));
+        assert!(detail(&row(3, "MSTT", "Clutter/Banner01.nif", 100.0)));
+        for other in [
+            row(1, "STAT", "Landscape\\Rocks\\RockL01.nif", 99.0),
+            row(2, "STAT", "Landscape\\Rocks\\RockL01.nif", 100.0),
+            row(4, "STAT", "Landscape\\Rocks\\RockL01.nif", 100.0),
+            row(1, "STAT", "Landscape/Roads/RoadChunkM04.nif", 100.0),
+            row(1, "TREE", "Landscape\\Plants\\Shrub.nif", 100.0),
+            row(1, "FURN", "Furniture\\Bed.nif", 100.0),
+            ReferenceRow {
+                initially_enabled: false,
+                ..rock
+            },
+        ] {
+            assert!(!detail(&other), "{other:?}");
+        }
     }
 
     #[test]
