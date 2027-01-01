@@ -6,6 +6,7 @@
 //! STAND-IN(#1321): whoever fights does it until one of both is dead or far away. Nobody flees, and
 //! only the player shoots, blocks and strikes with power.
 
+mod arrest;
 mod cast;
 mod chase;
 mod crime;
@@ -23,7 +24,8 @@ use crate::{
     physics::{PlayerBody, PlayerInput, WalkState},
     routines::{Hunts, RoutineSet},
     streaming::PendingAssetProfile,
-    things::{Holders, Offence, Things},
+    sun::HourPasses,
+    things::{Holders, Justice, Offence, PlayerMoved, Things},
     vitals::{PLAYER_BASE, Vital, Vitals},
     world::components::{FormId, StreamingCamera},
 };
@@ -201,6 +203,11 @@ impl Plugin for FightPlugin {
             .add_message::<cast::SpellHits>()
             .add_message::<Offence>()
             .init_resource::<RuntimeConditions>()
+            .init_resource::<arrest::Led>()
+            .init_resource::<arrest::Resisted>()
+            .add_message::<Justice>()
+            .add_message::<HourPasses>()
+            .add_message::<PlayerMoved>()
             .add_systems(
                 Update,
                 (
@@ -219,7 +226,17 @@ impl Plugin for FightPlugin {
                     (watch::watch, sneak::look_out).chain(),
                     name_foe,
                     hold_off,
-                    (crime::strike, crime::kill, crime::judge, crime::publish).chain(),
+                    (
+                        crime::strike,
+                        crime::kill,
+                        crime::judge,
+                        arrest::carry_out,
+                        arrest::escape,
+                        arrest::come,
+                        arrest::lead,
+                        crime::publish,
+                    )
+                        .chain(),
                     (stand_firm, suffer, chase::chase, fight).chain(),
                     fall_down,
                     lie,

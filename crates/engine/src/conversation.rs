@@ -259,6 +259,20 @@ impl Conversation {
         self.talk.is_some() || self.closing
     }
 
+    /// Somebody speaks to the player first, with a topic of their own. Whoever calls this takes the
+    /// input of the player.
+    pub fn accost(&mut self, entity: Entity, speaker: u32, topic: u32) {
+        self.start(entity, speaker);
+        self.question = Some((speaker, Ask::Say(topic)));
+    }
+
+    /// Ends a conversation because the player is led away. The last words stay for a moment.
+    pub fn break_off(&mut self) {
+        if let Some(talk) = self.close() {
+            self.last_words = LastWords::new(talk.said);
+        }
+    }
+
     fn start(&mut self, entity: Entity, speaker: u32) {
         self.last_words = None;
         self.question = Some((speaker, Ask::Start));

@@ -1,8 +1,8 @@
 //! Crimes of the player: who notices them, and which faction wants gold for them.
 //!
-//! STAND-IN(#1321): guards do not come yet, so nobody arrests the player. Nobody lets a crime of a
-//! friend pass, warns first, or is silenced by being killed later. People asleep see as well as
-//! others. Trespassing, picking locks and pockets are no crimes yet.
+//! STAND-IN(#1321): nobody lets a crime of a friend pass, warns first, or is silenced by being
+//! killed later. People asleep see as well as others. Trespassing, picking locks and pockets are no
+//! crimes yet.
 
 use super::{
     Falls, Fighter, Standing, Struck,
@@ -20,7 +20,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use condition_rules::{Crimes, FormId};
-use inventory_rules::crime::{Crime, Record};
+use inventory_rules::crime::{Bounty, Crime, Record};
 
 /// The player attacked them without a reason.
 #[derive(Component)]
@@ -94,7 +94,7 @@ fn court(things: &Things, crime: Crime, law: Option<u32>, seen: &[Witness]) -> O
 }
 
 /// Writes a crime down, and answers what the player is told.
-fn write_down(
+pub(super) fn write_down(
     things: &Things,
     record: &mut Record,
     crime: Crime,
@@ -173,20 +173,31 @@ pub(super) fn judge(
 /// Lets the conditions of the game know what the player owes.
 pub(super) fn publish(
     (things, holders): (Res<Things>, Res<Holders>),
+    people: Query<(&crate::world::components::FormId, &Actor)>,
+    fresh: Query<(), Added<Actor>>,
     mut conditions: ResMut<RuntimeConditions>,
     mut known: Local<Option<Record>>,
 ) {
-    if !holders.is_changed() && !things.is_added() || known.as_ref() == Some(&holders.crimes) {
+    let is_new = known.as_ref() != Some(&holders.crimes);
+    if !is_new && (fresh.is_empty() || holders.crimes.all().next().is_none()) {
         return;
     }
     let player = FormId(PLAYER_REFERENCE);
     let gold = &mut conditions.inputs_mut().activity_mut().crime_gold;
-    gold.retain(|(who, ..), _| *who != player);
+    gold.clear();
+    let mut note = |who, faction, bounty: Bounty| {
+        gold.insert((who, faction, Crimes::All), bounty.sum());
+        gold.insert((who, faction, Crimes::Violent), bounty.violent);
+        gold.insert((who, faction, Crimes::Nonviolent), bounty.nonviolent);
+    };
     for (faction, bounty) in holders.crimes.all() {
-        let faction = Some(FormId(faction));
-        gold.insert((player, faction, Crimes::All), bounty.sum());
-        gold.insert((player, faction, Crimes::Violent), bounty.violent);
-        gold.insert((player, faction, Crimes::Nonviolent), bounty.nonviolent);
+        note(player, Some(FormId(faction)), bounty);
+    }
+    // Somebody who is asked answers for the faction that they tell.
+    for (id, actor) in &people {
+        if let Some(law) = things.law_of(actor.base_form_id) {
+            note(FormId(id.0), None, holders.crimes.of(law));
+        }
     }
     *known = Some(holders.crimes.clone());
 }

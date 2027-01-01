@@ -141,6 +141,21 @@ impl Bounty {
     }
 }
 
+/// Gold for each day in jail, and the most days.
+///
+/// STAND-IN(#1321): both numbers are unverified. The game has them in settings that its files leave
+/// as they are.
+const A_DAY: u32 = 100;
+const MOST_DAYS: u32 = 7;
+
+/// A time in jail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sentence {
+    /// The faction whose jail it is.
+    pub law: u32,
+    pub days: u32,
+}
+
 /// The crimes of the player that somebody knows of, and those that nobody saw.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -148,6 +163,8 @@ pub struct Record {
     bounties: HashMap<u32, Bounty>,
     /// The value of what was stolen without a witness.
     pub unseen: u32,
+    /// While the player is in jail.
+    pub sentence: Option<Sentence>,
 }
 
 impl Record {
@@ -177,6 +194,26 @@ impl Record {
         };
         *sum = sum.saturating_add(fine);
         fine
+    }
+
+    /// Changes the gold for the violent crimes or for the others. A script does it.
+    pub fn set(&mut self, faction: u32, is_violent: bool, change: impl FnOnce(u32) -> u32) {
+        let bounty = self.bounties.entry(faction).or_default();
+        let sum = if is_violent {
+            &mut bounty.violent
+        } else {
+            &mut bounty.nonviolent
+        };
+        *sum = change(*sum);
+        if bounty.sum() == 0 {
+            self.bounties.remove(&faction);
+        }
+    }
+
+    /// Puts the player into the jail of a faction, for as long as the crimes ask for.
+    pub fn imprison(&mut self, law: u32) -> Sentence {
+        let days = (self.of(law).sum() / A_DAY).clamp(1, MOST_DAYS);
+        *self.sentence.insert(Sentence { law, days })
     }
 
     /// Forgets what a faction wants, and answers how much it was.
@@ -246,6 +283,19 @@ mod tests {
         assert_eq!(record.of(1), Bounty::default());
         assert_eq!(record.clear(WHITERUN), 50);
         assert_eq!(record, Record::default());
+    }
+
+    #[test]
+    fn scripts_change_bounties_and_days_follow_from_them() {
+        let mut record = Record::default();
+        record.set(WHITERUN, true, |gold| gold + 1_040);
+        record.set(WHITERUN, false, |_| 10);
+        assert_eq!(record.of(WHITERUN).sum(), 1_050);
+        assert_eq!(record.imprison(WHITERUN).days, 7);
+        record.set(WHITERUN, true, |_| 0);
+        assert_eq!(record.imprison(WHITERUN).days, 1);
+        record.set(WHITERUN, false, |_| 0);
+        assert_eq!(record.all().count(), 0);
     }
 
     #[test]

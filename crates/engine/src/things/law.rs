@@ -1,15 +1,51 @@
 //! What the player does against the law, and who hears of it.
 
-use super::Things;
-use crate::vitals::PLAYER_BASE;
+use super::{Holders, PlayerMoved, Things};
+use crate::{
+    doors::DoorDestination,
+    papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
+    vitals::PLAYER_BASE,
+};
 use bevy::prelude::*;
+use color_eyre::eyre::Result;
 use inventory_rules::{
     crime::{Crime, Law},
     person,
 };
+use std::{collections::HashMap, sync::Arc};
+use world_data::tables::WorldTables;
 
 /// `IsGuardFaction`, to which all guards belong.
 const GUARDS: u32 = 0x8_6EEE;
+
+/// What becomes of the crimes of the player. Scripts of the talk with a guard ask for it.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Justice {
+    /// The player pays this faction. `stolen`: gives back what was stolen. `goes`: is led out.
+    Pay { law: u32, stolen: bool, goes: bool },
+    /// The player goes to the jail of this faction. `all`: everything is taken away.
+    Jail { law: u32, all: bool },
+    /// The gold that this faction wants is now this much, or this much more.
+    Gold {
+        law: u32,
+        violent: bool,
+        gold: i64,
+        adds: bool,
+    },
+    /// The player does not let this guard arrest them.
+    Resist(u32),
+    /// Nobody fights the player any more.
+    Calm,
+    /// The player sleeps in the jail until the time is over.
+    Serve,
+}
+
+/// The place in a jail and the one before its door.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Jail {
+    pub inside: DoorDestination,
+    pub outside: DoorDestination,
+}
 
 /// The player did something that is forbidden. Whether anybody noticed it is not said.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
@@ -75,6 +111,96 @@ impl Things {
     pub fn courts(&self) -> impl Iterator<Item = u32> {
         let courts = self.laws.iter();
         courts.filter_map(|(id, (law, _))| law.keeps_account().then_some(*id))
+    }
+
+    /// Who hears of crimes against whom, for all people of the game.
+    pub(super) fn note_laws(&mut self) {
+        let laws = self.people.keys();
+        let laws = laws.filter_map(|base| Some((*base, self.law_of(*base)?)));
+        self.law_by_person = Arc::new(laws.collect());
+    }
+
+    pub fn law_by_person(&self) -> Arc<HashMap<u32, u32>> {
+        self.law_by_person.clone()
+    }
+
+    /// The marker of a jail is a door from outside to inside, and that one leads back.
+    pub(super) fn read_jails(&mut self, tables: &WorldTables) -> Result<()> {
+        let wanted = self.laws.iter();
+        let wanted = wanted.filter_map(|(id, (law, _))| Some((*id, law.jail?)));
+        let wanted: Vec<_> = wanted.collect();
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let links = tables.table("door_links")?;
+        let leads = |door: u32| -> Result<Option<DoorDestination>> {
+            let Some(row) = links.first("ref_id", door)? else {
+                return Ok(None);
+            };
+            let world = row.get::<Option<u32>>("destination_worldspace_id")?;
+            let cell = row.get::<Option<u32>>("destination_cell_id")?;
+            Ok(Some(DoorDestination {
+                destination_ref_id: row.get("destination_ref_id")?,
+                interior_cell_id: cell.filter(|_| world.is_none()),
+                worldspace_id: world,
+                arrival_position: [row.get("pos_x")?, row.get("pos_y")?, row.get("pos_z")?],
+                arrival_rotation: [row.get("rot_x")?, row.get("rot_y")?, row.get("rot_z")?],
+            }))
+        };
+        for (law, marker) in wanted {
+            let Some(inside) = leads(marker)? else {
+                continue;
+            };
+            if let Some(outside) = leads(inside.destination_ref_id)? {
+                self.jails.insert(law, Jail { inside, outside });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn jail(&self, law: u32) -> Option<&Jail> {
+        self.jails.get(&law)
+    }
+
+    /// Moves what fits out of the bag of the player into a chest.
+    pub fn take_away(
+        &self,
+        holders: &mut Holders,
+        chest: u32,
+        fits: impl Fn(Option<u32>) -> bool,
+    ) -> Vec<PlayerMoved> {
+        if holders.of(self, chest).is_none() {
+            warn!("the chest {chest:08X} of a jail is missing");
+            return Vec::new();
+        }
+        let gone = holders.player.stacks().iter().copied();
+        let gone: Vec<_> = gone.filter(|stack| fits(stack.owner)).collect();
+        for stack in &gone {
+            holders.player.take(stack.form, stack.count, stack.owner);
+            if let Some(into) = holders.containers.get_mut(&chest) {
+                into.add(stack.form, stack.count, stack.owner);
+            }
+        }
+        let Holders { player, worn, .. } = holders;
+        worn.keep(player);
+        let moved = gone.iter().map(|stack| {
+            let (from, to) = (Some(PLAYER_REFERENCE), Some(chest));
+            PlayerMoved(ItemsMoved::between(from, to, stack.form, stack.count))
+        });
+        moved.collect()
+    }
+
+    /// Gives the player back what a chest keeps.
+    pub fn give_back(&self, holders: &mut Holders, chest: u32) -> Vec<PlayerMoved> {
+        let kept = holders.containers.get_mut(&chest).map(std::mem::take);
+        // silent-ok: a chest that was never opened keeps nothing of the player.
+        let kept = kept.unwrap_or_default();
+        let moved = kept.stacks().iter().map(|stack| {
+            holders.player.add(stack.form, stack.count, stack.owner);
+            let (from, to) = (Some(chest), Some(PLAYER_REFERENCE));
+            PlayerMoved(ItemsMoved::between(from, to, stack.form, stack.count))
+        });
+        moved.collect()
     }
 
     /// Gives somebody a crime faction, for tests.

@@ -1442,8 +1442,9 @@ impl<'a> EngineFacts<'a> {
         let owed = self
             .crime_gold(subject, faction, Crimes::All)
             .ok_or(UnknownReason::Fact("the crime gold"))?;
+        // It is always the player who pays, also when a guard is asked.
         let gold = self
-            .item_count(subject, FormId(0xF))
+            .item_count(FormId(PLAYER_REFERENCE), FormId(0xF))
             .ok_or(UnknownReason::Fact("the gold"))?;
         Ok(f32::from(u8::from(gold.carried >= owed)))
     }
@@ -3129,6 +3130,7 @@ impl GameState for EngineFacts<'_> {
                 Activity::PlayerTeammate => actor.teammate,
                 Activity::OffersServices => actor.services,
                 Activity::TalkedToPlayer => actor.talked,
+                Activity::Alarmed => actor.alarmed,
                 _ => None,
             }
         }) {

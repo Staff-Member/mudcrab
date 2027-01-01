@@ -20,7 +20,7 @@ mod skills;
 
 pub use bag::Bag;
 pub use bag::BagPlugin;
-pub use law::Offence;
+pub use law::{Justice, Offence};
 pub use levels::LevelGained;
 use picks::{Picks, PicksPlugin};
 pub use shop::WantsTrade;
@@ -78,6 +78,7 @@ use shared::{leveled::LeveledList, records::ArchivedRecordData};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::Path,
+    sync::Arc,
 };
 use world_data::tables::WorldTables;
 
@@ -261,6 +262,8 @@ pub struct Things {
     factions: HashMap<u32, Faction>,
     /// How factions answer crimes, and what they are called.
     laws: HashMap<u32, (Law, String)>,
+    law_by_person: Arc<HashMap<u32, u32>>,
+    jails: HashMap<u32, law::Jail>,
     /// How skills grow, and their names, by their place among the skills.
     courses: HashMap<usize, Course>,
     skill_names: HashMap<usize, String>,
@@ -407,6 +410,7 @@ impl Plugin for ThingsPlugin {
             .add_message::<WantsTrade>()
             .add_message::<Learns>()
             .add_message::<Offence>()
+            .add_message::<Justice>()
             .init_resource::<Learned>()
             .add_saved(
                 "skills",
@@ -762,6 +766,8 @@ impl Things {
         })?;
         things.speeds = speeds_by_state(tables)?;
         things.read_places(tables)?;
+        things.read_jails(tables)?;
+        things.note_laws();
         Ok(things)
     }
 
@@ -1783,7 +1789,7 @@ fn use_thing(
     (mut bag, mut pages): (ResMut<bag::Bag>, ResMut<pages::Pages>),
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
     (mut learns, mut sleeps): (MessageWriter<Learns>, MessageWriter<GoesToBed>),
-    mut offences: MessageWriter<Offence>,
+    (mut offences, mut justice): (MessageWriter<Offence>, MessageWriter<Justice>),
 ) {
     let uses = keyboard.just_pressed(KeyCode::KeyE) && input.moves_player();
     let from_page = pages.bypass_change_detection().taken();
@@ -1824,6 +1830,10 @@ fn use_thing(
         return;
     }
     if things.beds.contains_key(&lies.base) {
+        if holders.crimes.sentence.is_some() {
+            justice.write(Justice::Serve);
+            return;
+        }
         if lies
             .owner
             .is_some_and(|owner| owner != crate::vitals::PLAYER_BASE)
