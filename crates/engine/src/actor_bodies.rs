@@ -440,7 +440,7 @@ mod tests {
     #[test]
     fn a_step_fits_everybody_or_ends_early() {
         // Two people just too close together to pass between, as seen on the way to them.
-        let outline = Outline::new(&PERSON, 1.0, 29.0);
+        let outline = Outline::new(&PERSON, 1.0, 28.0);
         let at = Vec2::new(190.0, 0.0);
         let bodies = [Vec2::new(200.0, 47.0), Vec2::new(200.0, -47.0)];
         let limits = bodies.map(|body| outline.limit(at - body, 5.0));
