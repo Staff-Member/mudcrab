@@ -10,6 +10,7 @@
 use crate::{
     config::EngineConfig,
     nif_material::EffectPaletteMaterial,
+    streaming::PendingAssetProfile,
     things::Bag,
     world::components::{FormId, StreamingCamera},
 };
@@ -255,7 +256,8 @@ impl Below<'_, '_> {
 fn turn(
     time: Res<Time<Virtual>>,
     eyes: Query<&GlobalTransform, With<StreamingCamera>>,
-    things: Query<(&Moves, &GlobalTransform)>,
+    // The size of a model is checked first, and that is the size at rest.
+    things: Query<(&Moves, &GlobalTransform), Without<PendingAssetProfile>>,
     mut places: Query<&mut Transform>,
 ) {
     let Ok(eyes) = eyes.single() else { return };
