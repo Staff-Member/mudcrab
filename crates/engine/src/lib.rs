@@ -1,5 +1,6 @@
 pub mod actor_animation;
 pub mod actor_behavior;
+pub mod actor_bodies;
 pub mod actor_body_weight;
 pub mod actor_drive;
 pub mod actor_head;
