@@ -636,6 +636,69 @@ fn the_vendored_bevy_fixes_are_present() {
     check_patches(&vendor("bevy_pbr"), &vendor("bevy_render"));
 }
 
+/// Mudcrab: the upload limit puts off new assets, never a change to one that is already drawn.
+#[test]
+fn a_changed_asset_stays_drawn_when_the_upload_limit_is_used_up() {
+    use bevy::{
+        ecs::system::{SystemParamItem, lifetimeless::SRes},
+        prelude::*,
+        render::render_asset::{
+            ExtractedAssets, PrepareAssetError, PrepareNextFrameAssets, RenderAsset,
+            RenderAssetBytesPerFrameLimiter, RenderAssets, prepare_assets,
+        },
+    };
+
+    #[derive(Asset, TypePath, Clone)]
+    struct Source(u8);
+
+    #[derive(Resource)]
+    struct Nothing;
+
+    struct Prepared(u8);
+
+    impl RenderAsset for Prepared {
+        type SourceAsset = Source;
+        type Param = SRes<Nothing>;
+
+        fn byte_len(_: &Source) -> Option<usize> {
+            Some(1)
+        }
+
+        fn prepare_asset(
+            source: Source,
+            _: AssetId<Source>,
+            _: &mut SystemParamItem<Self::Param>,
+            _: Option<&Self>,
+        ) -> Result<Self, PrepareAssetError<Source>> {
+            Ok(Self(source.0))
+        }
+    }
+
+    let id = |index: u128| AssetId::<Source>::Uuid {
+        uuid: bevy::asset::uuid::Uuid::from_u128(index),
+    };
+    let (drawn, new) = (id(1), id(2));
+    let mut prepared = RenderAssets::<Prepared>::default();
+    prepared.insert(drawn, Prepared(1));
+    let mut app = App::new();
+    app.insert_resource(Nothing)
+        .insert_resource(prepared)
+        .init_resource::<PrepareNextFrameAssets<Prepared>>()
+        .insert_resource(ExtractedAssets::<Prepared> {
+            extracted: vec![(drawn, Source(2)), (new, Source(3))],
+            ..default()
+        })
+        .insert_resource(RenderAssetBytesPerFrameLimiter {
+            max_bytes: Some(1),
+            bytes_written: 1.into(),
+        })
+        .add_systems(Update, prepare_assets::<Prepared>);
+    app.update();
+    let prepared = app.world().resource::<RenderAssets<Prepared>>();
+    assert_eq!(prepared.get(drawn).map(|asset| asset.0), Some(2));
+    assert!(prepared.get(new).is_none());
+}
+
 /// Mudcrab: a crossfade leaves out the same pixels in the prepass, the shadow maps and the
 /// material pass.
 #[test]
