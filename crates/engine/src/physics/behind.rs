@@ -17,7 +17,7 @@ use bevy_rapier3d::prelude::{CollisionGroups, Group, QueryFilter, ReadRapierCont
 
 /// How near and how far the camera can be, and how far one step of the wheel moves it.
 ///
-/// STAND-IN(#1321): unverified.
+/// STAND-IN(#1321): the distances of the original are not measured yet.
 const NEAREST: f32 = 110.0;
 const FARTHEST: f32 = 600.0;
 const STEP: f32 = 40.0;

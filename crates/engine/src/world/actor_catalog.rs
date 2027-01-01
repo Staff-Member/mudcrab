@@ -729,7 +729,7 @@ impl ActorCatalog {
     pub fn parts_of(&self, armour: u32, actor: &Actor) -> Vec<shared::actor_outfits::OutfitPart> {
         let fits = |npc: u32| {
             let model = self.models.get(&npc);
-            model.is_some_and(|it| it.race_id == actor.race_id && it.sex == actor.sex)
+            model.is_some_and(|it| actor.has_body_of(it.race_id, it.sex))
         };
         let outfits = self.outfits.outfits.iter();
         let mut worn = outfits.filter(|outfit| fits(outfit.npc_id)).map(|outfit| {
