@@ -1266,7 +1266,7 @@ fn drive_door_crossing(
                     door = format_args!("{:08X}", active.door.ref_id),
                     resident = root.is_some(),
                     pending_components = pending,
-                    assets_loading = report.as_ref().map_or(0, |report| report.waiting),
+                    assets_loading = ?report.as_ref().map(|report| report.waiting),
                     first_not_loaded = ?report
                         .as_ref()
                         .and_then(|report| report.first_waiting.as_deref()),
