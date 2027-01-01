@@ -3,8 +3,8 @@
 //! The clips of the game say when a foot comes down. What that sounds like follows from the shoe
 //! (`ARMA` to `FSTS`), the gait, and the ground (`IPDS`).
 //!
-//! STAND-IN(#891): what the ground is made of is not known yet. Land is dirt, all else is stone,
-//! and the floors of buildings are wood. The player has no body whose clips could tell a step, so
+//! STAND-IN(#891): the converted data does not hold what objects are made of. Floors of buildings
+//! are wood and all else but land is stone. The player has no body whose clips could tell a step, so
 //! they step by the way they go.
 
 use super::{Hear, ambience::Library};
@@ -12,11 +12,13 @@ use crate::{
     actor_behavior::Behaving,
     actor_drive::{ActorGait, Gait},
     actors::{Actor, ActorOutfit},
+    capture_frame::absolute_creation_position,
+    config::EngineConfig,
     physics::{GROUP_WORLD, MoveMode, MovementTuning, PlayerBody, WalkState},
-    streaming::{ActiveSpace, TerrainCollider},
+    streaming::{ActiveSpace, RenderOrigin, TerrainCollider},
     world::components::StreamingCamera,
 };
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_rapier3d::prelude::{CollisionGroups, Group, QueryFilter, ReadRapierContext};
 use color_eyre::eyre::Result;
 use game_files::plugin::{Record, fields};
@@ -141,40 +143,59 @@ impl Steps {
     }
 
     /// The sounds of a step on a ground.
-    fn sounds(&self, set: u32, way: Way, tag: &str, ground: &str) -> Option<[Option<u32>; 2]> {
+    fn sounds(&self, set: u32, way: Way, tag: &str, ground: u32) -> Option<[Option<u32>; 2]> {
         let list = &self.sets.get(&set)?[way as usize];
         let mut steps = list.iter().filter_map(|step| self.steps.get(step));
         let (_, impacts) = steps.find(|(known, _)| known.eq_ignore_ascii_case(tag))?;
         let impacts = self.impacts.get(impacts)?;
-        let impact = impacts.get(self.names.get(ground)?)?;
+        let impact = impacts.get(&ground)?;
         self.sounds.get(impact).copied()
     }
 }
 
-/// What is under somebody.
-fn ground(
-    physics: &ReadRapierContext,
-    land: &Query<(), With<TerrainCollider>>,
-    inside: bool,
-    feet: Vec3,
-) -> &'static str {
-    let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
-    let hit = physics.single().ok().and_then(|physics| {
-        physics.cast_ray(feet + Vec3::Y * 40.0, Vec3::NEG_Y, 120.0, true, filter)
-    });
-    match hit {
-        Some((ground, _)) if land.contains(ground) => "materialdirt",
-        _ if inside => "materialwood",
-        _ => "materialstone",
+/// Tells what is under somebody.
+#[derive(SystemParam)]
+pub(super) struct Ground<'w, 's> {
+    physics: ReadRapierContext<'w, 's>,
+    land: Query<'w, 's, (), With<TerrainCollider>>,
+    space: Option<Res<'w, ActiveSpace>>,
+    origin: Option<Res<'w, RenderOrigin>>,
+    config: Option<Res<'w, EngineConfig>>,
+}
+
+impl Ground<'_, '_> {
+    /// The material (`MATT`) below the feet.
+    fn under(&self, library: &Library, feet: Vec3) -> Option<u32> {
+        let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+        let hit = self.physics.single().ok().and_then(|physics| {
+            physics.cast_ray(feet + Vec3::Y * 40.0, Vec3::NEG_Y, 120.0, true, filter)
+        });
+        let space = self.space.as_deref();
+        let inside = space.is_some_and(|space| space.interior_cell().is_some());
+        let name = match hit {
+            Some((ground, _)) if self.land.contains(ground) => {
+                if let (Some(space), Some(origin), Some(config)) =
+                    (space, &self.origin, &self.config)
+                {
+                    let world = space.exterior_worldspace(config.worldspace_id());
+                    let at = absolute_creation_position(feet, origin.0);
+                    if let Some(material) = library.land.material(world, at) {
+                        return Some(material);
+                    }
+                }
+                "materialdirt"
+            }
+            _ if inside => "materialwood",
+            _ => "materialstone",
+        };
+        library.steps.names.get(name).copied()
     }
 }
 
 /// Lets the moments of the actors' clips be heard.
 pub(super) fn listen_to_actors(
     library: Res<Library>,
-    physics: ReadRapierContext,
-    land: Query<(), With<TerrainCollider>>,
-    space: Option<Res<ActiveSpace>>,
+    ground: Ground,
     ears: Query<&GlobalTransform, With<StreamingCamera>>,
     actors: Query<(
         &Behaving,
@@ -188,7 +209,6 @@ pub(super) fn listen_to_actors(
     let Ok(ears) = ears.single().map(GlobalTransform::translation) else {
         return;
     };
-    let inside = space.is_some_and(|space| space.interior_cell().is_some());
     for (behaving, actor, outfit, gait, place) in &actors {
         if behaving.moments().is_empty() {
             continue;
@@ -207,8 +227,7 @@ pub(super) fn listen_to_actors(
             } else {
                 let set = library.steps.set_of(actor.race_id, outfit);
                 set.and_then(|set| {
-                    // Whether somebody steps like that at all comes before the look at the ground.
-                    let ground = ground(&physics, &land, inside, at);
+                    let ground = ground.under(&library, at)?;
                     library.steps.sounds(set, way, moment, ground)?[0]
                 })
             };
@@ -240,9 +259,7 @@ pub(super) struct Going {
 /// Lets the player's own steps be heard.
 pub(super) fn listen_to_player(
     library: Res<Library>,
-    physics: ReadRapierContext,
-    land: Query<(), With<TerrainCollider>>,
-    space: Option<Res<ActiveSpace>>,
+    ground: Ground,
     mode: Option<Res<MoveMode>>,
     tuning: Option<Res<MovementTuning>>,
     player: Query<(&Transform, &WalkState), With<PlayerBody>>,
@@ -286,9 +303,9 @@ pub(super) fn listen_to_player(
         going.left = !going.left;
         if going.left { "FootLeft" } else { "FootRight" }
     };
-    let inside = space.is_some_and(|space| space.interior_cell().is_some());
-    let feet = at - Vec3::Y * 60.0;
-    let ground = ground(&physics, &land, inside, feet);
+    let Some(ground) = ground.under(&library, at - Vec3::Y * 60.0) else {
+        return;
+    };
     let way = if runs { Way::Run } else { Way::Walk };
     let steps = &library.steps;
     let set = steps.names.get(SHOES);
@@ -338,20 +355,11 @@ mod tests {
     fn a_step_sounds_by_its_ground_and_way() {
         let steps = steps();
         let sound = |way, tag, ground| steps.sounds(1, way, tag, ground);
-        assert_eq!(
-            sound(Way::Walk, "FootLeft", "materialdirt"),
-            Some([Some(50), Some(51)])
-        );
-        assert_eq!(
-            sound(Way::Walk, "FootLeft", "materialstone"),
-            Some([Some(52), None])
-        );
-        assert_eq!(
-            sound(Way::Run, "FootLeft", "materialdirt"),
-            Some([Some(53), None])
-        );
-        assert_eq!(sound(Way::Run, "FootLeft", "materialstone"), None);
-        assert_eq!(sound(Way::Walk, "FootRight", "materialdirt"), None);
+        assert_eq!(sound(Way::Walk, "FootLeft", 30), Some([Some(50), Some(51)]));
+        assert_eq!(sound(Way::Walk, "FootLeft", 31), Some([Some(52), None]));
+        assert_eq!(sound(Way::Run, "FootLeft", 30), Some([Some(53), None]));
+        assert_eq!(sound(Way::Run, "FootLeft", 31), None);
+        assert_eq!(sound(Way::Walk, "FootRight", 30), None);
     }
 
     #[test]

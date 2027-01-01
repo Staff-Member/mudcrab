@@ -4,7 +4,7 @@
 //! STAND-IN(#891): how often a region plays its sounds and from where is not known. Each has its
 //! chance once a second, from some side of the player.
 
-use super::{Hear, Lasting, Source, Wanted, roll, steps::Steps, swing};
+use super::{Hear, Lasting, Source, Wanted, ground::Land, roll, steps::Steps, swing};
 use crate::{
     capture_frame::absolute_creation_position,
     config::EngineConfig,
@@ -101,6 +101,7 @@ pub(super) struct Library {
     /// The base records of the doors that lead elsewhere.
     gates: HashMap<u32, u32>,
     pub steps: Steps,
+    pub land: Land,
 }
 
 impl Display for Library {
@@ -139,6 +140,10 @@ impl Library {
         }
         let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         library.read_places(&connection)?;
+        match Land::open(connection) {
+            Ok(land) => library.land = land,
+            Err(error) => warn!("all land sounds like dirt: {error:#}"),
+        }
         Ok((library, files))
     }
 

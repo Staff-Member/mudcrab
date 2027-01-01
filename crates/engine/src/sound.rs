@@ -11,6 +11,7 @@
 //! speakers are not done.
 
 mod ambience;
+mod ground;
 mod steps;
 
 use crate::{config::EngineConfig, sun::is_frozen_run, world::components::StreamingCamera};

@@ -467,7 +467,7 @@
     "sound": {
       "layer": 3,
       "owner": "engine",
-      "modules": ["sound", "sound::ambience", "sound::steps"],
+      "modules": ["sound", "sound::ambience", "sound::ground", "sound::steps"],
       "paths": [
         "crates/engine/src/sound.rs",
         "crates/engine/src/sound"
