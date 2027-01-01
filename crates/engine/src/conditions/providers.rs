@@ -17,6 +17,8 @@ type Provider = dyn Fn(RuntimeQuery<'_>) -> Result<f32, UnknownReason> + Send + 
 #[derive(Resource, Clone, Default)]
 pub struct RuntimeConditions {
     pub(super) inputs: RuntimeInputs,
+    /// What people are about.
+    pub(super) duties: crate::routines::Duties,
     functions: Arc<BTreeMap<u16, Arc<Provider>>>,
 }
 
@@ -44,6 +46,9 @@ impl RuntimeConditions {
     pub(super) fn capture(world: &mut World, days: Option<f64>) -> Self {
         // silent-ok: the world can have no plugin providers.
         let mut snapshot = world.get_resource::<Self>().cloned().unwrap_or_default();
+        if let Some(routines) = world.get_resource::<crate::routines::Routines>() {
+            snapshot.duties = routines.duties();
+        }
         snapshot.inputs.capture(world, days);
         snapshot
     }

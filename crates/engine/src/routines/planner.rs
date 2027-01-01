@@ -43,6 +43,8 @@ const DAYS_OF_MONTHS: [u32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 3
 /// The game begins on Sundas, the 17th of Last Seed.
 const FIRST_MONTH: usize = 7;
 const FIRST_DATE: u32 = 17;
+/// The flag of a package whose owner sells, trains or rents out rooms meanwhile.
+const OFFERS_SERVICES: u32 = 1;
 
 /// A point in an interior cell or a worldspace.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -90,6 +92,8 @@ pub struct Errand {
 #[derive(Debug, Default)]
 pub struct Table {
     pub people: HashMap<u32, Errand>,
+    /// Who offers services meanwhile, such as the goods of a shop.
+    pub serving: HashSet<u32>,
     /// Who is in a cell without having been placed there, or comes back to it.
     pub visitors: HashMap<CellKey, Vec<ReferenceRow>>,
     /// Who has gone to another place since the last list, and where they come out.
@@ -417,6 +421,9 @@ impl Planner {
             // Who was away once has a row, and may come back while the cell is loaded.
             if errand.stand.cell() != resident.home.cell() || self.rows.contains_key(&resident.id) {
                 away.push((resident.id, errand.stand));
+            }
+            if self.packages[&package].flags & OFFERS_SERVICES != 0 {
+                table.serving.insert(resident.id);
             }
             table.people.insert(resident.id, errand);
         }
