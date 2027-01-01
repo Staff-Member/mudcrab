@@ -638,6 +638,7 @@ mod tests {
             duration_seconds: 2.0 / 30.0,
             frame_count: 3,
             frames_per_second: 30.0,
+            notes: Vec::new(),
             tracks: vec![
                 TransformTrack {
                     bone_index: 0,

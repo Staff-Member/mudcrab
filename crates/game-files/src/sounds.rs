@@ -127,6 +127,8 @@ pub struct Sounds {
     markers: HashMap<u32, u32>,
     outputs: HashMap<u32, Output>,
     categories: HashMap<u32, Category>,
+    /// Sounds by their names in lowercase, as animations name them.
+    names: HashMap<String, u32>,
 }
 
 impl Sounds {
@@ -146,6 +148,9 @@ impl Sounds {
                 for field in fields(&body) {
                     let (kind, data) = field?;
                     match &kind {
+                        b"EDID" => {
+                            self.names.insert(text(data).to_lowercase(), id);
+                        }
                         b"ANAM" => sound.files.extend(sound_key(&text(data))),
                         b"GNAM" => sound.category = link(data),
                         b"ONAM" => sound.output = link(data),
@@ -223,6 +228,11 @@ impl Sounds {
     pub fn sound(&self, id: u32) -> Option<&Sound> {
         let id = self.markers.get(&id).unwrap_or(&id);
         self.sounds.get(id)
+    }
+
+    /// The sound with a name, whatever its case.
+    pub fn named(&self, name: &str) -> Option<u32> {
+        self.names.get(&name.to_lowercase()).copied()
     }
 
     /// How a sound is heard. One that does not say is as loud everywhere.

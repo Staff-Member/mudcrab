@@ -19,7 +19,7 @@ use crate::{
     world::components::FormId,
 };
 use animation_rules::{
-    behavior::{Behavior, Part},
+    behavior::{Behavior, NodeId, Part},
     character::{Character, plain, read_project},
     clip::{AnimationClip, decode_clip, decode_skeleton},
     graph::Graph,
@@ -289,7 +289,7 @@ pub fn let_live(actor: &mut EntityCommands) {
 
 /// An actor whose bones follow the rules.
 #[derive(Component)]
-pub(crate) struct Behaving {
+pub struct Behaving {
     kind: Arc<Kind>,
     player: Player,
     /// The entity of each bone of the skeleton that the body has.
@@ -298,6 +298,9 @@ pub(crate) struct Behaving {
     moves: bool,
     /// Seconds to skip at the start, so that people who appear together do not move in step.
     ahead: f32,
+    /// Where each clip was in the last frame.
+    clocks: HashMap<NodeId, f32>,
+    moments: Vec<String>,
 }
 
 #[derive(Resource)]
@@ -432,6 +435,8 @@ fn take_over(
                 bones,
                 placed: Vec::new(),
                 moves: false,
+                clocks: HashMap::new(),
+                moments: Vec::new(),
                 // Longer than the longest idle that people start with.
                 ahead: reference.map_or(0.0, |reference| idle_start(reference.0, 10.0)),
             });
@@ -447,6 +452,11 @@ fn animate_actors(time: Res<Time>, mut actors: Query<(Option<&ActorDrive>, &mut 
 }
 
 impl Behaving {
+    /// The words that the clips passed in this frame, such as `FootLeft`.
+    pub fn moments(&self) -> &[String] {
+        &self.moments
+    }
+
     /// Sends an event of the game's data. Rules that do not know it do nothing.
     pub(crate) fn send(&mut self, event: &str) {
         match self.kind.rules.graph.event(event) {
@@ -472,6 +482,8 @@ impl Behaving {
                 self.player.send(event);
             }
         }
+        self.moments.clear();
+        let starts = self.ahead > 0.0;
         let update = self
             .player
             .update(&kind.rules, seconds + self.ahead, |path| {
@@ -492,6 +504,20 @@ impl Behaving {
                 playing.push((clip, layer));
             }
         }
+        // Blended clips step together. The one that counts most tells when.
+        let loudest = playing
+            .iter()
+            .filter(|(clip, _)| !clip.notes.is_empty())
+            .max_by(|(_, a), (_, b)| a.weight.total_cmp(&b.weight));
+        if let Some((clip, layer)) = loudest
+            && let Some(before) = self.clocks.get(&layer.node)
+            && !starts
+        {
+            self.moments = passed(&clip.notes, *before, layer.time).collect();
+        }
+        self.clocks.clear();
+        let clocks = playing.iter().map(|(_, layer)| (layer.node, layer.time));
+        self.clocks.extend(clocks);
         let layers: Vec<_> = playing
             .iter()
             .map(|(clip, layer)| Layer {
@@ -524,6 +550,19 @@ impl Behaving {
     }
 }
 
+/// The words between two moments of a clip. One that starts again passes its end and its start.
+fn passed(notes: &[(f32, String)], before: f32, now: f32) -> impl Iterator<Item = String> + '_ {
+    let between = move |time: f32| {
+        if before <= now {
+            before < time && time <= now
+        } else {
+            before < time || time <= now
+        }
+    };
+    let notes = notes.iter().filter(move |(time, _)| between(*time));
+    notes.map(|(_, word)| word.clone())
+}
+
 fn place_bones(actors: Query<&Behaving, With<Lives>>, mut transforms: Query<&mut Transform>) {
     for behaving in &actors {
         for (bone, placed) in &behaving.placed {
@@ -539,6 +578,17 @@ mod tests {
     use super::*;
     use bevy::tasks::TaskPool;
     use std::time::Instant;
+
+    #[test]
+    fn a_clip_that_starts_again_passes_its_end_and_its_start() {
+        let notes = [(0.1, "FootLeft".to_owned()), (0.6, "FootRight".to_owned())];
+        let words = |before, now| passed(&notes, before, now).collect::<Vec<_>>();
+        assert_eq!(words(0.0, 0.1), ["FootLeft"]);
+        assert!(words(0.1, 0.5).is_empty());
+        assert_eq!(words(0.5, 0.7), ["FootRight"]);
+        assert_eq!(words(0.9, 0.2), ["FootLeft"]);
+        assert!(words(0.7, 0.05).is_empty());
+    }
 
     #[test]
     #[ignore = "needs an installed Skyrim"]
@@ -561,6 +611,8 @@ mod tests {
             placed: Vec::new(),
             moves: false,
             ahead: 0.0,
+            clocks: HashMap::new(),
+            moments: Vec::new(),
         };
         let thigh = |side: &str| {
             let bone = kind.bones.iter().position(|bone| bone.contains(side));

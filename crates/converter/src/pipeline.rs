@@ -10304,6 +10304,7 @@ mod tests {
                     duration_seconds: 1.0 / 30.0,
                     frame_count: 2,
                     frames_per_second: 30.0,
+                    notes: Vec::new(),
                     tracks: vec![animation::TransformTrack {
                         bone_index: 0,
                         bone_name: Some("Bone0".into()),

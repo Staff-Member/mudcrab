@@ -4,7 +4,7 @@
 //! STAND-IN(#891): how often a region plays its sounds and from where is not known. Each has its
 //! chance once a second, from some side of the player.
 
-use super::{Hear, Lasting, Source, Wanted, roll, swing};
+use super::{Hear, Lasting, Source, Wanted, roll, steps::Steps, swing};
 use crate::{
     capture_frame::absolute_creation_position,
     config::EngineConfig,
@@ -100,6 +100,7 @@ pub(super) struct Library {
     doors: HashMap<u32, [Option<u32>; 2]>,
     /// The base records of the doors that lead elsewhere.
     gates: HashMap<u32, u32>,
+    pub steps: Steps,
 }
 
 impl Display for Library {
@@ -130,6 +131,7 @@ impl Library {
         let mut library = Self::default();
         let mut kinds = Sounds::KINDS.to_vec();
         kinds.extend([*b"WTHR", *b"REGN", *b"ASPC", *b"DOOR"]);
+        kinds.extend(Steps::KINDS);
         for (id, record) in plugins.records(&kinds)? {
             if let Err(error) = library.take(id, &record) {
                 warn!("the sound record {id:08X} is not understood: {error:#}");
@@ -216,6 +218,7 @@ impl Library {
                 }
                 self.doors.insert(id, sounds);
             }
+            kind if Steps::KINDS.contains(kind) => self.steps.read(id, record)?,
             _ => self.sounds.read(id, record)?,
         }
         Ok(())

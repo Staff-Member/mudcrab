@@ -11,6 +11,7 @@
 //! speakers are not done.
 
 mod ambience;
+mod steps;
 
 use crate::{config::EngineConfig, sun::is_frozen_run, world::components::StreamingCamera};
 use ambience::{Ambience, Library};
@@ -195,7 +196,12 @@ impl Plugin for SoundPlugin {
                 Update,
                 (
                     give_ears,
-                    (ambience::listen, ambience::listen_to_doors),
+                    (
+                        ambience::listen,
+                        ambience::listen_to_doors,
+                        steps::listen_to_actors,
+                        steps::listen_to_player,
+                    ),
                     start,
                     last,
                     mix,
