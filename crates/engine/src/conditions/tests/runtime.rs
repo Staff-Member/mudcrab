@@ -4307,3 +4307,100 @@ mod additional_context {
         assert!(check(&live, 681, 18).is_err());
     }
 }
+
+#[test]
+fn package_locations_use_the_owning_quest_and_preserve_unmeasured_origins() {
+    use condition_rules::Facts;
+    let db = pack();
+    const OWNER: u32 = 0x860;
+    const TEMPLATE: u32 = 0x861;
+    const QUEST_ID: u32 = 0x862;
+    let inputs = [
+        (0u32, OUTSIDE, 100i32),
+        (8, 4, 50),
+        (2, 0, 25),
+        (3, 0, 30),
+        (3, 0, 0),
+        (0, OUTSIDE, -1),
+        (0, 0, 10),
+    ];
+    let mut fields = vec![(*b"PKCU", [link(7), link(0), link(1)].concat())];
+    for (kind, center, radius) in inputs {
+        fields.push((*b"ANAM", b"Location\0".to_vec()));
+        fields.push((
+            *b"PLDT",
+            [link(kind), link(center), radius.to_le_bytes().to_vec()].concat(),
+        ));
+    }
+    for i in 0..7 {
+        fields.push((*b"UNAM", vec![i]));
+    }
+    insert(&db, TEMPLATE, "PACK", fields);
+    insert(
+        &db,
+        OWNER,
+        "PACK",
+        vec![
+            (*b"QNAM", link(QUEST_ID)),
+            (*b"PKCU", [link(0), link(TEMPLATE), link(1)].concat()),
+        ],
+    );
+    insert(&db, QUEST_ID, "QUST", vec![]);
+    let a = FormId(INSIDE);
+    let b = FormId(OUTSIDE);
+    let p = FormId(OWNER);
+    let ask = |facts: &EngineFacts<'_>, actor, index| {
+        let mut test = item(325);
+        test.parameters[0].raw = Some(index);
+        Functions(facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(actor),
+                package: Some(p),
+                quest: Some(FormId(0x999)),
+                ..Scope::default()
+            },
+        })
+    };
+    let mut live = RuntimeConditions::default();
+    let c = live.inputs_mut().activity_mut();
+    c.distances.insert((a, b), 75.0);
+    c.aliases.insert((FormId(QUEST_ID), 4), Some(b));
+    c.aliases.insert((FormId(0x999), 4), Some(a));
+    let facts = EngineFacts::new(&db, None, None).with_providers(&live);
+    assert_eq!(ask(&facts, a, 0), Ok(1.0));
+    assert_eq!(ask(&facts, a, 1), Ok(0.0));
+    assert_eq!(ask(&facts, b, 0), Ok(1.0));
+    for i in 2..=7 {
+        assert!(ask(&facts, a, i).is_err(), "{i}");
+    }
+    let scenario = scenario::console_scenario(&[
+        "package-range.200.860.2=24.5",
+        "package-range.200.860.3=31",
+        "package-range.200.860.4=0",
+        "package-range.200.860.5=1",
+        "alias.862.4=none",
+    ])
+    .unwrap()
+    .unwrap();
+    let facts = facts.with_scenario(scenario);
+    assert!(ask(&facts, a, 1).is_err());
+    assert_eq!(ask(&facts, a, 2), Ok(1.0));
+    assert_eq!(ask(&facts, a, 3), Ok(0.0));
+    assert!(ask(&facts, b, 2).is_err());
+    assert!(ask(&facts, a, 4).is_err());
+    assert!(ask(&facts, a, 5).is_err());
+    let c = live.inputs_mut().activity_mut();
+    c.package_ranges.insert((a, p, 2), 25.0);
+    c.package_ranges.insert((a, p, 3), f32::NAN);
+    c.within.insert((a, p, 0), false);
+    let facts = EngineFacts::new(&db, None, None).with_providers(&live);
+    assert!(ask(&facts, a, 2).is_err());
+    assert!(ask(&facts, a, 3).is_err());
+    assert_eq!(ask(&facts, a, 0), Ok(0.0));
+    live.inputs_mut().remove_reference(a);
+    assert!(live.inputs_mut().activity_mut().package_ranges.is_empty());
+    for bad in ["package-range.200.860.2=-1", "package-range.200.860.2=NaN"] {
+        assert!(scenario::console_scenario(&[bad]).is_err());
+    }
+}
