@@ -916,7 +916,7 @@ jobs:
           --extract-overwrite
           --workspace-remap "$GITHUB_WORKSPACE"
           --run-ignored only
-          -E 'test(v210_software_gpu_encodes_and_decodes_color_alpha_normals_and_mips) | test(gpu_authored_atlas_software_vulkan_preserves_mips_gutters_padding_and_slots) | test(production_scene_pipeline_shader_uses_real_mesh_bindings) | test(retail_pixel_spec2_)'
+          -E 'test(v210_software_gpu_encodes_and_decodes_color_alpha_normals_and_mips) | test(gpu_authored_atlas_software_vulkan_preserves_mips_gutters_padding_and_slots) | test(production_scene_pipeline_shader_uses_real_mesh_bindings) | test(retail_pixel_spec2_) | test(retail_pixel_soft_light)'
         env:
           WGPU_BACKEND: vulkan
           MUDCRAB_RETAIL_PIXEL: "1"

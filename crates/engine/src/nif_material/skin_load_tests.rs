@@ -1527,6 +1527,10 @@ fn shared_greyscale_texture_loads_as_unorm_under_skyrim() {
 #[ignore = "needs converted data; run with MUDCRAB_LEAF_ASSETS=<folder> and --ignored"]
 fn leaves_of_the_converted_data_take_their_soft_light() {
     let directory = std::env::var_os("MUDCRAB_LEAF_ASSETS").expect("MUDCRAB_LEAF_ASSETS is set");
+    let has_own_width = |material: &StandardMaterial| {
+        let width = material.retail_surface.map(|surface| surface.soft_width);
+        material.retail_soft_map.is_some() && width.is_some_and(|width| width != 0.3)
+    };
     for model in [
         "meshes/landscape/plants/thicket01.glb",
         "meshes/landscape/plants/deadshrub01.glb",
@@ -1560,13 +1564,20 @@ fn leaves_of_the_converted_data_take_their_soft_light() {
                 material.retail_surface.map(|surface| surface.soft_width)
             );
         };
+        let mut soft = 0;
         for (_, material) in app.world().resource::<Assets<StandardMaterial>>().iter() {
             show("standard", material);
+            soft += usize::from(has_own_width(material));
         }
         if let Some(materials) = app.world().get_resource::<Assets<NifDepthMaterial>>() {
             for (_, material) in materials.iter() {
                 show("depth", &material.base);
+                soft += usize::from(has_own_width(&material.base));
             }
         }
+        assert!(
+            soft > 0,
+            "{model}: no leaf has soft light with its own width"
+        );
     }
 }
