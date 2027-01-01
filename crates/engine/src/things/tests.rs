@@ -511,6 +511,20 @@ fn only_the_lock_of_somebody_else_is_broken_into() {
 }
 
 #[test]
+fn whoever_picks_the_door_of_a_home_is_no_guest() {
+    const HOME: u32 = 77;
+    let mut things = things();
+    let mut holders = Holders::default();
+    things.homes.insert(HOME, law::Home::behind(OWNER, 3));
+    assert_eq!(things.intrudes(&holders, HOME), None, "it was open");
+    holders.unlocked.insert(3);
+    assert_eq!(things.intrudes(&holders, HOME).unwrap().against, OWNER);
+    assert_eq!(things.intrudes(&holders, HOME + 1), None);
+    holders.player.add(0x60, 1, None);
+    assert_eq!(things.intrudes(&holders, HOME), None, "with the key");
+}
+
+#[test]
 fn what_the_player_drops_can_be_taken_again() {
     let (mut game, _) = Game::before(1);
     let systems = (drops::fall, drops::show).chain().before(look);

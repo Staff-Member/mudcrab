@@ -1,8 +1,8 @@
 //! Crimes of the player: who notices them, and which faction wants gold for them.
 //!
 //! STAND-IN(#1321): nobody lets a crime of a friend pass, warns first, or is silenced by being
-//! killed later. People asleep see as well as others. Trespassing and picking pockets are no crimes
-//! yet.
+//! killed later. People asleep see as well as others. Picking pockets is no crime yet. Nobody locks
+//! their door for the night, so only doors that are always locked make a trespasser.
 
 use super::{
     Falls, Fighter, Standing, Struck,
@@ -15,6 +15,7 @@ use crate::{
     objectives::ObjectiveNotice,
     papyrus_host::PLAYER_REFERENCE,
     physics::{PlayerBody, WalkState},
+    streaming::ActiveSpace,
     things::{Holders, Offence, Things},
     vitals::PLAYER_BASE,
 };
@@ -70,6 +71,55 @@ pub(super) fn kill(killed: Query<(Entity, &Actor), Killed>, mut offences: Messag
         against: actor.base_form_id,
         silent: Some(entity),
     }));
+}
+
+/// Seconds that the player may stay after they broke in, and between two looks afterwards.
+///
+/// STAND-IN(#1321): people warn first in the game, and how long they wait is unverified.
+const MAY_STAY: f32 = 5.0;
+const LOOKS_AGAIN: f32 = 1.0;
+
+/// A stay in the home of somebody else.
+#[derive(Default)]
+pub(super) struct Stay {
+    cell: Option<u32>,
+    waits: f32,
+    /// What the player owed before somebody was asked. More than that, and it is told.
+    owed: Option<u32>,
+    is_told: bool,
+}
+
+/// Whoever broke into a home and is noticed there trespasses, once for each visit.
+pub(super) fn intrude(
+    time: Res<Time>,
+    (things, holders): (Res<Things>, Res<Holders>),
+    space: Option<Res<ActiveSpace>>,
+    mut stay: Local<Stay>,
+    mut offences: MessageWriter<Offence>,
+) {
+    let cell = space.and_then(|space| space.interior_cell());
+    if stay.cell != cell {
+        *stay = Stay {
+            cell,
+            waits: MAY_STAY,
+            ..default()
+        };
+    }
+    let Some(cell) = cell.filter(|_| !stay.is_told) else {
+        return;
+    };
+    stay.waits -= time.delta_secs();
+    if stay.waits > 0.0 {
+        return;
+    }
+    stay.waits = LOOKS_AGAIN;
+    let owes = holders.crimes.all().map(|(_, bounty)| bounty.sum()).sum();
+    if stay.owed.is_some_and(|owed| owes > owed) {
+        stay.is_told = true;
+        return;
+    }
+    stay.owed = Some(owes);
+    offences.write_batch(things.intrudes(&holders, cell));
 }
 
 /// Somebody who noticed a crime, and the faction that they tell.
@@ -161,7 +211,7 @@ pub(super) fn judge(
             .or_else(|| own.map(|_| offence.against))
             .or_else(|| witnesses.iter().find(|it| it.is_wronged).map(|it| it.law));
         let court = court(&things, offence.crime, law, &witnesses);
-        info!(
+        debug!(
             "{:?} against {:08X}, told to {court:x?}",
             offence.crime, offence.against
         );

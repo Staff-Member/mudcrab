@@ -267,6 +267,7 @@ pub struct Things {
     laws: HashMap<u32, (Law, String)>,
     law_by_person: Arc<HashMap<u32, u32>>,
     jails: HashMap<u32, law::Jail>,
+    homes: HashMap<u32, law::Home>,
     /// How skills grow, and their names, by their place among the skills.
     courses: HashMap<usize, Course>,
     skill_names: HashMap<usize, String>,
@@ -770,6 +771,7 @@ impl Things {
         things.speeds = speeds_by_state(tables)?;
         things.read_places(tables)?;
         things.read_jails(tables)?;
+        things.read_homes(tables)?;
         things.note_laws();
         Ok(things)
     }
@@ -782,9 +784,13 @@ impl Things {
             Ok((row.get::<u32>(0)?, row.get::<Option<&[u8]>>(1)?))
         })? {
             if let Some(data) = data.filter(|data| has_owner(data))
-                && let Some(owner) = number(&decode(data)?, b"XOWN")
+                && let record = decode(data)?
+                && let Some(owner) = number(&record, b"XOWN")
             {
                 owned_cells.insert(id, owner);
+                if !law::is_public(&record) {
+                    self.homes.insert(id, law::Home::of(owner));
+                }
             }
         }
         let details = tables.table("reference_details")?;

@@ -14,6 +14,9 @@ sends the guards.
 - Turning a pick in the lock of a door or a container that has an owner of its own. It costs as much
   as trespassing, 5 gold.
 
+- Being noticed inside a home whose locked door the player opened without its key, once for each visit,
+  after five seconds. Cells that are marked as public are no homes.
+
 ## Who tells it
 
 - Everybody who notices the player at this moment, by the rules for sneaking, is a witness. Somebody

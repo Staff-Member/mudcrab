@@ -229,6 +229,7 @@ impl Plugin for FightPlugin {
                     (
                         crime::strike,
                         crime::kill,
+                        crime::intrude,
                         crime::judge,
                         arrest::carry_out,
                         arrest::escape,

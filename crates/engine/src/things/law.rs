@@ -1,6 +1,6 @@
 //! What the player does against the law, and who hears of it.
 
-use super::{Holders, PlayerMoved, Things};
+use super::{Holders, PlayerMoved, Things, fields};
 use crate::{
     doors::DoorDestination,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
@@ -12,6 +12,7 @@ use inventory_rules::{
     crime::{Crime, Law},
     person,
 };
+use shared::records::ArchivedRecordData;
 use std::{collections::HashMap, sync::Arc};
 use world_data::tables::WorldTables;
 
@@ -45,6 +46,34 @@ pub enum Justice {
 pub struct Jail {
     pub inside: DoorDestination,
     pub outside: DoorDestination,
+}
+
+/// A building that belongs to somebody and is not open to everybody.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Home {
+    owner: u32,
+    /// The locked doors that lead into it.
+    doors: Vec<u32>,
+}
+
+impl Home {
+    pub(super) fn of(owner: u32) -> Self {
+        let doors = Vec::new();
+        Self { owner, doors }
+    }
+
+    #[cfg(test)]
+    pub(super) fn behind(owner: u32, door: u32) -> Self {
+        let doors = vec![door];
+        Self { owner, doors }
+    }
+}
+
+/// Whether everybody may enter a cell (`DATA` flag).
+pub(super) fn is_public(cell: &ArchivedRecordData) -> bool {
+    let data = fields(cell).find(|(tag, _)| *tag == b"DATA");
+    data.and_then(|(_, data)| data.first())
+        .is_some_and(|flags| flags & 0x20 != 0)
 }
 
 /// The player did something that is forbidden. Whether anybody noticed it is not said.
@@ -88,6 +117,41 @@ impl Things {
             against: owner,
             silent: None,
         })
+    }
+
+    /// Who is wronged while the player is in this building. Whoever came through an open door or
+    /// has the key is a guest.
+    pub fn intrudes(&self, holders: &Holders, cell: u32) -> Option<Offence> {
+        let home = self.homes.get(&cell)?;
+        let is_broken = |door: &u32| {
+            let key = self.locks.get(door).and_then(|lock| lock.key);
+            holders.unlocked.contains(door) && key.is_none_or(|key| holders.player.count(key) == 0)
+        };
+        let is_wrong = self.is_of_others(Some(home.owner))
+            && holders.crimes.sentence.is_none()
+            && home.doors.iter().any(is_broken);
+        is_wrong.then_some(Offence {
+            crime: Crime::Trespass,
+            against: home.owner,
+            silent: None,
+        })
+    }
+
+    /// Finds the locked doors of the homes.
+    pub(super) fn read_homes(&mut self, tables: &WorldTables) -> Result<()> {
+        if self.homes.is_empty() || self.locks.is_empty() {
+            return Ok(());
+        }
+        let links = tables.table("door_links")?;
+        for door in self.locks.keys() {
+            if let Some(link) = links.first("ref_id", *door)?
+                && let Some(cell) = link.get::<Option<u32>>("destination_cell_id")?
+                && let Some(home) = self.homes.get_mut(&cell)
+            {
+                home.doors.push(*door);
+            }
+        }
+        Ok(())
     }
 
     /// Whether somebody is this person, or belongs to this faction.
