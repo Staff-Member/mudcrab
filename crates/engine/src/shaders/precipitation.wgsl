@@ -19,7 +19,8 @@ struct FallUniform {
     look: vec4<f32>,
     // The light on them. w: the range of the first turn.
     light: vec4<f32>,
-    // x: the size of a square of the map of roofs. y: squares on its side.
+    // x: the size of a square of the map of roofs. y: squares on its side. zw: the one that the
+    // camera is in.
     roofs: vec4<f32>,
 }
 
@@ -57,6 +58,11 @@ fn random(seed: vec3<u32>) -> vec3<f32> {
 fn roof_over(place: vec3<f32>) -> f32 {
     let side = i32(fall.roofs.y);
     let square = vec2<i32>(floor(place.xz / fall.roofs.x));
+    // Farther away than the map reaches no roof is known.
+    let from_low = square - vec2<i32>(fall.roofs.zw) + side / 2;
+    if any(from_low < vec2<i32>(0)) || any(from_low >= vec2<i32>(side)) {
+        return -1.0e9;
+    }
     let at = ((square % side) + side) % side;
     return textureLoad(roof_heights, at, 0).r;
 }
