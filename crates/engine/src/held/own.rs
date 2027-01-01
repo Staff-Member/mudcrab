@@ -199,7 +199,7 @@ fn hold(
         let Some(hand) = arms.bones.get(HAND).copied() else {
             continue;
         };
-        let weapon = things.best_weapon(&holders.player).map(|(form, _)| form);
+        let weapon = things.held_weapon(&holders).map(|(form, _)| form);
         if weapon == arms.weapon.map(|(form, _)| form) {
             continue;
         }

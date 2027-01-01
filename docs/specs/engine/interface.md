@@ -52,7 +52,7 @@ like the others. Whether the name of the speaker stands before a subtitle of the
 `things/bag/screen.rs` fills `inventorymenu.swf` and `containermenu.swf`, which have the same parts. On the left are the
 shelves, one for each kind of thing, with the titles from the game's settings. Next to them are the things on the open
 shelf. In both lists the chosen line stays in its row. A container shows its own shelves first and those of the player
-below a line. Left and right move between shelves and things, `E` takes, puts away or reads, and `R` takes everything.
+below a line. Left and right move between shelves and things, `E` takes, puts away, reads, puts on or takes off, and `R` takes everything.
 The card shows name, weight and value, and the damage or armour of the record. The bar shows weight and gold.
 
 Words that begin with `$` come from `translate_english.txt`.

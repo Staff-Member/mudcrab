@@ -4,9 +4,8 @@
 //! it. The player has the graph of the first person.
 //!
 //! STAND-IN(#1321): everybody who is struck fights back, until one of both is dead or far away.
-//! Nobody starts a fight, calls for help, flees, blocks or shoots. What is worn does not protect
-//! yet, the player strikes with the best weapon that they carry, and all hits count as those of an
-//! attack without power.
+//! Nobody starts a fight, calls for help, flees, blocks or shoots, and all hits count as those of
+//! an attack without power.
 
 use crate::{
     actor_behavior::{Behaving, Lives, OwnArms},
@@ -48,6 +47,8 @@ const PATIENCE: f32 = 10.0;
 #[derive(Resource, Debug, Default)]
 pub struct Hands {
     pub drawn: bool,
+    /// The weapon that the animations know of.
+    holds: Option<u32>,
 }
 
 /// Somebody who fights.
@@ -127,9 +128,15 @@ fn use_hands(
         return;
     }
     let strikes = buttons.is_some_and(|buttons| buttons.just_pressed(MouseButton::Left));
-    if keys.just_pressed(KeyCode::KeyR) || (strikes && !hands.drawn) {
+    let turns = keys.just_pressed(KeyCode::KeyR) || (strikes && !hands.drawn);
+    let weapon = things.held_weapon(&holders);
+    let form = weapon.map(|(form, _)| form);
+    let changes = hands.drawn && form != hands.holds;
+    if turns {
         hands.drawn = !hands.drawn;
-        let weapon = things.best_weapon(&holders.player);
+    }
+    if turns || changes {
+        hands.holds = form;
         arms.set(
             "iRightHandType",
             hand_type(weapon.map(|(_, weapon)| weapon.hold)),
@@ -153,7 +160,7 @@ fn player_strikes(
     arms: Query<&Behaving, With<OwnArms>>,
     camera: Query<&GlobalTransform, With<StreamingCamera>>,
     (player, physics): (Query<Entity, With<PlayerBody>>, ReadRapierContext),
-    others: Query<(Entity, &GlobalTransform), (With<Actor>, Standing)>,
+    others: Query<(Entity, &GlobalTransform, &Actor), Standing>,
     (things, holders): (Res<Things>, Res<Holders>),
     mut struck: MessageWriter<Struck>,
     mut seed: Local<u32>,
@@ -176,14 +183,16 @@ fn player_strikes(
         None => unarmed.reach,
     };
     let solid = physics.single().ok(); // silent-ok: without solid things nothing is between.
-    let near = others.iter().filter_map(|(entity, place)| {
+    let near = others.iter().filter_map(|(entity, place, actor)| {
         let to = place.translation() - from;
         // From the knees to over the head.
         let is_level = (-250.0..120.0).contains(&to.y);
-        (is_level && reaches(to, ahead, reach, USUAL_WIDTH)).then_some((entity, to))
+        (is_level && reaches(to, ahead, reach, USUAL_WIDTH)).then_some((entity, to, actor))
     });
     let nearest = near.min_by(|a, b| a.1.length().total_cmp(&b.1.length()));
-    let Some((who, to)) = nearest else { return };
+    let Some((who, to, actor)) = nearest else {
+        return;
+    };
     let middle = to + Vec3::Y * 70.0;
     if let (Some(solid), Ok(way)) = (solid, Dir3::new(middle)) {
         let filter = QueryFilter::default().exclude_rigid_body(player);
@@ -210,10 +219,19 @@ fn player_strikes(
         is_sneak: false,
         dice: dice(&mut seed),
     };
+    let other = things.fight_skills(actor.base_form_id);
+    // silent-ok: animals have no armour.
+    let (armor, pieces) = other.map_or((0.0, 0), |(skills, _)| {
+        things.own_armor(actor.base_form_id, &skills)
+    });
     let harm = strike(
         &striker,
         &blow,
-        &Target::default(),
+        &Target {
+            armor,
+            pieces,
+            ..default()
+        },
         Difficulty::default(),
         settings,
     );
@@ -227,7 +245,7 @@ fn player_strikes(
 fn others_strike(
     fighters: Query<(Entity, &Actor, &Fighter, &Behaving, &GlobalTransform), Standing>,
     places: Query<(&GlobalTransform, Has<PlayerBody>)>,
-    things: Res<Things>,
+    (things, holders): (Res<Things>, Res<Holders>),
     mut struck: MessageWriter<Struck>,
     mut seed: Local<u32>,
 ) {
@@ -266,9 +284,18 @@ fn others_strike(
             is_sneak: false,
             dice: dice(&mut seed),
         };
+        // silent-ok: nobody but the player is struck by others yet.
+        let own = is_player
+            .then(|| things.fight_skills(PLAYER_BASE))
+            .flatten();
+        let (armor, pieces) = own.map_or((0.0, 0), |(skills, _)| {
+            things.armor(holders.worn.forms(), &skills, true)
+        });
         let target = Target {
             is_player,
-            ..Target::default()
+            armor,
+            pieces,
+            ..default()
         };
         let harm = strike(&striker, &blow, &target, Difficulty::default(), settings);
         struck.write(Struck {

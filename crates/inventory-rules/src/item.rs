@@ -1,5 +1,6 @@
 //! What can be carried.
 
+use crate::worn::Places;
 /// The kinds of things that a container can hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -54,6 +55,12 @@ pub struct Item {
     pub strength: Option<Strength>,
     /// Whether it is eaten or drunk as a meal, and no potion.
     pub is_food: bool,
+    /// What it takes when it is worn or held.
+    ///
+    /// STAND-IN(#563): a weapon for one hand is always in the right one.
+    pub places: Places,
+    /// Whether armour is heavy or light. Clothes are neither.
+    pub is_heavy: Option<bool>,
     /// Sounds of taking it and of putting it down.
     pub taken: Option<u32>,
     pub put: Option<u32>,
@@ -68,7 +75,7 @@ impl Item {
         let kind = Kind::of(record_type)?;
         let (mut name, mut data, mut potion) = (None, None, None);
         let (mut taken, mut put) = (None, None);
-        let mut armor = None;
+        let (mut armor, mut body, mut looks) = (None, None, None);
         for (tag, field) in fields {
             match tag {
                 b"FULL" => name = name.or(Some(text(field))),
@@ -76,6 +83,10 @@ impl Item {
                 b"YNAM" => taken = long(field, 0).filter(|sound| *sound != 0),
                 b"ZNAM" => put = long(field, 0).filter(|sound| *sound != 0),
                 b"DNAM" if kind == Kind::Armor => armor = long(field, 0),
+                // The older field has flags before the kind.
+                b"BOD2" => body = long(field, 0).zip(long(field, 4)),
+                b"BODT" => body = long(field, 0).zip(long(field, 8)),
+                b"DNAM" if kind == Kind::Weapon => looks = field.first().copied(),
                 b"ENIT" => potion = potion.or(Some(field)),
                 _ => {}
             }
@@ -106,12 +117,27 @@ impl Item {
             Kind::Armor => armor.map(|armor| Strength::Armor(armor as f32 / 100.0)),
             _ => None,
         };
+        let places = match kind {
+            // Great swords, great axes, bows and crossbows.
+            Kind::Weapon if matches!(looks, Some(5..=7 | 9)) => Places::BOTH,
+            Kind::Weapon => Places::RIGHT,
+            // silent-ok: armour without places cannot be worn.
+            Kind::Armor => Places::of_body(body.map_or(0, |(places, _)| places)),
+            _ => Places::default(),
+        };
+        let is_heavy = body.and_then(|(_, kind)| match kind {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        });
         Some(Self {
             kind,
             name: name.unwrap_or_default(),
             value: value.unwrap_or(0),
             weight: weight.filter(|weight| weight.is_finite()).unwrap_or(0.0),
             strength,
+            places,
+            is_heavy: is_heavy.filter(|_| kind == Kind::Armor),
             is_food: is_food.is_some_and(|flags| flags & FOOD != 0),
             taken,
             put,

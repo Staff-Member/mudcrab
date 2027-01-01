@@ -43,9 +43,10 @@ use inventory_rules::{
     book::Book,
     container::Container,
     inventory::Inventory,
-    item::{Item, Kind},
+    item::{Item, Kind, Strength},
     person::{self, Person},
     plant::Plant,
+    worn::Worn,
 };
 use serde::{Deserialize, Serialize};
 use shared::{leveled::LeveledList, records::ArchivedRecordData};
@@ -198,6 +199,8 @@ struct Reading(Receiver<Result<Things>>);
 #[serde(default)]
 pub struct Holders {
     pub player: Inventory,
+    /// What of it the player wears and holds.
+    pub worn: Worn,
     /// By the references of the containers.
     containers: HashMap<u32, Inventory>,
     /// The references of things that are no longer where they were.
@@ -670,6 +673,51 @@ impl Things {
             }
         }
         plain.last().copied()
+    }
+
+    /// The weapon that the player holds. `None` for bare hands.
+    pub fn held_weapon(&self, holders: &Holders) -> Option<(u32, Weapon)> {
+        let mut weapons = holders.worn.forms();
+        weapons.find_map(|form| Some((form, *self.weapons.get(&form)?)))
+    }
+
+    /// The armour of some things with these skills, and how many of them protect.
+    pub fn armor(
+        &self,
+        worn: impl Iterator<Item = u32>,
+        skills: &[f32; SKILLS],
+        is_player: bool,
+    ) -> (f32, u8) {
+        // Their places among the skills.
+        const HEAVY: usize = 5;
+        const LIGHT: usize = 6;
+        let rated = worn.filter_map(|form| {
+            let item = self.item(form)?;
+            match item.strength {
+                Some(Strength::Armor(armor)) if armor > 0.0 => Some((armor, item.is_heavy?)),
+                _ => None,
+            }
+        });
+        rated.fold((0.0, 0), |(whole, pieces), (armor, is_heavy)| {
+            let skill = skills[if is_heavy { HEAVY } else { LIGHT }];
+            let armor = combat_rules::hit::armor(armor, skill, is_player, &self.fight);
+            (whole + armor, pieces + 1)
+        })
+    }
+
+    /// The armour that somebody wears.
+    ///
+    /// STAND-IN(#1321): they wear everything that they can, the later thing in the place of an
+    /// earlier one.
+    pub fn own_armor(&self, base: u32, skills: &[f32; SKILLS]) -> (f32, u8) {
+        let mut worn = Worn::default();
+        for stack in person::belongings(self, base).stacks() {
+            let item = self.item(stack.form);
+            if let Some(item) = item.filter(|item| item.kind == Kind::Armor) {
+                worn.put_on(stack.form, item.places);
+            }
+        }
+        self.armor(worn.forms(), skills, false)
     }
 
     /// Lets somebody who died just now be searched.

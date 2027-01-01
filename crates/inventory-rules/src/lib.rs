@@ -8,3 +8,4 @@ pub mod inventory;
 pub mod item;
 pub mod person;
 pub mod plant;
+pub mod worn;

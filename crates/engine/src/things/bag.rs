@@ -1,7 +1,7 @@
 //! What a container and the player hold, as lists between which things move.
 //!
-//! STAND-IN(#563): things are only taken, put away and read here. Wearing, using and dropping them
-//! come later, and favourites with them.
+//! STAND-IN(#563): things are only taken, put away, worn and read here. Eating, drinking and
+//! dropping them come later, and favourites with them.
 
 mod screen;
 mod shelves;
@@ -117,7 +117,10 @@ impl Shows {
     ) -> Option<PlayerMoved> {
         let (reference, ..) = self.container.as_ref()?;
         let Holders {
-            player, containers, ..
+            player,
+            containers,
+            worn,
+            ..
         } = holders;
         let container = containers.get_mut(reference)?;
         let (from, to) = if own {
@@ -126,6 +129,7 @@ impl Shows {
             (container, player)
         };
         let count = from.take(stack.form, count, stack.owner);
+        worn.keep(if own { from } else { to });
         to.add(stack.form, count, stack.owner);
         let (from, to) = if own {
             (PLAYER_REFERENCE, *reference)
@@ -262,6 +266,15 @@ fn keys(
             if shows.container.is_none() {
                 if things.books.contains_key(&stack.form) {
                     pages.open(&things, &mut holders, stack.form, None);
+                } else if let Some(item) = things.item(stack.form) {
+                    let off = holders.worn.has(stack.form);
+                    if off {
+                        holders.worn.take_off(stack.form);
+                    } else if !holders.worn.put_on(stack.form, item.places) {
+                        return;
+                    }
+                    let sound = if off { item.put } else { item.taken };
+                    hear.write_batch(sound.map(Hear::near));
                 }
             } else {
                 // Gold never moves piece by piece.

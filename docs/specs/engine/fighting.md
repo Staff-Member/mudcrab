@@ -7,7 +7,8 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
 ## What happens
 
 - R draws and puts away. The left mouse button draws if nothing is drawn, and strikes after that.
-- The player strikes with the strongest melee weapon that they carry, or with bare hands.
+- The player strikes with the weapon that they chose in the inventory, or with bare hands.
+- What somebody wears protects them by its armour, its number of pieces and their skills.
 - The animation graph decides when a blow lands. It sends `HitFrame` in the middle of each blow.
   People have their own graph, and the player has the one of the first person.
 - A blow reaches the nearest one who stands close enough and ahead, with nothing solid between.
@@ -31,5 +32,5 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
 
 Each has a stand-in comment in the code: the player always has the bare arms of a
 man of the north, nobody starts a fight or
-calls for help, nobody blocks, flees or shoots, there are no attacks with power, and what somebody
-wears does not protect them. Magic and damage from falls are missing too.
+calls for help, nobody blocks, flees or shoots, and there are no attacks
+with power. Magic and damage from falls are missing too.

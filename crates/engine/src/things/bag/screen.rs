@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use inventory_rules::{
     inventory::{GOLD, Stack},
     item::{Kind, Strength},
+    worn::Places,
 };
 use ui::{Layer, Library, Rows, Screen};
 
@@ -101,6 +102,7 @@ pub(super) fn draw(
         *open = Some(now);
     }
     fill(layer, &things, shows, &view);
+    mark_worn(layer, &things, &holders, &view);
     fill_card(layer, &things, view.stack().filter(|_| !view.on_shelves));
     fill_bar(layer, &library, &things, &holders, &view);
 }
@@ -110,7 +112,8 @@ fn prepare(layer: &mut Layer) {
         layer.set_visible(part, false);
     }
     for row in 0..THINGS.count {
-        layer.set_visible(&format!("{}.EquipIcon", THINGS.path(row)), false);
+        let icon = format!("{}.EquipIcon", THINGS.path(row));
+        layer.set_visible(&format!("{icon}.FavoriteIconInstance"), false);
     }
     layer
         .change()
@@ -134,6 +137,27 @@ fn fill(layer: &mut Layer, things: &Things, shows: &Shows, view: &View) {
     }
     let names: Vec<_> = view.stacks.iter().map(|it| called(things, it)).collect();
     THINGS.fill(layer, view.marked, &names);
+}
+
+/// Shows what the player wears, and in which hand a weapon is.
+fn mark_worn(layer: &mut Layer, things: &Things, holders: &Holders, view: &View) {
+    for row in 0..THINGS.count {
+        let line = THINGS.line(row, view.marked, view.stacks.len());
+        let stack = line.and_then(|line| view.stacks.get(line));
+        let worn = stack.filter(|stack| view.shelf().own && holders.worn.has(stack.form));
+        let places = worn
+            .and_then(|stack| things.item(stack.form))
+            .map(|item| item.places);
+        let label = match places {
+            None => "None",
+            Some(Places { body: 1.., .. }) => "Equipped",
+            Some(Places { left: true, .. }) => "LeftAndRightEquip",
+            Some(_) => "RightEquip",
+        };
+        let icon = format!("{}.EquipIcon", THINGS.path(row));
+        layer.set_visible(&icon, worn.is_some());
+        layer.change().go_to(&icon, label, false);
+    }
 }
 
 fn called(things: &Things, stack: &Stack) -> String {
@@ -206,7 +230,12 @@ fn keys_of(things: &Things, view: &View, is_container: bool) -> Vec<[String; 2]>
             (true, true) => add("E", things.word("sPlace")),
             (true, false) => add("E", things.word("sTake")),
             (false, _) if things.books.contains_key(&stack.form) => add("E", things.word("sRead")),
-            (false, _) => {}
+            (false, _) => {
+                let item = things.item(stack.form);
+                if item.is_some_and(|item| item.places != Places::default()) {
+                    add("E", "$Equip");
+                }
+            }
         }
     }
     if is_container && !view.shelf().own && !view.stacks.is_empty() {
