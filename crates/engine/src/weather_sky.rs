@@ -301,6 +301,8 @@ pub struct WeatherSky {
     /// (sunrise, day, sunset, night). `None` where the record names none. `retail_hdr.rs` mixes
     /// these by [`slot_weights`].
     image_spaces: [Option<u32>; 4],
+    /// The speed of the wind, from 0 to 1.
+    pub wind: Option<f32>,
     /// The cloud layers the weather shows. Empty for a pack without `weather_cloud_layers`.
     pub clouds: Vec<crate::clouds::CloudLook>,
     /// Shown layers whose texture path is unsafe, so they are not drawn.
@@ -385,6 +387,7 @@ impl WeatherSky {
             lighting,
             lighting_omissions,
             image_spaces: weather.image_spaces,
+            wind: (weather.data.wind_speed).map(|speed| f32::from(speed) / 255.0),
             clouds,
             refused_clouds,
         })
@@ -410,6 +413,7 @@ impl WeatherSky {
             lighting: None,
             lighting_omissions: Vec::new(),
             image_spaces: [None; 4],
+            wind: None,
             clouds,
             refused_clouds: Vec::new(),
         }

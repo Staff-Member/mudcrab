@@ -206,6 +206,60 @@ impl Weather {
     }
 }
 
+impl WeatherFog {
+    fn turning_to(&self, next: &Self, share: f32) -> Self {
+        let mix = |from: Option<f32>, to: Option<f32>| match (from, to) {
+            (Some(from), Some(to)) => Some(from + (to - from) * share),
+            (_, to) => to,
+        };
+        Self {
+            day_near: mix(self.day_near, next.day_near),
+            day_far: mix(self.day_far, next.day_far),
+            night_near: mix(self.night_near, next.night_near),
+            night_far: mix(self.night_far, next.night_far),
+            day_power: mix(self.day_power, next.day_power),
+            night_power: mix(self.night_power, next.night_power),
+            day_max: mix(self.day_max, next.day_max),
+            night_max: mix(self.night_max, next.night_max),
+        }
+    }
+}
+
+impl Weather {
+    /// The weather on the way to the next one: `share` of its colours and fog are the next one's.
+    /// The rest, such as clouds and image spaces, is the next one's alone.
+    pub fn turning_to(&self, next: &Self, share: f32) -> Self {
+        let mix = |from: [u8; 3], to: [u8; 3]| {
+            [0, 1, 2].map(|channel| {
+                let (from, to) = (f32::from(from[channel]), f32::from(to[channel]));
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a mix of two bytes is a byte"
+                )]
+                {
+                    (from + (to - from) * share.clamp(0.0, 1.0)).round() as u8
+                }
+            })
+        };
+        let mut mixed = next.clone();
+        for (key, colour) in &mut mixed.colors {
+            if let Some(from) = self.colors.get(key) {
+                *colour = mix(*from, *colour);
+            }
+        }
+        for (time, ambient) in &mut mixed.directional_ambient {
+            if let Some(from) = self.directional_ambient.get(time) {
+                for (colour, from) in ambient.colors.iter_mut().zip(from.colors) {
+                    *colour = mix(from, *colour);
+                }
+            }
+        }
+        mixed.fog = self.fog.turning_to(&next.fog, share.clamp(0.0, 1.0));
+        mixed
+    }
+}
+
 /// An image space (`IMGS`): HDR, cinematic and tint values.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ImageSpace {
@@ -260,6 +314,8 @@ pub struct EnvironmentCatalog {
     game_hour: Option<f64>,
     /// Winning `TimeScale` global (`GLOB` `0x3A` / `TimeScale`) from the pack's `records` table.
     timescale: Option<f64>,
+    /// The weather that shows, if it is not the one at the start, and its look while it changes.
+    shown_weather: Option<(u32, Option<Weather>)>,
     /// Room marker data by cell, in reference ID order.
     room_bounds: HashMap<u32, Vec<RoomBound>>,
     startup_diagnostics: super::startup_diagnostics::StartupDiagnostics,
@@ -649,6 +705,7 @@ impl EnvironmentCatalog {
             startup_diagnostics,
             game_hour,
             timescale,
+            shown_weather: None,
         }
     }
 
@@ -708,6 +765,39 @@ impl EnvironmentCatalog {
 
     pub fn weather(&self, id: u32) -> Option<&Weather> {
         self.weathers.get(&id)
+    }
+
+    /// The form ID of the weather that shows or that is coming.
+    pub fn shown_weather_id(&self) -> u32 {
+        (self.shown_weather.as_ref())
+            .map_or(crate::weather_sky::DEFAULT_WEATHER_FORM_ID, |(id, _)| *id)
+    }
+
+    /// The weather as it looks now.
+    pub fn shown_weather(&self) -> Option<&Weather> {
+        match &self.shown_weather {
+            Some((_, Some(look))) => Some(look),
+            _ => self.weather(self.shown_weather_id()),
+        }
+    }
+
+    /// Shows a weather. `look` differs from its record while it is still coming.
+    pub fn show_weather(&mut self, id: u32, look: Option<Weather>) {
+        self.shown_weather = Some((id, look));
+    }
+
+    /// A weather by its form ID in hexadecimal digits or by its editor ID.
+    pub fn weather_named(&self, name: &str) -> Option<u32> {
+        let number = u32::from_str_radix(name.trim_start_matches("0x"), 16);
+        // silent-ok: a name that is no number is looked up as a name.
+        let number = number.ok().filter(|id| self.weathers.contains_key(id));
+        number.or_else(|| {
+            let same = |weather: &Weather| {
+                (weather.editor_id.as_ref()).is_some_and(|known| known.eq_ignore_ascii_case(name))
+            };
+            let mut named = self.weathers.iter().filter(|(_, weather)| same(weather));
+            named.next().map(|(id, _)| *id)
+        })
     }
 
     pub fn image_space(&self, id: u32) -> Option<&ImageSpace> {

@@ -7,9 +7,7 @@ use crate::{
     sky::WeatherLighting,
     sun::{GameClock, world_sun_direction},
     visual_profile::VisualProfile,
-    weather_sky::{
-        DEFAULT_WEATHER_FORM_ID, LightingGap, gap_label, slot_weights, weather_lighting_at,
-    },
+    weather_sky::{LightingGap, gap_label, slot_weights, weather_lighting_at},
     world::{
         database::{LodObjectAtlas, verify_lod_object_atlas},
         environment::{EnvironmentCatalog, TimeOfDay, interior::AmbientCube},
@@ -470,7 +468,7 @@ fn warn_unlit(config: &EngineConfig, unlit: &mut HashSet<u32>, world: u32, reaso
 
 /// Why world-space LOD lighting has no rows for a world.
 pub(super) fn missing_lighting_reason(catalog: &EnvironmentCatalog, world: u32) -> &'static str {
-    if catalog.weather(DEFAULT_WEATHER_FORM_ID).is_none() {
+    if catalog.shown_weather().is_none() {
         "the default exterior weather is missing"
     } else if catalog
         .worldspace_climate(world)
@@ -489,7 +487,7 @@ pub(super) fn missing_lighting_reason(catalog: &EnvironmentCatalog, world: u32) 
 /// rows unchanged, as before.
 // STAND-IN(#983): use the engine's default exterior weather and light scale.
 fn mudcrab_lighting(catalog: &EnvironmentCatalog, hour: f64, world: u32) -> Option<ObjectLighting> {
-    let weather = catalog.weather(DEFAULT_WEATHER_FORM_ID)?;
+    let weather = catalog.shown_weather()?;
     let timing = catalog
         .worldspace_climate(world)
         .and_then(|id| catalog.sun_timing(id))?;
@@ -533,7 +531,7 @@ fn object_lighting(
     world: u32,
     gaps: &mut Vec<LightingGap>,
 ) -> Option<ObjectLighting> {
-    let weather = catalog.weather(DEFAULT_WEATHER_FORM_ID)?;
+    let weather = catalog.shown_weather()?;
     let timing = catalog
         .worldspace_climate(world)
         .and_then(|id| catalog.sun_timing(id))?;
@@ -584,6 +582,7 @@ fn object_lighting(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::weather_sky::DEFAULT_WEATHER_FORM_ID;
     use crate::world::environment::{DirectionalAmbient, ImageSpace, Weather};
     use bevy::{
         asset::{AssetPlugin, RenderAssetUsages},

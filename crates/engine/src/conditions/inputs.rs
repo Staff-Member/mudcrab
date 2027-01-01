@@ -136,6 +136,8 @@ pub struct RuntimeInputs {
     activity: Option<Arc<super::ActivityContext>>,
     // Capturing the clock must not clone the shared activity maps every frame.
     pub(super) frame_seconds: Option<f32>,
+    /// How far the change of weather is, and the wind.
+    pub(super) weather: (Option<f32>, Option<f32>),
     loads: Arc<HashMap<FormId, (f32, f32)>>,
     procedures: Arc<HashMap<FormId, ProcedureState>>,
     spells: Arc<HashMap<(FormId, SpellSlot), EquippedSpell>>,
@@ -252,6 +254,11 @@ impl RuntimeInputs {
         self.frame_seconds = world
             .get_resource::<bevy::prelude::Time>()
             .map(|clock| clock.delta_secs());
+        self.weather = world
+            .get_resource::<crate::color_pipeline::SceneGradeSource>()
+            .map_or((None, None), |source| {
+                (source.weather_share(), source.wind())
+            });
         // Speed is a graph input in this engine. Duplicate live references are ambiguous.
         let mut drives = world.query::<(&PlacedId, &ActorDrive)>();
         for (id, drive) in drives.iter(world) {

@@ -1,0 +1,347 @@
+//! The weather changes: which one it is follows from the region and the climate, and one turns
+//! slowly into the next. Everything that shows weather reads the record of the moment from
+//! [`EnvironmentCatalog::shown_weather`] and [`SceneGradeSource::weather`].
+//!
+//! Not done yet: rain and snow themselves, lightning, and weather that scripts ask for.
+
+mod choice;
+
+use crate::{
+    color_pipeline::SceneGradeSource,
+    config::EngineConfig,
+    console::{AppConsoleExt, ConsoleCommand},
+    retail_image_space::RetailImageSpaceInputs,
+    streaming::{ActiveSpace, RenderOrigin},
+    sun::{GameClock, is_frozen_run},
+    weather_sky::WeatherSky,
+    world::{
+        components::{CELL_SIZE, StreamingCamera},
+        environment::{EnvironmentCatalog, Weather},
+    },
+};
+use bevy::prelude::*;
+use choice::{Chance, Region, goes_on, pick, region_at};
+use color_eyre::eyre::{Result, eyre};
+use crossbeam_channel::{Receiver, TryRecvError, bounded};
+use game_files::{
+    detection,
+    plugin::{Plugins, fields},
+};
+use std::{
+    collections::HashMap,
+    hash::{BuildHasher, Hasher, RandomState},
+    path::{Path, PathBuf},
+};
+
+/// The shortest and the longest change of weather, in hours of the game.
+/// STAND-IN(#891): the values are those of a game with the same engine; Skyrim's are unverified.
+const CHANGE: (f64, f64) = (0.01, 0.25);
+/// Hours of the game between two questions whether the weather goes on.
+const ASK: f64 = 0.25;
+
+pub struct WeatherPlugin;
+
+impl Plugin for WeatherPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_console_command(command("ForceWeather", "fw", true))
+            .add_console_command(command("SetWeather", "sw", false));
+        let config = app.world().resource::<EngineConfig>();
+        // Pictures and measurements keep one weather.
+        if !config.loads_world() || is_frozen_run(config) {
+            return;
+        }
+        let given = config.texture_folders().1.map(Path::to_owned);
+        let pack = config.assets_dir().to_owned();
+        let (answer, lists) = bounded(1);
+        let started = std::thread::Builder::new()
+            .name("weather".into())
+            .spawn(move || answer.send(Lists::read(given, &pack)));
+        if let Err(error) = started {
+            warn!("the weather stays as it is: {error}");
+            return;
+        }
+        app.insert_resource(Sky {
+            reading: Some(lists),
+            lists: Lists::default(),
+            began: 0.0,
+            next_look: 0.0,
+            place: None,
+            turn: None,
+            wish: None,
+        })
+        .add_systems(Update, (choose, turn).chain());
+    }
+}
+
+/// What the game files say about the choice.
+#[derive(Default)]
+struct Lists {
+    regions: Vec<Region>,
+    volatility: HashMap<u32, u8>,
+    globals: HashMap<u32, f32>,
+}
+
+impl Lists {
+    fn read(given: Option<PathBuf>, pack: &Path) -> Result<Self> {
+        let data = given
+            .or_else(detection::find_skyrim_data_dir)
+            .ok_or_else(|| eyre!("the game is not found"))?;
+        let names = crate::routines::load_order(&pack.join("skyrim_world.db"))?;
+        let plugins = Plugins::open(&data, &names)?;
+        let mut lists = Self::default();
+        let mut records: Vec<_> = plugins
+            .records(&[*b"REGN", *b"CLMT", *b"GLOB"])?
+            .into_iter()
+            .collect();
+        records.sort_unstable_by_key(|(id, _)| *id);
+        for (id, record) in records {
+            if record.kind == *b"REGN" {
+                lists.regions.extend(Region::read(&record)?);
+                continue;
+            }
+            for field in fields(&record.body()?) {
+                match field? {
+                    (kind, data) if kind == *b"TNAM" && record.kind == *b"CLMT" => {
+                        lists.volatility.extend(data.get(4).map(|byte| (id, *byte)));
+                    }
+                    (kind, data) if kind == *b"FLTV" => {
+                        let value = data.first_chunk().map(|value| f32::from_le_bytes(*value));
+                        lists.globals.extend(value.map(|value| (id, value)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(lists)
+    }
+}
+
+/// Whose list counts: the worldspace, and the region in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Place {
+    world: u32,
+    region: Option<usize>,
+}
+
+/// One weather turning into another.
+struct Turn {
+    from: (u32, Weather),
+    /// Hours of the game since the start.
+    began: f64,
+    hours: f64,
+}
+
+/// The weather and its changes.
+#[derive(Resource)]
+struct Sky {
+    reading: Option<Receiver<Result<Lists>>>,
+    lists: Lists,
+    began: f64,
+    next_look: f64,
+    place: Option<Place>,
+    turn: Option<Turn>,
+    /// The next weather, and whether it comes at once.
+    wish: Option<(u32, bool)>,
+}
+
+/// Hours of the game since the start.
+fn hours(clock: &GameClock) -> f64 {
+    clock.days() * 24.0 + clock.hour()
+}
+
+/// At least 0 and below 1.
+fn roll() -> f32 {
+    let bits = RandomState::new().build_hasher().finish();
+    f32::from(u16::try_from(bits >> 48).unwrap_or(0)) / 65_536.0
+}
+
+/// Decides on the next weather.
+fn choose(
+    mut sky: ResMut<Sky>,
+    clock: Option<Res<GameClock>>,
+    space: Option<Res<ActiveSpace>>,
+    config: Res<EngineConfig>,
+    origin: Option<Res<RenderOrigin>>,
+    catalog: Option<Res<EnvironmentCatalog>>,
+    camera: Query<&GlobalTransform, With<StreamingCamera>>,
+) {
+    match sky.reading.as_ref().map(Receiver::try_recv) {
+        None => {}
+        Some(Err(TryRecvError::Empty)) => return,
+        Some(Ok(Ok(lists))) => {
+            debug!("{} regions have weather of their own", lists.regions.len());
+            (sky.lists, sky.reading) = (lists, None);
+        }
+        Some(Ok(Err(error))) => {
+            warn!("only the climate decides about the weather: {error:#}");
+            sky.reading = None;
+        }
+        Some(Err(TryRecvError::Disconnected)) => sky.reading = None,
+    }
+    let (Some(clock), Some(space), Some(origin), Some(catalog)) = (clock, space, origin, catalog)
+    else {
+        return;
+    };
+    // In a building the weather outside goes on as it is.
+    if space.interior_cell().is_some() {
+        return;
+    }
+    let Ok(camera) = camera.single() else {
+        return;
+    };
+    let world = space.exterior_worldspace(config.worldspace_id());
+    let at = camera.translation();
+    #[allow(clippy::cast_precision_loss, reason = "a grid number is small")]
+    let at = [
+        origin.0.x as f32 * CELL_SIZE + at.x,
+        origin.0.y as f32 * CELL_SIZE - at.z,
+    ];
+    let place = Place {
+        world,
+        region: region_at(&sky.lists.regions, world, at),
+    };
+    let now = hours(&clock);
+    let before = sky.place.replace(place);
+    if before == Some(place) && now < sky.next_look {
+        return;
+    }
+    sky.next_look = now + ASK;
+    let climate = catalog.worldspace_climate(world);
+    let list: Vec<Chance> = match place.region {
+        Some(region) => sky.lists.regions[region].weathers.clone(),
+        None => climate
+            .map_or(&[][..], |climate| catalog.climate_weathers(climate))
+            .iter()
+            .filter_map(|entry| {
+                Some(Chance {
+                    weather: entry.weather?,
+                    chance: entry.chance,
+                    global: entry.chance_global,
+                })
+            })
+            .collect(),
+    };
+    let shown = catalog.shown_weather_id();
+    // silent-ok: without the byte the climate is as calm as can be.
+    let volatility = climate.and_then(|climate| sky.lists.volatility.get(&climate).copied());
+    let listed = list
+        .iter()
+        .any(|entry| entry.weather == shown && entry.chance > 0);
+    if before.is_some() && listed && goes_on(now - sky.began, volatility.unwrap_or(0), roll()) {
+        return;
+    }
+    let next = pick(&list, |id| sky.lists.globals.get(&id).copied(), roll());
+    if let Some(next) = next {
+        sky.began = now;
+        // Whoever comes from another world finds the weather there as it is.
+        let at_once = before.is_none_or(|before| before.world != world);
+        sky.wish = Some((next, at_once));
+    }
+}
+
+/// Shows the weather of the moment.
+fn turn(
+    mut sky: ResMut<Sky>,
+    clock: Option<Res<GameClock>>,
+    catalog: Option<ResMut<EnvironmentCatalog>>,
+    source: Option<ResMut<SceneGradeSource>>,
+    image_space: Option<ResMut<RetailImageSpaceInputs>>,
+    space: Option<Res<ActiveSpace>>,
+    config: Res<EngineConfig>,
+) {
+    let (Some(clock), Some(mut catalog), Some(mut source), Some(space)) =
+        (clock, catalog, source, space)
+    else {
+        return;
+    };
+    if sky.wish.is_none() && sky.turn.is_none() {
+        return;
+    }
+    let now = hours(&clock);
+    if let Some((id, at_once)) = sky.wish.take() {
+        let Some(next) = catalog.weather(id) else {
+            warn!("there is no weather {id:08X}");
+            return;
+        };
+        let before = catalog.shown_weather_id();
+        if id == before && sky.turn.is_none() && !at_once {
+            return;
+        }
+        // silent-ok: a weather without the byte changes as fast as can be.
+        let pace = f64::from(next.data.transition_delta.unwrap_or(0)) / 255.0;
+        info!(
+            "the weather turns to {}",
+            next.editor_id.as_deref().unwrap_or("one without a name")
+        );
+        sky.turn = catalog
+            .shown_weather()
+            .filter(|_| !at_once)
+            .map(|from| Turn {
+                from: (before, from.clone()),
+                began: now,
+                hours: CHANGE.0 + (CHANGE.1 - CHANGE.0) * pace,
+            });
+        catalog.show_weather(id, None);
+    }
+    let id = catalog.shown_weather_id();
+    let Some(next) = catalog.weather(id).cloned() else {
+        return;
+    };
+    let world = space.exterior_worldspace(config.worldspace_id());
+    let timing = catalog
+        .worldspace_climate(world)
+        .and_then(|climate| catalog.sun_timing(climate));
+    let Some(timing) = timing else {
+        return;
+    };
+    #[allow(clippy::cast_possible_truncation, reason = "a share is at most 1")]
+    let share = sky.turn.as_ref().map_or(1.0, |turn| {
+        ((now - turn.began) / turn.hours).clamp(0.0, 1.0) as f32
+    });
+    let from = sky.turn.as_ref().filter(|_| share < 1.0);
+    let mixed = from.map(|turn| turn.from.1.turning_to(&next, share));
+    match WeatherSky::from_weather(id, mixed.as_ref().unwrap_or(&next), timing) {
+        Ok(look) => source.weather = Some(look),
+        Err(error) => warn!("the sky keeps its look: {error}"),
+    }
+    let before =
+        from.and_then(|turn| WeatherSky::from_weather(turn.from.0, &turn.from.1, timing).ok());
+    let before = before.map(|before| (before, share));
+    if let Some(mut image_space) = image_space {
+        image_space.weather_transition = before.clone();
+    }
+    source.turning = before;
+    catalog.show_weather(id, mixed);
+    if share >= 1.0 {
+        sky.turn = None;
+    }
+}
+
+/// `fw` and `sw`: a weather by its number or its name.
+fn command(name: &'static str, short: &'static str, at_once: bool) -> ConsoleCommand {
+    ConsoleCommand {
+        name,
+        short: Some(short),
+        usage: "<weather: form ID or editor ID>",
+        help: if at_once {
+            "show a weather at once"
+        } else {
+            "turn slowly to a weather"
+        },
+        handler: Box::new(move |world, args| {
+            let [wanted] = args else {
+                return Err("name one weather by its form ID or editor ID".to_owned());
+            };
+            let catalog = world.get_resource::<EnvironmentCatalog>();
+            let catalog = catalog.ok_or("there is no world with weather")?;
+            let id = catalog
+                .weather_named(wanted)
+                .ok_or_else(|| format!("there is no weather {wanted}"))?;
+            let now = world.get_resource::<GameClock>().map_or(0.0, hours);
+            let sky = world.get_resource_mut::<Sky>();
+            let mut sky = sky.ok_or("the weather does not change in this run")?;
+            (sky.wish, sky.began) = (Some((id, at_once)), now);
+            Ok(format!("the weather becomes {id:08X}"))
+        }),
+    }
+}

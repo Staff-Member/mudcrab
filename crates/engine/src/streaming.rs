@@ -5243,7 +5243,8 @@ fn validate_spawned_transforms_and_bounds(
         })
     })?;
     let local_matrix = root_local.to_matrix();
-    if matrix_max_difference(local_matrix, world_transform.0) > 1.0e-4 {
+    // Somebody who came in through a door walks on before the model is there.
+    if !actor_scene && matrix_max_difference(local_matrix, world_transform.0) > 1.0e-4 {
         return Err(TransformBoundsError::Other(
             "WorldTransform differs from the spawned reference Transform".to_owned(),
         ));
