@@ -128,13 +128,20 @@ pub fn region_at(regions: &[Region], world: u32, at: [f32; 2]) -> Option<usize> 
         .map(|(number, _)| number)
 }
 
+impl Chance {
+    /// How likely it is now. The value of a global comes before the record's own number.
+    pub fn now(&self, global: impl Fn(u32) -> Option<f32>) -> f32 {
+        #[allow(clippy::cast_precision_loss, reason = "a chance is a small number")]
+        match self.global {
+            Some(id) => global(id).unwrap_or(0.0).max(0.0),
+            None => self.chance.max(0) as f32,
+        }
+    }
+}
+
 /// Draws a weather. `roll` is at least 0 and below 1.
 pub fn pick(list: &[Chance], global: impl Fn(u32) -> Option<f32>, roll: f32) -> Option<u32> {
-    #[allow(clippy::cast_precision_loss, reason = "a chance is a small number")]
-    let chance = |entry: &Chance| match entry.global {
-        Some(id) => global(id).unwrap_or(0.0).max(0.0),
-        None => entry.chance.max(0) as f32,
-    };
+    let chance = |entry: &Chance| entry.now(&global);
     let sum: f32 = list.iter().map(chance).sum();
     let mut left = roll * sum;
     let mut likely = list.iter().filter(|entry| chance(entry) > 0.0).peekable();

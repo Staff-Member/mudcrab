@@ -148,6 +148,8 @@ pub struct Weather {
     pub fog: WeatherFog,
     /// `IMSP`, indexed like [`TimeOfDay::ALL`].
     pub image_spaces: [Option<u32>; 4],
+    /// The same of the weathers that this one still turns from, each with its share of the whole.
+    pub image_spaces_before: Vec<SharedForms>,
     /// `NAM0` colours by colour type (`sky_upper`, `fog_near`, `ambient`, `sunlight`, ...).
     pub colors: HashMap<(String, TimeOfDay), [u8; 3]>,
     pub directional_ambient: HashMap<TimeOfDay, DirectionalAmbient>,
@@ -212,6 +214,7 @@ impl Weather {
 
     /// How strong the glare of the sun is, from 0 to 1. A weather without the byte has none.
     pub fn sun_glare(&self) -> f32 {
+        // STAND-IN(#891): without the byte the sun has no glare.
         f32::from(self.data.sun_glare.unwrap_or(0)) / 255.0
     }
 
@@ -251,7 +254,19 @@ impl WeatherFog {
     }
 }
 
+/// The image spaces of a weather by day part, and its share of the whole.
+pub type SharedForms = ([Option<u32>; 4], f32);
+
 impl Weather {
+    /// Its image spaces and those of the weathers that it still turns from. Their shares are 1
+    /// together.
+    pub fn image_space_shares(&self) -> Vec<SharedForms> {
+        let before = &self.image_spaces_before;
+        let left: f32 = before.iter().map(|(_, share)| share).sum();
+        let own = (self.image_spaces, (1.0 - left).max(0.0));
+        std::iter::once(own).chain(before.iter().copied()).collect()
+    }
+
     /// The weather while lightning lights it with a strength from 0 to 1 (SPEC-4 section 6.5).
     /// A weather that names no colour for its lightning stays as it is.
     pub fn lit_by_lightning(&self, strength: f32) -> Self {
@@ -292,7 +307,8 @@ impl Weather {
     }
 
     /// The weather on the way to the next one: `share` of its colours and fog are the next one's.
-    /// The rest, such as clouds and image spaces, is the next one's alone.
+    /// Of the image spaces both are kept with their shares. The rest, such as clouds, is the next
+    /// one's alone.
     pub fn turning_to(&self, next: &Self, share: f32) -> Self {
         let mix = |from: [u8; 3], to: [u8; 3]| {
             [0, 1, 2].map(|channel| {
@@ -323,7 +339,13 @@ impl Weather {
         if let (Some(from), Some(to)) = (self.data.sun_glare, next.data.sun_glare) {
             mixed.data.sun_glare = Some(mix([from; 3], [to; 3])[0]);
         }
-        mixed.fog = self.fog.turning_to(&next.fog, share.clamp(0.0, 1.0));
+        let share = share.clamp(0.0, 1.0);
+        mixed.fog = self.fog.turning_to(&next.fog, share);
+        let before = self.image_space_shares();
+        let before = before
+            .into_iter()
+            .map(|(forms, of)| (forms, of * (1.0 - share)));
+        mixed.image_spaces_before = before.filter(|(_, share)| *share > 0.0).collect();
         mixed
     }
 }
@@ -869,6 +891,7 @@ impl EnvironmentCatalog {
 
     /// The form ID of the weather that shows or that is coming.
     pub fn shown_weather_id(&self) -> u32 {
+        // STAND-IN(#891): a fixed weather shows until the first one is chosen.
         (self.shown_weather.as_ref())
             .map_or(crate::weather_sky::DEFAULT_WEATHER_FORM_ID, |(id, _)| *id)
     }
@@ -1455,6 +1478,7 @@ fn read_weathers(
                         night_max: row.get(9)?,
                     },
                     image_spaces: [row.get(10)?, row.get(11)?, row.get(12)?, row.get(13)?],
+                    image_spaces_before: Vec::new(),
                     data: WeatherData {
                         wind_speed: row.get(14)?,
                         transition_delta: row.get(15)?,

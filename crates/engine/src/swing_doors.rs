@@ -139,7 +139,9 @@ fn placed_doors(tables: &WorldTables) -> TableResult<Vec<(u32, String, bool, boo
             continue;
         };
         if let Some(model) = row.get::<Option<&str>>("model_path")? {
-            models.insert(base, model.to_lowercase().replace('\\', "/"));
+            let model = model.to_lowercase().replace('\\', "/");
+            let model = model.strip_prefix("meshes/").unwrap_or(&model);
+            models.insert(base, model.to_owned());
         }
     }
     let (links, details) = (
@@ -275,8 +277,10 @@ fn hang(
     nodes: Query<(&Name, &Transform)>,
     extras: Query<&GltfSceneExtras>,
     fresh: Query<(), Added<GltfSceneExtras>>,
+    mut ready: RemovedComponents<PendingAssetProfile>,
 ) {
-    if fresh.is_empty() {
+    // A door can wait for its turn long after its model has come.
+    if ready.read().count() == 0 && fresh.is_empty() {
         return;
     }
     for (entity, id) in &placed {

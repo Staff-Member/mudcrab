@@ -48,7 +48,7 @@
 
 use crate::sky::{FogRamp, SkyPalette, WeatherLighting};
 use crate::sun::SunTiming;
-use crate::world::environment::{EnvironmentCatalog, TimeOfDay, Weather};
+use crate::world::environment::{EnvironmentCatalog, SharedForms, TimeOfDay, Weather};
 use bevy::prelude::{Color, Vec3};
 
 /// `SkyrimClear` (`WTHR` 0x0000081A). The engine's sky has always been this weather. Retail picks
@@ -301,6 +301,8 @@ pub struct WeatherSky {
     /// (sunrise, day, sunset, night). `None` where the record names none. `retail_hdr.rs` mixes
     /// these by [`slot_weights`].
     image_spaces: [Option<u32>; 4],
+    /// These and the ones of the weathers that this one still turns from, with their shares.
+    image_space_shares: Vec<SharedForms>,
     /// The speed of the wind, from 0 to 1.
     pub wind: Option<f32>,
     /// The colours of the sun, its glare, the moons and the stars, in the order of the day parts.
@@ -402,8 +404,9 @@ impl WeatherSky {
             lighting,
             lighting_omissions,
             image_spaces: weather.image_spaces,
+            image_space_shares: weather.image_space_shares(),
             wind: weather.wind_speed(),
-            // A body without a colour is not drawn.
+            // STAND-IN(#891): a body whose colour the record lacks is not drawn.
             bodies: ["sun", "sun_glare", "moon_glare", "stars"]
                 .map(|name| TimeOfDay::ALL.map(|time| weather.color(name, time).unwrap_or([0; 3]))),
             glare: weather.sun_glare(),
@@ -432,6 +435,7 @@ impl WeatherSky {
             lighting: None,
             lighting_omissions: Vec::new(),
             image_spaces: [None; 4],
+            image_space_shares: vec![([None; 4], 1.0)],
             wind: None,
             bodies: [[[0; 3]; 4]; 4],
             glare: 0.0,
@@ -467,6 +471,11 @@ impl WeatherSky {
     /// The weather's `IMSP` forms, indexed like [`TimeOfDay::ALL`]. `None` where it names none.
     pub fn image_space_forms(&self) -> [Option<u32>; 4] {
         self.image_spaces
+    }
+
+    /// These forms and those of the weathers that it still turns from, with their shares.
+    pub fn image_space_shares(&self) -> &[SharedForms] {
+        &self.image_space_shares
     }
 
     /// Reads [`DEFAULT_WEATHER_FORM_ID`] from the catalog, with the sun timing of the climate of

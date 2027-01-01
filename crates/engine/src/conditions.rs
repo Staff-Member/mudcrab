@@ -3217,15 +3217,26 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn weather_share(&self, kind: WeatherKind) -> Option<f32> {
-        let weather = self.fields(self.weather?, "WTHR")?;
-        let flags = weather.find(b"DATA")?.get(WEATHER_FLAGS)?;
         let flag = match kind {
             WeatherKind::Pleasant => 0x1,
             WeatherKind::Cloudy => 0x2,
             WeatherKind::Rainy => 0x4,
             WeatherKind::Snowy => 0x8,
         };
-        Some(f32::from(u8::from(flags & flag != 0)))
+        let is = |weather| {
+            let weather = self.fields(weather, "WTHR")?;
+            let flags = weather.find(b"DATA")?.get(WEATHER_FLAGS)?;
+            Some(f32::from(u8::from(flags & flag != 0)))
+        };
+        let now = is(self.weather?)?;
+        let leaving = self.providers.and_then(|live| live.inputs.leaving);
+        Some(match leaving {
+            Some((before, share)) => {
+                let before = is(before)?;
+                before + (now - before) * share
+            }
+            None => now,
+        })
     }
 
     /// SplitMix64, which needs nothing but a seed.
@@ -5480,7 +5491,9 @@ mod tests {
         let connection = pack();
         let mut rain = vec![0; 19];
         rain[WEATHER_FLAGS] = 0x14;
-        insert(&connection, 0x1A0, "WTHR", vec![(*b"DATA", rain)]);
+        insert(&connection, 0x1A0, "WTHR", vec![(*b"DATA", rain.clone())]);
+        rain[WEATHER_FLAGS] = 0x1;
+        insert(&connection, 0x1A1, "WTHR", vec![(*b"DATA", rain)]);
         let facts = EngineFacts::new(&connection, None, None);
         assert_eq!(facts.weather(), None);
         assert_eq!(facts.weather_share(WeatherKind::Rainy), None);
@@ -5492,6 +5505,13 @@ mod tests {
         assert_eq!(facts.weather_share(WeatherKind::Cloudy), Some(0.0));
         assert_eq!(facts.weather_share(WeatherKind::Snowy), Some(0.0));
         assert_eq!(facts.weather_share(WeatherKind::Pleasant), Some(0.0));
+        let mut live = RuntimeConditions::default();
+        live.inputs.leaving = Some((0x1A1, 0.25));
+        let turning = EngineFacts::new(&connection, None, None)
+            .with_weather(Some(0x1A0))
+            .with_providers(&live);
+        assert_eq!(turning.weather_share(WeatherKind::Rainy), Some(0.25));
+        assert_eq!(turning.weather_share(WeatherKind::Pleasant), Some(0.75));
         let rolls: Vec<_> = (0..2000).map(|_| facts.random_percent().unwrap()).collect();
         assert!(
             rolls

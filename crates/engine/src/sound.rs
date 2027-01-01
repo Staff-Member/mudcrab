@@ -219,7 +219,7 @@ impl Plugin for SoundPlugin {
                         by_name,
                         ambience::listen,
                         ambience::listen_to_doors,
-                        steps::listen_to_actors,
+                        steps::listen_to_actors.after(crate::actor_behavior::ActorsMove),
                         steps::listen_to_player,
                     ),
                     start,
@@ -371,6 +371,7 @@ fn start(
     time: Res<Time<Real>>,
     ears: Query<&GlobalTransform, With<StreamingCamera>>,
     voices: Query<&Voice>,
+    surroundings: ambience::Surroundings,
 ) {
     while let Ok((key, bytes)) = files.answers.try_recv() {
         files.asked.remove(&key);
@@ -390,6 +391,9 @@ fn start(
         let Some(sound) = library.sounds.sound(hear.sound) else {
             continue;
         };
+        if !sound.may_play(|function| surroundings.value(function)) {
+            continue;
+        }
         let distance = hear.at.map_or(0.0, |at| at.distance(ears));
         if library.sounds.output(sound).loudness(distance) <= 0.0 {
             continue;
@@ -463,6 +467,8 @@ fn last(
             loudness: lasting.loudness,
         };
         speak(&mut commands, &library, file, hear, Some(lasting.source));
+        // It is there from the next frame on. A second wish for it in this one starts no other.
+        sounding.insert((lasting.source, lasting.sound));
     }
 }
 

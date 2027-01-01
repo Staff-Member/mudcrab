@@ -241,13 +241,17 @@ impl Material for CloudMaterial {
     }
 }
 
+type Offsets = [DVec2; MAX_LAYERS as usize];
+
 /// How far each layer's texture has moved. Retail keeps a running position per layer, so clouds
 /// carry on from where they are when their speed changes instead of jumping ([SPEC-4] section 8.2).
 ///
 /// [SPEC-4]: https://github.com/Mudcrab-Team/skyrim_decomp/blob/main/findings/spec-sky-weather-retail-facts.md
 #[derive(Resource, Debug, Default)]
 pub struct CloudScroll {
-    offsets: [DVec2; MAX_LAYERS as usize],
+    offsets: Offsets,
+    /// The weather that goes, and its layers. They go on from where they were at their own speed.
+    leaving: Option<(u32, Offsets)>,
     /// Set for automated captures, otherwise two shots of the same view would never match.
     frozen: bool,
 }
@@ -256,6 +260,7 @@ impl CloudScroll {
     pub fn from_config(config: &crate::config::EngineConfig) -> Self {
         Self {
             offsets: Default::default(),
+            leaving: None,
             frozen: crate::sun::is_frozen_run(config),
         }
     }
@@ -264,18 +269,42 @@ impl CloudScroll {
         if self.frozen {
             return;
         }
-        for look in looks {
-            if let Some(offset) = self.offsets.get_mut(usize::from(look.layer)) {
-                // The textures repeat, so only the fraction matters.
-                *offset = (*offset + look.velocity.as_dvec2() * seconds).fract();
-            }
-        }
+        scroll(&mut self.offsets, looks, seconds);
     }
 
-    fn offset(&self, layer: u8) -> Vec2 {
-        self.offsets
+    /// The same for the weather that goes, while there is one.
+    fn advance_leaving(&mut self, weather: Option<(u32, &[CloudLook])>, seconds: f64) {
+        let Some((id, looks)) = weather else {
+            self.leaving = None;
+            return;
+        };
+        if self.frozen {
+            return;
+        }
+        let (_, offsets) = match &mut self.leaving {
+            Some(leaving) if leaving.0 == id => leaving,
+            leaving => leaving.insert((id, self.offsets)),
+        };
+        scroll(offsets, looks, seconds);
+    }
+
+    fn offset(&self, layer: u8, leaves: bool) -> Vec2 {
+        let offsets = match &self.leaving {
+            Some((_, offsets)) if leaves => offsets,
+            _ => &self.offsets,
+        };
+        offsets
             .get(usize::from(layer))
             .map_or(Vec2::ZERO, |offset| offset.as_vec2())
+    }
+}
+
+fn scroll(offsets: &mut Offsets, looks: &[CloudLook], seconds: f64) {
+    for look in looks {
+        if let Some(offset) = offsets.get_mut(usize::from(look.layer)) {
+            // The textures repeat, so only the fraction matters.
+            *offset = (*offset + look.velocity.as_dvec2() * seconds).fract();
+        }
     }
 }
 
@@ -643,13 +672,10 @@ fn advance_clouds(
 ) {
     if let Some(weather) = source.as_ref().and_then(|source| source.weather.as_ref()) {
         let seconds = time.delta_secs_f64();
+        let before = source.as_ref().and_then(|source| source.turning.as_ref());
+        let before = before.map(|(before, _)| (before.form_id, before.clouds.as_slice()));
+        scroll.advance_leaving(before, seconds);
         scroll.advance(&weather.clouds, seconds);
-        // A layer that only the weather before has goes on at its own speed.
-        if let Some((before, _)) = source.as_ref().and_then(|source| source.turning.as_ref()) {
-            let mut left = before.clouds.clone();
-            left.retain(|look| weather.clouds.iter().all(|new| new.layer != look.layer));
-            scroll.advance(&left, seconds);
-        }
     }
 }
 
@@ -683,6 +709,7 @@ fn read_cloud_readiness(
     model: Res<CloudModel>,
     source: Option<Res<SceneGradeSource>>,
     server: Option<Res<AssetServer>>,
+    bodies: Option<Res<crate::sky_bodies::BodiesLoad>>,
     mut readiness: ResMut<CloudReadiness>,
 ) {
     let looks = shown_layers(source.as_deref());
@@ -722,6 +749,8 @@ fn read_cloud_readiness(
                         })
             }
         };
+    // The sun, the moons and the stars are waited for with them.
+    let pending = pending || (!hidden && bodies.is_some_and(|bodies| bodies.0));
     readiness.set_if_neq(CloudReadiness { pending, failed });
 }
 
@@ -796,13 +825,10 @@ fn drive_clouds(
             false
         };
 
-        let offset = scroll.offset(shape.look.layer);
+        let leaves = shape.weather != weather.form_id;
+        let offset = scroll.offset(shape.look.layer, leaves);
         let mut cloud = cloud_uniform(&shape.look, weights, offset, brightness, sky_scale);
-        cloud.colour.w *= if shape.weather == weather.form_id {
-            share
-        } else {
-            1.0 - share
-        };
+        cloud.colour.w *= if leaves { 1.0 - share } else { share };
 
         if current.texture.is_none() || failed {
             cloud.colour.w = 0.0;
@@ -1166,13 +1192,20 @@ mod tests {
         };
         let mut scroll = CloudScroll::default();
         scroll.advance(&look(254), 10.0);
-        assert!((scroll.offset(0).x - 0.1).abs() < 1.0e-6);
+        assert!((scroll.offset(0, false).x - 0.1).abs() < 1.0e-6);
         scroll.advance(&look(0), 4.0);
-        assert!((scroll.offset(0).x - 0.06).abs() < 1.0e-6);
+        assert!((scroll.offset(0, false).x - 0.06).abs() < 1.0e-6);
+        // The one that goes keeps its way, and the one that comes starts where it was.
+        scroll.advance_leaving(Some((1, &look(254))), 10.0);
+        scroll.advance(&look(0), 1.0);
+        assert!((scroll.offset(0, true).x - 0.16).abs() < 1.0e-6);
+        assert!((scroll.offset(0, false).x - 0.05).abs() < 1.0e-6);
+        scroll.advance_leaving(None, 1.0);
+        scroll.advance(&look(254), 1.0);
         scroll.frozen = true;
         scroll.advance(&look(254), 10.0);
         assert!(
-            (scroll.offset(0).x - 0.06).abs() < 1.0e-6,
+            (scroll.offset(0, false).x - 0.06).abs() < 1.0e-6,
             "a capture stays still"
         );
     }

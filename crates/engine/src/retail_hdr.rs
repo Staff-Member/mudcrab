@@ -603,8 +603,12 @@ fn weather_transition_block(
             weather.slot_weights_at(hour)
         });
     let mut used = Vec::with_capacity(4);
-    for (weather, share) in [(current, q), (previous, 1.0 - q)] {
-        let forms = weather.map_or([None; 4], WeatherSky::image_space_forms);
+    // One that was still turning when the next began keeps all that it was made of.
+    let without = [([None; 4], 1.0)];
+    let before = previous.map_or(&without[..], WeatherSky::image_space_shares);
+    let before = before.iter().map(|(forms, of)| (*forms, of * (1.0 - q)));
+    let now = current.map_or([None; 4], WeatherSky::image_space_forms);
+    for (forms, share) in std::iter::once((now, q)).chain(before) {
         for (form, weight) in forms.into_iter().zip(weights) {
             let weight = share * weight;
             if weight <= 0.0 {
@@ -1393,7 +1397,27 @@ mod tests {
 
     const TIMING: SunTiming = SunTiming([33, 60, 96, 123]);
 
+    #[test]
+    fn a_change_that_is_cut_short_goes_on_from_its_light() {
+        let sky = |weather: &Weather| WeatherSky::from_weather(1, weather, TIMING).unwrap();
+        #[allow(clippy::cast_precision_loss, reason = "a small test number")]
+        let lookup = |form: u32| Some(record(form as f32));
+        let [a, b, c] = [1, 5, 9].map(|form| weather_record([Some(form); 4]));
+        let block = |now: &Weather, before: &Weather, share| {
+            let before = sky(before);
+            weather_transition_block(Some(&sky(now)), Some((&before, share)), 12.0, &lookup).0
+        };
+        let mixed = a.turning_to(&b, 0.25);
+        let last = block(&mixed, &a, 0.25);
+        assert_eq!(block(&mixed.turning_to(&c, 0.0), &mixed, 0.0), last);
+        assert_ne!(block(&b, &b, 1.0), last);
+    }
+
     fn weather(forms: [Option<u32>; 4]) -> WeatherSky {
+        WeatherSky::from_weather(0x81A, &weather_record(forms), TIMING).unwrap()
+    }
+
+    fn weather_record(forms: [Option<u32>; 4]) -> Weather {
         let mut weather = Weather {
             editor_id: Some("TestWeather".to_owned()),
             image_spaces: forms,
@@ -1405,7 +1429,7 @@ mod tests {
                 weather.colors.insert((name.to_owned(), time), [1, 2, 3]);
             }
         }
-        WeatherSky::from_weather(0x81A, &weather, TIMING).unwrap()
+        weather
     }
 
     fn database(form: u32) -> Option<ImageSpace> {
