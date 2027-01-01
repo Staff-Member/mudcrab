@@ -216,6 +216,7 @@ impl Game {
             .add_message::<ObjectiveNotice>()
             .add_message::<ScriptMoved>()
             .add_message::<Learns>()
+            .add_message::<GoesToBed>()
             .init_resource::<Learned>()
             .add_plugins((BagPlugin, PicksPlugin))
             .add_systems(
