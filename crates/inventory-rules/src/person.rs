@@ -12,6 +12,9 @@ use shared::leveled::{
 
 /// `ACBS` template flag: the name comes from the template.
 const USE_BASE_DATA: u16 = 0x0080;
+/// `ACBS` template flags: the factions and the temper come from the template.
+const USE_FACTIONS: u16 = 0x0004;
+const USE_TEMPER: u16 = 0x0010;
 /// `ACBS` flag: the level is a multiple of the player's.
 const PLAYER_LEVEL_TIMES: u32 = 0x80;
 
@@ -24,6 +27,9 @@ pub struct Person {
     pub outfit: Option<u32>,
     /// A list that only the dead have.
     pub death_list: Option<u32>,
+    factions: Vec<u32>,
+    /// The field that says how ready for a fight somebody is.
+    temper: Vec<u8>,
     template: NpcTemplate,
     /// Flags, level and its bounds.
     level: (u32, [u16; 3]),
@@ -80,6 +86,8 @@ impl Person {
                     let skills = data.first_chunk().copied();
                     person.own = three(data, [36, 38, 40]).zip(skills);
                 }
+                b"SNAM" => person.factions.extend(long(data, 0)),
+                b"AIDT" => person.temper = data.to_vec(),
                 b"INAM" => person.death_list = long(data, 0).filter(|id| *id != 0),
                 b"ACBS" => {
                     let offsets = three(data, [20, 4, 6]);
@@ -147,6 +155,22 @@ fn pick(world: &impl World, id: u32) -> Option<TemplatePick> {
         |id| world.person(id).map(|person| person.template),
         |id| world.people(id),
     )
+}
+
+/// The factions of somebody.
+pub fn factions(world: &impl World, id: u32) -> &[u32] {
+    let giver = giver(world, id, USE_FACTIONS, pick(world, id));
+    // silent-ok: somebody without a record belongs to nobody.
+    world
+        .person(giver)
+        .map_or(&[], |person| &person.factions[..])
+}
+
+/// The field `AIDT` of somebody, which says how ready for a fight they are.
+pub fn temper(world: &impl World, id: u32) -> &[u8] {
+    let giver = giver(world, id, USE_TEMPER, pick(world, id));
+    // silent-ok: as above.
+    world.person(giver).map_or(&[], |person| &person.temper[..])
 }
 
 /// The name that somebody has. Empty for those without one.

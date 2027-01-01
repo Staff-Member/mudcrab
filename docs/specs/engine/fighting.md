@@ -7,6 +7,12 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
 ## What happens
 
 - R draws and puts away. The left mouse button draws if nothing is drawn, and strikes after that.
+- A left button that stays down for 0.3 seconds strikes with power: twice the damage, at the cost of
+  stamina, and another movement for each way that the player goes. The right button blocks with the
+  shield or the weapon, which also takes stamina.
+- Four times in a second everybody near looks around. Whoever is angry enough for the stance of
+  their factions to those of the player attacks, if they notice the player by sight, sound and
+  skill (RF-DETECT-001). Allies of somebody who fights the player join in the same way.
 - The player strikes with the weapon that they chose in the inventory, or with bare hands.
 - What somebody wears protects them by its armour, its number of pieces and their skills.
 - The animation graph decides when a blow lands. It sends `HitFrame` in the middle of each blow.
@@ -28,13 +34,11 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
   from the moment in which the animation takes it, and the scabbard stays where it was.
 - The player's arms are seen from drawing until they are down again. Their model has the skeleton
   of the first person, and stands so that its bone of the camera is where the camera is.
-
 - The display shows the name and the health of the last foe for ten seconds after each blow. How long
   the game does that is unverified.
 
 ## What is missing
 
-Each has a stand-in comment in the code: the player always has the bare arms of a
-man of the north, nobody starts a fight or
-calls for help, nobody blocks, flees or shoots, and there are no attacks
-with power. Magic is missing too.
+Each has a stand-in comment in the code: the player always has the bare arms of a man of the north,
+nobody flees or shoots, others do not block or strike with power, and only the player is attacked by
+somebody who was not struck. Magic is missing too.

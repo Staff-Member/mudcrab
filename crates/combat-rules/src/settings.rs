@@ -76,6 +76,24 @@ settings! {
     fall_harmless = "fJumpFallHeightMin", 600.0;
     fall_mult = "fJumpFallHeightMult", 0.1;
     fall_exponent = "fJumpFallHeightExponent", 1.45;
+    notice_distance = "fSneakMaxDistance", 2_500.0;
+    notice_outside = "fSneakExteriorDistanceMult", 2.1;
+    notice_falloff = "fSneakDistanceAttenuationExponent", 2.0;
+    behind_walls = "fSneakSoundLosMult", 0.3;
+    notice_running = "fSneakRunningMult", 2.0;
+    notice_weight = "fSneakEquippedWeightMult", 0.5;
+    notice_weight_base = "fSneakEquippedWeightBase", 12.0;
+    notice_sounds = "fSneakSoundsMult", 1.0;
+    light_moving = "fSneakLightMoveMult", 0.01;
+    light_running = "fSneakLightRunMult", 0.2;
+    light_outside = "fSneakLightExteriorMult", 0.5;
+    light_inside = "fSneakLightMult", 0.33;
+    light_base = "fDetectionSneakLightMod", 15.0;
+    notice_fight = "fSneakCombatMod", -0.4;
+    notice_skill = "fSneakSkillMult", 0.5;
+    notice_base = "fSneakBaseValue", -15.0;
+    player_sneak_mult = "fPlayerDetectionSneakMult", 0.4;
+    player_sneak_base = "fPlayerDetectionSneakBase", 10.0;
     /// How fast they come back in a fight, as a part of the usual.
     fight_health = "fCombatHealthRegenRateMult", 0.0;
     fight_magicka = "fCombatMagickaRegenRateMult", 0.33;

@@ -4,6 +4,7 @@
 
 pub mod book;
 pub mod container;
+pub mod effect;
 pub mod inventory;
 pub mod item;
 pub mod person;

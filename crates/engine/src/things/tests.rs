@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    papyrus_host::PLAYER_REFERENCE,
+    vitals::{Vital, Vitals},
+};
 use rusqlite::{Connection, params};
 use shared::records::ArchivedSubRecord;
 
@@ -6,6 +10,7 @@ const SWORD: u32 = 0x10;
 const CHEST: u32 = 0x20;
 const LIST: u32 = 0x30;
 const OWNER: u32 = 0x40;
+const SOUP: u32 = 0xB0;
 
 fn blob(fields: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
     let fields = fields.iter().map(|(tag, data)| ArchivedSubRecord {
@@ -42,8 +47,10 @@ fn things() -> Things {
     let name = |name: &str| (b"FULL", format!("{name}\0").into_bytes());
     let weight = 2.0_f32.to_bits();
     // Whoever plays can carry two swords.
-    let mut race = vec![0; 48];
-    race.extend(5.0_f32.to_le_bytes());
+    let mut race = vec![0; 104];
+    for (at, number) in [(36, 50.0_f32), (48, 5.0)] {
+        race[at..at + 4].copy_from_slice(&number.to_le_bytes());
+    }
     let records = [
         (
             SWORD,
@@ -81,7 +88,14 @@ fn things() -> Things {
             "FLOR",
             blob(&[name("Nest"), (b"PFIG", bytes(&[SWORD]))]),
         ),
-        (7, "NPC_", blob(&[(b"RNAM", bytes(&[0xA0]))])),
+        (
+            7,
+            "NPC_",
+            blob(&[
+                (b"ACBS", bytes(&[0, 0, 1, 0, 0, 0])),
+                (b"RNAM", bytes(&[0xA0])),
+            ]),
+        ),
         (0xA0, "RACE", blob(&[(b"DATA", race)])),
         (
             0x91,
@@ -93,6 +107,24 @@ fn things() -> Things {
             ]),
         ),
         (0x60, "KEYM", blob(&[name("Small Key")])),
+        (
+            SOUP,
+            "ALCH",
+            blob(&[
+                name("Soup"),
+                (b"ENIT", bytes(&[3, 0x2, 0, 0, 0x99])),
+                (b"EFID", bytes(&[0xB1])),
+                (b"EFIT", bytes(&[20.0_f32.to_bits(), 0, 0])),
+            ]),
+        ),
+        (
+            0xB1,
+            "MGEF",
+            blob(&[
+                (b"DATA", bytes(&[&[0; 17][..], &[24]].concat())),
+                (b"DNAM", b"Restore <mag> points.\0".to_vec()),
+            ]),
+        ),
         (
             0x70,
             "GMST",
@@ -178,6 +210,7 @@ impl Game {
             .init_resource::<ThingTarget>()
             .init_resource::<Holders>()
             .init_resource::<Overloaded>()
+            .init_resource::<Vitals>()
             .add_message::<Hear>()
             .add_message::<PlayerMoved>()
             .add_message::<ObjectiveNotice>()
@@ -295,6 +328,35 @@ fn a_book_is_read_and_then_taken() {
     assert!(!open(&game) && !game.moves());
     game.press(KeyCode::Tab);
     assert!(game.moves());
+}
+
+#[test]
+fn a_soup_heals_and_a_sword_goes_into_the_hand() {
+    let (mut game, _) = Game::before(2);
+    let things = things();
+    let world = game.app.world_mut();
+    let mut vitals = world.resource_mut::<Vitals>();
+    vitals.take(&things, (PLAYER_REFERENCE, PLAYER), Vital::Health, 30.0);
+    let before = vitals.of(PLAYER_REFERENCE, Vital::Health).unwrap().left();
+    let mut holders = world.resource_mut::<Holders>();
+    holders.player.add(SOUP, 2, None);
+    holders.player.add(SWORD, 1, None);
+    let soup = things.item(SOUP).unwrap();
+    assert!(soup.is_food && soup.used == Some(0x99));
+    assert_eq!(things.describe(soup), "Restore 20 points.");
+    game.press(KeyCode::KeyI);
+    // The things lie in the order of their names.
+    game.press(KeyCode::KeyD);
+    game.press(KeyCode::KeyE);
+    assert_eq!(game.holders().player.count(SOUP), 1);
+    let vitals = game.app.world().resource::<Vitals>();
+    let health = vitals.of(PLAYER_REFERENCE, Vital::Health).unwrap();
+    assert_eq!(health.left(), before + 20.0);
+    game.press(KeyCode::KeyS);
+    game.press(KeyCode::KeyE);
+    assert!(game.holders().worn.has(SWORD));
+    game.press(KeyCode::KeyE);
+    assert!(!game.holders().worn.has(SWORD));
 }
 
 #[test]

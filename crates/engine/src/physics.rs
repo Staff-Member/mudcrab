@@ -4652,6 +4652,12 @@ impl PlayerInput<'_, '_> {
         *self.capture == CursorCapture::Captured
     }
 
+    /// Where the player wants to go in the world. Zero without a wish.
+    pub fn wish(&self) -> Vec3 {
+        let intent = self.motion.intent.as_deref();
+        intent.map_or(Vec3::ZERO, |intent| intent.wish_dir)
+    }
+
     /// Show the cursor, and drop what was pressed so far.
     pub fn take(&mut self) {
         *self.capture = CursorCapture::Released;

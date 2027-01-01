@@ -1,6 +1,10 @@
 //! What can be carried.
 
-use crate::worn::Places;
+use crate::{
+    effect::{self, Effect},
+    worn::Places,
+};
+
 /// The kinds of things that a container can hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -55,6 +59,12 @@ pub struct Item {
     pub strength: Option<Strength>,
     /// Whether it is eaten or drunk as a meal, and no potion.
     pub is_food: bool,
+    /// Whether it is for a blade and not for drinking.
+    pub is_poison: bool,
+    /// What it does to whoever eats, drinks or reads it.
+    pub effects: Vec<Effect>,
+    /// The sound of eating or drinking it.
+    pub used: Option<u32>,
     /// What it takes when it is worn or held.
     ///
     /// STAND-IN(#563): a weapon for one hand is always in the right one.
@@ -70,9 +80,13 @@ impl Item {
     /// Reads a thing from its record. `None` for what nobody can carry, as a lamp on a wall.
     pub fn read<'a>(
         record_type: &[u8],
-        fields: impl IntoIterator<Item = (&'a [u8], &'a [u8])>,
+        fields: impl IntoIterator<Item = (&'a [u8], &'a [u8])> + Clone,
     ) -> Option<Self> {
         let kind = Kind::of(record_type)?;
+        let effects = match kind {
+            Kind::Potion | Kind::Scroll | Kind::Ingredient => effect::effects(fields.clone()),
+            _ => Vec::new(),
+        };
         let (mut name, mut data, mut potion) = (None, None, None);
         let (mut taken, mut put) = (None, None);
         let (mut armor, mut body, mut looks) = (None, None, None);
@@ -108,8 +122,11 @@ impl Item {
             _ => (long(data, 0), float(data, 4)),
         };
         const FOOD: u32 = 0x2;
+        const POISON: u32 = 0x2_0000;
         let potion = potion.filter(|_| kind == Kind::Potion);
-        let is_food = potion.and_then(|potion| long(potion, 4));
+        let used = potion.and_then(|potion| long(potion, 16));
+        // silent-ok: a potion without the field has no marks.
+        let marks = potion.and_then(|potion| long(potion, 4)).unwrap_or(0);
         let strength = match kind {
             Kind::Weapon => short(data, 8).map(|damage| Strength::Damage(damage.into())),
             Kind::Ammo => float(data, 8).map(Strength::Damage),
@@ -138,7 +155,10 @@ impl Item {
             strength,
             places,
             is_heavy: is_heavy.filter(|_| kind == Kind::Armor),
-            is_food: is_food.is_some_and(|flags| flags & FOOD != 0),
+            is_food: marks & FOOD != 0,
+            is_poison: marks & POISON != 0,
+            effects,
+            used: used.filter(|sound| *sound != 0),
             taken,
             put,
         })
@@ -155,7 +175,7 @@ pub(crate) fn long(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(*bytes))
 }
 
-fn float(data: &[u8], at: usize) -> Option<f32> {
+pub(crate) fn float(data: &[u8], at: usize) -> Option<f32> {
     long(data, at).map(f32::from_bits)
 }
 
@@ -220,6 +240,9 @@ mod tests {
                 places: Places::default(),
                 is_heavy: None,
                 is_food: false,
+                is_poison: false,
+                effects: Vec::new(),
+                used: None,
                 taken: Some(9),
                 put: None,
             };

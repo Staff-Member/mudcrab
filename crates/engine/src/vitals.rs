@@ -14,6 +14,7 @@ use combat_rules::{
     actor::{self, SKILLS, Three},
     pool::Pool,
 };
+use inventory_rules::effect::Change;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -38,11 +39,22 @@ impl Vital {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Body {
     pools: [Pool; 3],
     /// The part of each, in hundredths, that comes back in a second.
     heals: Three,
+    /// What goes on for some time, as a soup that warms.
+    #[serde(default)]
+    lasting: Vec<Lasting>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct Lasting {
+    /// The place among the pools.
+    pool: usize,
+    per_second: f32,
+    seconds: f32,
 }
 
 /// By the references of those who are not whole. The player is always among them.
@@ -61,7 +73,14 @@ impl Vitals {
             let (most, _) = things.strength(base)?;
             let heals = things.heals(base)?;
             let pools = most.map(Pool::full);
-            self.0.insert(reference, Body { pools, heals });
+            self.0.insert(
+                reference,
+                Body {
+                    pools,
+                    heals,
+                    lasting: Vec::new(),
+                },
+            );
         }
         self.0.get_mut(&reference)
     }
@@ -98,6 +117,32 @@ impl Vitals {
         }
     }
 
+    /// Lets an effect reach somebody.
+    ///
+    /// STAND-IN(#1321): only health, magicka and stamina change, and no other value.
+    pub fn change(&mut self, things: &Things, (reference, base): (u32, u32), change: &Change) {
+        const HEALTH: u32 = 24;
+        let pool = change.value.checked_sub(HEALTH);
+        // silent-ok: every number of a pool fits.
+        let pool = pool.and_then(|pool| usize::try_from(pool).ok());
+        let Some(vital) = pool.and_then(|pool| Vital::ALL.get(pool).copied()) else {
+            return;
+        };
+        if change.seconds > 0 {
+            if let Some(body) = self.body(things, reference, base) {
+                body.lasting.push(Lasting {
+                    pool: vital as usize,
+                    per_second: change.amount,
+                    seconds: change.seconds as f32,
+                });
+            }
+        } else if change.amount < 0.0 {
+            self.take(things, (reference, base), vital, -change.amount);
+        } else {
+            self.give(reference, vital, change.amount);
+        }
+    }
+
     fn give(&mut self, reference: u32, vital: Vital, amount: f32) -> Option<f32> {
         let pool = self.0.get_mut(&reference)?.pools.get_mut(vital as usize)?;
         pool.give(amount);
@@ -111,8 +156,19 @@ impl Vitals {
                 for (pool, heals) in body.pools.iter_mut().zip(body.heals) {
                     pool.pass(seconds, heals);
                 }
+                for lasting in &mut body.lasting {
+                    let now = lasting.seconds.min(seconds);
+                    lasting.seconds -= now;
+                    let amount = lasting.per_second * now;
+                    if let Some(pool) = body.pools.get_mut(lasting.pool) {
+                        pool.give(amount);
+                        pool.take(-amount, 0.0);
+                    }
+                }
             }
-            let is_whole = body.pools.iter().all(|pool| pool.part() >= 1.0);
+            let lasting = &mut body.lasting;
+            lasting.retain(|lasting| lasting.seconds > 0.0 && !is_dead);
+            let is_whole = lasting.is_empty() && body.pools.iter().all(|pool| pool.part() >= 1.0);
             *reference == PLAYER_REFERENCE || !is_whole
         });
     }

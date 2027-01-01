@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
     actors::{ActorResolution, ActorSex},
-    physics::{CursorCapture, LookIntent, WalkIntent},
+    physics::{CursorCapture, LookIntent, MoveMode, WalkIntent},
+    streaming::ActiveSpace,
 };
 
 const BASE: u32 = 0x80;
@@ -180,4 +181,31 @@ fn a_guard_takes_stamina() {
     app.world_mut().write_message(blow(Some(20.0)));
     app.update();
     assert_eq!(stamina(&app), Some(5.0));
+}
+
+#[test]
+fn an_angry_one_attacks_whom_they_see() {
+    // The distance that the temper of this one allows is larger than any here.
+    for (ahead, mode, attacks) in [
+        (-600.0, MoveMode::Walk, true),
+        (-2_450.0, MoveMode::Walk, false),
+        (600.0, MoveMode::Walk, false),
+        (-600.0, MoveMode::Noclip, false),
+    ] {
+        let (mut app, player, one) = app(0);
+        app.insert_resource(mode)
+            .insert_resource(ActiveSpace {
+                interior: Some(1),
+                ..default()
+            })
+            .add_systems(Update, watch::watch);
+        let at = GlobalTransform::from_xyz(0.0, 0.0, ahead);
+        let mut player = app.world_mut().entity_mut(player);
+        player.insert((WalkState::default(), at));
+        let at = GlobalTransform::default();
+        app.world_mut().entity_mut(one).insert(at);
+        app.update();
+        let fights = app.world().get::<Fighter>(one).is_some();
+        assert_eq!(fights, attacks, "{ahead} {mode:?}");
+    }
 }

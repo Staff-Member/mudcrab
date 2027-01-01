@@ -1,11 +1,14 @@
 //! How strong people are, and what a blow does to them.
 //!
-//! The formulas were traced in the game's own program. See `docs/research/retail/q12-combat-damage.md`.
+//! The formulas were traced in the game's own program. See `docs/research/retail/q11-detection.md` and
+//! `docs/research/retail/q12-combat-damage.md`.
 
 pub mod actor;
 pub mod hit;
+pub mod notice;
 pub mod pool;
 pub mod settings;
+pub mod side;
 pub mod weapon;
 
 pub use settings::Settings;

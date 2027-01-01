@@ -37,12 +37,14 @@ use color_eyre::eyre::{Result, eyre};
 use combat_rules::{
     actor::{Class, Race, SKILLS, Three},
     hit::{Guard, Striker},
+    side::{self, Faction, Stance, Temper},
     weapon::{Attack, Hold, Weapon},
 };
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use inventory_rules::{
     book::Book,
     container::Container,
+    effect::{Change, MagicEffect},
     inventory::Inventory,
     item::{Item, Kind, Strength},
     person::{self, Person},
@@ -165,6 +167,8 @@ pub struct Things {
     people: HashMap<u32, Person>,
     plants: HashMap<u32, Plant>,
     books: HashMap<u32, Book>,
+    magic: HashMap<u32, MagicEffect>,
+    factions: HashMap<u32, Faction>,
     people_lists: HashMap<u32, LeveledList>,
     outfits: HashMap<u32, Vec<u32>>,
     races: HashMap<u32, Race>,
@@ -390,6 +394,9 @@ impl Things {
             let list = LeveledList::read(fields(record), |id| globals.get(&id).copied());
             things.lists.insert(id, list);
         })?;
+        each("MGEF", &mut |id, record| {
+            things.magic.insert(id, MagicEffect::read(fields(record)));
+        })?;
         each("BOOK", &mut |id, record| {
             things.books.insert(id, Book::read(fields(record)));
         })?;
@@ -427,6 +434,9 @@ impl Things {
                 }
             }
             things.attacks.insert(id, attacks);
+        })?;
+        each("FACT", &mut |id, record| {
+            things.factions.insert(id, Faction::read(fields(record)));
         })?;
         each("CLAS", &mut |id, record| {
             let data = fields(record).find(|(tag, _)| *tag == b"DATA");
@@ -598,7 +608,13 @@ impl Things {
         let mut stats = vec![0; 24];
         stats[..4].copy_from_slice(&flags.to_le_bytes());
         stats[8] = 1;
-        let fields: [(&[u8], &[u8]); 2] = [(b"ACBS", &stats), (b"RNAM", &RACE.to_le_bytes())];
+        // Ready to attack whoever is no friend.
+        let temper = [2; 20];
+        let fields: [(&[u8], &[u8]); 3] = [
+            (b"ACBS", &stats),
+            (b"RNAM", &RACE.to_le_bytes()),
+            (b"AIDT", &temper),
+        ];
         let people = [PLAYER, other].map(|id| (id, Person::read(fields.into_iter())));
         Self {
             races: Race::read(&race)
@@ -630,6 +646,23 @@ impl Things {
     pub fn may_die(&self, base: u32) -> (bool, bool) {
         let stats = person::stats(self, base);
         stats.map_or((true, false), |it| (!it.is_protected, it.is_essential))
+    }
+
+    /// How ready for a fight somebody is.
+    pub fn temper(&self, base: u32) -> Temper {
+        // silent-ok: somebody without the field only defends themselves.
+        Temper::read(person::temper(self, base)).unwrap_or_default()
+    }
+
+    /// How two people stand to each other by their factions.
+    pub fn stance(&self, one: u32, other: u32) -> Stance {
+        let [one, other] = [one, other].map(|base| person::factions(self, base));
+        side::stance(one, other, &self.factions)
+    }
+
+    /// What one thing weighs, also arrows.
+    pub fn weight_of(&self, form: u32) -> f32 {
+        self.item(form).map_or(0.0, |item| item.weight)
     }
 
     pub fn weapon(&self, form: u32) -> Option<&Weapon> {
@@ -707,6 +740,26 @@ impl Things {
     pub fn held_weapon(&self, holders: &Holders) -> Option<(u32, Weapon)> {
         let mut weapons = holders.worn.forms();
         weapons.find_map(|form| Some((form, *self.weapons.get(&form)?)))
+    }
+
+    /// The sentences about what a thing does to whoever eats, drinks or reads it.
+    fn describe(&self, item: &Item) -> String {
+        let effects = item.effects.iter();
+        let words = effects.filter_map(|effect| self.magic.get(&effect.kind)?.describe(effect));
+        words.collect::<Vec<_>>().join(" ")
+    }
+
+    /// What a potion or a meal changes in whoever takes it. `None` for other things.
+    ///
+    /// STAND-IN(#1321): effects that end with their time, as more strength for a minute, do
+    /// nothing, and poison cannot be put on a weapon.
+    fn changes(&self, item: &Item) -> Option<Vec<Change>> {
+        if item.kind != Kind::Potion || item.is_poison {
+            return None;
+        }
+        let effects = item.effects.iter();
+        let changes = effects.filter_map(|effect| self.magic.get(&effect.kind)?.change(effect));
+        Some(changes.collect())
     }
 
     /// What a weapon in the hands of the player does before anything protects from it. `None` are

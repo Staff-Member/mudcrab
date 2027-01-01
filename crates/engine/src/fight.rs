@@ -3,9 +3,10 @@
 //! The game's own animation graphs decide when a blow lands: they send `HitFrame` in the middle of
 //! it. The player has the graph of the first person.
 //!
-//! STAND-IN(#1321): everybody who is struck fights back, until one of both is dead or far away.
-//! Nobody starts a fight, calls for help, flees or shoots, and only the player blocks and strikes
-//! with power.
+//! STAND-IN(#1321): whoever fights does it until one of both is dead or far away. Nobody flees or
+//! shoots, and only the player blocks and strikes with power.
+
+mod watch;
 
 use crate::{
     actor_behavior::{Behaving, Lives, OwnArms},
@@ -13,7 +14,7 @@ use crate::{
     actors::Actor,
     door_crossing::DoorCrossing,
     papyrus_host::PLAYER_REFERENCE,
-    physics::{PlayerBody, PlayerInput, WalkIntent, WalkState},
+    physics::{PlayerBody, PlayerInput, WalkState},
     routines::{Hunts, RoutineSet},
     streaming::PendingAssetProfile,
     things::{Holders, Things},
@@ -127,6 +128,7 @@ impl Plugin for FightPlugin {
                     use_hands,
                     hit_the_ground,
                     (player_strikes, others_strike),
+                    watch::watch,
                     name_foe,
                     hold_off,
                     suffer,
@@ -159,7 +161,7 @@ fn use_hands(
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     (time, input): (Res<Time<Virtual>>, PlayerInput),
     (things, holders): (Res<Things>, Res<Holders>),
-    (walk, view): (Option<Res<WalkIntent>>, View),
+    view: View,
     mut vitals: ResMut<Vitals>,
     mut hands: ResMut<Hands>,
     mut arms: Query<&mut Behaving, With<OwnArms>>,
@@ -218,9 +220,8 @@ fn use_hands(
     let stamina = vitals.of(PLAYER_REFERENCE, Vital::Stamina);
     let is_strong = stamina.is_none_or(|stamina| !stamina.is_empty());
     let attack = (is_long && is_strong).then(|| {
-        let wish = walk.map_or(Vec3::ZERO, |walk| walk.wish_dir);
         let view = view.single().map_or(Quat::IDENTITY, |view| view.rotation());
-        let event = power_event(view.inverse() * wish, weapon.is_none());
+        let event = power_event(view.inverse() * input.wish(), weapon.is_none());
         things.attack_called(PLAYER_BASE, event).cloned()
     });
     hands.power = attack.flatten();
@@ -510,6 +511,20 @@ fn hold_off(
     }
 }
 
+/// Lets somebody fight against `foe`.
+fn take_up(things: &Things, base: u32, foe: Entity) -> (Fighter, Hunts) {
+    let weapon = things.own_weapon(base);
+    let reach = weapon.and_then(|form| things.weapon(form));
+    let reach = reach.map_or(100.0, |it| it.reach * things.fight_settings().reach);
+    let fighter = Fighter {
+        foe,
+        weapon,
+        attack: None,
+        waits: -1.0,
+    };
+    (fighter, Hunts::new(foe, reach * 0.8 + WIDTH))
+}
+
 /// Takes the health away, and lets whoever is struck answer.
 fn suffer(
     mut commands: Commands,
@@ -558,20 +573,7 @@ fn suffer(
             behaving.send("staggerStart");
         }
         if !fights {
-            let weapon = things.own_weapon(actor.base_form_id);
-            let reach = weapon
-                .and_then(|form| things.weapon(form))
-                .map(|it| it.reach);
-            let reach = reach.map_or(100.0, |reach| reach * things.fight_settings().reach);
-            sufferer.insert((
-                Fighter {
-                    foe: blow.by,
-                    weapon,
-                    attack: None,
-                    waits: -1.0,
-                },
-                Hunts::new(blow.by, reach * 0.8 + WIDTH),
-            ));
+            sufferer.insert(take_up(&things, actor.base_form_id, blow.by));
         }
     }
 }

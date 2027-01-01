@@ -2,7 +2,7 @@
 //! `containermenu.swf`. Both have the same parts: the shelves, the things on the open one, a card
 //! for the chosen thing, and a bar with the keys, the weight and the gold.
 //!
-//! STAND-IN(#569): the chosen thing is not shown in space, effects are not named, the bar does not
+//! STAND-IN(#569): the chosen thing is not shown in space, the bar does not
 //! tell what a change of weapon or armour would do, and shelves without things are left out. The places of the keys in the
 //! bar are this engine's own.
 
@@ -215,10 +215,12 @@ fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
     for (field, words) in texts.into_iter().chain(strength) {
         layer.say(&format!("{CARD}.{field}"), &words);
     }
+    let effects = things.describe(item);
+    layer.say(&format!("{CARD}.PotionsLabel"), &effects);
+    layer.set_visible(&format!("{CARD}.PotionsLabel"), !effects.is_empty());
     let is_stolen = stack.owner.is_some();
     layer.set_visible(&format!("{CARD}.StolenTextInstance"), is_stolen);
     let unknown = [
-        "PotionsLabel",
         "SkillTextInstance",
         "EffectLabel0",
         "EffectLabel1",
@@ -245,6 +247,8 @@ fn keys_of(things: &Things, view: &View, is_container: bool) -> Vec<[String; 2]>
                 let item = things.item(stack.form);
                 if item.is_some_and(|item| item.places != Places::default()) {
                     add("E", "$Equip");
+                } else if let Some(item) = item.filter(|item| things.changes(item).is_some()) {
+                    add("E", if item.is_food { "$Eat" } else { "$Use" });
                 }
             }
         }

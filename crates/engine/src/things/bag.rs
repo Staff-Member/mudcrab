@@ -1,7 +1,7 @@
 //! What a container and the player hold, as lists between which things move.
 //!
-//! STAND-IN(#563): things are only taken, put away, worn and read here. Eating, drinking and
-//! dropping them come later, and favourites with them.
+//! STAND-IN(#563): things are only taken, put away, worn, eaten, drunk and read here.
+//! Dropping them comes later, and favourites with it.
 
 mod screen;
 mod shelves;
@@ -17,6 +17,7 @@ use crate::{
     physics::PlayerInput,
     settings_ui::SettingsMenuState,
     sound::Hear,
+    vitals::{PLAYER_BASE, Vitals},
 };
 use bevy::{
     input::{InputSystems, mouse::MouseWheel},
@@ -200,6 +201,7 @@ fn keys(
     mut input: PlayerInput,
     things: Res<Things>,
     (console, menu): (Option<Res<ConsoleState>>, Option<Res<SettingsMenuState>>),
+    mut vitals: Option<ResMut<Vitals>>,
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
     mut pages: ResMut<Pages>,
 ) {
@@ -266,6 +268,21 @@ fn keys(
             if shows.container.is_none() {
                 if things.books.contains_key(&stack.form) {
                     pages.open(&things, &mut holders, stack.form, None);
+                } else if let Some((item, changes)) = things
+                    .item(stack.form)
+                    .and_then(|item| Some((item, things.changes(item)?)))
+                {
+                    let Some(vitals) = &mut vitals else { return };
+                    let player = (PLAYER_REFERENCE, PLAYER_BASE);
+                    for change in &changes {
+                        vitals.change(&things, player, change);
+                    }
+                    holders.player.take(stack.form, 1, stack.owner);
+                    let gone = ItemsMoved::between(Some(PLAYER_REFERENCE), None, stack.form, 1);
+                    moved.write(PlayerMoved(gone));
+                    hear.write_batch(item.used.map(Hear::near));
+                    let left = view.stacks.len() - usize::from(stack.count <= 1);
+                    next.2 = marked.min(left.saturating_sub(1));
                 } else if let Some(item) = things.item(stack.form) {
                     let off = holders.worn.has(stack.form);
                     if off {
