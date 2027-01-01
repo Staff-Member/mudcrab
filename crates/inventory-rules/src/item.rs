@@ -1,0 +1,175 @@
+//! What can be carried.
+
+/// The kinds of things that a container can hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    Weapon,
+    Ammo,
+    Armor,
+    Potion,
+    Scroll,
+    Ingredient,
+    Book,
+    Key,
+    SoulGem,
+    Light,
+    Misc,
+}
+
+impl Kind {
+    /// The kind of a record by its type. `None` for what nobody can carry.
+    pub fn of(record_type: &[u8]) -> Option<Self> {
+        Some(match record_type {
+            b"WEAP" => Self::Weapon,
+            b"AMMO" => Self::Ammo,
+            b"ARMO" => Self::Armor,
+            b"ALCH" => Self::Potion,
+            b"SCRL" => Self::Scroll,
+            b"INGR" => Self::Ingredient,
+            b"BOOK" => Self::Book,
+            b"KEYM" => Self::Key,
+            b"SLGM" => Self::SoulGem,
+            b"LIGH" => Self::Light,
+            b"MISC" | b"APPA" => Self::Misc,
+            _ => return None,
+        })
+    }
+}
+
+/// One thing, apart from who has it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub kind: Kind,
+    /// Empty for things that the game never shows, as the weapon of bare hands.
+    pub name: String,
+    pub value: u32,
+    pub weight: f32,
+}
+
+impl Item {
+    /// Reads a thing from its record. `None` for what nobody can carry, as a lamp on a wall.
+    pub fn read<'a>(
+        record_type: &[u8],
+        fields: impl IntoIterator<Item = (&'a [u8], &'a [u8])>,
+    ) -> Option<Self> {
+        let kind = Kind::of(record_type)?;
+        let (mut name, mut data, mut potion) = (None, None, None);
+        for (tag, field) in fields {
+            match tag {
+                b"FULL" => name = name.or(Some(text(field))),
+                b"DATA" => data = data.or(Some(field)),
+                b"ENIT" => potion = potion.or(Some(field)),
+                _ => {}
+            }
+        }
+        let data = data.unwrap_or_default();
+        // Where the value and the weight lie.
+        let (value, weight) = match kind {
+            Kind::Potion => (long(potion.unwrap_or_default(), 0), float(data, 0)),
+            // The oldest form of the record has no weight.
+            Kind::Ammo => (long(data, 12), float(data, 16)),
+            Kind::Book => (long(data, 8), float(data, 12)),
+            Kind::Light => {
+                const CARRIED: u32 = 0x2;
+                if long(data, 12)? & CARRIED == 0 {
+                    return None;
+                }
+                (long(data, 40), float(data, 44))
+            }
+            _ => (long(data, 0), float(data, 4)),
+        };
+        Some(Self {
+            kind,
+            name: name.unwrap_or_default(),
+            value: value.unwrap_or(0),
+            weight: weight.filter(|weight| weight.is_finite()).unwrap_or(0.0),
+        })
+    }
+}
+
+pub(crate) fn long(data: &[u8], at: usize) -> Option<u32> {
+    let bytes = data.get(at..)?.first_chunk()?;
+    Some(u32::from_le_bytes(*bytes))
+}
+
+fn float(data: &[u8], at: usize) -> Option<f32> {
+    long(data, at).map(f32::from_bits)
+}
+
+/// The game's own texts end with a zero.
+pub(crate) fn text(data: &[u8]) -> String {
+    let end = data.iter().position(|byte| *byte == 0);
+    String::from_utf8_lossy(&data[..end.unwrap_or(data.len())]).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(record_type: &[u8; 4], fields: &[(&[u8; 4], Vec<u8>)]) -> Option<Item> {
+        let fields = fields.iter().map(|(tag, data)| (&tag[..], &data[..]));
+        Item::read(record_type, fields)
+    }
+
+    fn bytes(parts: &[u32]) -> Vec<u8> {
+        parts.iter().flat_map(|part| part.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn value_and_weight_lie_where_the_kind_has_them() {
+        let half = 0.5f32.to_bits();
+        let named = |rest: &[(&'static [u8; 4], Vec<u8>)]| {
+            let mut fields = vec![(b"FULL", b"Thing\0".to_vec())];
+            fields.extend(rest.iter().cloned());
+            fields
+        };
+        let cases: [(&[u8; 4], _, Kind); 5] = [
+            (b"MISC", vec![(b"DATA", bytes(&[7, half]))], Kind::Misc),
+            (
+                b"BOOK",
+                vec![(b"DATA", bytes(&[1, 0, 7, half]))],
+                Kind::Book,
+            ),
+            (
+                b"ALCH",
+                vec![(b"DATA", bytes(&[half])), (b"ENIT", bytes(&[7, 1]))],
+                Kind::Potion,
+            ),
+            (
+                b"AMMO",
+                vec![(b"DATA", bytes(&[1, 2, 3, 7, half]))],
+                Kind::Ammo,
+            ),
+            (
+                b"LIGH",
+                vec![(b"DATA", bytes(&[1, 2, 3, 0x2, 5, 6, 8, 9, 10, 11, 7, half]))],
+                Kind::Light,
+            ),
+        ];
+        for (record_type, fields, kind) in cases {
+            let item = read(record_type, &named(&fields)).unwrap();
+            let expected = Item {
+                kind,
+                name: "Thing".into(),
+                value: 7,
+                weight: 0.5,
+            };
+            assert_eq!(item, expected);
+        }
+    }
+
+    #[test]
+    fn a_lamp_on_the_wall_stays_there() {
+        assert_eq!(read(b"LIGH", &[(b"DATA", bytes(&[0; 12]))]), None);
+        assert_eq!(read(b"LIGH", &[]), None);
+        assert_eq!(read(b"STAT", &[]), None);
+    }
+
+    #[test]
+    fn a_damaged_record_is_worth_nothing() {
+        let item = read(b"WEAP", &[(b"DATA", vec![1, 2])]).unwrap();
+        assert_eq!((item.value, item.weight), (0, 0.0));
+        let heavy = bytes(&[1, f32::NAN.to_bits()]);
+        assert_eq!(read(b"WEAP", &[(b"DATA", heavy)]).unwrap().weight, 0.0);
+    }
+}

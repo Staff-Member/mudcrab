@@ -1,0 +1,7 @@
+//! Skyrim's things: what they are worth and weigh, and what containers and people hold.
+//!
+//! A record comes as its `(tag, data)` fields, with the form numbers of the running load order.
+
+pub mod container;
+pub mod inventory;
+pub mod item;

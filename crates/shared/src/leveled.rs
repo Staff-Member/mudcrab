@@ -21,6 +21,10 @@ pub const USE_TRAITS: u16 = 0x0001;
 pub const USE_STATS: u16 = 0x0002;
 pub const USE_INVENTORY: u16 = 0x0100;
 
+/// Rolls of one list for one entry of a container. The game's own lists ask for far fewer; lists
+/// inside each other could otherwise ask for billions.
+const MOST_ROLLS: u32 = 1_000;
+
 /// The level at which a leveled actor template is resolved.
 ///
 /// STAND-IN(#597): retail uses the level of the encounter zone, else of the player, times the
@@ -33,6 +37,8 @@ pub const ACTOR_TEMPLATE_LEVEL: u16 = 1;
 pub struct Entry {
     pub level: u16,
     pub item: u32,
+    /// How many of it. The record may hold a negative number, which counts the same.
+    pub count: u16,
 }
 
 /// The fields of an `LVLI` or `LVLN` record that decide a pick.
@@ -64,10 +70,12 @@ impl LeveledList {
                     global_id = global_id.or(data.first_chunk().copied().map(u32::from_le_bytes));
                 }
                 b"LVLO" => {
-                    if let [low, high, _, _, a, b, c, d, ..] = *data {
+                    if let [low, high, _, _, a, b, c, d, ref count @ ..] = *data {
+                        let count = count.first_chunk().copied().map(i16::from_le_bytes);
                         entries.push(Entry {
                             level: u16::from_le_bytes([low, high]),
                             item: u32::from_le_bytes([a, b, c, d]),
+                            count: count.map_or(1, i16::unsigned_abs),
                         });
                     }
                 }
@@ -119,6 +127,14 @@ impl<F: Fn(u32) -> Option<LeveledList>> Draw<F> {
         items
     }
 
+    /// What `count` of `list` put into a container: each form and how many of it, in the order of
+    /// the draws. A form can come more than once.
+    pub fn stacks(&mut self, list: u32, count: u32) -> Vec<(u32, u32)> {
+        let mut stacks = Vec::new();
+        self.fill(list, self.level, count, &mut Vec::new(), &mut stacks);
+        stacks
+    }
+
     /// The one form a leveled actor becomes: a single pick, whatever the list's count flags say.
     pub fn pick(&mut self, list: u32) -> Option<u32> {
         let mut items = Vec::new();
@@ -137,27 +153,15 @@ impl<F: Fn(u32) -> Option<LeveledList>> Draw<F> {
         usize::try_from(mixed % bound.max(1) as u64).unwrap_or(0)
     }
 
-    fn add(
-        &mut self,
-        list: u32,
-        level: u16,
-        single: bool,
-        path: &mut Vec<u32>,
-        items: &mut Vec<u32>,
-    ) {
-        if path.contains(&list) {
-            return;
-        }
-        let Some(LeveledList {
+    /// One roll of a list: the entries that it gives, and the level for the lists among them.
+    fn roll(&mut self, list: LeveledList, level: u16, single: bool) -> (Vec<Entry>, u16) {
+        let LeveledList {
             flags,
             chance_none,
             mut entries,
-        }) = (self.lists)(list)
-        else {
-            return;
-        };
+        } = list;
         if self.below(100) < usize::from(chance_none) {
-            return;
+            return (Vec::new(), level);
         }
         let mut level = level;
         if flags & ALL_LEVELS != 0
@@ -172,11 +176,62 @@ impl<F: Fn(u32) -> Option<LeveledList>> Draw<F> {
             {
                 entries.retain(|entry| entry.level == reached);
             }
-            if entries.is_empty() {
-                return;
+            if !entries.is_empty() {
+                entries = vec![entries[self.below(entries.len())]];
             }
-            entries = vec![entries[self.below(entries.len())]];
         }
+        (entries, level)
+    }
+
+    fn fill(
+        &mut self,
+        list: u32,
+        level: u16,
+        count: u32,
+        path: &mut Vec<u32>,
+        stacks: &mut Vec<(u32, u32)>,
+    ) {
+        if path.contains(&list) {
+            return;
+        }
+        let Some(found) = (self.lists)(list) else {
+            return;
+        };
+        path.push(list);
+        let (rolls, each) = if found.flags & EACH_IN_COUNT != 0 {
+            (count.min(MOST_ROLLS), 1)
+        } else {
+            (count.min(1), count)
+        };
+        for _ in 0..rolls {
+            let (entries, level) = self.roll(found.clone(), level, false);
+            for entry in entries {
+                let count = each.saturating_mul(entry.count.into());
+                if (self.lists)(entry.item).is_some() {
+                    self.fill(entry.item, level, count, path, stacks);
+                } else if count > 0 {
+                    stacks.push((entry.item, count));
+                }
+            }
+        }
+        path.pop();
+    }
+
+    fn add(
+        &mut self,
+        list: u32,
+        level: u16,
+        single: bool,
+        path: &mut Vec<u32>,
+        items: &mut Vec<u32>,
+    ) {
+        if path.contains(&list) {
+            return;
+        }
+        let Some(found) = (self.lists)(list) else {
+            return;
+        };
+        let (entries, level) = self.roll(found, level, single);
         path.push(list);
         for Entry { item, .. } in entries {
             if (self.lists)(item).is_some() {
@@ -303,6 +358,42 @@ mod tests {
         assert_eq!(pick(9), Some(1));
         assert_eq!(pick(10), Some(2));
         assert_eq!(pick(0), None, "no entry is reached");
+    }
+
+    #[test]
+    fn a_container_gets_as_many_as_the_entries_say() {
+        let give = |flags, entries: &[(u16, u32, i16)], count| {
+            let entries: Vec<Vec<u8>> = entries
+                .iter()
+                .map(|(level, item, count)| {
+                    let mut data = u32::from(*level).to_le_bytes().to_vec();
+                    data.extend(item.to_le_bytes());
+                    data.extend(count.to_le_bytes());
+                    data
+                })
+                .collect();
+            let flags = [flags];
+            let fields = entries.iter().map(|data| (&b"LVLO"[..], &data[..]));
+            let outer = LeveledList::read(fields.chain([(&b"LVLF"[..], &flags[..])]), |_| None);
+            let inner = list(USE_ALL, &[(1, 8), (1, 9)]);
+            let lists = |id| match id {
+                0x700 => Some(outer.clone()),
+                0x701 => Some(inner.clone()),
+                _ => None,
+            };
+            Draw::new(3, 1, lists).stacks(0x700, count)
+        };
+        assert_eq!(give(0, &[(1, 5, 20)], 3), [(5, 60)]);
+        assert_eq!(give(0, &[(1, 5, -2)], 1), [(5, 2)]);
+        assert_eq!(give(EACH_IN_COUNT, &[(1, 5, 2)], 3), [(5, 2); 3]);
+        let all = [(1, 5, 2), (1, 0x701, 4), (2, 6, 1)];
+        assert_eq!(
+            give(USE_ALL, &all, 1),
+            [(5, 2), (8, 4), (9, 4), (6, 1)],
+            "every level of a list that gives all"
+        );
+        assert_eq!(give(0, &[(1, 0x700, 1)], 1), [], "a list inside itself");
+        assert_eq!(give(0, &[(1, 5, 1)], 0), []);
     }
 
     #[test]

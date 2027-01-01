@@ -4041,6 +4041,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "inventory-rules"
+version = "0.1.0"
+dependencies = [
+ "shared",
+]
+
+[[package]]
 name = "ispc_rt"
 version = "2.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
