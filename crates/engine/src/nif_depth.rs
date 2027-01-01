@@ -212,6 +212,9 @@ impl MaterialExtension for NifDepthExtension {
     }
 }
 
+/// Set by our Bevy for an alpha-masked draw whose edge MSAA smooths.
+const CUTOUT_COVERAGE: &str = "CUTOUT_ALPHA_TO_COVERAGE";
+
 pub(super) fn specialize_nif_depth_descriptor(
     descriptor: &mut RenderPipelineDescriptor,
     state: NifDepthState,
@@ -268,6 +271,23 @@ pub(super) fn specialize_nif_depth_descriptor(
                 let alpha = target.blend.unwrap_or(BlendState::ALPHA_BLENDING).alpha;
                 target.blend = Some(BlendState { color, alpha });
             }
+        }
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        // A blended draw keeps its alpha for the blend, so its edge must not become coverage.
+        let defines = |name: &str| {
+            fragment
+                .shader_defs
+                .iter()
+                .any(|def| shader_def_name(def) == name)
+        };
+        let blended = defines("SKYRIM_FIRST_STAGE") || defines("SKYRIM_SORTED_ALPHA");
+        if defines(CUTOUT_COVERAGE) && (blended || !state.alpha_mask) {
+            let hair = defines("SKYRIM_HAIR_ALPHA_TO_COVERAGE");
+            fragment
+                .shader_defs
+                .retain(|def| shader_def_name(def) != CUTOUT_COVERAGE);
+            descriptor.multisample.alpha_to_coverage_enabled = hair;
         }
     }
     if color_pass && let Some(depth) = descriptor.depth_stencil.as_mut() {
@@ -590,6 +610,38 @@ mod tests {
         specialize_nif_depth_descriptor(&mut masked_pipeline, masked);
         assert!(masked_pipeline.multisample.alpha_to_coverage_enabled);
         assert!(has_hair_coverage(&masked_pipeline));
+    }
+
+    #[test]
+    fn only_cutouts_that_do_not_blend_are_smoothed() {
+        for (mode, factors, smoothed) in [
+            (AlphaMode::Mask(0.5), None, true),
+            (AlphaMode::Mask(0.5), Some([6, 7]), false),
+            (AlphaMode::Blend, Some([6, 7]), false),
+        ] {
+            let mut pipeline = descriptor(vec![color_target()]);
+            pipeline.multisample.count = 4;
+            pipeline.multisample.alpha_to_coverage_enabled = true;
+            let fragment = pipeline.fragment.as_mut().unwrap();
+            fragment.shader_defs.push(CUTOUT_COVERAGE.into());
+            let state = NifDepthState::retail_from_material(
+                DEPTH_TEST | DECAL,
+                DEPTH_WRITE,
+                mode,
+                false,
+                factors,
+            )
+            .unwrap()
+            .retail_first_stage(mode);
+            specialize_nif_depth_descriptor(&mut pipeline, state);
+            let defined = pipeline
+                .fragment
+                .unwrap()
+                .shader_defs
+                .contains(&CUTOUT_COVERAGE.into());
+            assert_eq!(defined, smoothed, "{mode:?} {factors:?}");
+            assert_eq!(pipeline.multisample.alpha_to_coverage_enabled, smoothed);
+        }
     }
 
     #[test]

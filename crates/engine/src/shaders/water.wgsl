@@ -552,6 +552,20 @@ fn vertex(in: Vertex) -> VertexOutput {
     return out;
 }
 
+// One highlight of the sun: sat(base)^power * magnitude, as in retail, widened by how much its
+// direction turns inside the pixel. Retail's highlights are far narrower than a pixel of distant
+// water, so they blinked as the camera moved. `variance` is the squared turn in radians; the widened
+// lobe keeps its light, and with no turn this is the retail term (`water_highlight` in `render.rs`).
+fn water_highlight(base: f32, power: f32, magnitude: f32, variance: f32) -> f32 {
+    let widening = 1.0 / (1.0 + power * variance);
+    return exp2(power * widening * log2(max(clamp(base, 0.0, 1.0), WATER_POWER_FLOOR))) * magnitude * widening;
+}
+
+// The variance of a direction inside one pixel, whose filter has a deviation of half a pixel.
+fn pixel_variance(across: vec3<f32>, down: vec3<f32>) -> f32 {
+    return 0.25 * (dot(across, across) + dot(down, down));
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
 #ifdef VISIBILITY_RANGE_DITHER
@@ -693,13 +707,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // DepthControl.w), then divided by FramebufferRange like every constant-derived colour. R and N
     // are the full normal's (no Reflection Magnitude), as in retail. The sun is the engine's first
     // directional light; with none (an interior) the surface gets no sun, as in retail.
+    let mirror = reflect(view_direction, normal);
+    let mirror_variance = pixel_variance(dpdx(mirror), dpdy(mirror));
+    let normal_variance = pixel_variance(dpdx(normal_skyrim), dpdy(normal_skyrim));
     var sun = vec3<f32>(0.0);
     if lights.n_directional_lights > 0u && !interior {
-        let mirror = reflect(view_direction, normal);
-        let spec_base = max(clamp(dot(mirror, sun_direction), 0.0, 1.0), WATER_POWER_FLOOR);
-        let sparkle_base = max(clamp(dot(normal_skyrim, WATER_SPARKLE_DIRECTION), 0.0, 1.0), WATER_POWER_FLOOR);
-        let spec = exp2(water.sun_terms.x * log2(spec_base)) * water.sun_terms.y;
-        let sparkle = exp2(water.sun_terms.z * log2(sparkle_base)) * water.sun_terms.w;
+        let spec = water_highlight(dot(mirror, sun_direction), water.sun_terms.x, water.sun_terms.y, mirror_variance);
+        let sparkle = water_highlight(dot(normal_skyrim, WATER_SPARKLE_DIRECTION), water.sun_terms.z, water.sun_terms.w, normal_variance);
         let specular_depth = water.depth_control.w * (body.z - 1.0) + 1.0;
         sun = (spec + sparkle) * water.sun_color.rgb * specular_depth / FRAMEBUFFER_RANGE;
     }

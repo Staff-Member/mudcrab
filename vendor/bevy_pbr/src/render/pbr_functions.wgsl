@@ -128,6 +128,14 @@ fn alpha_discard(material: pbr_types::StandardMaterial, output_color: vec4<f32>)
     // alpha mask.
     else if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MASK ||
             alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ALPHA_TO_COVERAGE {
+#ifdef CUTOUT_ALPHA_TO_COVERAGE
+        // mudcrab: full coverage at the cutoff, where the prepass stops, fading out over the pixel
+        // below it.
+        color.a = saturate((color.a - material.alpha_cutoff) / max(fwidth(color.a), 0.0001) + 1.0);
+        if color.a <= 0.0 {
+            discard;
+        }
+#else   // CUTOUT_ALPHA_TO_COVERAGE
         if color.a >= material.alpha_cutoff {
 #ifndef SKYRIM_SORTED_ALPHA
 #ifndef SKYRIM_FIRST_STAGE
@@ -139,6 +147,7 @@ fn alpha_discard(material: pbr_types::StandardMaterial, output_color: vec4<f32>)
             // NOTE: output_color.a < in.material.alpha_cutoff should not be rendered
             discard;
         }
+#endif  // CUTOUT_ALPHA_TO_COVERAGE
     }
 #endif
 

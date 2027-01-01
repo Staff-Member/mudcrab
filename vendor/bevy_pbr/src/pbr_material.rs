@@ -1315,6 +1315,8 @@ bitflags! {
         const CLEARCOAT_NORMAL_UV      = 0x100000;
         const SPECULAR_UV              = 0x200000;
         const SPECULAR_TINT_UV         = 0x400000;
+        // mudcrab: an alpha mask with a cutoff above zero, so an edge that MSAA can smooth.
+        const CUTOUT                   = 0x800000;
         const DEPTH_BIAS               = 0xffffffff_00000000;
     }
 }
@@ -1331,6 +1333,10 @@ impl From<&StandardMaterial> for StandardMaterialKey {
         key.set(
             StandardMaterialKey::CULL_BACK,
             material.cull_mode == Some(Face::Back),
+        );
+        key.set(
+            StandardMaterialKey::CUTOUT,
+            matches!(material.alpha_mode, AlphaMode::Mask(cutoff) if cutoff > 0.0),
         );
         key.set(
             StandardMaterialKey::NORMAL_MAP,
@@ -1516,6 +1522,17 @@ impl Material for StandardMaterial {
     ) -> Result<(), SpecializedMeshPipelineError> {
         if let Some(fragment) = descriptor.fragment.as_mut() {
             let shader_defs = &mut fragment.shader_defs;
+
+            // mudcrab: smooth the edge of a cutout with MSAA. The prepass and the shadow maps keep
+            // the plain alpha test.
+            if key.bind_group_data.contains(StandardMaterialKey::CUTOUT)
+                && key.mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
+                && descriptor.multisample.count > 1
+                && !shader_defs.contains(&"PREPASS_PIPELINE".into())
+            {
+                shader_defs.push("CUTOUT_ALPHA_TO_COVERAGE".into());
+                descriptor.multisample.alpha_to_coverage_enabled = true;
+            }
 
             for (flags, shader_def) in [
                 (
