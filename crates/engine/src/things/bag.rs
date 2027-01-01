@@ -24,7 +24,10 @@ use bevy::{
     input::{InputSystems, mouse::MouseWheel},
     prelude::*,
 };
-use inventory_rules::inventory::{GOLD, Inventory, Stack};
+use inventory_rules::{
+    inventory::{GOLD, Inventory, Stack},
+    worn::Places,
+};
 use shelves::{Shelf, View, listed};
 use ui::ShowInterface;
 
@@ -159,7 +162,9 @@ fn wish(
     let pressed = |codes: &[KeyCode]| keys.any_just_pressed(codes.iter().copied());
     let all = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let is_own = shows.container.is_none();
-    if pressed(&[KeyCode::Escape, KeyCode::Tab]) || (is_own && pressed(&[KeyCode::KeyI])) {
+    if pressed(&[KeyCode::Escape, KeyCode::Tab])
+        || (is_own && pressed(&[KeyCode::KeyI, KeyCode::KeyP]))
+    {
         return Some((Wish::Close, marked));
     }
     let movie = screen::movie_of(shows);
@@ -218,10 +223,15 @@ fn keys(
         input.give_back();
     }
     if !bag.is_open() {
-        if keys.just_pressed(KeyCode::KeyI) && input.moves_player() && !time.is_paused() {
+        let shelf = if keys.just_pressed(KeyCode::KeyI) {
+            Some(Shelf::all(true))
+        } else {
+            keys.just_pressed(KeyCode::KeyP).then(Shelf::spells)
+        };
+        if let Some(shelf) = shelf.filter(|_| input.moves_player() && !time.is_paused()) {
             bag.shows = Some(Shows {
                 container: None,
-                shelf: Shelf::all(true),
+                shelf,
                 on_shelves: true,
                 marked: 0,
             });
@@ -267,7 +277,13 @@ fn keys(
             let Some(stack) = view.stacks.get(marked).copied() else {
                 return;
             };
-            if shows.container.is_none() {
+            if view.shelf().magic {
+                if holders.worn.has(stack.form) {
+                    holders.worn.take_off(stack.form);
+                } else {
+                    holders.worn.put_on(stack.form, Places::SPELL);
+                }
+            } else if shows.container.is_none() {
                 if let Some(spell) = things.learn(&mut holders, stack.form) {
                     let words = format!("{}: {spell}", things.word("sSpellAdded"));
                     notices.write(ObjectiveNotice::words(words));

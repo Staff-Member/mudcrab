@@ -51,6 +51,8 @@ pub struct MagicEffect {
     pub base_cost: f32,
     /// The actor value of the skill that it belongs to.
     pub skill: Option<u32>,
+    /// What flies to whom it is aimed at.
+    pub projectile: Option<u32>,
 }
 
 /// A change of an actor value.
@@ -74,6 +76,7 @@ impl MagicEffect {
                     effect.flags = long(field, 0).unwrap_or(0);
                     effect.base_cost = float(field, 4).unwrap_or(0.0); // silent-ok: as above.
                     effect.skill = long(field, 12).filter(|value| *value != u32::MAX);
+                    effect.projectile = long(field, 0x48).filter(|form| *form != 0);
                     effect.archetype = long(field, 0x40).unwrap_or(u32::MAX); // silent-ok: as above.
                     effect.value = long(field, 0x44).filter(|value| *value != u32::MAX);
                 }
@@ -115,8 +118,9 @@ impl MagicEffect {
     pub fn change(&self, effect: &Effect) -> Option<Change> {
         const RECOVERS: u32 = 0x2;
         const HARMS: u32 = 0x4;
-        const CHANGES_A_VALUE: u32 = 0;
-        if self.archetype != CHANGES_A_VALUE || self.flags & RECOVERS != 0 {
+        // The second one changes another value too, which is left out.
+        const CHANGES_A_VALUE: [u32; 2] = [0, 5];
+        if !CHANGES_A_VALUE.contains(&self.archetype) || self.flags & RECOVERS != 0 {
             return None;
         }
         let harms = self.flags & HARMS != 0;

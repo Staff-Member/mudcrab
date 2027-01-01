@@ -13,6 +13,9 @@ pub struct Places {
     /// Arrows and bolts.
     #[serde(default)]
     pub quiver: bool,
+    /// A spell, which is in the hand without being among the things held.
+    #[serde(default)]
+    pub magic: bool,
 }
 
 impl Places {
@@ -21,18 +24,25 @@ impl Places {
         right: true,
         left: false,
         quiver: false,
+        magic: false,
+    };
+    pub const SPELL: Self = Self {
+        magic: true,
+        ..Self::RIGHT
     };
     pub const BOTH: Self = Self {
         body: 0,
         right: true,
         left: true,
         quiver: false,
+        magic: false,
     };
     pub const QUIVER: Self = Self {
         body: 0,
         right: false,
         left: false,
         quiver: true,
+        magic: false,
     };
     /// The part of the body that is the shield.
     const SHIELD: u32 = 1 << 9;
@@ -44,6 +54,7 @@ impl Places {
             right: false,
             left: body & Self::SHIELD != 0,
             quiver: false,
+            magic: false,
         }
     }
 
@@ -90,7 +101,8 @@ impl Worn {
     /// Takes off what the holder no longer has. Answers whether there was such a thing.
     pub fn keep(&mut self, held: &Inventory) -> bool {
         let before = self.0.len();
-        self.0.retain(|(worn, _)| held.count(*worn) > 0);
+        self.0
+            .retain(|(worn, places)| places.magic || held.count(*worn) > 0);
         self.0.len() != before
     }
 }

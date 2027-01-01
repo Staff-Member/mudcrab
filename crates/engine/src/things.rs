@@ -115,7 +115,13 @@ fn level_name(level: u8) -> &'static str {
 
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 45] = [
+const WORDS: [(&str, &str); 51] = [
+    ("sAlteration", "Alteration"),
+    ("sConjuration", "Conjuration"),
+    ("sDestruction", "Destruction"),
+    ("sIllusion", "Illusion"),
+    ("sRestoration", "Restoration"),
+    ("sPowers", "Powers"),
     ("sSpellAdded", "New Spell Learned"),
     ("sOutOfLockpicks", "You are out of lockpicks."),
     ("sSneakHidden", "HIDDEN"),
@@ -858,6 +864,43 @@ impl Things {
         });
         let named: BTreeSet<_> = named.collect();
         named.into_iter().map(|(_, form)| form).collect()
+    }
+
+    /// The spell that the player has in the hand.
+    pub fn ready_spell(&self, holders: &Holders) -> Option<(u32, &Spell)> {
+        let mut forms = holders.worn.forms();
+        forms.find_map(|form| Some((form, self.spells.get(&form)?)))
+    }
+
+    pub fn spell(&self, form: u32) -> Option<&Spell> {
+        self.spells.get(&form)
+    }
+
+    /// What a spell changes in whom it reaches. A lasting one does it in each second.
+    pub fn spell_changes(&self, form: u32) -> Vec<Change> {
+        let effects = self.spells.get(&form).map(|spell| &spell.effects[..]);
+        let effects = effects.into_iter().flatten();
+        let changes = effects.filter_map(|effect| self.magic.get(&effect.kind)?.change(effect));
+        changes.collect()
+    }
+
+    /// How a spell flies, and its model.
+    pub fn spell_flight(&self, form: u32) -> Option<(&Flight, &str)> {
+        let mut effects = self.spells.get(&form)?.effects.iter();
+        effects.find_map(|effect| self.flight(self.magic.get(&effect.kind)?.projectile?))
+    }
+
+    /// How far a stream reaches.
+    pub fn spell_range(&self, form: u32) -> f32 {
+        // silent-ok: as far as a touch.
+        (self.spell_flight(form)).map_or(256.0, |(flight, _)| flight.range)
+    }
+
+    /// The actor value of the school of a spell. `None` for a power.
+    pub fn school(&self, form: u32) -> Option<u32> {
+        let spell = self.spells.get(&form)?;
+        let (_, skill) = spell.cost(|kind| self.magic.get(&kind), &spell::Rules::default());
+        skill.filter(|_| spell.kind == spell::Kind::Spell)
     }
 
     /// What a spell costs somebody with these skills, as their magicka counts it.

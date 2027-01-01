@@ -11,7 +11,7 @@ use super::{
     shelves::{Shelf, View},
 };
 use crate::{
-    interface::{CONTAINER, INVENTORY},
+    interface::{CONTAINER, INVENTORY, MAGIC},
     papyrus_host::PLAYER_REFERENCE,
     vitals::{Vital, Vitals},
 };
@@ -59,6 +59,7 @@ pub(super) struct Open {
 pub(super) fn movie_of(shows: &Shows) -> &'static str {
     match shows.container {
         Some(_) => CONTAINER,
+        None if shows.shelf.magic => MAGIC,
         None => INVENTORY,
     }
 }
@@ -151,7 +152,8 @@ fn mark_worn(layer: &mut Layer, things: &Things, holders: &Holders, view: &View)
         let worn = stack.filter(|stack| view.shelf().own && holders.worn.has(stack.form));
         let places = worn
             .and_then(|stack| things.item(stack.form))
-            .map(|item| item.places);
+            .map(|item| item.places)
+            .or(worn.filter(|_| view.shelf().magic).map(|_| Places::SPELL));
         let label = match places {
             None => "None",
             Some(Places { body: 1.., .. }) => "Equipped",
@@ -165,8 +167,12 @@ fn mark_worn(layer: &mut Layer, things: &Things, holders: &Holders, view: &View)
 }
 
 fn called(things: &Things, stack: &Stack) -> String {
-    // silent-ok: only things with a name are in the lists.
-    let name = things.item(stack.form).map_or("", |item| &item.name);
+    let spell = || things.spell(stack.form).map(|spell| &spell.name);
+    let name = things
+        .item(stack.form)
+        .map(|item| &item.name)
+        .or_else(spell);
+    let name = name.map_or("", |name| name); // silent-ok: only things with a name are in the lists.
     match stack.count {
         1 => name.to_owned(),
         count => format!("{name} ({count})"),
@@ -180,6 +186,7 @@ fn number(value: f32) -> String {
 }
 
 fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
+    // STAND-IN(#569): what a spell does and costs is not on a card yet.
     let item = stack.and_then(|stack| Some((stack, things.item(stack.form)?)));
     layer.set_visible(CARD_HOLDER, item.is_some());
     let Some((stack, item)) = item else {
@@ -242,6 +249,7 @@ fn keys_of(things: &Things, view: &View, is_container: bool) -> Vec<[String; 2]>
         match (is_container, view.shelf().own) {
             (true, true) => add("E", things.word("sPlace")),
             (true, false) => add("E", things.word("sTake")),
+            (false, _) if view.shelf().magic => add("E", "$Equip"),
             (false, _) if things.books.contains_key(&stack.form) => add("E", things.word("sRead")),
             (false, _) => {
                 let item = things.item(stack.form);

@@ -63,9 +63,17 @@ impl Spell {
             effects: effects(fields.clone()),
             ..Self::default()
         };
+        // Whether an effect has conditions.
+        let mut conditional = Vec::new();
         for (tag, field) in fields {
             match tag {
                 b"FULL" => spell.name = text(field),
+                b"EFIT" => conditional.push(false),
+                b"CTDA" => {
+                    if let Some(last) = conditional.last_mut() {
+                        *last = true;
+                    }
+                }
                 b"SPIT" => {
                     let own = long(field, 4).is_some_and(|flags| flags & OWN_COST != 0);
                     #[allow(clippy::cast_precision_loss, reason = "a cost is a small number")]
@@ -96,6 +104,9 @@ impl Spell {
                 _ => {}
             }
         }
+        // STAND-IN(#1321): nobody has perks yet, which is what nearly all of these ask for.
+        let mut conditional = conditional.into_iter();
+        spell.effects.retain(|_| conditional.next() != Some(true));
         spell
     }
 

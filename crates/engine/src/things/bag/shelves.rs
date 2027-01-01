@@ -1,6 +1,7 @@
 //! How the lists of things are sorted: by who has them, and by their kind.
 
 use super::{Holders, Shows, Things};
+use crate::vitals::PLAYER_BASE;
 use inventory_rules::{
     inventory::{Inventory, Stack},
     item::{Item, Kind},
@@ -28,9 +29,22 @@ const KINDS: [(&str, Belongs); 10] = [
     }),
 ];
 
+/// The schools of magic by their actor values. The first list has everything, the last one powers.
+const SCHOOLS: [(&str, Option<u32>); 7] = [
+    ("sAll", None),
+    ("sAlteration", Some(18)),
+    ("sConjuration", Some(19)),
+    ("sDestruction", Some(20)),
+    ("sIllusion", Some(21)),
+    ("sRestoration", Some(22)),
+    ("sPowers", None),
+];
+
 /// One list of things.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shelf {
+    /// Whether it has spells, and not things.
+    pub magic: bool,
     /// Whether the player has them, and not the container.
     pub own: bool,
     kind: usize,
@@ -38,11 +52,31 @@ pub struct Shelf {
 
 impl Shelf {
     pub const fn all(own: bool) -> Self {
-        Self { own, kind: 0 }
+        Self {
+            magic: false,
+            own,
+            kind: 0,
+        }
+    }
+
+    pub const fn spells() -> Self {
+        Self {
+            magic: true,
+            own: true,
+            kind: 0,
+        }
+    }
+
+    fn has_spell(self, things: &Things, form: u32) -> bool {
+        let school = SCHOOLS.get(self.kind).map(|(_, school)| *school);
+        self.kind == 0 || school == Some(things.school(form))
     }
 
     pub fn title(self, things: &Things) -> String {
-        let name = KINDS.get(self.kind).map(|(name, _)| *name);
+        let name = match self.magic {
+            true => SCHOOLS.get(self.kind).map(|(name, _)| *name),
+            false => KINDS.get(self.kind).map(|(name, _)| *name),
+        };
         name.map_or_else(String::new, |name| things.word(name).to_owned())
     }
 }
@@ -79,6 +113,9 @@ pub fn listed(things: &Things, holds: &Inventory) -> Vec<Stack> {
 
 impl View {
     pub fn new(shows: &Shows, things: &Things, holders: &Holders) -> Self {
+        if shows.shelf.magic {
+            return Self::of_spells(shows, things, holders);
+        }
         let owners: &[bool] = match shows.container {
             Some(_) => &[false, true],
             None => &[true],
@@ -100,7 +137,11 @@ impl View {
             // silent-ok: a container that has gone is empty.
             let all = list.map(|list| listed(things, list)).unwrap_or_default();
             for kind in 0..KINDS.len() {
-                let shelf = Shelf { own: *own, kind };
+                let shelf = Shelf {
+                    magic: false,
+                    own: *own,
+                    kind,
+                };
                 if kind == 0 || all.iter().any(|stack| has(shelf, stack)) {
                     shelves.push(Some(shelf));
                 }
@@ -121,6 +162,37 @@ impl View {
         stacks.retain(|stack| has(shelf, stack));
         Self {
             shelves,
+            at,
+            marked: shows.marked.min(stacks.len().saturating_sub(1)),
+            on_shelves: shows.on_shelves || stacks.is_empty(),
+            stacks,
+        }
+    }
+
+    /// The spells that the player can cast, each as one thing.
+    fn of_spells(shows: &Shows, things: &Things, holders: &Holders) -> Self {
+        let all = things.castable(PLAYER_BASE, holders.learned.iter().copied());
+        let shelves = (0..SCHOOLS.len()).map(|kind| Shelf {
+            kind,
+            ..Shelf::spells()
+        });
+        let used = |shelf: &Shelf| all.iter().any(|form| shelf.has_spell(things, *form));
+        let shelves: Vec<_> = shelves
+            .filter(|shelf| shelf.kind == 0 || used(shelf))
+            .collect();
+        let at = shelves.iter().position(|shelf| *shelf == shows.shelf);
+        let at = at.unwrap_or(0); // silent-ok: everybody has the first one.
+        let shelf = shelves[at];
+        let forms = all.iter().filter(|form| shelf.has_spell(things, **form));
+        let stacks: Vec<_> = (forms.copied())
+            .map(|form| Stack {
+                form,
+                count: 1,
+                owner: None,
+            })
+            .collect();
+        Self {
+            shelves: shelves.into_iter().map(Some).collect(),
             at,
             marked: shows.marked.min(stacks.len().saturating_sub(1)),
             on_shelves: shows.on_shelves || stacks.is_empty(),

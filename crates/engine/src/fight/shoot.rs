@@ -3,13 +3,15 @@
 //! STAND-IN(#1321): only the player shoots, and only with bows. The bow does not bend, the view does
 //! not come nearer, and an arrow that has hit something cannot be taken back.
 
-use super::{Hands, Standing, Struck, View, WIDTH, dice, sneak::Ambush, strike_other};
+use super::{Hands, Standing, Struck, View, WIDTH, cast::reach, dice, sneak::Ambush, strike_other};
 use crate::{
     actor_behavior::{Behaving, OwnArms},
     actors::Actor,
     physics::{PlayerBody, render_origin_displacement},
     streaming::{ActiveSpace, RenderOrigin},
     things::{ArrowShot, Holders, Things},
+    vitals::Vitals,
+    world::components::FormId,
 };
 use bevy::{prelude::*, world_serialization::WorldAssetRoot};
 use bevy_rapier3d::prelude::*;
@@ -38,12 +40,32 @@ pub(super) struct Arrow {
     velocity: Vec3,
     /// Units that it has flown.
     flown: f32,
-    /// The bow, with the damage of this shot.
-    weapon: Weapon,
+    load: Load,
     /// Where the middle of the world was when the arrow was moved last.
     origin: IVec2,
     /// Seconds until it goes, once it has hit something.
     stays: Option<f32>,
+}
+
+/// What flies.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Load {
+    /// The bow, with the damage of this shot.
+    Arrow(Weapon),
+    Spell(u32),
+}
+
+impl Arrow {
+    pub(super) fn new(flight: Flight, velocity: Vec3, load: Load, origin: IVec2) -> Self {
+        Self {
+            flight,
+            velocity,
+            flown: 0.0,
+            load,
+            origin,
+            stays: None,
+        }
+    }
 }
 
 /// The bow part of what the player's hands do. Answers `false` if they hold no bow.
@@ -113,14 +135,12 @@ pub(super) fn loose(
         hands.drew
     );
     let (_, turn, from) = view.to_scale_rotation_translation();
-    let arrow = Arrow {
-        flight: *flight,
-        velocity: turn * Vec3::NEG_Z * flight.speed * hands.drew.max(LEAST),
-        flown: 0.0,
-        weapon: Weapon { damage, ..bow },
-        origin: origin.map_or(IVec2::ZERO, |origin| origin.0),
-        stays: None,
-    };
+    let arrow = Arrow::new(
+        *flight,
+        turn * Vec3::NEG_Z * flight.speed * hands.drew.max(LEAST),
+        Load::Arrow(Weapon { damage, ..bow }),
+        origin.map_or(IVec2::ZERO, |origin| origin.0),
+    );
     let place = Transform::from_translation(from).with_rotation(turn);
     let model = WorldAssetRoot(crate::held::scene(&server, model));
     commands.spawn((
@@ -163,6 +183,7 @@ pub(super) fn fly(
     (origin, space): (Option<Res<RenderOrigin>>, Option<Res<ActiveSpace>>),
     (physics, players): (ReadRapierContext, Query<Entity, With<PlayerBody>>),
     others: Query<(Entity, &GlobalTransform, &Actor), Standing>,
+    (ids, mut vitals): (Query<&FormId>, ResMut<Vitals>),
     mut arrows: Query<(Entity, &mut Arrow, &mut Transform)>,
     (mut struck, mut seed): (MessageWriter<Struck>, Local<u32>),
 ) {
@@ -215,8 +236,18 @@ pub(super) fn fly(
         let person = person
             .filter(|(at, ..)| wall.is_none_or(|wall| *at <= wall + 2.0 * WIDTH / way.length()));
         if let Some((_, who, (at, actor))) = person {
-            let weapon = Some(arrow.weapon);
             let base = actor.base_form_id;
+            let weapon = match arrow.load {
+                Load::Arrow(weapon) => Some(weapon),
+                Load::Spell(form) => {
+                    if let Ok(id) = ids.get(who) {
+                        let who = (who, id.0, base);
+                        struck.write_batch(reach(&things, &mut vitals, who, (player, form, 1.0)));
+                    }
+                    commands.entity(entity).despawn();
+                    continue;
+                }
+            };
             let is_sneak = ambush.surprises(&things, (who, at, base));
             let luck = (dice(&mut seed), is_sneak);
             if let Some(harm) = strike_other(&things, (base, None), weapon, None, luck) {
@@ -231,6 +262,8 @@ pub(super) fn fly(
                     stagger: 0.0,
                 });
             }
+            commands.entity(entity).despawn();
+        } else if wall.is_some() && matches!(arrow.load, Load::Spell(_)) {
             commands.entity(entity).despawn();
         } else if let Some(wall) = wall {
             place.translation = from + way * wall - *ahead * (LENGTH - SINKS);

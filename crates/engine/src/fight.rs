@@ -6,6 +6,7 @@
 //! STAND-IN(#1321): whoever fights does it until one of both is dead or far away. Nobody flees, and
 //! only the player shoots, blocks and strikes with power.
 
+mod cast;
 mod chase;
 mod shoot;
 pub mod sneak;
@@ -78,6 +79,8 @@ pub struct Hands {
     /// A blow has begun, and has not landed yet.
     swings: bool,
     blocks: bool,
+    /// The spell that is being cast.
+    cast: Option<cast::Cast>,
     /// Seconds since the bow is being drawn.
     draws: Option<f32>,
     /// How far it was drawn for the last shot, from 0 to 1.
@@ -189,7 +192,14 @@ impl Plugin for FightPlugin {
                     sneak::crouch,
                     (use_hands, sneak::pace, pay).chain(),
                     hit_the_ground,
-                    (shoot::loose, shoot::fly, player_strikes, others_strike).chain(),
+                    (
+                        shoot::loose,
+                        cast::cast,
+                        shoot::fly,
+                        player_strikes,
+                        others_strike,
+                    )
+                        .chain(),
                     (watch::watch, sneak::look_out).chain(),
                     name_foe,
                     hold_off,
@@ -238,7 +248,8 @@ fn use_hands(
     let strikes = buttons.just_pressed(MouseButton::Left);
     let turns = keys.just_pressed(KeyCode::KeyR) || (strikes && !hands.drawn);
     let weapon = things.held_weapon(&holders);
-    let form = weapon.map(|(form, _)| form);
+    let spell = things.ready_spell(&holders).map(|(form, _)| form);
+    let form = weapon.map(|(form, _)| form).or(spell);
     let weapon = weapon.map(|(_, weapon)| weapon);
     let changes = hands.drawn && form != hands.holds;
     if turns {
@@ -248,7 +259,12 @@ fn use_hands(
         (hands.holds, hands.waits, hands.blocks) = (form, None, false);
         (hands.draws, hands.nocked) = (None, false);
         (hands.owes, hands.swings) = (0.0, false);
-        arms.set("iRightHandType", hand_type(weapon.map(|it| it.hold)));
+        hands.cast = None;
+        let kind = match spell {
+            Some(_) => cast::SPELL,
+            None => hand_type(weapon.map(|it| it.hold)),
+        };
+        arms.set("iRightHandType", kind);
         arms.set("iRightHandEquipped", 1.0);
         debug!(
             "the player's hands are drawn: {}, with {form:x?}",
@@ -258,6 +274,12 @@ fn use_hands(
         return;
     }
     if !hands.drawn {
+        return;
+    }
+    let presses = (strikes, buttons.pressed(MouseButton::Left));
+    let mine = (&*holders, &*vitals);
+    let seconds = time.delta_secs();
+    if cast::use_spell(&mut hands, &mut arms, &things, mine, presses, seconds) {
         return;
     }
     let hold = weapon.map(|weapon| weapon.hold);
