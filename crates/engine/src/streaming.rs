@@ -163,7 +163,7 @@ pub(crate) struct MergedTerrainCell;
 
 /// Cells that were read are put into the world.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct CellsArrive;
+pub struct CellsArrive;
 
 /// The resources `collect_cells` fills a cell's entities from. Grouped because the system would
 /// otherwise pass Bevy's limit of sixteen parameters.
