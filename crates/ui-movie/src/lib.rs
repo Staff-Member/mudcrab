@@ -7,11 +7,15 @@
 //!
 //! The format: SWF File Format Specification, version 19, and the source of the `swf` crate.
 
+pub mod library;
+pub mod player;
 pub mod script;
 pub mod shape;
 pub mod text;
 pub mod timeline;
 
+pub use library::Library;
+pub use player::{Draw, Player};
 pub use script::Command;
 pub use shape::{Paint, Shape};
 pub use text::{Face, Field, Line};
@@ -307,3 +311,6 @@ fn colour(from: swf::Color) -> Colour {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod player_tests;
