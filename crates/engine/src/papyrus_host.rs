@@ -248,6 +248,20 @@ pub struct Objective {
 }
 
 impl WorldState {
+    /// The objectives that the player was told of, by quest and number.
+    pub fn shown_objectives(&self) -> impl Iterator<Item = ((u32, i64), Objective)> + '_ {
+        let all = self
+            .objectives
+            .iter()
+            .map(|(of, objective)| (*of, *objective));
+        all.filter(|(_, objective)| objective.displayed)
+    }
+
+    /// How far a quest is. `None` for one that never ran.
+    pub fn quest(&self, quest: u32) -> Option<&QuestState> {
+        self.quests.get(&quest)
+    }
+
     /// The base of an actor value that a script set.
     pub fn actor_base(&self, reference: u32, value: i32) -> Option<f32> {
         self.actor_values.get(&(reference, value))?.base

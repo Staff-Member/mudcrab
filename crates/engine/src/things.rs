@@ -8,6 +8,7 @@
 //! plant still looks as before.
 
 mod bag;
+mod commands;
 mod drops;
 mod levels;
 mod pages;
@@ -340,6 +341,7 @@ impl Plugin for ThingsPlugin {
             warn!("nothing can be taken: {error}");
             return;
         }
+        commands::register(app);
         app.insert_resource(Reading(reading))
             .init_resource::<ThingTarget>()
             .init_resource::<Holders>()

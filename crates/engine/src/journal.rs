@@ -143,8 +143,7 @@ fn read(world: &mut World) {
 fn entries(facts: &EngineFacts<'_>, state: &WorldState) -> Vec<Entry> {
     let mut tasks = BTreeMap::<u32, Vec<(String, Stands)>>::new();
     let mut titles = BTreeMap::new();
-    let shown = state.objectives.iter().filter(|(_, it)| it.displayed);
-    for (&(quest, number), objective) in shown {
+    for ((quest, number), objective) in state.shown_objectives() {
         let Some(words) = objective_text(facts, quest, number) else {
             continue;
         };
@@ -161,7 +160,7 @@ fn entries(facts: &EngineFacts<'_>, state: &WorldState) -> Vec<Entry> {
     }
     let mut entries = Vec::new();
     for (quest, title) in titles {
-        let progress = state.quests.get(&quest);
+        let progress = state.quest(quest);
         let fields = facts.fields(quest, "QUST");
         let log = progress.zip(fields).and_then(|(progress, fields)| {
             let done = |stage: i64| progress.stages_done.contains(&stage);

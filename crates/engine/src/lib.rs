@@ -47,7 +47,7 @@ pub mod held;
 pub mod hud;
 pub mod indirect_metrics;
 pub mod interface;
-mod journal;
+pub mod journal;
 pub mod late_commands;
 pub mod light_dynamics;
 pub mod lights;
