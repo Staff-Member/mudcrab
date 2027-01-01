@@ -2370,6 +2370,7 @@ fn land_files(connection: &Connection, worldspace_id: u32) -> Result<Vec<PlacedL
         .iter()
         .filter_map(|file| Some(file.cells.iter().copied().reduce(IVec2::min)? - file.corner))
         .reduce(IVec2::min)
+        // silent-ok: without files there is nothing to move.
         .unwrap_or_default();
     for file in &mut files {
         file.corner += origin;
