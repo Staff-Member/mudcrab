@@ -540,9 +540,11 @@ impl RetailSlots<&str> {
             && model
                 .retail_surface
                 .is_some_and(|surface| surface.environment_scale != 0.0);
+        // A model can leave the map of its soft light to the texture set that replaces its own.
+        let is_soft = (model.retail_surface).is_some_and(|surface| surface.soft_width > 0.0);
         Self {
             glow: self.glow.filter(|_| model.emissive_texture.is_some()),
-            soft: self.glow.filter(|_| model.retail_soft_map.is_some()),
+            soft: self.glow.filter(|_| is_soft),
             height: self.height.filter(|_| parallax),
             environment: self.environment.filter(|_| reflects),
             mask: self.mask.filter(|_| reflects),
