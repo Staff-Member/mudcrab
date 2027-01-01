@@ -6224,6 +6224,96 @@ mod tests {
         }
     }
 
+    /// Exercise dispatch independently of list selection, including perk effect tabs
+    /// and Story Manager rows. The actor, calendar and perk inputs here are synthetic.
+    /// This cannot measure actual quest outcomes or the number of missing live facts.
+    #[test]
+    #[ignore = "needs a converted pack"]
+    fn probe_packed_runtime_dispatch() {
+        use condition_rules::Facts;
+        let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
+        let records = open_records(std::path::Path::new(&path)).unwrap();
+        let subject = FormId(PLAYER_REFERENCE);
+        let scope = Scope {
+            subject: Some(subject),
+            target: Some(subject),
+            ..Scope::default()
+        };
+        let mut providers = RuntimeConditions::default();
+        providers.inputs_mut().set_calendar(Weekday::Sunday, 0.0);
+        let mut missing = std::collections::BTreeMap::<u16, usize>::new();
+        let mut total = 0_u64;
+        let mut runtime = 0_u64;
+        let mut perk_examples = 0;
+        let facts = EngineFacts::new(&records, None, None).with_providers(&providers);
+        for owner in records.ids(Table::Items) {
+            for row in records.conditions(owner).unwrap() {
+                total += 1;
+                let test = item(&row);
+                if ConditionFunction::from_number(test.function).is_some() {
+                    continue;
+                }
+                runtime += 1;
+                let call = Call { item: &test, scope };
+                if Functions(&facts).function(call) == Err(UnknownReason::Function) {
+                    *missing.entry(test.function).or_default() += 1;
+                }
+                // Check both sides of each predicate with the actual decoded parameters.
+                if !matches!(test.function, 494 | 500 | 501 | 681) {
+                    continue;
+                }
+                for enabled in [false, true] {
+                    let mut example = RuntimeConditions::default();
+                    let ctx = &mut example.inputs_mut().activity_mut().events_context;
+                    let param = &test.parameters[0];
+                    match test.function {
+                        494 => {
+                            ctx.actors
+                                .entry(subject)
+                                .or_default()
+                                .permanent_values
+                                .insert(
+                                    param.raw.unwrap().cast_signed(),
+                                    f32::from(u8::from(enabled)),
+                                );
+                        }
+                        500 => {
+                            ctx.perk = Some(PerkEvent::Alchemy {
+                                poison: enabled,
+                                effect_keywords: HashSet::new(),
+                            })
+                        }
+                        501 => {
+                            let keyword = param.form.unwrap();
+                            ctx.perk = Some(PerkEvent::Alchemy {
+                                poison: false,
+                                effect_keywords: enabled.then_some(keyword).into_iter().collect(),
+                            });
+                        }
+                        _ => {
+                            ctx.perk = Some(PerkEvent::MagicSkill(
+                                param.raw.unwrap() ^ u32::from(!enabled),
+                            ))
+                        }
+                    }
+                    let example_facts =
+                        EngineFacts::new(&records, None, None).with_providers(&example);
+                    assert_eq!(
+                        Functions(&example_facts).function(Call { item: &test, scope }),
+                        Ok(f32::from(u8::from(enabled)))
+                    );
+                }
+                perk_examples += 1;
+            }
+        }
+        let inventory = coverage(&records).unwrap();
+        assert_eq!(total, inventory.conditions);
+        assert_eq!(runtime, total - inventory.covered);
+        println!(
+            "dispatch probe: {total} rows, {runtime} runtime calls, {perk_examples} perk examples, missing handlers {missing:?}"
+        );
+    }
+
     /// Asks every list of a real pack about one reference and prints how many have an answer.
     /// `MUDCRAB_CONDITION_PACK` names the `skyrim_world.db`, `MUDCRAB_CONDITION_SUBJECT` the
     /// reference in hexadecimal and `MUDCRAB_CONDITION_SCRIPTS`, if set, the converted scripts.
