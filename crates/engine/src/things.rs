@@ -48,7 +48,7 @@ use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use inventory_rules::{
     book::{Book, Teaches},
     container::Container,
-    effect::{Change, MagicEffect},
+    effect::{Change, Effect, MagicEffect},
     inventory::Inventory,
     item::{Item, Kind, Strength},
     person::{self, Person},
@@ -1041,9 +1041,10 @@ impl Things {
     }
 
     /// The sentences about what a thing does to whoever eats, drinks or reads it.
-    fn describe(&self, item: &Item) -> String {
-        let effects = item.effects.iter();
-        let words = effects.filter_map(|effect| self.magic.get(&effect.kind)?.describe(effect));
+    fn describe(&self, effects: &[Effect]) -> String {
+        let words = effects
+            .iter()
+            .filter_map(|effect| self.magic.get(&effect.kind)?.describe(effect));
         words.collect::<Vec<_>>().join(" ")
     }
 

@@ -13,12 +13,13 @@ use super::{
 use crate::{
     interface::{CONTAINER, INVENTORY, MAGIC},
     papyrus_host::PLAYER_REFERENCE,
-    vitals::{Vital, Vitals},
+    vitals::{PLAYER_BASE, Vital, Vitals},
 };
 use bevy::prelude::*;
 use inventory_rules::{
     inventory::{GOLD, Stack},
     item::{Kind, Strength},
+    spell::{self, Casting, Spell},
     worn::Places,
 };
 use ui::{Layer, Library, Rows, Screen};
@@ -186,7 +187,10 @@ fn number(value: f32) -> String {
 }
 
 fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
-    // STAND-IN(#569): what a spell does and costs is not on a card yet.
+    if let Some((form, spell)) = stack.and_then(|it| Some((it.form, things.spell(it.form)?))) {
+        fill_spell(layer, things, form, spell);
+        return;
+    }
     let item = stack.and_then(|stack| Some((stack, things.item(stack.form)?)));
     layer.set_visible(CARD_HOLDER, item.is_some());
     let Some((stack, item)) = item else {
@@ -222,7 +226,7 @@ fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
     for (field, words) in texts.into_iter().chain(strength) {
         layer.say(&format!("{CARD}.{field}"), &words);
     }
-    let effects = things.describe(item);
+    let effects = things.describe(&item.effects);
     layer.say(&format!("{CARD}.PotionsLabel"), &effects);
     layer.set_visible(&format!("{CARD}.PotionsLabel"), !effects.is_empty());
     let is_stolen = stack.owner.is_some();
@@ -237,6 +241,33 @@ fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
         "ButtonRect",
     ];
     for part in unknown {
+        layer.set_visible(&format!("{CARD}.{part}"), false);
+    }
+}
+
+/// The card of a spell: what it does, and what it costs the player.
+///
+/// STAND-IN(#569): how much practice it asks for is not shown yet.
+fn fill_spell(layer: &mut Layer, things: &Things, form: u32, spell: &Spell) {
+    layer.set_visible(CARD_HOLDER, true);
+    let lasts = spell.casting == Casting::Lasting;
+    let (label, cost_field) = match (spell.kind, lasts) {
+        (spell::Kind::Spell, false) => ("Magic_reg", "MagicCostValue"),
+        (spell::Kind::Spell, true) => ("Magic_time_label", "MagicCostTimeValue"),
+        _ => ("Power_reg", "MagicCostValue"),
+    };
+    layer.change().go_to(CARD, label, false);
+    // silent-ok: a spell whose cost nobody knows is free, as in casting it.
+    let cost = things.spell_cost(form, PLAYER_BASE).unwrap_or(0.0);
+    let texts = [
+        ("ItemText.ItemTextField", spell.name.clone()),
+        ("MagicEffectsLabel", things.describe(&spell.effects)),
+        (cost_field, number(cost.round())),
+    ];
+    for (field, words) in texts {
+        layer.say(&format!("{CARD}.{field}"), &words);
+    }
+    for part in ["SkillLevelLabel", "SkillLevelText", "ButtonRect"] {
         layer.set_visible(&format!("{CARD}.{part}"), false);
     }
 }
