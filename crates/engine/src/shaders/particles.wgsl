@@ -41,7 +41,7 @@ struct Emitter {
     period: vec4<f32>,
 }
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> from: Emitter;
+@group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> emitter: Emitter;
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var picture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(2) var picture_sampler: sampler;
 
@@ -77,16 +77,16 @@ fn part_way(a: f32, b: f32, at: f32) -> f32 {
 
 fn color_at(life: f32) -> vec4<f32> {
     var color: vec4<f32>;
-    if life < from.steps.z {
-        color = mix(from.colors[0], from.colors[1], part_way(from.steps.x, from.steps.y, life));
+    if life < emitter.steps.z {
+        color = mix(emitter.colors[0], emitter.colors[1], part_way(emitter.steps.x, emitter.steps.y, life));
     } else {
-        color = mix(from.colors[1], from.colors[2], part_way(from.steps.z, from.steps.w, life));
+        color = mix(emitter.colors[1], emitter.colors[2], part_way(emitter.steps.z, emitter.steps.w, life));
     }
-    if life < from.fade.x {
-        color.a *= life / from.fade.x;
+    if life < emitter.fade.x {
+        color.a *= life / emitter.fade.x;
     }
-    if life > from.fade.y && from.fade.y < 1.0 {
-        color.a *= (1.0 - life) / (1.0 - from.fade.y);
+    if life > emitter.fade.y && emitter.fade.y < 1.0 {
+        color.a *= (1.0 - life) / (1.0 - emitter.fade.y);
     }
     return color;
 }
@@ -95,7 +95,7 @@ fn size_at(life: f32) -> f32 {
     let at = clamp(life, 0.0, 1.0) * 15.0;
     let low = u32(at);
     let high = min(low + 1u, 15u);
-    return mix(from.sizes[low / 4u][low % 4u], from.sizes[high / 4u][high % 4u], fract(at));
+    return mix(emitter.sizes[low / 4u][low % 4u], emitter.sizes[high / 4u][high % 4u], fract(at));
 }
 
 @vertex
@@ -107,21 +107,21 @@ fn vertex(
     // Outside of the view.
     out.clip_position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     let number = corner.z;
-    if number >= from.pull.w {
+    if number >= emitter.pull.w {
         return out;
     }
     let tag = get_tag(instance);
     // Two things of one kind do not smoke in step.
     let ahead = random(vec3<u32>(tag, 5u, 6u)).x;
-    let turns = globals.time / from.period.x + ahead + 1.0 - number / from.pull.w;
-    let age = fract(turns) * from.period.x;
+    let turns = globals.time / emitter.period.x + ahead + 1.0 - number / emitter.pull.w;
+    let age = fract(turns) * emitter.period.x;
     let cycle = u32(turns);
     let seed = u32(number) + tag * 1024u;
     let a = random(vec3<u32>(seed, cycle, 1u));
     let b = random(vec3<u32>(seed, cycle, 2u));
     let c = random(vec3<u32>(seed, cycle, 3u));
     let d = random(vec3<u32>(seed, cycle, 4u));
-    let seconds = one_of(from.seconds_spin.xy, a.x);
+    let seconds = one_of(emitter.seconds_spin.xy, a.x);
     if seconds <= 0.0 || age >= seconds {
         return out;
     }
@@ -129,28 +129,28 @@ fn vertex(
 
     var start: vec3<f32>;
     let around = 6.2831853 * b.x;
-    if from.shape.w < 0.5 {
-        start = (2.0 * b - 1.0) * from.shape.xyz;
-    } else if from.shape.w < 1.5 {
-        let radius = from.shape.x * sqrt(b.y);
-        start = vec3<f32>(cos(around) * radius, sin(around) * radius, (2.0 * b.z - 1.0) * from.shape.y);
+    if emitter.shape.w < 0.5 {
+        start = (2.0 * b - 1.0) * emitter.shape.xyz;
+    } else if emitter.shape.w < 1.5 {
+        let radius = emitter.shape.x * sqrt(b.y);
+        start = vec3<f32>(cos(around) * radius, sin(around) * radius, (2.0 * b.z - 1.0) * emitter.shape.y);
     } else {
         let up = 2.0 * b.y - 1.0;
         let side = sqrt(max(1.0 - up * up, 0.0));
         start = vec3<f32>(cos(around) * side, sin(around) * side, up)
-            * from.shape.x * pow(b.z, 0.3333);
+            * emitter.shape.x * pow(b.z, 0.3333);
     }
-    let axes = mat3x3<f32>(from.x.xyz, from.y.xyz, from.z.xyz);
-    var place = from.at.xyz + axes * start * from.at.w;
+    let axes = mat3x3<f32>(emitter.x.xyz, emitter.y.xyz, emitter.z.xyz);
+    var place = emitter.at.xyz + axes * start * emitter.at.w;
 
-    let away = one_of(from.speed_away.zw, a.y);
-    let side = one_of(from.around_radius.xy, a.z);
+    let away = one_of(emitter.speed_away.zw, a.y);
+    let side = one_of(emitter.around_radius.xy, a.z);
     let way = axes * vec3<f32>(sin(away) * cos(side), sin(away) * sin(side), cos(away));
-    let speed = way * one_of(from.speed_away.xy, c.x);
-    var pull = from.pull.xyz;
-    let toward = from.center.xyz - place;
-    pull += toward / max(length(toward), 1.0) * from.center.w;
-    let drag = from.angle.w;
+    let speed = way * one_of(emitter.speed_away.xy, c.x);
+    var pull = emitter.pull.xyz;
+    let toward = emitter.center.xyz - place;
+    pull += toward / max(length(toward), 1.0) * emitter.center.w;
+    let drag = emitter.angle.w;
     if drag > 0.01 {
         let slowed = (1.0 - exp(-drag * age)) / drag;
         place += speed * slowed + pull * (age - slowed) / drag;
@@ -160,12 +160,12 @@ fn vertex(
 
     let world = get_world_from_local(instance);
     let middle = (world * vec4<f32>(place, 1.0)).xyz;
-    let radius = one_of(from.around_radius.zw, c.y) * size_at(life) * length(world[0].xyz);
-    var spin = one_of(from.seconds_spin.zw, c.z);
-    if from.angle.z > 0.5 && d.x < 0.5 {
+    let radius = one_of(emitter.around_radius.zw, c.y) * size_at(life) * length(world[0].xyz);
+    var spin = one_of(emitter.seconds_spin.zw, c.z);
+    if emitter.angle.z > 0.5 && d.x < 0.5 {
         spin = -spin;
     }
-    let angle = one_of(from.angle.xy, d.y) + spin * age;
+    let angle = one_of(emitter.angle.xy, d.y) + spin * age;
     let right = view.world_from_view[0].xyz;
     let up = view.world_from_view[1].xyz;
     let across = right * cos(angle) + up * sin(angle);
@@ -173,20 +173,20 @@ fn vertex(
     let seen = middle + (across * corner.x + along * corner.y) * radius;
 
     var cell = vec4<f32>(0.0, 1.0, 0.0, 1.0);
-    let count = from.pictures.x;
+    let count = emitter.pictures.x;
     if count > 0.5 {
         var which = floor(d.z * count);
-        if from.pictures.w >= 0.0 {
-            let first = one_of(from.pictures.yz, d.z);
-            which = floor(mix(first, from.pictures.w, life));
+        if emitter.pictures.w >= 0.0 {
+            let first = one_of(emitter.pictures.yz, d.z);
+            which = floor(mix(first, emitter.pictures.w, life));
         }
-        cell = from.cells[u32(clamp(which, 0.0, count - 1.0))];
+        cell = emitter.cells[u32(clamp(which, 0.0, count - 1.0))];
     }
     out.uv = vec2<f32>(
         cell.x + cell.y * (0.5 + 0.5 * corner.x),
         cell.z + cell.w * (0.5 - 0.5 * corner.y),
     );
-    out.color = color_at(life) * vec4<f32>(from.color.rgb, 1.0);
+    out.color = color_at(life) * vec4<f32>(emitter.color.rgb, 1.0);
     out.color.a *= smoothstep(0.0, NEAR, distance(middle, view.world_position));
     out.clip_position = position_world_to_clip(seen);
     return out;
@@ -197,5 +197,5 @@ fn fragment(in: ParticleOutput) -> @location(0) vec4<f32> {
     let texel = textureSample(picture, picture_sampler, in.uv) * in.color;
     let alpha = clamp(texel.a, 0.0, 1.0);
     // What only adds light covers nothing behind it.
-    return vec4<f32>(texel.rgb * alpha, alpha * (1.0 - from.color.w));
+    return vec4<f32>(texel.rgb * alpha, alpha * (1.0 - emitter.color.w));
 }
