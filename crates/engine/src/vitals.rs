@@ -244,10 +244,20 @@ fn change_player(world: &mut World, vital: Vital, amount: f32) -> Result<String,
 }
 
 /// A new level gives the player full strength, as it is from now on.
-fn renew(mut gained: MessageReader<LevelGained>, mut vitals: ResMut<Vitals>) {
+fn renew(
+    mut gained: MessageReader<LevelGained>,
+    things: Option<Res<Things>>,
+    mut vitals: ResMut<Vitals>,
+) {
     if gained.read().count() > 0 {
         // Whoever is not listed has lost nothing.
-        vitals.0.remove(&PLAYER_REFERENCE);
+        let before = vitals.0.remove(&PLAYER_REFERENCE);
+        // What goes on for some time goes on.
+        if let (Some(before), Some(things)) = (before, things)
+            && let Some(body) = vitals.body(&things, PLAYER_REFERENCE, PLAYER_BASE)
+        {
+            body.lasting = before.lasting;
+        }
     }
 }
 

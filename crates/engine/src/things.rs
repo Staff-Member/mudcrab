@@ -376,7 +376,10 @@ impl Plugin for ThingsPlugin {
                         begin.run_if(resource_added::<Things>),
                         follow_scripts,
                         spend_arrows,
-                        weigh.run_if(resource_changed::<Holders>),
+                        weigh.run_if(
+                            resource_changed::<Holders>
+                                .or_else(resource_exists_and_changed::<Learned>),
+                        ),
                         (drops::fall, drops::show, shop::trade, skills::learn).chain(),
                         mark,
                         keep_taken_away,

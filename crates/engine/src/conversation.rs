@@ -620,7 +620,8 @@ fn receive_replies(
                 }
                 *memory = told.memory;
                 let spoken = std::mem::take(&mut told.step.spoken);
-                if !spoken.is_empty() {
+                // New words without a voice still end those before them.
+                if !spoken.is_empty() || !told.step.said.is_empty() {
                     says.write(Says(spoken));
                 }
                 let said = std::mem::take(&mut told.step.scripts).into_iter();

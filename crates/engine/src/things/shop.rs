@@ -62,7 +62,7 @@ impl Deal {
         }
     }
 
-    /// Pays for `count` things. Answers how many change hands: what the player cannot pay for stays,
+    /// Pays for `count` things. Answers how many change hands and for how much gold: what the player cannot pay for stays,
     /// and a merchant without enough gold gives what they have.
     pub(super) fn pay(
         &self,
@@ -70,10 +70,10 @@ impl Deal {
         holders: &mut Holders,
         chest: u32,
         (form, own, count): (u32, bool, u32),
-    ) -> u32 {
+    ) -> (u32, u32) {
         let price = self.price(things, form, own);
         let Some(till) = holders.containers.get_mut(&chest) else {
-            return 0;
+            return (0, 0);
         };
         let (payer, paid) = if own {
             (till, &mut holders.player)
@@ -90,7 +90,7 @@ impl Deal {
             payer.remove(GOLD, sum);
             paid.add(GOLD, sum, None);
         }
-        count
+        (count, sum)
     }
 }
 
@@ -136,9 +136,11 @@ impl Things {
         let shops = person::factions(self, base).iter();
         let shops = shops.filter_map(|form| Some((*form, self.shops.get(form)?)));
         let is_open = |shop: &Shop| hour.is_none_or(|hour| shop.is_open(hour));
-        let open = shops.filter(|(_, shop)| shop.place.is_some() && is_open(shop));
+        let has_goods = |shop: &Shop| shop.place.is_some() && shop.chest.is_some();
+        let open = shops.filter(|(_, shop)| has_goods(shop) && is_open(shop));
         let is_elsewhere = |shop: &Shop| match shop.place {
             Some(Place::Cell(place)) => Some(place) != cell,
+            Some(Place::Everywhere) => false,
             _ => cell.is_some(),
         };
         let (form, shop) = open.min_by_key(|(_, shop)| is_elsewhere(shop))?;
@@ -185,9 +187,9 @@ mod tests {
         let (things, mut holders, deal) = shop(100, 50);
         let mut pay = |own, count| deal.pay(&things, &mut holders, CHEST, (SWORD, own, count));
         // 33 gold for each, so the player can pay for three.
-        assert_eq!(pay(false, 5), 3);
-        assert_eq!(pay(false, 1), 0);
-        assert_eq!(pay(true, 2), 2);
+        assert_eq!(pay(false, 5), (3, 99));
+        assert_eq!(pay(false, 1), (0, 0));
+        assert_eq!(pay(true, 2), (2, 6));
         assert_eq!(holders.player.count(GOLD), 1 + 6);
         assert_eq!(holders.containers[&CHEST].count(GOLD), 149 - 6);
     }
@@ -195,7 +197,8 @@ mod tests {
     #[test]
     fn a_poor_merchant_gives_what_they_have() {
         let (things, mut holders, deal) = shop(0, 4);
-        assert_eq!(deal.pay(&things, &mut holders, CHEST, (SWORD, true, 2)), 2);
+        let paid = deal.pay(&things, &mut holders, CHEST, (SWORD, true, 2));
+        assert_eq!(paid, (2, 4));
         assert_eq!(holders.player.count(GOLD), 4);
     }
 

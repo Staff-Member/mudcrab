@@ -250,6 +250,11 @@ fn use_hands(
         return;
     };
     if time.is_paused() || !input.moves_player() {
+        // A spell that is not on its way goes out when a menu takes the keys.
+        if hands.cast.is_some_and(|cast| cast.released.is_none()) {
+            hands.cast = None;
+            arms.send("CastStop");
+        }
         return;
     }
     let strikes = buttons.just_pressed(MouseButton::Left);

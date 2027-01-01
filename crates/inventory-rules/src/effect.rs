@@ -67,6 +67,12 @@ pub struct Change {
 }
 
 impl MagicEffect {
+    /// Whether it adds nothing to the cost of a spell.
+    pub fn is_free(&self) -> bool {
+        const FREE: u32 = 0x0100_0000;
+        self.flags & FREE != 0
+    }
+
     pub fn read<'a>(fields: impl IntoIterator<Item = (&'a [u8], &'a [u8])>) -> Self {
         let mut effect = Self::default();
         for (tag, field) in fields {

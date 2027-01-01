@@ -8,6 +8,8 @@ pub enum Place {
     /// Within the radius around this reference.
     Near(u32),
     Cell(u32),
+    /// Wherever the merchant is.
+    Everywhere,
 }
 
 /// What a faction of merchants deals in, and when and where.
@@ -65,6 +67,7 @@ impl Shop {
                     shop.place = match (long(field, 0), form(field, 4)) {
                         (Some(0), Some(form)) => Some(Place::Near(form)),
                         (Some(1), Some(form)) => Some(Place::Cell(form)),
+                        (Some(12), _) => Some(Place::Everywhere),
                         _ => None,
                     }
                 }

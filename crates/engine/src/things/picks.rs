@@ -194,6 +194,8 @@ fn work(
     if std::mem::take(&mut picks.closing) {
         input.give_back();
         if std::mem::take(&mut picks.enters) {
+            // It can still be down from the first time, and then it would not count as pressed.
+            keys.release(KeyCode::KeyE);
             keys.press(KeyCode::KeyE);
             picks.entered = true;
         }
