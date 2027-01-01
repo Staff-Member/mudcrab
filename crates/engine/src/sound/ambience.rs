@@ -4,6 +4,8 @@
 //! STAND-IN(#891): how often a region plays its sounds and from where is not known. Each has its
 //! chance once a second, from some side of the player.
 
+mod grid;
+
 use super::{Hear, Lasting, Source, Wanted, ground::Land, roll, steps::Steps, swing};
 use crate::{
     capture_frame::absolute_creation_position,
@@ -43,8 +45,6 @@ const THUNDER: u32 = 3;
 const REGION_SOUND: u32 = 7;
 /// The reference is not there until something lets it be (`REFR` flag).
 const DISABLED: u32 = 0x800;
-/// How many cells away a placed sound may still be heard.
-const WINDOW: i32 = 3;
 /// Conditions of sounds: the hour, whether it rains, and whether the place is a building.
 const HOUR: u16 = 18;
 const RAINS: u16 = 62;
@@ -102,7 +102,7 @@ pub(super) struct Library {
     rooms: HashMap<u32, Room>,
     /// The room and the regions of a cell.
     cells: HashMap<Cell, (Option<u32>, Vec<u32>)>,
-    placed: HashMap<Cell, Vec<Placed>>,
+    placed: grid::Index,
     /// What a door sounds like when it opens and when it closes, by its base record.
     doors: HashMap<u32, [Option<u32>; 2]>,
     /// The base records of the doors that lead elsewhere.
@@ -123,7 +123,7 @@ impl Display for Library {
             self.sounds.len(),
             self.regions.len(),
             self.rooms.len(),
-            self.placed.values().map(Vec::len).sum::<usize>()
+            self.placed.len()
         )
     }
 }
@@ -358,11 +358,23 @@ impl Library {
                 Some(world) => square(world, at),
                 None => Cell::Building(row.at(cell)?),
             };
-            self.placed.entry(cell).or_default().push(Placed {
-                reference: row.at(id)?,
-                sound,
-                at,
-            });
+            // A source with no distance attenuation would sound everywhere.
+            let Some((_, far)) = self
+                .sounds
+                .sound(sound)
+                .and_then(|sound| self.sounds.output(sound).reach)
+            else {
+                continue;
+            };
+            self.placed.insert(
+                cell,
+                far,
+                Placed {
+                    reference: row.at(id)?,
+                    sound,
+                    at,
+                },
+            );
         }
         for door in tables
             .table("door_links")?
@@ -634,17 +646,7 @@ pub(super) fn listen(
         add(Source::Room(hum), hum, None, 1.0);
     }
 
-    let near: Vec<Cell> = match cell {
-        Cell::Building(_) => vec![cell],
-        Cell::Square(world, x, y) => (-WINDOW..=WINDOW)
-            .flat_map(|dx| (-WINDOW..=WINDOW).map(move |dy| Cell::Square(world, x + dx, y + dy)))
-            .collect(),
-    };
-    for placed in near
-        .iter()
-        .filter_map(|cell| library.placed.get(cell))
-        .flatten()
-    {
+    for placed in library.placed.near(cell, here) {
         let away = [0, 1, 2].map(|axis| placed.at[axis] - here[axis]);
         let away = Vec3::from(creation_to_runtime_vector(away));
         let Some(sound) = library.sounds.sound(placed.sound) else {

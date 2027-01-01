@@ -238,6 +238,34 @@ pub fn nearest<'a>(
 /// triangle, so that the line from each point to the next lies on the ground. `radius` is how far the walker stays from corners, where
 /// there is room. `None` if there is no way, or none that a search of a fair size finds.
 pub fn find(maps: &dyn Maps, from: Spot, to: Spot, radius: f32) -> Option<Vec<Point>> {
+    search(maps, from, to, radius).ok()
+}
+
+/// Why a route could not be planned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchFailure {
+    /// No usable endpoint, or a walk map was unavailable.
+    Missing,
+    /// The reachable area was exhausted after this many triangles.
+    Unreachable(usize),
+    /// The search hit the triangle budget.
+    Limit,
+}
+
+impl SearchFailure {
+    /// Only defer another search when complete data led to substantial work.
+    pub fn expensive(self) -> bool {
+        matches!(self, Self::Limit | Self::Unreachable(1_000..))
+    }
+}
+
+/// Like [find], retaining the cause and cost of a failed search.
+pub fn search(
+    maps: &dyn Maps,
+    from: Spot,
+    to: Spot,
+    radius: f32,
+) -> Result<Vec<Point>, SearchFailure> {
     let mut maps = Searched {
         maps,
         known: HashMap::new(),
@@ -273,21 +301,25 @@ pub fn find(maps: &dyn Maps, from: Spot, to: Spot, radius: f32) -> Option<Vec<Po
                 number: node,
             };
             let way: Vec<_> = way.into_iter().map(corner).collect();
-            return Some(cut_corners(&mut maps, &way, &gates, radius));
+            return Ok(cut_corners(&mut maps, &way, &gates, radius));
         }
-        let here = reached.get_mut(&node)?;
+        let here = reached.get_mut(&node).ok_or(SearchFailure::Missing)?;
         if std::mem::replace(&mut here.done, true) {
             continue;
         }
         let (cost, at) = (here.cost, here.at);
         looked_at += 1;
         if looked_at > MOST_TRIANGLES {
-            return None;
+            break;
         }
         let Some(known) = maps.get(node.map) else {
             continue;
         };
-        let triangle = known.map.triangles.get(usize::from(node.triangle))?;
+        let triangle = known
+            .map
+            .triangles
+            .get(usize::from(node.triangle))
+            .ok_or(SearchFailure::Missing)?;
         let weight = match (triangle.water, triangle.preferred) {
             (true, _) => WET,
             (_, true) => ROAD,
@@ -319,7 +351,13 @@ pub fn find(maps: &dyn Maps, from: Spot, to: Spot, radius: f32) -> Option<Vec<Po
             }
         }
     }
-    None
+    if maps.known.values().any(Option::is_none) {
+        Err(SearchFailure::Missing)
+    } else if looked_at > MOST_TRIANGLES {
+        Err(SearchFailure::Limit)
+    } else {
+        Err(SearchFailure::Unreachable(looked_at))
+    }
 }
 
 /// The triangles from the start to here, and the gates between them.
@@ -641,6 +679,33 @@ mod tests {
                 .map(|point| [point[0].round(), point[1].round()])
                 .collect(),
         )
+    }
+
+    #[test]
+    fn only_costly_complete_failures_should_be_remembered() {
+        let row = ".".repeat(501);
+        let map = squares(&[&row], 0.0);
+        let start = Spot {
+            at: [0.0; 3],
+            triangle: 0,
+            map: 1,
+        };
+        let goal = Spot { map: 2, ..start };
+        let maps = Given(HashMap::from([
+            (1, Arc::new(map)),
+            (2, Arc::new(squares(&["."], 0.0))),
+        ]));
+        let failure = search(&maps, start, goal, 20.0).unwrap_err();
+        assert_eq!(failure, SearchFailure::Unreachable(1002));
+        assert!(failure.expensive());
+        assert!(SearchFailure::Limit.expensive());
+        assert!(!search(&maps, goal, start, 20.0).unwrap_err().expensive());
+        let absent = Given(HashMap::new());
+        assert_eq!(
+            search(&absent, start, goal, 20.0),
+            Err(SearchFailure::Missing)
+        );
+        assert!(!SearchFailure::Missing.expensive());
     }
 
     #[test]

@@ -2,12 +2,12 @@
 
 use super::doors::{Door, Doors};
 use super::seats::{Folk, Furniture, Reading, Taken, Use, folk};
-use crate::conditions::{FactSources, Moment, load_lists};
+use crate::conditions::{ConditionList, FactSources, Moment, load_lists};
 use ai_rules::{
     choice::{Now, Person, choose, packages_of},
     package::{At, Input, Package, Procedure, What},
     walk_map::{Place as Ground, WalkMap},
-    way::{Maps, Spot, find, nearest},
+    way::{Maps, SearchFailure, Spot, nearest, search},
 };
 use bevy::log::{debug, warn};
 use color_eyre::eyre::{Result, WrapErr, eyre};
@@ -109,10 +109,38 @@ struct Resident {
     folk: Folk,
 }
 
+/// Packages come from the immutable pack. Keep only their own condition list,
+/// never an actor's verdict. A failed read can be retried on the next request.
+#[derive(Default)]
+struct PackageConditions(HashMap<u32, Option<ConditionList>>);
+
+impl PackageConditions {
+    fn get(
+        &mut self,
+        id: u32,
+        read: impl FnOnce() -> Result<Vec<ConditionList>, String>,
+    ) -> Result<Option<&ConditionList>, String> {
+        use std::collections::hash_map::Entry;
+        let selected = match self.0.entry(id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let own = read()?.into_iter().find(|list| {
+                    list.after
+                        .as_ref()
+                        .is_some_and(|(tag, _)| matches!(tag.as_str(), "PSDT" | "PKDT"))
+                });
+                entry.insert(own)
+            }
+        };
+        Ok(selected.as_ref())
+    }
+}
+
 pub struct Planner {
     facts: FactSources,
     areas: Areas,
     packages: HashMap<u32, Package>,
+    conditions: PackageConditions,
     /// What each kind of person may do, by the base record.
     choices: HashMap<u32, Vec<u32>>,
     residents: Vec<Resident>,
@@ -394,6 +422,7 @@ impl Planner {
             facts,
             areas,
             packages,
+            conditions: PackageConditions::default(),
             choices,
             residents,
             ground: WalkMaps::open(maps),
@@ -418,17 +447,16 @@ impl Planner {
                 continue;
             };
             let holds = |id: u32| {
-                let lists = match load_lists(self.facts.records(), id) {
-                    Ok(lists) => lists,
+                let own = match self
+                    .conditions
+                    .get(id, || load_lists(self.facts.records(), id))
+                {
+                    Ok(own) => own,
                     Err(error) => {
                         debug!("{error}");
                         return false;
                     }
                 };
-                let own = |tag: &str| matches!(tag, "PSDT" | "PKDT");
-                let own = lists
-                    .iter()
-                    .find(|list| list.after.as_ref().is_some_and(|(tag, _)| own(tag)));
                 let quest = self.packages[&id].owner_quest;
                 let scope = Scope {
                     quest: (quest != 0).then_some(FormId(quest)),
@@ -716,15 +744,23 @@ impl Planner {
     }
 
     /// The way along the ground, and whether it ends at a door that leads on to another place.
-    /// `None` if there is none.
-    pub fn way(&self, from: &Stand, to: &Stand) -> Option<(Vec<[f32; 3]>, bool)> {
+    pub fn way(&self, from: &Stand, to: &Stand) -> Result<(Vec<[f32; 3]>, bool), SearchFailure> {
         if from.space != to.space {
-            let door = self.doors.first(from, to.space)?;
-            return Some((self.way(from, &door.at)?.0, true));
+            let door = self
+                .doors
+                .first(from, to.space)
+                .ok_or(SearchFailure::Missing)?;
+            return Ok((self.way(from, &door.at)?.0, true));
         }
-        let start = self.ground.spot(from, TO_GROUND)?;
-        let goal = self.ground.spot(to, TO_GROUND)?;
-        Some((find(&self.ground, start, goal, BODY)?, false))
+        let start = self
+            .ground
+            .spot(from, TO_GROUND)
+            .ok_or(SearchFailure::Missing)?;
+        let goal = self
+            .ground
+            .spot(to, TO_GROUND)
+            .ok_or(SearchFailure::Missing)?;
+        Ok((search(&self.ground, start, goal, BODY)?, false))
     }
 }
 
@@ -834,6 +870,35 @@ mod tests {
         assert_eq!(leads(Some(99), Some(0)), Some(Space::Interior(99)));
         assert_eq!(leads(Some(99), Some(60)), Some(Space::World(60)));
         assert_eq!(leads(Some(0), None), None);
+    }
+
+    #[test]
+    fn package_lists_are_decoded_once_but_read_errors_can_recover() {
+        let mut cache = PackageConditions::default();
+        let list = |tag: &str, index| ConditionList {
+            owner_kind: "PACK".into(),
+            index,
+            after: Some((tag.into(), 0)),
+            items: Some(Vec::new()),
+        };
+        assert!(cache.get(1, || Err("read failed".into())).is_err());
+        let own = cache
+            .get(1, || {
+                Ok(vec![list("POBA", 0), list("PSDT", 1), list("PKDT", 2)])
+            })
+            .unwrap();
+        assert_eq!(own.unwrap().index, 1);
+        let cached = cache.get(1, || panic!("already decoded")).unwrap();
+        assert_eq!(cached.unwrap().index, 1);
+        assert!(
+            cache
+                .get(2, || Ok(vec![list("POBA", 0)]))
+                .unwrap()
+                .is_none()
+        );
+        assert!(cache.get(2, || panic!("known absent")).unwrap().is_none());
+        let other = cache.get(3, || Ok(vec![list("PKDT", 3)])).unwrap();
+        assert_eq!(other.unwrap().index, 3);
     }
 
     #[test]
