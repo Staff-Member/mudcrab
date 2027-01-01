@@ -251,6 +251,14 @@ impl Canvas {
         pixels.collect()
     }
 
+    /// Adds light to whatever is behind the picture, and covers nothing of it.
+    fn brighten(&mut self, index: usize, [r, g, b, _]: Colour) {
+        let under = &mut self.pixels[index];
+        for (under, more) in under.iter_mut().zip([r, g, b]) {
+            *under = (*under + more).min(1.0);
+        }
+    }
+
     fn lay(&mut self, index: usize, over: Colour, blend: BlendMode) {
         let under = &mut self.pixels[index];
         let rest = 1.0 - over[3];
@@ -517,6 +525,7 @@ impl<'a> Painter<'a> {
                     let none: (&[Filter], _, _) = (&[], BlendMode::Normal, Tint::NONE);
                     let (filters, blend, tint) = done.group.unwrap_or(none);
                     let picture = self.filtered(done.canvas, filters);
+                    let is_lowest = sheets.len() == 1;
                     let Some(under) = sheets.last_mut() else {
                         continue;
                     };
@@ -529,9 +538,12 @@ impl<'a> Painter<'a> {
                         let whole = a.max(1e-6);
                         let part = cut.map_or(1.0, |cut| cut[index]);
                         let pixel = tinted([r / whole, g / whole, b / whole, a], &tint);
-                        under
-                            .canvas
-                            .lay(index, pixel.map(|value| value * part), blend);
+                        let pixel = pixel.map(|value| value * part);
+                        if is_lowest && blend == BlendMode::Add {
+                            under.canvas.brighten(index, pixel);
+                        } else {
+                            under.canvas.lay(index, pixel, blend);
+                        }
                     }
                 }
                 Draw::Part {

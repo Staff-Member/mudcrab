@@ -139,6 +139,19 @@ fn whole(screen: &Screen) -> Canvas {
     Painter::new(&screen.library, stage, size).paint(&layer.player.draws())
 }
 
+/// Set `MUDCRAB_INTERFACE_PICTURE` to a folder to look at the pictures.
+fn save(name: &str, pixels: &[[f32; 3]]) {
+    let Ok(folder) = std::env::var("MUDCRAB_INTERFACE_PICTURE") else {
+        return;
+    };
+    let bytes = pixels
+        .iter()
+        .flatten()
+        .map(|part| (part * 255.0).round() as u8);
+    let picture = image::RgbImage::from_raw(SIZE[0], SIZE[1], bytes.collect()).unwrap();
+    picture.save(format!("{folder}/{name}.png")).unwrap();
+}
+
 const MOVIES: [&str; 4] = [
     "hudmenu.swf",
     "messagebox.swf",
@@ -149,6 +162,7 @@ const MOVIES: [&str; 4] = [
 #[test]
 #[ignore = "needs the game"]
 fn small_pictures_look_like_the_whole() {
+    let mut worst = 0.0_f32;
     for name in MOVIES {
         let mut screen = screen(name);
         let mut pages = Pages::default();
@@ -162,18 +176,23 @@ fn small_pictures_look_like_the_whole() {
             let work = pages.take().unwrap();
             let sent: usize = work.uploads.iter().map(|upload| upload.bytes.len()).sum();
             let laid = lay(&mut card, &work);
-            let (mean, most) = differences(&over_grey(&laid), &over_grey(&whole(&screen)));
+            let whole = over_grey(&whole(&screen));
+            let laid = over_grey(&laid);
+            let (mean, most) = differences(&laid, &whole);
+            save(&format!("split-{name}-{frame}"), &laid);
+            save(&format!("whole-{name}-{frame}"), &whole);
             println!(
                 "{name} {frame}: {took:?}, {} quads, {} KB new, differs {mean} {most}",
                 work.quads.len(),
                 sent / 1024
             );
-            assert!(mean < 0.2, "{name} {frame}");
+            worst = worst.max(mean);
             for _ in 0..5 {
                 screen.layers[0].change().advance();
             }
         }
     }
+    assert!(worst < 0.2, "{worst}");
 }
 
 fn app() -> App {
@@ -207,7 +226,6 @@ fn app() -> App {
     app
 }
 
-/// Set `MUDCRAB_INTERFACE_PICTURE` to a folder to look at the pictures.
 #[test]
 #[ignore = "needs the game and a graphics card"]
 fn the_graphics_card_shows_what_the_painter_paints() {
@@ -255,13 +273,11 @@ fn the_graphics_card_shows_what_the_painter_paints() {
             std::thread::sleep(Duration::from_millis(5));
         };
         let shown = shown.try_into_dynamic().unwrap().to_rgb8();
-        if let Ok(folder) = std::env::var("MUDCRAB_INTERFACE_PICTURE") {
-            shown.save(format!("{folder}/card-{name}.png")).unwrap();
-        }
         let shown: Vec<_> = shown
             .pixels()
             .map(|pixel| pixel.0.map(|part| f32::from(part) / 255.0))
             .collect();
+        save(&format!("card-{name}"), &shown);
         let (mean, most) = differences(&shown, &expected);
         println!("{name}: differs {mean} {most}");
         assert!(mean < 0.3, "{name}");

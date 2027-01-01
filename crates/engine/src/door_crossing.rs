@@ -112,11 +112,6 @@ impl DoorTarget {
     pub fn door(self) -> Option<Entity> {
         self.0
     }
-
-    #[cfg(test)]
-    pub(crate) fn for_test(door: Entity) -> Self {
-        Self(Some(door))
-    }
 }
 
 /// The full-screen black node the crossing fades.

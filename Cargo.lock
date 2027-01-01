@@ -7350,6 +7350,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "game-files",
+ "image 0.25.10",
  "ui-movie",
 ]
 

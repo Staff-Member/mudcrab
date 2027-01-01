@@ -12,6 +12,7 @@ ui-movie = { path = "../ui-movie" }
 
 [dev-dependencies]
 game-files = { path = "../game-files" }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [lints]
 workspace = true
