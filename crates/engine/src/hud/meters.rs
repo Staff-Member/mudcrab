@@ -39,6 +39,7 @@ const LONGEST_NAME: usize = 99;
 /// Hides them until they are needed.
 pub(super) fn prepare(layer: &mut Layer) {
     layer.set_visible(&path(FOE), false);
+    layer.set_visible(&path(EYE), false);
     for (meter, _, penalty) in METERS {
         layer.set_visible(&path(meter), false);
         layer.set_visible(&path(penalty), false);
@@ -124,14 +125,14 @@ pub(super) fn show_eye(
         );
         let holder = format!("{eye}.SneakTextHolder");
         if *last != Some(word) {
-            layer.say(
-                &format!("{holder}.SneakTextClip.SneakTextInstance"),
-                things.word(word),
-            );
             layer.change().go_to_frame(&holder, 0, true);
         }
+        // Going to another frame can bring a new field without words.
+        let field = format!("{holder}.SneakTextClip.SneakTextInstance");
+        layer.say(&field, things.word(word));
     }
     if word.is_some() != last.is_some() {
+        layer.set_visible(&eye, true);
         let label = if word.is_some() { "FadeIn" } else { "FadeOut" };
         layer.change().go_to(&eye, label, true);
     }
