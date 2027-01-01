@@ -315,14 +315,18 @@ fn choose(
     let listed = list
         .iter()
         .any(|entry| entry.weather == shown && entry.now(global) > 0.0);
+    // Whoever comes from another world finds the weather there as it is.
+    let at_once = before.is_none_or(|before| before.world != world);
     if before.is_some() && listed && goes_on(now - sky.began, volatility.unwrap_or(0), roll()) {
+        if at_once {
+            // The same weather has other times of sunrise and sunset there.
+            sky.wish = Some((shown, true));
+        }
         return;
     }
     let next = pick(&list, global, roll());
     if let Some(next) = next {
         sky.began = now;
-        // Whoever comes from another world finds the weather there as it is.
-        let at_once = before.is_none_or(|before| before.world != world);
         sky.wish = Some((next, at_once));
     }
 }
@@ -388,6 +392,11 @@ fn turn(
         return;
     }
     let now = hours(&clock);
+    let world = space.exterior_worldspace(config.worldspace_id());
+    let timing_of = |catalog: &EnvironmentCatalog| {
+        let climate = catalog.worldspace_climate(world)?;
+        catalog.sun_timing(climate)
+    };
     if let Some((id, at_once)) = sky.wish.take() {
         let Some(catalog) = shown.catalog() else {
             return;
@@ -399,6 +408,13 @@ fn turn(
         let before = catalog.shown_weather_id();
         // It is there, or on its way already.
         if id == before && !at_once {
+            return;
+        }
+        // Before anything changes, so that the sky and its clouds stay of one weather.
+        if let Some(Err(error)) =
+            timing_of(catalog).map(|timing| WeatherSky::from_weather(id, next, timing))
+        {
+            warn!("the sky keeps its look, {id:08X} cannot be shown: {error}");
             return;
         }
         // silent-ok: a weather without the byte changes as fast as can be.
@@ -424,11 +440,7 @@ fn turn(
     let Some(next) = catalog.weather(id).cloned() else {
         return;
     };
-    let world = space.exterior_worldspace(config.worldspace_id());
-    let timing = catalog
-        .worldspace_climate(world)
-        .and_then(|climate| catalog.sun_timing(climate));
-    let Some(timing) = timing else {
+    let Some(timing) = timing_of(catalog) else {
         return;
     };
     let share = sky.turn.as_ref().map_or(1.0, |turn| turn.share(now));
