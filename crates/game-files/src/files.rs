@@ -22,6 +22,11 @@ pub fn interface_key(name: &str) -> Option<String> {
     key(name, &["interface/"])
 }
 
+/// The one spelling of a name below `meshes/`. `None` for any other file.
+pub fn model_key(name: &str) -> Option<String> {
+    key(name, &["meshes/"])
+}
+
 /// Files of one kind, readable from any thread.
 pub struct GameFiles {
     archived: GameTextures,

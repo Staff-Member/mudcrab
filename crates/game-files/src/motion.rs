@@ -2,8 +2,12 @@
 //!
 //! The layout of the blocks is the public one of the modding community (nif.xml).
 
+mod own;
+
 use crate::nif::{Bytes, Model};
 use color_eyre::eyre::{Result, ensure, eyre};
+
+pub use own::{Clock, Flow, Own, Shift, own};
 
 /// A named movement (`NiControllerSequence`).
 #[derive(Debug, Clone, PartialEq)]
