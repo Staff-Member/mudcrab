@@ -8,7 +8,7 @@
 //! STAND-IN(#1321): the original looks over the shoulder, swings around a player who stands still
 //! and moves softly. Here the camera is right behind, and stops at once before a wall.
 
-use super::{CursorCapture, GROUP_WORLD, MoveMode, PlayerBody};
+use super::{CursorCapture, GROUP_WORLD, MoveMode, PlayerBody, WalkViewPose};
 use crate::{things::Bag, world::components::StreamingCamera};
 use bevy::{
     ecs::system::SystemParam, input::mouse::MouseWheel, prelude::*, transform::TransformSystems,
@@ -32,7 +32,13 @@ pub struct Behind {
     wanted: f32,
     /// What was added to the place of the camera for the last picture.
     offset: Vec3,
+    /// Where the feet are in this picture, while the camera is back.
+    feet: Option<Vec3>,
 }
+
+/// The camera leaves the eyes for the picture.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CameraGoesBack;
 
 impl Default for Behind {
     fn default() -> Self {
@@ -40,6 +46,7 @@ impl Default for Behind {
             is_on: false,
             wanted: AT_FIRST,
             offset: Vec3::ZERO,
+            feet: None,
         }
     }
 }
@@ -48,6 +55,16 @@ impl Behind {
     /// Whether the player sees their own body.
     pub fn is_on(&self) -> bool {
         self.is_on
+    }
+
+    pub fn feet(&self) -> Option<Vec3> {
+        self.feet
+    }
+
+    /// Whether the camera is far enough away to see the body from outside.
+    pub fn sees_body(&self) -> bool {
+        const INSIDE: f32 = 45.0;
+        self.offset.length() > INSIDE
     }
 
     /// One step of the wheel. Nearer than the nearest are the eyes, as in the original.
@@ -88,7 +105,12 @@ pub(super) fn build(app: &mut App) {
         .add_message::<MouseWheel>()
         .add_systems(First, go_back)
         .add_systems(PreUpdate, choose.after(bevy::input::InputSystems))
-        .add_systems(PostUpdate, pull_back.before(TransformSystems::Propagate));
+        .add_systems(
+            PostUpdate,
+            pull_back
+                .in_set(CameraGoesBack)
+                .before(TransformSystems::Propagate),
+        );
 }
 
 fn choose(
@@ -122,12 +144,13 @@ fn go_back(behind: Res<Behind>, mut cameras: Query<&mut Transform, With<Streamin
 fn pull_back(
     mut behind: ResMut<Behind>,
     mode: Res<MoveMode>,
+    (pose, fixed): (Res<WalkViewPose>, Res<Time<Fixed>>),
     physics: ReadRapierContext,
     players: Query<Entity, With<PlayerBody>>,
     mut cameras: Query<&mut Transform, With<StreamingCamera>>,
 ) {
     let behind = behind.bypass_change_detection();
-    behind.offset = Vec3::ZERO;
+    (behind.offset, behind.feet) = (Vec3::ZERO, None);
     if !behind.is_on || *mode != MoveMode::Walk || players.is_empty() {
         return;
     }
@@ -146,6 +169,7 @@ fn pull_back(
     let free = wall.map_or(behind.wanted, |(_, at)| (at - BEFORE_WALL).max(0.0));
     behind.offset = back * free.min(behind.wanted);
     view.translation += behind.offset;
+    behind.feet = Some(pose.shown(fixed.overstep_fraction()));
 }
 
 #[cfg(test)]
@@ -178,6 +202,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<Seen>()
+            .init_resource::<WalkViewPose>()
             .insert_resource(CursorCapture::Captured)
             .insert_resource(MoveMode::Walk)
             .add_systems(Update, see);

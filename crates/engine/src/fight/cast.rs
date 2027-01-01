@@ -212,7 +212,7 @@ pub(super) fn cast(
                     vitals.change(&things, me, &Change { amount, ..change });
                 }
             } else if let Some((who, _, actor, id)) = faced(
-                view,
+                &view,
                 things.spell_range(cast.form),
                 &others,
                 &physics,

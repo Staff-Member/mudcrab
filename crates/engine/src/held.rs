@@ -3,6 +3,7 @@
 //! The skeleton has a bone for each of these places, and the animation rules say `weaponDraw` in
 //! the moment in which the hand takes the weapon. The scabbard stays where it is.
 
+pub mod body;
 mod own;
 
 use crate::{
@@ -119,6 +120,7 @@ impl Plugin for HeldPlugin {
                 .run_if(resource_exists::<Things>),
         );
         own::build(app);
+        body::build(app);
     }
 }
 
@@ -127,6 +129,7 @@ type Unarmed = (
     With<Lives>,
     Without<Armed>,
     Without<PendingAssetProfile>,
+    Without<body::OwnBody>,
 );
 
 /// Gives everybody the weapon that they fight with.

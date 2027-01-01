@@ -448,7 +448,12 @@ fn side(at: &GlobalTransform, from: Vec3) -> f32 {
     (right.atan2(to.dot(at.forward().as_vec3())) / TAU).rem_euclid(1.0)
 }
 
-type Standing = (With<Lives>, Without<Falls>, Without<PendingAssetProfile>);
+type Standing = (
+    With<Lives>,
+    Without<Falls>,
+    Without<PendingAssetProfile>,
+    Without<crate::held::body::OwnBody>,
+);
 
 fn player_strikes(
     arms: Query<&Behaving, With<OwnArms>>,

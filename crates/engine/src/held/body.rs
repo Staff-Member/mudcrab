@@ -1,0 +1,150 @@
+//! The player's own body, which they see in third person.
+//!
+//! It is made like everybody else's, from the record of the player, but nothing in the world meets
+//! or addresses it: it has no reference and no solid parts.
+//!
+//! STAND-IN(#1321): it stands, walks and runs. It does not strike, sneak, jump or go sideways yet,
+//! and holds nothing. Armour shows only if somebody else in the game wears the same piece, since the
+//! list of worn models comes from them. In first person the player has no shadow.
+
+use crate::{
+    actor_animation::ActorClips,
+    actor_behavior::{Behaving, let_live},
+    actor_drive::ActorDrive,
+    actors::ActorOutfit,
+    physics::{
+        PlayerBody, WalkState,
+        behind::{Behind, CameraGoesBack},
+    },
+    render::PLACED_OBJECT_RENDER_LAYERS,
+    things::Holders,
+    vitals::PLAYER_BASE,
+    world::actor_catalog::ActorCatalog,
+};
+use bevy::{
+    app::Propagate, prelude::*, transform::TransformSystems, world_serialization::WorldAssetRoot,
+};
+
+/// The body of the player.
+#[derive(Component)]
+pub struct OwnBody;
+
+/// What the body wears, so that it is made anew when that changes.
+#[derive(Component, PartialEq)]
+struct Wears(Vec<u32>);
+
+pub(super) fn build(app: &mut App) {
+    app.add_systems(
+        Update,
+        (dress, know)
+            .chain()
+            .run_if(resource_exists::<Behind>)
+            .run_if(resource_exists::<Holders>)
+            .run_if(resource_exists::<ActorCatalog>),
+    )
+    .add_systems(
+        PostUpdate,
+        stand
+            .after(CameraGoesBack)
+            .before(TransformSystems::Propagate)
+            .run_if(resource_exists::<Behind>),
+    );
+}
+
+/// Makes the body the first time that it is seen, and again in other clothes.
+fn dress(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    (behind, holders, catalog): (Res<Behind>, Res<Holders>, Res<ActorCatalog>),
+    bodies: Query<(Entity, &Wears), With<OwnBody>>,
+    mut is_missing: Local<bool>,
+) {
+    if !behind.is_on() || *is_missing {
+        return;
+    }
+    let mut worn: Vec<_> = holders.worn.forms().collect();
+    worn.sort_unstable();
+    let worn = Wears(worn);
+    let old = bodies.single().ok(); // silent-ok: the first time there is none.
+    if old.is_some_and(|(_, wears)| *wears == worn) {
+        return;
+    }
+    let plan = catalog
+        .get(PLAYER_BASE)
+        .map(|model| catalog.spawn_plan(model));
+    let Some(Ok(plan)) = plan else {
+        warn!("the player has no body to show");
+        *is_missing = true;
+        return;
+    };
+    if let Some((old, _)) = old {
+        commands.entity(old).despawn();
+    }
+    // silent-ok: the record of the player names no clothes, so then there is only the skin.
+    let skin = plan.outfit.map(|outfit| outfit.skin).unwrap_or_default();
+    let parts = worn
+        .0
+        .iter()
+        .flat_map(|form| catalog.parts_of(*form, &plan.actor));
+    let outfit = ActorOutfit::new(parts.collect(), skin);
+    let scene = server.load(GltfAssetLabel::Scene(0).from_asset(plan.scene_path));
+    let mut body = commands.spawn((
+        Name::new("Own body"),
+        OwnBody,
+        worn,
+        plan.actor,
+        outfit,
+        WorldAssetRoot(scene),
+        Transform::default(),
+        Visibility::Hidden,
+        Propagate(PLACED_OBJECT_RENDER_LAYERS),
+        ActorClips::load(&server, plan.actor.sex),
+        ActorDrive::default(),
+    ));
+    let_live(&mut body);
+    if !plan.parts.is_empty() {
+        body.insert(plan.parts);
+    }
+    if let Some(head) = plan.head {
+        body.insert(head);
+    }
+    if let Some(tone) = plan.skin_tone {
+        body.insert(tone);
+    }
+    if let Some(textures) = plan.skin_textures {
+        body.insert(textures);
+    }
+}
+
+/// The rules treat the player in another way than others.
+fn know(mut bodies: Query<&mut Behaving, (With<OwnBody>, Added<Behaving>)>) {
+    for mut rules in &mut bodies {
+        rules.set("IsPlayer", 1.0);
+        rules.set("IsNPC", 0.0);
+    }
+}
+
+/// The body is where the player is, and is only seen from behind.
+fn stand(
+    behind: Res<Behind>,
+    players: Query<(&Transform, &WalkState), (With<PlayerBody>, Without<OwnBody>)>,
+    mut bodies: Query<(&mut Transform, &mut Visibility, &mut ActorDrive), With<OwnBody>>,
+) {
+    let (Ok((player, walk)), Ok((mut place, mut seen, mut drive))) =
+        (players.single(), bodies.single_mut())
+    else {
+        return;
+    };
+    // Right before a wall the camera is inside the body.
+    let shows = behind.feet().filter(|_| behind.sees_body());
+    seen.set_if_neq(match shows {
+        Some(_) => Visibility::Inherited,
+        None => Visibility::Hidden,
+    });
+    let Some(feet) = shows else {
+        return;
+    };
+    let (yaw, ..) = player.rotation.to_euler(EulerRot::YXZ);
+    *place = Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(yaw));
+    drive.speed = walk.speed();
+}

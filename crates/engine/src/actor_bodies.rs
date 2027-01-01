@@ -303,8 +303,16 @@ fn hold_after_walls(
     }
 }
 
-type Living<'w, 's> =
-    Query<'w, 's, (&'static Actor, &'static GlobalTransform), (With<Lives>, Without<PlayerBody>)>;
+type Living<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Actor, &'static GlobalTransform),
+    (
+        With<Lives>,
+        Without<PlayerBody>,
+        Without<crate::held::body::OwnBody>,
+    ),
+>;
 
 fn hold_player_back(
     time: Res<Time<Fixed>>,
