@@ -105,6 +105,31 @@ pub(super) fn use_spell(
     true
 }
 
+/// A spell that flew has met somebody.
+#[derive(Message, Debug, Clone, Copy)]
+pub(super) struct SpellHits {
+    pub who: Entity,
+    pub base: u32,
+    pub form: u32,
+}
+
+/// Lets the spells work that met somebody.
+pub(super) fn arrive(
+    mut hits: MessageReader<SpellHits>,
+    players: Query<Entity, With<PlayerBody>>,
+    ids: Query<&crate::world::components::FormId>,
+    (things, mut vitals): (Res<Things>, ResMut<Vitals>),
+    mut struck: MessageWriter<Struck>,
+) {
+    for hit in hits.read() {
+        // silent-ok: whoever is gone meanwhile feels nothing.
+        if let (Ok(player), Ok(id)) = (players.single(), ids.get(hit.who)) {
+            let (who, by) = ((hit.who, id.0, hit.base), (player, hit.form, 1.0));
+            struck.write_batch(reach(&things, &mut vitals, who, by));
+        }
+    }
+}
+
 /// What of somebody a change hurts, if it does.
 fn harm(change: &Change) -> Option<f32> {
     const HEALTH: u32 = 24;
