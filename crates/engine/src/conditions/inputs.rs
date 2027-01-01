@@ -138,6 +138,8 @@ pub struct RuntimeInputs {
     pub(super) frame_seconds: Option<f32>,
     /// How far the change of weather is, and the wind.
     pub(super) weather: (Option<f32>, Option<f32>),
+    /// The weather that goes while another comes, and the share of the one that comes.
+    pub(super) leaving: Option<(u32, f32)>,
     loads: Arc<HashMap<FormId, (f32, f32)>>,
     procedures: Arc<HashMap<FormId, ProcedureState>>,
     spells: Arc<HashMap<(FormId, SpellSlot), EquippedSpell>>,
@@ -265,6 +267,10 @@ impl RuntimeInputs {
             .map_or((None, None), |source| {
                 (source.weather_share(), source.wind())
             });
+        self.leaving = world
+            .get_resource::<crate::color_pipeline::SceneGradeSource>()
+            .and_then(|source| source.turning.as_ref())
+            .map(|(before, share)| (before.form_id, *share));
         // Speed is a graph input in this engine. Duplicate live references are ambiguous.
         visit_drive_speeds(world, |id, target, current| {
             self.speeds

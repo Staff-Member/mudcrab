@@ -4,7 +4,7 @@
 
 use crate::{
     plugin::{Record, fields},
-    textures::{GameTextures, TextureSources},
+    textures::{GameTextures, TextureSources, loose_files},
 };
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use std::{collections::HashMap, fs, path::PathBuf};
@@ -33,30 +33,63 @@ pub struct Sound {
 pub struct Condition {
     /// The number of the function that gives the value to compare.
     pub function: u16,
-    pub value: f32,
+    pub value: Against,
     comparison: u8,
     /// It and the next condition are two ways to the same end.
     or_next: bool,
 }
 
+/// What the value of a condition is compared with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Against {
+    Number(f32),
+    /// The value of a global (`GLOB`), until [`settle`] replaces it.
+    Global(u32),
+}
+
 impl Condition {
-    pub(crate) fn read(data: &[u8]) -> Option<Self> {
+    /// The bit of the first byte that makes the number the form of a global.
+    const USES_GLOBAL: u8 = 0x04;
+
+    /// `form` makes a form ID of the record one of the whole load order.
+    pub(crate) fn read(data: &[u8], form: impl Fn(u32) -> u32) -> Option<Self> {
+        let number = *data.get(4..)?.first_chunk()?;
+        let value = if data.first()? & Self::USES_GLOBAL == 0 {
+            Against::Number(f32::from_le_bytes(number))
+        } else {
+            Against::Global(form(u32::from_le_bytes(number)))
+        };
         Some(Self {
             function: u16::from_le_bytes(*data.get(8..)?.first_chunk()?),
-            value: f32::from_le_bytes(*data.get(4..)?.first_chunk()?),
+            value,
             comparison: data.first()? >> 5,
             or_next: data.first()? & 1 != 0,
         })
     }
 
+    /// A global that no plugin has is unknown, and a condition on the unknown is taken as met.
     fn holds(&self, value: f32) -> bool {
+        let Against::Number(other) = self.value else {
+            return true;
+        };
         match self.comparison {
-            0 => value == self.value,
-            1 => value != self.value,
-            2 => value > self.value,
-            3 => value >= self.value,
-            4 => value < self.value,
-            _ => value <= self.value,
+            0 => value == other,
+            1 => value != other,
+            2 => value > other,
+            3 => value >= other,
+            4 => value < other,
+            _ => value <= other,
+        }
+    }
+}
+
+/// Gives conditions the values that the globals start with.
+pub(crate) fn settle(conditions: &mut [Condition], globals: &HashMap<u32, f32>) {
+    for condition in conditions {
+        if let Against::Global(id) = condition.value
+            && let Some(value) = globals.get(&id)
+        {
+            condition.value = Against::Number(*value);
         }
     }
 }
@@ -152,6 +185,8 @@ impl Sounds {
         match &record.kind {
             b"SNDR" => {
                 let mut sound = Sound::default();
+                // Records before form version 35 have their flags in `FNAM`.
+                let mut has_new_flags = false;
                 for field in fields(&body) {
                     let (kind, data) = field?;
                     match &kind {
@@ -161,8 +196,17 @@ impl Sounds {
                         b"ANAM" => sound.files.extend(sound_key(&text(data))),
                         b"GNAM" => sound.category = link(data),
                         b"ONAM" => sound.output = link(data),
-                        b"LNAM" => sound.loops = data.get(1).is_some_and(|flags| flags & 8 != 0),
-                        b"CTDA" => sound.conditions.extend(Condition::read(data)),
+                        b"LNAM" => {
+                            sound.loops = data.get(1).is_some_and(|flags| flags & 8 != 0);
+                            has_new_flags = true;
+                        }
+                        b"FNAM" if !has_new_flags => {
+                            sound.loops = data.first().is_some_and(|flags| flags & 0x10 != 0);
+                        }
+                        b"CTDA" => {
+                            let read = Condition::read(data, |id| record.form(id));
+                            sound.conditions.extend(read);
+                        }
                         b"BNAM" => {
                             let [shift, range, _, quieter_range, low, high] =
                                 *data.first_chunk().ok_or_else(|| eyre!("a short BNAM"))?;
@@ -187,12 +231,16 @@ impl Sounds {
                 }
             }
             b"SOPM" => {
-                let mut fades = false;
+                // Records before form version 35 have their flags in `FNAM`.
+                let (mut fades, mut old_fades) = (None, None);
                 let (mut reach, mut curve) = (None, [100; 5]);
                 for field in fields(&body) {
                     match field? {
                         (kind, data) if kind == *b"NAM1" => {
-                            fades = data.first().is_some_and(|flags| flags & 1 != 0);
+                            fades = data.first().map(|flags| flags & 1 != 0);
+                        }
+                        (kind, data) if kind == *b"FNAM" => {
+                            old_fades = data.first().map(|flags| flags & 1 != 0);
                         }
                         (kind, data) if kind == *b"ANAM" => {
                             let float = |at: usize| {
@@ -208,7 +256,7 @@ impl Sounds {
                         _ => {}
                     }
                 }
-                let reach = reach.filter(|_| fades);
+                let reach = reach.filter(|_| fades.or(old_fades) == Some(true));
                 self.outputs.insert(id, Output { reach, curve });
             }
             b"SNCT" => {
@@ -232,6 +280,13 @@ impl Sounds {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Gives the conditions the values of the globals they compare with.
+    pub fn settle(&mut self, globals: &HashMap<u32, f32>) {
+        for sound in self.sounds.values_mut() {
+            settle(&mut sound.conditions, globals);
+        }
     }
 
     /// A sound by its own record or by a placed one's.
@@ -308,7 +363,8 @@ pub fn sound_key(name: &str) -> Option<String> {
 /// The sound files in the game's archives and its `Data` folder, readable from any thread.
 pub struct SoundFiles {
     archived: GameTextures,
-    data: Option<PathBuf>,
+    /// The files in the `Data` folder, by their keys. Not every system takes lower for upper case.
+    loose: HashMap<String, PathBuf>,
 }
 
 impl SoundFiles {
@@ -318,18 +374,21 @@ impl SoundFiles {
             loose: Vec::new(),
             ..sources.clone()
         };
+        let loose = match &sources.data {
+            Some(data) => loose_files(data, &["sound", "music"], sound_key)?,
+            None => Vec::new(),
+        };
         Ok(Self {
             archived: GameTextures::open_named(&sources, sound_key)?,
-            data: sources.data,
+            loose: loose.into_iter().collect(),
         })
     }
 
     /// The file with a name that [`sound_key`] gave. `None` when no archive has it.
     pub fn read(&self, key: &str) -> Option<Result<Vec<u8>>> {
         // A loose file replaces an archived one.
-        let loose = self.data.as_ref().map(|data| data.join(key));
-        if let Some(loose) = loose.filter(|loose| loose.is_file()) {
-            return Some(fs::read(&loose).wrap_err_with(|| format!("cannot read {key}")));
+        if let Some(loose) = self.loose.get(key) {
+            return Some(fs::read(loose).wrap_err_with(|| format!("cannot read {key}")));
         }
         self.archived.read(key)
     }
@@ -384,7 +443,7 @@ mod tests {
             data.extend(value.to_le_bytes());
             data.extend(function.to_le_bytes());
             data.resize(32, 0);
-            Condition::read(&data).unwrap()
+            Condition::read(&data, |id| id).unwrap()
         };
         let sound = Sound {
             conditions: vec![
@@ -404,6 +463,22 @@ mod tests {
         assert!(plays(21.0, 0.0) && plays(3.0, 0.0));
         assert!(!plays(12.0, 0.0) && !plays(21.0, 1.0));
         assert!(sound.may_play(|_| None));
+    }
+
+    #[test]
+    fn a_condition_can_compare_with_a_global() {
+        let mut data = vec![3 << 5 | 4, 0, 0, 0];
+        data.extend(7_u32.to_le_bytes());
+        data.extend(18_u16.to_le_bytes());
+        data.resize(32, 0);
+        let mut conditions = [Condition::read(&data, |id| id + 1).unwrap()];
+        assert_eq!(conditions[0].value, Against::Global(8));
+        // One that is not known stands in nobody's way.
+        settle(&mut conditions, &HashMap::new());
+        assert!(all_hold(&conditions, |_| Some(12.0)));
+        settle(&mut conditions, &HashMap::from([(8, 20.0)]));
+        assert!(!all_hold(&conditions, |_| Some(12.0)));
+        assert!(all_hold(&conditions, |_| Some(21.0)));
     }
 
     #[test]
@@ -434,8 +509,8 @@ mod tests {
         let archive = data.path().join("Game.bsa");
         let bytes = fixture::v105(&entries, fixture::Compression::Lz4).unwrap();
         fs::write(&archive, bytes).unwrap();
-        fs::create_dir_all(data.path().join("sound/fx")).unwrap();
-        fs::write(data.path().join("sound/fx/b.wav"), b"new b").unwrap();
+        fs::create_dir_all(data.path().join("Sound/FX")).unwrap();
+        fs::write(data.path().join("Sound/FX/B.wav"), b"new b").unwrap();
         let files = SoundFiles::open(&TextureSources {
             archives: vec![archive],
             loose: Vec::new(),

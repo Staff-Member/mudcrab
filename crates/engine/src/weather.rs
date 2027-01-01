@@ -311,13 +311,14 @@ fn choose(
     let shown = catalog.shown_weather_id();
     // silent-ok: without the byte the climate is as calm as can be.
     let volatility = climate.and_then(|climate| sky.lists.volatility.get(&climate).copied());
+    let global = |id: u32| sky.lists.globals.get(&id).copied();
     let listed = list
         .iter()
-        .any(|entry| entry.weather == shown && entry.chance > 0);
+        .any(|entry| entry.weather == shown && entry.now(global) > 0.0);
     if before.is_some() && listed && goes_on(now - sky.began, volatility.unwrap_or(0), roll()) {
         return;
     }
-    let next = pick(&list, |id| sky.lists.globals.get(&id).copied(), roll());
+    let next = pick(&list, global, roll());
     if let Some(next) = next {
         sky.began = now;
         // Whoever comes from another world finds the weather there as it is.
@@ -396,7 +397,8 @@ fn turn(
             return;
         };
         let before = catalog.shown_weather_id();
-        if id == before && sky.turn.is_none() && !at_once {
+        // It is there, or on its way already.
+        if id == before && !at_once {
             return;
         }
         // silent-ok: a weather without the byte changes as fast as can be.
@@ -480,20 +482,22 @@ fn fall(
             return;
         };
         let amount = amount(share, shares);
-        // The same rain before and after is drawn once.
-        let known = falls.iter().any(|fall| fall.id == id);
-        if let Some(particles) = sky.lists.particles.get(&id)
-            && amount > 0.0
-            && !known
-        {
+        if amount <= 0.0 {
+            return;
+        }
+        let wind = (
+            weather.wind_speed().unwrap_or(0.0),
+            weather.wind_angle().unwrap_or(0.0) + sky.sway.1,
+        );
+        // The same rain before and after is drawn once, as densely as both together.
+        if let Some(known) = falls.iter_mut().find(|fall| fall.id == id) {
+            known.join(amount, wind);
+        } else if let Some(particles) = sky.lists.particles.get(&id) {
             falls.push(Fall {
                 id,
                 particles: particles.clone(),
                 amount,
-                wind: (
-                    weather.wind_speed().unwrap_or(0.0),
-                    weather.wind_angle().unwrap_or(0.0) + sky.sway.1,
-                ),
+                wind,
             });
         }
     };

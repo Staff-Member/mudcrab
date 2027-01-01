@@ -17,7 +17,7 @@ use crate::{
         environment::EnvironmentCatalog,
     },
 };
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use color_eyre::eyre::{Result, eyre};
 use game_files::{
     music::Music,
@@ -90,6 +90,8 @@ enum Cell {
 /// What the game's files say about sounds.
 #[derive(Resource, Default)]
 pub(super) struct Library {
+    /// The values that the globals start with.
+    globals: HashMap<u32, f32>,
     pub sounds: Sounds,
     /// The sounds of a weather with their kinds.
     weathers: HashMap<u32, Vec<(u32, u32)>>,
@@ -137,7 +139,7 @@ impl Library {
         let plugins = Plugins::open(&data, &crate::routines::load_order(&database)?)?;
         let mut library = Self::default();
         let mut kinds = Sounds::KINDS.to_vec();
-        kinds.extend([*b"WTHR", *b"REGN", *b"ASPC", *b"DOOR"]);
+        kinds.extend([*b"WTHR", *b"REGN", *b"ASPC", *b"DOOR", *b"GLOB"]);
         kinds.extend(Steps::KINDS);
         kinds.extend(Music::KINDS);
         for (id, record) in plugins.records(&kinds)? {
@@ -145,6 +147,8 @@ impl Library {
                 warn!("the sound record {id:08X} is not understood: {error:#}");
             }
         }
+        library.sounds.settle(&library.globals);
+        library.music.settle(&library.globals);
         let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         library.read_places(&connection)?;
         match Land::open(connection) {
@@ -233,6 +237,16 @@ impl Library {
                     }
                 }
                 self.doors.insert(id, sounds);
+            }
+            b"GLOB" => {
+                for field in fields(&body) {
+                    if let (kind, data) = field?
+                        && kind == *b"FLTV"
+                        && let Some(value) = word(data, 0)
+                    {
+                        self.globals.insert(id, f32::from_bits(value));
+                    }
+                }
             }
             kind if Steps::KINDS.contains(kind) => self.steps.read(id, record)?,
             kind if Music::KINDS.contains(kind) => self.music.read(id, record)?,
@@ -398,6 +412,23 @@ pub(super) fn value_of(
     }
 }
 
+/// What the conditions of sounds ask about.
+#[derive(SystemParam)]
+pub(super) struct Surroundings<'w> {
+    clock: Option<Res<'w, GameClock>>,
+    airing: Option<Res<'w, Airing>>,
+    space: Option<Res<'w, ActiveSpace>>,
+}
+
+impl Surroundings<'_> {
+    pub fn value(&self, function: u16) -> Option<f32> {
+        let hour = self.clock.as_ref().map(|clock| clock.hour());
+        let space = self.space.as_ref();
+        let outside = space.is_some_and(|space| space.interior_cell().is_none());
+        value_of(function, hour, self.airing.as_deref(), outside)
+    }
+}
+
 /// Lets the doors be heard that the player goes through.
 pub(super) fn listen_to_doors(
     crossing: Option<Res<DoorCrossing>>,
@@ -526,7 +557,9 @@ pub(super) fn listen(
         }
     }
 
-    let here = absolute_creation_position(ears, origin.0);
+    // Buildings are not moved with the middle of the world.
+    let middle = if outside { origin.0 } else { IVec2::ZERO };
+    let here = absolute_creation_position(ears, middle);
     let world = space.exterior_worldspace(config.worldspace_id());
     let cell = match space.interior_cell() {
         Some(cell) => Cell::Building(cell),

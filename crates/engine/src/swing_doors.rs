@@ -144,6 +144,7 @@ impl Facts {
         let rows = rows
             .query_map([], |row| {
                 let model = row.get::<_, String>(1)?.to_lowercase().replace('\\', "/");
+                let model = model.strip_prefix("meshes/").unwrap_or(&model).to_owned();
                 Ok((row.get(0)?, model, row.get(2)?, row.get(3)?))
             })?
             .collect::<rusqlite::Result<Vec<(u32, String, bool, bool)>>>()?;
@@ -249,8 +250,10 @@ fn hang(
     nodes: Query<(&Name, &Transform)>,
     extras: Query<&GltfSceneExtras>,
     fresh: Query<(), Added<GltfSceneExtras>>,
+    mut ready: RemovedComponents<PendingAssetProfile>,
 ) {
-    if fresh.is_empty() {
+    // A door can wait for its turn long after its model has come.
+    if ready.read().count() == 0 && fresh.is_empty() {
         return;
     }
     for (entity, id) in &placed {

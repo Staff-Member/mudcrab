@@ -536,7 +536,7 @@ fn object_lighting(
         .worldspace_climate(world)
         .and_then(|id| catalog.sun_timing(id))?;
     // STAND-IN(#946): use the engine's single exterior weather and base image space.
-    // Weather transitions, flashes, image-space overrides and modifiers are unmodeled.
+    // Flashes, image-space overrides and modifiers are unmodeled.
     // Use the constructor default when the pack lacks a resolved IMSP slot.
     let weather_lighting = match weather_lighting_at(weather, timing, hour) {
         Ok(light) => light,
@@ -548,19 +548,23 @@ fn object_lighting(
         }
     };
     let mut sunlight_scale = 0.0;
-    for (index, weight) in slot_weights(hour, timing).into_iter().enumerate() {
-        if weight == 0.0 {
-            continue;
+    let weights = slot_weights(hour, timing);
+    for (forms, share) in weather.image_space_shares() {
+        for (form, weight) in forms.into_iter().zip(weights) {
+            if weight == 0.0 {
+                continue;
+            }
+            // A day part with no form takes the default image space (SPEC-1 section 2.4).
+            let form = form
+                .filter(|id| *id != 0)
+                .unwrap_or(crate::retail_hdr::DEFAULT_IMAGE_SPACE_FORM);
+            sunlight_scale += share
+                * weight
+                * catalog
+                    .image_space(form)
+                    .and_then(|image_space| image_space.sunlight_scale)
+                    .unwrap_or(DEFAULT_SUNLIGHT_SCALE);
         }
-        // A day part with no form takes the default image space (SPEC-1 section 2.4).
-        let form = weather.image_spaces[index]
-            .filter(|id| *id != 0)
-            .unwrap_or(crate::retail_hdr::DEFAULT_IMAGE_SPACE_FORM);
-        sunlight_scale += weight
-            * catalog
-                .image_space(form)
-                .and_then(|image_space| image_space.sunlight_scale)
-                .unwrap_or(DEFAULT_SUNLIGHT_SCALE);
     }
     let cube = weather_lighting.directional_ambient();
     let sun = weather_lighting.sunlight.to_srgba();
