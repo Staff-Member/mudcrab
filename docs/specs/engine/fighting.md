@@ -30,7 +30,7 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
   of the first person, and stands so that its bone of the camera is where the camera is.
 
 - The display shows the name and the health of the last foe for ten seconds after each blow. How long
-  the game does that is not observed.
+  the game does that is unverified.
 
 ## What is missing
 

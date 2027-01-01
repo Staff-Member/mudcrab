@@ -56,8 +56,17 @@ pub struct Hands {
 #[derive(Resource, Debug, Default, PartialEq)]
 pub struct Foe {
     /// The reference.
-    pub who: Option<u32>,
-    pub name: String,
+    who: Option<u32>,
+    name: String,
+}
+
+impl Foe {
+    /// The name and the part of the health that is left.
+    pub fn shown(&self, vitals: &Vitals) -> Option<(&str, f32)> {
+        // Whoever is whole again is no longer among the hurt.
+        let health = vitals.of(self.who?, Vital::Health);
+        Some((&self.name, health.map_or(1.0, |pool| pool.part())))
+    }
 }
 
 /// Seconds after the last blow in which the health of a foe is shown.

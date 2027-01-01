@@ -81,13 +81,7 @@ pub(super) fn show_foe(foe: Res<Foe>, vitals: Option<Res<Vitals>>, mut screen: R
         return;
     };
     let meter = path(FOE);
-    let health = foe.who.and_then(|who| {
-        // Whoever is whole again is no longer among the hurt.
-        let part = vitals?
-            .of(who, Vital::Health)
-            .map_or(1.0, |pool| pool.part());
-        Some((&foe.name, part))
-    });
+    let health = vitals.as_deref().and_then(|vitals| foe.shown(vitals));
     layer.set_visible(&meter, health.is_some());
     let Some((name, part)) = health else { return };
     layer.set_part(&meter, ["Empty", "Full"], part);
