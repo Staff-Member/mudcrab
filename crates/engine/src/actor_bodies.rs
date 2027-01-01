@@ -165,6 +165,8 @@ fn stop_at_actors(app: &mut App) {
         FixedUpdate,
         hold_player_back
             .run_if(resource_exists::<Sizes>)
+            // Without a player who walks, such as for pictures, there are no settings for it.
+            .run_if(resource_exists::<MovementTuning>)
             .after(walk_movement_system)
             .before(PhysicsSet::SyncBackend),
     );
@@ -335,6 +337,15 @@ mod tests {
             app.update();
         }
         headless::player_pose(app).0 - from
+    }
+
+    #[test]
+    fn a_game_without_a_player_runs() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(Sizes(HashMap::new()))
+            .add_plugins(stop_at_actors);
+        app.world_mut().run_schedule(FixedUpdate);
     }
 
     #[test]
