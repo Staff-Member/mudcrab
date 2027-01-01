@@ -19,7 +19,7 @@ use crate::{
     world::components::FormId,
 };
 use animation_rules::{
-    behavior::{Behavior, NodeId, Part, Value},
+    behavior::{Behavior, NodeId, Part, Playback, Value},
     character::{Character, plain, read_project},
     clip::{AnimationClip, SkeletonBones, decode_clip, decode_skeleton},
     graph::Graph,
@@ -40,6 +40,7 @@ use game_files::{
 use std::{
     collections::HashMap,
     fs::File,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock, PoisonError, RwLock},
     thread::JoinHandle,
@@ -353,6 +354,10 @@ fn raise_arms(
 #[derive(Resource)]
 struct ReadingKinds(Option<JoinHandle<Result<Kinds>>>);
 
+/// When actors move. What they do in a frame is known after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ActorsMove;
+
 /// Register after `EngineConfig` is inserted.
 pub struct ActorBehaviorPlugin;
 
@@ -378,7 +383,7 @@ impl Plugin for ActorBehaviorPlugin {
                     (
                         take_over,
                         raise_arms,
-                        animate_actors,
+                        animate_actors.in_set(ActorsMove),
                         leave_converted_clips,
                         place_bones,
                     )
@@ -625,6 +630,7 @@ impl Behaving {
         self.placed.clear();
         // Until the first clips are read, the body keeps its pose.
         if update.clips.is_empty() {
+            self.clocks.clear();
             return;
         }
         self.ahead = 0.0;
@@ -634,26 +640,29 @@ impl Behaving {
             if let Part::Clip(part) = &graph.node(layer.node).part
                 && let Some(clip) = kind.clip(&part.path)
             {
-                playing.push((clip, layer));
+                playing.push((clip, layer, part));
             }
         }
         // Blended clips step together. The one that counts most tells when.
         let loudest = playing
             .iter()
-            .filter(|(clip, _)| !clip.notes.is_empty())
-            .max_by(|(_, a), (_, b)| a.weight.total_cmp(&b.weight));
-        if let Some((clip, layer)) = loudest
+            .filter(|(clip, ..)| !clip.notes.is_empty())
+            .max_by(|(_, a, _), (_, b, _)| a.weight.total_cmp(&b.weight));
+        if let Some((clip, layer, part)) = loudest
             && let Some(before) = self.clocks.get(&layer.node)
             && !starts
         {
-            self.moments = passed(&clip.notes, *before, layer.time).collect();
+            let end = clip.duration_seconds - part.crop_end;
+            let plays = part.crop_start..=end;
+            let turns = part.mode == Playback::PingPong;
+            self.moments = passed(&clip.notes, plays, turns, *before, layer.time).collect();
         }
         self.clocks.clear();
-        let clocks = playing.iter().map(|(_, layer)| (layer.node, layer.time));
+        let clocks = playing.iter().map(|(_, layer, _)| (layer.node, layer.time));
         self.clocks.extend(clocks);
         let layers: Vec<_> = playing
             .iter()
-            .map(|(clip, layer)| Layer {
+            .map(|(clip, layer, _)| Layer {
                 clip,
                 time: layer.time,
                 weight: layer.weight,
@@ -678,11 +687,22 @@ impl Behaving {
     }
 }
 
-/// The words between two moments of a clip. One that starts again passes its end and its start.
-fn passed(notes: &[(f32, String)], before: f32, now: f32) -> impl Iterator<Item = String> + '_ {
+/// The words between two moments of a clip, as far as it plays. One that starts again passes its
+/// end and its start. One that `turns` runs back instead.
+fn passed(
+    notes: &[(f32, String)],
+    plays: RangeInclusive<f32>,
+    turns: bool,
+    before: f32,
+    now: f32,
+) -> impl Iterator<Item = String> + '_ {
     let between = move |time: f32| {
-        if before <= now {
+        if !plays.contains(&time) {
+            false
+        } else if before <= now {
             before < time && time <= now
+        } else if turns {
+            now <= time && time < before
         } else {
             before < time || time <= now
         }
@@ -710,12 +730,18 @@ mod tests {
     #[test]
     fn a_clip_that_starts_again_passes_its_end_and_its_start() {
         let notes = [(0.1, "FootLeft".to_owned()), (0.6, "FootRight".to_owned())];
-        let words = |before, now| passed(&notes, before, now).collect::<Vec<_>>();
+        let all = |plays, turns, before, now| {
+            passed(&notes, plays, turns, before, now).collect::<Vec<_>>()
+        };
+        let words = |before, now| all(0.0..=1.0, false, before, now);
         assert_eq!(words(0.0, 0.1), ["FootLeft"]);
         assert!(words(0.1, 0.5).is_empty());
         assert_eq!(words(0.5, 0.7), ["FootRight"]);
         assert_eq!(words(0.9, 0.2), ["FootLeft"]);
         assert!(words(0.7, 0.05).is_empty());
+        // What is cut off is not heard, and a clip that runs back passes what is in between.
+        assert!(all(0.3..=1.0, false, 0.9, 0.35).is_empty());
+        assert_eq!(all(0.0..=1.0, true, 0.7, 0.5), ["FootRight"]);
     }
 
     #[test]

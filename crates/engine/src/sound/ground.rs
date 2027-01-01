@@ -122,15 +122,22 @@ impl Land {
                 Some(material) => *material,
                 None => 0,
             };
-            for weight in &layer.weights {
-                let at = usize::from(weight.vertex);
+            let mut cover = |at: usize, opacity: f32| {
                 let (Some(most), Some(left)) = (most.get_mut(at), left.get_mut(at)) else {
-                    continue;
+                    return;
                 };
-                let seen = *left * weight.opacity;
+                let seen = *left * opacity;
                 *left -= seen;
                 if seen > most.1 {
                     *most = (material, seen);
+                }
+            };
+            if layer.is_base {
+                // It lies everywhere, and the files give it no numbers.
+                (0..SIDE * SIDE).for_each(|at| cover(at, 1.0));
+            } else {
+                for weight in &layer.weights {
+                    cover(usize::from(weight.vertex), weight.opacity);
                 }
             }
         }
@@ -191,7 +198,7 @@ mod tests {
         };
         let points = land.points(vec![
             layer(3, 2, false, &[(1, 0.4), (2, 0.4)]),
-            layer(1, 0, true, &[(0, 1.0), (1, 1.0), (2, 1.0)]),
+            layer(1, 0, true, &[]),
             layer(2, 1, false, &[(1, 0.3), (2, 0.9)]),
         ]);
         // At point 1 they show 0.42 of the base, 0.18 and 0.4; at point 2 0.06, 0.54 and 0.4.

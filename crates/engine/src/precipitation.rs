@@ -157,6 +157,15 @@ impl Fall {
         ]))
     }
 
+    /// Adds as much of the same again. The wind becomes one between both.
+    pub fn join(&mut self, amount: f32, wind: (f32, f32)) {
+        let share = amount / (self.amount + amount);
+        let turn = (wind.1 - self.wind.1 + 180.0).rem_euclid(360.0) - 180.0;
+        self.wind.0 += (wind.0 - self.wind.0) * share;
+        self.wind.1 += turn * share;
+        self.amount = (self.amount + amount).min(1.0);
+    }
+
     /// How many times [`PARTICLES`] fall, the last of them faint.
     fn layers(&self) -> f32 {
         (self.particles.density.abs() * self.amount).min(MOST_LAYERS)
@@ -181,7 +190,8 @@ struct FallUniform {
     look: Vec4,
     /// The light on them. w: the range of the first turn.
     light: Vec4,
-    /// x: the size of a square of the map of roofs. y: squares on its side.
+    /// x: the size of a square of the map of roofs. y: squares on its side. zw: the one that the
+    /// camera is in.
     roofs: Vec4,
 }
 
@@ -505,7 +515,9 @@ fn draw(
         let velocity = fall.velocity();
         state.fallen += velocity.as_dvec3() * time.delta_secs_f64();
         state.turned = (state.turned + fall.particles.spin * time.delta_secs()) % 360.0;
-        let shown = outside && fall.layers() > 0.0;
+        // Without its picture it would be drawn as white squares.
+        let drawable = (materials.get(&handle.0)).is_some_and(|known| known.texture.is_some());
+        let shown = outside && drawable && fall.layers() > 0.0;
         visibility.set_if_neq(if shown {
             Visibility::Inherited
         } else {
@@ -527,6 +539,7 @@ fn uniform(fall: &Fall, state: &Drawn, camera: &GlobalTransform, light: Vec3) ->
     const STREAK: f32 = 12.0;
     #[allow(clippy::cast_precision_loss, reason = "a few pictures and squares")]
     let (pictures, squares) = (particles.pictures.as_vec2(), ROOFS as f32);
+    let under = (camera.translation().xz() / ROOF_SIZE).floor();
     FallUniform {
         middle: middle.extend(side),
         moved: moved.as_vec3().extend(state.turned.to_radians()),
@@ -547,7 +560,7 @@ fn uniform(fall: &Fall, state: &Drawn, camera: &GlobalTransform, light: Vec3) ->
             pictures.y,
         ),
         light: light.extend(particles.turn.to_radians()),
-        roofs: Vec4::new(ROOF_SIZE, squares, 0.0, 0.0),
+        roofs: Vec4::new(ROOF_SIZE, squares, under.x, under.y),
     }
 }
 
@@ -587,6 +600,21 @@ mod tests {
         // Old records end before the density, which then is 1.
         let old = Particles::read(&[0; 40], b"").unwrap();
         assert_eq!((old.box_size, old.density), (BOX, 1.0));
+    }
+
+    #[test]
+    fn the_same_rain_before_and_after_falls_as_both_together() {
+        let mut fall = Fall {
+            id: 1,
+            particles: storm(),
+            amount: 0.25,
+            wind: (0.2, 350.0),
+        };
+        fall.join(0.25, (0.4, 10.0));
+        assert_eq!(fall.amount, 0.5);
+        assert!((fall.wind.0 - 0.3).abs() < 1e-6 && (fall.wind.1 - 360.0).abs() < 1e-3);
+        fall.join(0.9, (0.4, 10.0));
+        assert_eq!(fall.amount, 1.0);
     }
 
     #[test]

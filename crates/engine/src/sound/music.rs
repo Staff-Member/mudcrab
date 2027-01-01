@@ -45,6 +45,8 @@ pub(super) struct Player {
     /// Seconds of silence that are left.
     silence: f32,
     last: Option<u32>,
+    /// The last piece out of a palette. The list goes on after the palette itself.
+    last_in_palette: Option<u32>,
     /// The short pieces of a palette and the seconds that are left for them.
     palette: Option<(Vec<u32>, f32)>,
     /// Nothing more comes until the place changes.
@@ -97,6 +99,7 @@ impl Player {
             unpacks: None,
             silence: 0.0,
             last: None,
+            last_in_palette: None,
             palette: None,
             done: false,
         })
@@ -108,13 +111,19 @@ impl Player {
         self.unpacks = None;
         self.silence = 0.0;
         self.last = None;
+        self.last_in_palette = None;
         self.palette = None;
         self.done = false;
     }
 
     /// What comes next out of some pieces: in their order, or by chance but not twice in a row.
     fn next(&self, pieces: &[u32], in_order: bool) -> Option<u32> {
-        let last = pieces.iter().position(|piece| Some(*piece) == self.last);
+        let played = if self.palette.is_some() {
+            self.last_in_palette
+        } else {
+            self.last
+        };
+        let last = pieces.iter().position(|piece| Some(*piece) == played);
         if in_order {
             let next = last.map_or(0, |last| (last + 1) % pieces.len());
             return pieces.get(next).copied();
@@ -122,7 +131,7 @@ impl Player {
         let others: Vec<u32> = pieces
             .iter()
             .copied()
-            .filter(|piece| Some(*piece) != self.last)
+            .filter(|piece| Some(*piece) != played)
             .collect();
         let from = if others.is_empty() { pieces } else { &others };
         #[allow(
@@ -266,7 +275,11 @@ pub(super) fn play(
         player.silence = 10.0;
         return;
     };
-    player.last = Some(next);
+    if player.palette.is_some() {
+        player.last_in_palette = Some(next);
+    } else {
+        player.last = Some(next);
+    }
     match library.music.piece(next) {
         Some(Piece::File(key)) => {
             if player.ask.send(key.clone()).is_ok() {
@@ -303,6 +316,7 @@ mod tests {
             unpacks: None,
             silence: 0.0,
             last: None,
+            last_in_palette: None,
             palette: None,
             done: false,
         }
@@ -328,6 +342,11 @@ mod tests {
         player.last = Some(4);
         assert_eq!(player.next(&[4, 5], true), Some(5));
         player.last = Some(5);
+        // What a palette plays in between does not move the list on.
+        player.palette = Some((vec![8], 1.0));
+        player.last_in_palette = Some(8);
+        assert_eq!(player.next(&[8], false), Some(8));
+        player.palette = None;
         assert_eq!(player.next(&[4, 5], true), Some(4));
     }
 }

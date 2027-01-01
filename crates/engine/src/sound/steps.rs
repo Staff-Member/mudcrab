@@ -104,8 +104,12 @@ impl Steps {
         }
         match &record.kind {
             b"FSTS" => {
+                // The counts go from walking to swimming, the steps the other way around.
                 let mut links = links.into_iter();
-                let lists = counts.map(|count| links.by_ref().take(count as usize).collect());
+                let mut lists: [Vec<u32>; 5] = Default::default();
+                for (list, count) in lists.iter_mut().zip(counts).rev() {
+                    list.extend(links.by_ref().take(count as usize));
+                }
                 self.sets.insert(id, lists);
             }
             b"FSTP" => {
@@ -167,6 +171,7 @@ impl Ground<'_, '_> {
     /// The material (`MATT`) below the feet.
     fn under(&self, library: &Library, feet: Vec3) -> Option<u32> {
         let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+        // silent-ok: a world that starts or ends has no solid things, and no steps.
         let hit = self.physics.single().ok().and_then(|physics| {
             physics.cast_ray(feet + Vec3::Y * 40.0, Vec3::NEG_Y, 120.0, true, filter)
         });

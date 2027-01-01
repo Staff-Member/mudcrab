@@ -24414,7 +24414,7 @@
         },
         {
           "path": "crates/engine/src/streaming/lod_object_material.rs",
-          "anchor": "let form = weather.image_spaces[index]"
+          "anchor": "in weather.image_space_shares()"
         }
       ],
       "spec": "SPEC-1 2.4-d, 2.4-e, 10-b, 10-g, 10-h; SPEC-2 2.1-c, 2.1-d, 2.2-e, 2.2-f, 2.3-a, 5.3-e, 5.3-f, 5.4-b, 6-a; SPEC-4 1-c, 6.2-d, 9.1-g, 9.2-a, 11-c"
@@ -75192,7 +75192,7 @@
         },
         {
           "path": "crates/engine/src/streaming/lod_object_material.rs",
-          "anchor": "let form = weather.image_spaces[index]"
+          "anchor": "in weather.image_space_shares()"
         }
       ],
       "spec": "SPEC-1 2.4-d, 2.4-e, 10-b, 10-g, 10-h; SPEC-2 2.1-c, 2.1-d, 2.2-e, 2.2-f, 2.3-a, 5.3-e, 5.3-f, 5.4-b, 6-a; SPEC-4 1-c, 6.2-d, 9.1-g, 9.2-a, 11-c"
@@ -75224,7 +75224,7 @@
         },
         {
           "path": "crates/engine/src/streaming/lod_object_material.rs",
-          "anchor": "let form = weather.image_spaces[index]"
+          "anchor": "in weather.image_space_shares()"
         }
       ],
       "spec": "SPEC-1 2.4-d, 2.4-e, 10-b, 10-g, 10-h; SPEC-2 2.1-c, 2.1-d, 2.2-e, 2.2-f, 2.3-a, 5.3-e, 5.3-f, 5.4-b, 6-a; SPEC-4 1-c, 6.2-d, 9.1-g, 9.2-a, 11-c"
@@ -75256,7 +75256,7 @@
         },
         {
           "path": "crates/engine/src/streaming/lod_object_material.rs",
-          "anchor": "let form = weather.image_spaces[index]"
+          "anchor": "in weather.image_space_shares()"
         }
       ],
       "spec": "SPEC-1 2.4-d, 2.4-e, 10-b, 10-g, 10-h; SPEC-2 2.1-c, 2.1-d, 2.2-e, 2.2-f, 2.3-a, 5.3-e, 5.3-f, 5.4-b, 6-a; SPEC-4 1-c, 6.2-d, 9.1-g, 9.2-a, 11-c"
@@ -75288,7 +75288,7 @@
         },
         {
           "path": "crates/engine/src/streaming/lod_object_material.rs",
-          "anchor": "let form = weather.image_spaces[index]"
+          "anchor": "in weather.image_space_shares()"
         }
       ],
       "spec": "SPEC-1 2.4-d, 2.4-e, 10-b, 10-g, 10-h; SPEC-2 2.1-c, 2.1-d, 2.2-e, 2.2-f, 2.3-a, 5.3-e, 5.3-f, 5.4-b, 6-a; SPEC-4 1-c, 6.2-d, 9.1-g, 9.2-a, 11-c"

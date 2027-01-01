@@ -82,7 +82,7 @@ impl Plugin for GameInterfacePlugin {
 fn read(config: &EngineConfig) -> Movies {
     let sources = crate::game_textures::sources(config)?;
     let sources = sources.ok_or_else(|| eyre!("the pack does not name the game's archives"))?;
-    let files = GameFiles::open(&sources, interface_key)?;
+    let files = GameFiles::open(&sources, &["interface"], interface_key)?;
     Ok(Library::load(&MOVIES, |name| {
         let file = files.read(&format!("interface/{name}"));
         let file = file.ok_or_else(|| format!("no archive has interface/{name}"))?;
