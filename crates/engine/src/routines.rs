@@ -4,7 +4,7 @@
 //! be at this hour. A cell that loads gets its people from that list, so a trader stands at the
 //! market although she was placed in her home. Whoever is loaded when the hour comes walks there.
 //!
-//! Not done yet: tools in the hands, patrols, routines that a quest gives to somebody, and plugins that
+//! Not done yet: tools in the hands, routines that a quest gives to somebody, and plugins that
 //! a mod manager keeps elsewhere.
 
 mod doors;

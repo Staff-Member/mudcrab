@@ -31,6 +31,12 @@ const LOOK_AROUND: f32 = 2_048.0;
 const STAY: u32 = 40;
 /// Nobody is spread out further than this from the middle of a place.
 const SPREAD: f32 = 700.0;
+/// How far a patrol comes in a minute of the game, a little less than people walk.
+const PATROL: f32 = 210.0;
+/// The fewest minutes for one marker: nobody is told a new place more often.
+const AT_MARKER: u32 = 4;
+/// A chain of markers that has more than this is one that never comes back to its start.
+const MOST_MARKERS: usize = 64;
 /// The flag of a reference that is deleted.
 const DELETED: u32 = 0x20;
 /// How far a marker may be from the ground that people walk on.
@@ -113,10 +119,44 @@ pub struct Planner {
     ground: WalkMaps,
     furniture: Furniture,
     doors: Doors,
+    /// The markers of each patrol by the first one.
+    patrols: RefCell<HashMap<u32, Arc<Patrol>>>,
     /// Where everybody was in the last list.
     before: HashMap<u32, Stand>,
     /// The placed data of those who were away from their cell before.
     rows: HashMap<u32, ReferenceRow>,
+}
+
+/// Markers that lead from one to the next, and the minute of the round at which somebody sets out
+/// for the one after.
+#[derive(Debug, Default)]
+struct Patrol {
+    markers: Vec<(Stand, u32)>,
+}
+
+impl Patrol {
+    fn new(markers: &[Stand]) -> Self {
+        let mut minute = 0;
+        let before = markers.iter().cycle().skip(markers.len().saturating_sub(1));
+        let markers = before.zip(markers).map(|(from, to)| {
+            let way: f32 = (0..3)
+                .map(|axis| (to.at[axis] - from.at[axis]).powi(2))
+                .sum();
+            minute += AT_MARKER.max((way.sqrt() / PATROL).ceil() as u32);
+            (*to, minute)
+        });
+        Self {
+            markers: markers.collect(),
+        }
+    }
+
+    /// The marker that somebody is on the way to, or stands at.
+    fn at(&self, minute: u32) -> Option<Stand> {
+        let (_, round) = self.markers.last()?;
+        let minute = minute % round;
+        let at = self.markers.partition_point(|(_, until)| *until <= minute);
+        self.markers.get(at).map(|(stand, _)| *stand)
+    }
 }
 
 struct WalkMaps {
@@ -359,6 +399,7 @@ impl Planner {
             ground: WalkMaps::open(maps),
             furniture,
             doors,
+            patrols: RefCell::default(),
             before: HashMap::new(),
             rows: HashMap::new(),
         })
@@ -467,6 +508,15 @@ impl Planner {
         let (mut stand, radius) = goal.unwrap_or((resident.home, 0.0));
         let runs = package.speed == Some(ai_rules::package::Speed::Run);
         let named = |name: &str| procedures.iter().find(|procedure| procedure.name == name);
+        if let Some(patrol) = named("Patrol")
+            && let Some((first, _)) = self.goal(resident, patrol, input)
+            && let Some(marker) = self
+                .patrol(first)
+                // Two people on one round do not walk in step.
+                .at(minutes.wrapping_add(mix(resident.id) % 1_440))
+        {
+            return Some(self.at_marker(resident, id, marker, runs, taken));
+        }
         // The switches of somebody who passes the time come in the same order everywhere.
         let allows = |number: usize| {
             let sandbox = named("Sandbox");
@@ -521,6 +571,66 @@ impl Planner {
             runs,
             seat: None,
         })
+    }
+
+    /// Whoever comes to furniture on a patrol uses it.
+    fn at_marker(
+        &self,
+        resident: &Resident,
+        package: u32,
+        marker: Stand,
+        runs: bool,
+        taken: &mut HashSet<(u32, u8)>,
+    ) -> Errand {
+        let furniture = self.furniture.find(marker.reference, marker.cell());
+        let seat = furniture.and_then(|it| self.sit(&[it], 0, resident.folk, taken));
+        let (stand, seat) = match seat {
+            Some(seat) => (seat.stand, Some(seat.how)),
+            None => (marker, None),
+        };
+        Errand {
+            package,
+            stand,
+            runs,
+            seat,
+        }
+    }
+
+    /// The round that begins at a marker.
+    ///
+    /// STAND-IN(#1321): who comes to the end of a chain begins again at its start, also where the
+    /// game ends the patrol there. Waiting times of markers and their gestures are left out.
+    fn patrol(&self, first: Stand) -> Arc<Patrol> {
+        if let Some(patrol) = self.patrols.borrow().get(&first.reference) {
+            return patrol.clone();
+        }
+        let mut markers = vec![first];
+        let mut last = first.reference;
+        while last != 0 && markers.len() < MOST_MARKERS {
+            let records = self.facts.records();
+            let next = known(records.link(last, None)).and_then(|link| link.linked);
+            let Some(next) = next.filter(|next| markers.iter().all(|it| it.reference != *next))
+            else {
+                break;
+            };
+            let placed = known(records.placed(next));
+            let Some(stand) = placed.and_then(|placed| stand(&placed)) else {
+                break;
+            };
+            // Nobody patrols through doors.
+            if stand.space != first.space {
+                break;
+            }
+            last = next;
+            markers.push(Stand {
+                reference: next,
+                ..stand
+            });
+        }
+        let patrol = Arc::new(Patrol::new(&markers));
+        let mut patrols = self.patrols.borrow_mut();
+        patrols.insert(first.reference, patrol.clone());
+        patrol
     }
 
     /// Takes the first free seat, beginning at the one with this number.
@@ -724,6 +834,27 @@ mod tests {
         assert_eq!(leads(Some(99), Some(0)), Some(Space::Interior(99)));
         assert_eq!(leads(Some(99), Some(60)), Some(Space::World(60)));
         assert_eq!(leads(Some(0), None), None);
+    }
+
+    #[test]
+    fn a_patrol_goes_around() {
+        let marker = |reference, x| Stand {
+            space: Space::World(60),
+            at: [x, 0.0, 0.0],
+            heading: None,
+            reference,
+        };
+        // Ten minutes from the first to the second, and as many back.
+        let patrol = Patrol::new(&[marker(1, 0.0), marker(2, 2_100.0)]);
+        let at = |minute| patrol.at(minute).map(|stand| stand.reference);
+        assert_eq!(
+            [at(0), at(9), at(10), at(19), at(20)],
+            [1, 1, 2, 2, 1].map(Some)
+        );
+        assert_eq!(Patrol::new(&[]).at(5), None);
+        // Who has one marker stays there.
+        let post = Patrol::new(&[marker(3, 50.0)]);
+        assert_eq!(post.at(1_000).map(|stand| stand.reference), Some(3));
     }
 
     #[test]
