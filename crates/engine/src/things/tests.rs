@@ -458,6 +458,33 @@ fn a_lockpick_lets_the_player_try_the_lock() {
 }
 
 #[test]
+fn what_the_player_drops_can_be_taken_again() {
+    let (mut game, _) = Game::before(1);
+    let systems = (drops::fall, drops::show).chain().before(look);
+    game.app.add_systems(Update, systems);
+    let mut holders = game.app.world_mut().resource_mut::<Holders>();
+    holders.player.add(SWORD, 2, None);
+    game.press(KeyCode::KeyI);
+    game.press(KeyCode::KeyD);
+    game.press(KeyCode::KeyR);
+    game.press(KeyCode::Tab);
+    game.app.update();
+    assert_eq!(game.holders().player.count(SWORD), 1);
+    let world = game.app.world_mut();
+    let mut lying = world.query_filtered::<&FormId, With<drops::Lying>>();
+    let references: Vec<_> = lying.iter(world).map(|id| id.0).collect();
+    assert_eq!(references.len(), 1);
+    let things = game.app.world().resource::<Things>();
+    let (action, _) = things.prompt(game.holders(), references[0]).unwrap();
+    assert_eq!(action, things.word("sTake"));
+    let mut holders = game.app.world_mut().resource_mut::<Holders>();
+    assert!(holders.drops.pick_up(references[0]));
+    game.app.update();
+    let world = game.app.world_mut();
+    assert_eq!(lying.iter(world).count(), 0, "it is no longer drawn");
+}
+
+#[test]
 fn a_picked_chest_opens_by_itself() {
     let (mut game, _) = Game::before(3);
     let mut holders = game.app.world_mut().resource_mut::<Holders>();

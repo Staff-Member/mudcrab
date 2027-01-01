@@ -292,6 +292,9 @@ fn keys_of(things: &Things, view: &View, is_container: bool) -> Vec<[String; 2]>
             }
         }
     }
+    if !is_container && !view.shelf().magic && !view.on_shelves && view.stack().is_some() {
+        add("R", "$Drop");
+    }
     if is_container && !view.shelf().own && !view.stacks.is_empty() {
         add("R", things.word("sTakeAll"));
     }

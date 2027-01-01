@@ -67,6 +67,7 @@ impl Bag {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Wish {
     Close,
+    /// Take everything out of a container, or put one of the own things down.
     TakeAll,
     /// Take, put away or read the chosen thing. `true` for the whole stack.
     Use(bool),
@@ -270,6 +271,28 @@ fn keys(
             }
             let first = stacks.first().and_then(|stack| things.item(stack.form));
             hear.write_batch(first.and_then(|item| item.taken).map(Hear::near));
+        }
+        Wish::TakeAll if shows.container.is_none() && !view.shelf().magic => {
+            let Some(stack) = view.stack().filter(|_| !view.on_shelves) else {
+                return;
+            };
+            // Gold goes as a whole.
+            let all = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+            let count = if all || stack.form == GOLD {
+                stack.count
+            } else {
+                1
+            };
+            let count = holders.player.take(stack.form, count, stack.owner);
+            let Holders { player, worn, .. } = &mut *holders;
+            worn.keep(player);
+            holders.drops.let_go(Stack { count, ..stack });
+            let gone = ItemsMoved::between(Some(PLAYER_REFERENCE), None, stack.form, count);
+            moved.write(PlayerMoved(gone));
+            let item = things.item(stack.form);
+            hear.write_batch(item.and_then(|item| item.put).map(Hear::near));
+            let left = view.stacks.len() - usize::from(stack.count <= count);
+            next.2 = marked.min(left.saturating_sub(1));
         }
         Wish::TakeAll => return,
         Wish::Use(all) => {

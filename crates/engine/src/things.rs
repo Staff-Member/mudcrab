@@ -8,6 +8,7 @@
 //! plant still looks as before.
 
 mod bag;
+mod drops;
 mod pages;
 mod picks;
 
@@ -196,6 +197,8 @@ pub struct Things {
     books: HashMap<u32, Book>,
     magic: HashMap<u32, MagicEffect>,
     spells: HashMap<u32, Spell>,
+    /// What things look like when they lie somewhere, with the box around them.
+    looks: HashMap<u32, (Option<String>, Option<ExpectedModelBounds>)>,
     /// What a race gives to all of its people.
     gifts: HashMap<u32, Vec<u32>>,
     factions: HashMap<u32, Faction>,
@@ -253,6 +256,8 @@ pub struct Holders {
     unlocked: HashSet<u32>,
     /// The spells that the player learned from books.
     learned: BTreeSet<u32>,
+    /// What the player put down.
+    drops: drops::Drops,
 }
 
 /// What the player took or put away, for the scripts.
@@ -332,6 +337,7 @@ impl Plugin for ThingsPlugin {
                         follow_scripts,
                         spend_arrows,
                         weigh.run_if(resource_changed::<Holders>),
+                        (drops::fall, drops::show).chain(),
                         mark,
                         keep_taken_away,
                         look,
@@ -358,9 +364,31 @@ fn number(record: &ArchivedRecordData, tag: &[u8; 4]) -> Option<u32> {
 }
 
 /// The converted model of a record.
+/// The model of a thing that lies somewhere. Clothes have one of their own for it.
+fn ground_model(record: &ArchivedRecordData) -> Option<String> {
+    let clothes = || fields(record).find(|(tag, _)| *tag == b"MOD2");
+    model(record).or_else(|| converted(clothes()?.1))
+}
+
+/// The box around a thing, in the space that is drawn.
+fn bounds(record: &ArchivedRecordData) -> Option<ExpectedModelBounds> {
+    let (_, data) = fields(record).find(|(tag, _)| *tag == b"OBND")?;
+    let side = |at: usize| {
+        let bytes = data.get(2 * at..)?.first_chunk()?;
+        Some(f32::from(i16::from_le_bytes(*bytes)))
+    };
+    let [x, y, z, far_x, far_y, far_z] =
+        [side(0)?, side(1)?, side(2)?, side(3)?, side(4)?, side(5)?];
+    ExpectedModelBounds::new(Vec3::new(x, z, -far_y), Vec3::new(far_x, far_z, -y))
+}
+
 fn model(record: &ArchivedRecordData) -> Option<String> {
     let (_, data) = fields(record).find(|(tag, _)| *tag == b"MODL")?;
-    let path = String::from_utf8_lossy(data);
+    converted(data)
+}
+
+fn converted(path: &[u8]) -> Option<String> {
+    let path = String::from_utf8_lossy(path);
     let path = path
         .trim_end_matches('\0')
         .to_lowercase()
@@ -394,6 +422,9 @@ impl Things {
             each(kind, &mut |id, record| {
                 if let Some(item) = Item::read(kind.as_bytes(), fields(record)) {
                     things.items.insert(id, item);
+                    things
+                        .looks
+                        .insert(id, (ground_model(record), bounds(record)));
                 }
             })?;
         }
@@ -1156,6 +1187,20 @@ impl Things {
         given.or_else(|| Some(stands_in()?.1)).unwrap_or_default()
     }
 
+    /// What lies somewhere, from the start or since the player put it there.
+    fn lies(&self, holders: &Holders, reference: u32) -> Option<Lies> {
+        let placed = self.placed.get(&reference).copied();
+        placed.or_else(|| holders.drops.lies(reference))
+    }
+
+    fn look(&self, form: u32) -> Option<&str> {
+        self.looks.get(&form)?.0.as_deref()
+    }
+
+    fn bounds(&self, form: u32) -> Option<ExpectedModelBounds> {
+        self.looks.get(&form)?.1
+    }
+
     /// The lock that is still shut.
     fn lock(&self, holders: &Holders, reference: u32) -> Option<Lock> {
         let lock = self.locks.get(&reference)?;
@@ -1164,7 +1209,7 @@ impl Things {
 
     /// What E does with a placed thing, and its name.
     fn prompt(&self, holders: &Holders, reference: u32) -> Option<(String, String)> {
-        let lies = self.placed.get(&reference)?;
+        let lies = self.lies(holders, reference)?;
         if let Some(container) = self.containers.get(&lies.base) {
             if let Some(lock) = self.lock(holders, reference) {
                 let name = format!("{}\n{}", container.name, self.word(lock.level_name()));
@@ -1510,7 +1555,7 @@ fn use_thing(
     else {
         return;
     };
-    let Some(lies) = things.placed.get(&looked.reference) else {
+    let Some(lies) = things.lies(holders, looked.reference) else {
         return;
     };
     if things.holds(lies.base) {
@@ -1538,7 +1583,9 @@ fn use_thing(
         let got = plant.pick(looked.reference, PLAYER_LEVEL, lists);
         (got, plant.sound)
     } else {
-        holders.taken.insert(looked.reference);
+        if !holders.drops.pick_up(looked.reference) {
+            holders.taken.insert(looked.reference);
+        }
         commands
             .entity(looked.entity)
             .insert((Taken, Visibility::Hidden));
