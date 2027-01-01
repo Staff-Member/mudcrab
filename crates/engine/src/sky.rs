@@ -439,6 +439,7 @@ const FAIR_WEATHER_FAR: f32 = 50_000.0;
 
 /// The density that leaves `haze` of the fog in fair weather, and all of it in thick weather.
 fn fair_weather_density(palette: &SkyPalette, haze: f32) -> f32 {
+    // retail-default: not record data; without a ramp no fog is drawn, so nothing is thinned.
     let fair = palette.fog_ramp.map_or(0.0, |ramp| {
         ((ramp.far - THICK_WEATHER_FAR) / (FAIR_WEATHER_FAR - THICK_WEATHER_FAR)).clamp(0.0, 1.0)
     });
@@ -1142,6 +1143,7 @@ fn apply_fog(
             let user_multiplier = haze
                 * settings
                     .as_deref()
+                    // retail-default: not record data; a run without settings keeps the density.
                     .map_or(1.0, |settings| settings.fog_density_scale);
             wanted_pass = retail_fog_pass(&scaled, user_multiplier, look);
             exterior_fog(&scaled, user_multiplier, look)

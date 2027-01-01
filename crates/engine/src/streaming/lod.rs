@@ -1239,6 +1239,7 @@ impl LodWaterMaterials<'_, '_> {
         streaming: &mut LodStreaming,
         water_type: Option<u32>,
     ) -> Option<Handle<WaterMaterial>> {
+        // retail-default: not record data; a run without a config draws both, as the config does.
         let (reflections, cubemap) = self.config.as_deref().map_or((true, true), |c| {
             (c.use_water_reflections, c.use_cube_map_reflections)
         });
