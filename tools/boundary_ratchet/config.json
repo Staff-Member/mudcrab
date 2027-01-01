@@ -304,6 +304,18 @@
       "enforce_api": false,
       "allowed_deps": ["*"]
     },
+    "saving": {
+      "layer": 2,
+      "owner": "saving",
+      "modules": ["saving"],
+      "paths": [
+        "crates/engine/src/saving.rs",
+        "crates/engine/src/saving/tests.rs"
+      ],
+      "api": [],
+      "enforce_api": false,
+      "allowed_deps": ["*"]
+    },
     "things": {
       "layer": 2,
       "owner": "things",

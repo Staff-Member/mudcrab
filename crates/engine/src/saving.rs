@@ -234,7 +234,7 @@ impl Plugin for SavingPlugin {
         if !config.loads_world() || is_frozen_run(config) {
             return;
         }
-        let in_background = config.background_window || config.hidden_window;
+        let in_background = config.runs_unseen();
         let given = std::env::var_os("MUDCRAB_SAVES").map(PathBuf::from);
         let Some(path) = given.or_else(|| Some(crate::settings::user_folder()?.join("saves")))
         else {
@@ -247,7 +247,7 @@ impl Plugin for SavingPlugin {
         })
         .init_resource::<Wishes>()
         .add_message::<ObjectiveNotice>()
-        .add_saved("clock", take_clock, put_clock)
+        .add_saved("clock", GameClock::kept, GameClock::give_back)
         .add_saved("player", take_player, put_player)
         .add_console_command(command("SaveGame", "save", "save the game", |name| {
             |wishes: &mut Wishes| wishes.save = Some(Slot::Named(name))
@@ -518,26 +518,6 @@ fn give_back(world: &mut World, mut saved: BTreeMap<String, Value>) -> Result<()
     Ok(())
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy)]
-struct SavedClock {
-    days: f64,
-    hour: f64,
-}
-
-fn take_clock(world: &mut World) -> Option<SavedClock> {
-    let clock = world.get_resource::<GameClock>()?;
-    Some(SavedClock {
-        days: clock.days(),
-        hour: clock.hour(),
-    })
-}
-
-fn put_clock(world: &mut World, saved: Option<SavedClock>) {
-    if let (Some(saved), Some(mut clock)) = (saved, world.get_resource_mut::<GameClock>()) {
-        (clock.days, clock.hour) = (saved.days, saved.hour);
-    }
-}
-
 /// Where the player stands and looks.
 #[derive(Serialize, Deserialize)]
 struct SavedPlayer {
@@ -546,7 +526,11 @@ struct SavedPlayer {
 }
 
 fn take_player(world: &mut World) -> Option<SavedPlayer> {
-    let place = player_destination(world).ok()?;
+    let place = player_destination(world).inspect_err(|error| {
+        warn!("the saved game does not know where the player is: {error}");
+    });
+    // silent-ok: the line above says it.
+    let place = place.ok()?;
     let pitch = world.get_resource::<LookIntent>()?.pitch;
     Some(SavedPlayer { place, pitch })
 }
@@ -555,9 +539,7 @@ fn put_player(world: &mut World, saved: Option<SavedPlayer>) {
     let Some(saved) = saved else {
         return;
     };
-    if let Some(mut look) = world.get_resource_mut::<LookIntent>() {
-        look.pitch = saved.pitch;
-    }
+    LookIntent::raise(world, saved.pitch);
     if let Err(error) = travel_through(world, LoadDoor::unplaced(saved.place, "")) {
         warn!("the player stays where they are: {error}");
     }

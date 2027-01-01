@@ -6444,6 +6444,13 @@ pub enum CursorCapture {
 }
 
 impl LookIntent {
+    /// Look this far up, as in a saved game.
+    pub fn raise(world: &mut World, pitch: f32) {
+        if let Some(mut look) = world.get_resource_mut::<Self>() {
+            look.pitch = pitch;
+        }
+    }
+
     /// The yaw and the pitch in degrees.
     pub fn degrees(&self) -> (f32, f32) {
         (self.yaw.to_degrees(), self.pitch.to_degrees())
