@@ -114,6 +114,7 @@
       "modules": [
         "background_window",
         "exit_reason",
+        "late_commands",
         "focus_pause",
         "open_file_limit",
         "fingerprint",
@@ -123,6 +124,7 @@
       "paths": [
         "crates/engine/src/background_window.rs",
         "crates/engine/src/exit_reason.rs",
+        "crates/engine/src/late_commands.rs",
         "crates/engine/src/focus_pause.rs",
         "crates/engine/src/open_file_limit.rs",
         "crates/engine/src/fingerprint.rs",
