@@ -178,7 +178,9 @@ pub struct ReferenceActivity {
     pub current_speed: Option<f32>,
     /// Velocity components (446).
     pub velocity: [Option<f32>; 3],
-    /// Target offset components (620).
+    /// Linear offset components (619), independent of angular offset (620).
+    pub linear_target_offset: [Option<f32>; 3],
+    /// Angular offset components (620).
     pub target_offset: [Option<f32>; 3],
     /// Target angle components (622).
     pub target_angle: [Option<f32>; 3],
@@ -268,6 +270,8 @@ pub struct ActivityContext {
     pub cell_owners: HashMap<FormId, HashSet<FormId>>,
     /// Spell identity is independent of casting method and effect keywords (12271).
     pub equipped_spells: HashMap<(FormId, super::SpellSlot), Option<FormId>>,
+    /// Additional event, actor and extension inputs for this moment.
+    pub events_context: super::EventContext,
     /// Directed combat target observations (513).
     pub combat_matches: HashMap<(FormId, FormId), bool>,
     /// Combat target keyword observations (707), keyed by actor and keyword.
@@ -350,6 +354,8 @@ pub struct ActivityContext {
     pub last_mount: Option<Option<FormId>>,
     /// Target used when the camera parameter is zero.
     pub camera_target: Option<FormId>,
+    /// Visibility behind and in front of each camera target (524, 525).
+    pub longitudinal_visibility: HashMap<FormId, [Option<bool>; 2]>,
     /// Visibility on the right and left for each camera target.
     pub visible: HashMap<FormId, [Option<bool>; 2]>,
 }
@@ -516,6 +522,11 @@ impl ActivityContext {
         self.crime_awareness
             .retain(|(victim, actor, _), _| *victim != id && *actor != id);
         self.equipped_spells.retain(|(actor, _), _| *actor != id);
+        self.events_context.actors.remove(&id);
+        self.events_context
+            .assistance
+            .retain(|(a, b), _| *a != id && *b != id);
+        self.longitudinal_visibility.remove(&id);
         self.visible.remove(&id);
         if self.camera_target == Some(id) {
             self.camera_target = None;
@@ -751,8 +762,8 @@ impl EngineFacts<'_> {
             // IsWin32 (12629) includes 64-bit Windows builds.
             309 | 520 => Some(0.0),
             521 => Some(flag(cfg!(target_os = "windows"))),
-            27 | 624 | 522 | 523 => {
-                let camera = matches!(query.function, 522 | 523);
+            27 | 624 | 522..=525 => {
+                let camera = matches!(query.function, 522..=525);
                 // The target of the condition goes before the one of the camera.
                 let other = if camera
                     && query.scope.target.is_none()
@@ -823,6 +834,12 @@ impl EngineFacts<'_> {
                         })
                         .map(flag)
                     }
+                    524 | 525 => self
+                        .binding(|c| {
+                            c.longitudinal_visibility.get(&other)?
+                                [usize::from(query.function - 524)]
+                        })
+                        .map(flag),
                     _ => self
                         .binding(|c| c.visible.get(&other)?[usize::from(query.function - 522)])
                         .map(flag),
@@ -881,12 +898,13 @@ impl EngineFacts<'_> {
                         .map(flag),
                 }
             }
-            446 | 620 | 622 | 684 => {
+            446 | 619 | 620 | 622 | 684 => {
                 let i = axis(direct()?)
                     .ok_or(UnknownReason::Unsettled("which axis the parameter names"))?;
                 let id = subject()?;
                 match query.function {
                     446 => self.reading(id, |r| r.velocity[i]),
+                    619 => self.reading(id, |r| r.linear_target_offset[i]),
                     620 => self.reading(id, |r| r.target_offset[i]),
                     622 => self.reading(id, |r| r.target_angle[i]),
                     _ => self.reading(id, |r| r.current_angle[i]),
@@ -1012,7 +1030,7 @@ impl EngineFacts<'_> {
             683 => self
                 .reading(subject()?, |r| r.current_speed)
                 .filter(|v| *v >= 0.0),
-            _ => return Err(UnknownReason::Function),
+            _ => return self.event_answer(query),
         };
         answer
             .filter(|v| v.is_finite())
@@ -1055,7 +1073,172 @@ impl ActivityContext {
                 .filter(|n| (1..=14).contains(n))
                 .ok_or(())
         };
+        let ctx = &mut self.events_context;
         let repeated = match parts {
+            // One atomic invocation, so a partial scenario cannot mix two perk calls.
+            ["perk-event", "magic"] => ctx
+                .perk
+                .replace(super::PerkEvent::MagicSkill(value.parse().map_err(|_| ())?))
+                .is_some(),
+            [
+                "perk-event",
+                kind @ ("alchemy" | "tempering" | "skill"),
+                arg,
+            ] => {
+                let keywords = if value == "none" {
+                    HashSet::new()
+                } else {
+                    value
+                        .split(',')
+                        .map(id)
+                        .collect::<Result<HashSet<_>, _>>()?
+                };
+                let boolean = || match *arg {
+                    "0" => Ok(false),
+                    "1" => Ok(true),
+                    _ => Err(()),
+                };
+                let event = match *kind {
+                    "alchemy" => super::PerkEvent::Alchemy {
+                        poison: boolean()?,
+                        effect_keywords: keywords,
+                    },
+                    "tempering" => super::PerkEvent::Tempering {
+                        enchanted: boolean()?,
+                        item_keywords: keywords,
+                    },
+                    _ => super::PerkEvent::SkillUse {
+                        action: arg.parse().map_err(|_| ())?,
+                        object_keywords: keywords,
+                    },
+                };
+                ctx.perk.replace(event).is_some()
+            }
+            ["frame-seconds"] => ctx.frame_seconds.replace(nonnegative()?).is_some(),
+            ["teammates"] => ctx
+                .teammates
+                .replace(value.parse().map_err(|_| ())?)
+                .is_some(),
+            ["camera-mode"] => ctx
+                .camera_mode
+                .replace(value.parse().map_err(|_| ())?)
+                .is_some(),
+            ["camera-target-height"] => ctx.camera_target_height.replace(number()?).is_some(),
+            ["default-class"] => ctx.default_class.replace(id(value)?).is_some(),
+            ["used-item"] => ctx.used_item.replace(optional()?).is_some(),
+            ["idle-done-once"] => ctx.idle_done_once.replace(flag()?).is_some(),
+            ["ignores-crime"] => ctx.ignores_crime.replace(flag()?).is_some(),
+            ["assistance", from, to] => ctx
+                .assistance
+                .insert((id(from)?, id(to)?), flag()?)
+                .is_some(),
+            ["faction-enemy", faction] => {
+                ctx.faction_enemies.insert(id(faction)?, flag()?).is_some()
+            }
+            [kind @ ("murders" | "attacks" | "stolen-value"), faction] => {
+                let readings = match *kind {
+                    "murders" => &mut ctx.faction_murders,
+                    "attacks" => &mut ctx.faction_attacks,
+                    _ => &mut ctx.stolen_value,
+                };
+                readings
+                    .insert(id(faction)?, value.parse().map_err(|_| ())?)
+                    .is_some()
+            }
+            ["magnitudes", actor, effect] => {
+                let values = if value == "none" {
+                    Vec::new()
+                } else {
+                    value
+                        .split(',')
+                        .map(|v| {
+                            v.parse::<f32>()
+                                .map_err(|_| ())
+                                .and_then(|x| x.is_finite().then_some(x).ok_or(()))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                };
+                ctx.actors
+                    .entry(id(actor)?)
+                    .or_default()
+                    .magnitudes
+                    .insert(id(effect)?, values)
+                    .is_some()
+            }
+            ["permanent", actor, key] => ctx
+                .actors
+                .entry(id(actor)?)
+                .or_default()
+                .permanent_values
+                .insert(key.parse().map_err(|_| ())?, number()?)
+                .is_some(),
+            ["legacy-variable", actor, name] if !name.is_empty() => ctx
+                .actors
+                .entry(id(actor)?)
+                .or_default()
+                .legacy_variables
+                .insert((*name).into(), number()?)
+                .is_some(),
+            ["warmth", actor] => ctx
+                .actors
+                .entry(id(actor)?)
+                .or_default()
+                .warmth
+                .replace(number()?)
+                .is_some(),
+            ["animation-action", actor] => ctx
+                .actors
+                .entry(id(actor)?)
+                .or_default()
+                .animation_action
+                .replace(value.parse().map_err(|_| ())?)
+                .is_some(),
+            ["known-shouts", actor] => {
+                let shouts = if value == "none" {
+                    HashSet::new()
+                } else {
+                    value
+                        .split(',')
+                        .map(id)
+                        .collect::<Result<HashSet<_>, _>>()?
+                };
+                ctx.actors
+                    .entry(id(actor)?)
+                    .or_default()
+                    .known_shouts
+                    .replace(shouts)
+                    .is_some()
+            }
+            [
+                kind @ ("warning-list" | "killer-object" | "last-idle"),
+                actor,
+            ] => {
+                let actor = ctx.actors.entry(id(actor)?).or_default();
+                let field = match *kind {
+                    "warning-list" => &mut actor.warning_list,
+                    "killer-object" => &mut actor.killer_object,
+                    _ => &mut actor.last_idle,
+                };
+                field.replace(optional()?).is_some()
+            }
+            [
+                kind @ ("planted-explosive" | "rotating" | "aggro-violated" | "broken-lock"
+                | "water-object" | "model-addons" | "value-node" | "crime-enemy"),
+                actor,
+            ] => {
+                let actor = ctx.actors.entry(id(actor)?).or_default();
+                let field = match *kind {
+                    "planted-explosive" => &mut actor.planted_explosive,
+                    "rotating" => &mut actor.rotating,
+                    "aggro-violated" => &mut actor.aggro_radius_violated,
+                    "broken-lock" => &mut actor.broken_lock,
+                    "water-object" => &mut actor.water_object,
+                    "model-addons" => &mut actor.model_addons,
+                    "value-node" => &mut actor.populated_value_node,
+                    _ => &mut actor.crime_enemy,
+                };
+                field.replace(flag()?).is_some()
+            }
             ["cell-owners", cell] => {
                 let owners = if value == "none" {
                     HashSet::new()
@@ -1319,6 +1502,12 @@ impl ActivityContext {
                 .is_some(),
             ["cleared", l] => self.cleared.insert(id(l)?, flag()?).is_some(),
             ["location-loaded", l] => self.loaded.insert(id(l)?, flag()?).is_some(),
+            ["visible", target, side @ ("back" | "front")] => {
+                self.longitudinal_visibility.entry(id(target)?).or_default()
+                    [usize::from(*side == "front")]
+                .replace(flag()?)
+                .is_some()
+            }
             ["visible", target, side] => {
                 let i = match *side {
                     "right" => 0,
@@ -1359,6 +1548,7 @@ impl ActivityContext {
                 let r = self.references.entry(id(who)?).or_default();
                 let field = match *key {
                     "velocity" => &mut r.velocity,
+                    "target-linear" => &mut r.linear_target_offset,
                     "target-offset" => &mut r.target_offset,
                     "target-angle" => &mut r.target_angle,
                     "current-angle" => &mut r.current_angle,

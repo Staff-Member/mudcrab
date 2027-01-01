@@ -8,6 +8,8 @@
 //! the records leave open has no answer, and the evaluator reports it. The place of a reference is
 //! the one that was authored, and the player is where the caller says. See `docs/specs/engine/conditions.md`.
 
+mod event_context;
+pub use event_context::{ActorContext, EventContext, PerkEvent};
 mod activity;
 mod story;
 pub use activity::{ActivityContext, ReferenceActivity, StoryMember};
@@ -2180,7 +2182,7 @@ pub fn single(number: f64) -> f32 {
 impl EngineFacts<'_> {
     // A scenario supplies individual bindings. An explicitly empty binding masks a live
     // one, but a measurement for a different key must not hide an entire resource.
-    fn binding<T>(&self, read: impl Fn(&ActivityContext) -> Option<T>) -> Option<T> {
+    fn binding<'a, T>(&'a self, read: impl Fn(&'a ActivityContext) -> Option<T>) -> Option<T> {
         self.scenario
             .as_ref()
             .and_then(|s| s.inputs.activity())
@@ -2836,7 +2838,14 @@ impl GameState for EngineFacts<'_> {
     // Creation Kit wiki, `EPTemperingItemIsEnchanted` (revision 23512): 0 outside of tempering, and
     // the engine has no tempering yet.
     fn is_tempering_enchanted_item(&self) -> Option<bool> {
-        Some(false)
+        // Outside a tempering entry point the condition is false.
+        Some(matches!(
+            self.binding(|c| c.events_context.perk.as_ref()),
+            Some(PerkEvent::Tempering {
+                enchanted: true,
+                ..
+            })
+        ))
     }
 
     fn is_guard(&self, reference: FormId) -> Option<bool> {
@@ -6207,9 +6216,8 @@ mod tests {
     fn measure_a_real_pack() {
         let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
         let subject = std::env::var("MUDCRAB_CONDITION_SUBJECT").unwrap();
-        let connection = std::rc::Rc::new(
-            world_data::records::Records::open(std::path::Path::new(&path)).unwrap(),
-        );
+        // Use the same read-only, in-memory fallback as the console for stale packs.
+        let connection = open_records(std::path::Path::new(&path)).unwrap();
         let owners = connection.ids(Table::Lists);
         // `SkyrimClear` in the first morning, with the player where the engine starts by default.
         let start = EngineConfig::default();
@@ -6316,6 +6324,12 @@ mod tests {
         }
         let ranked = report.ranked();
         let gaps: u64 = ranked.iter().map(|(_, count)| count).sum();
+        let unsupported: u64 = ranked
+            .iter()
+            .filter(|(key, _)| key.reason == UnknownReason::Function)
+            .map(|(_, count)| count)
+            .sum();
+        println!("unimplemented handler calls: {unsupported}");
         println!("lists: {yes} true, {no} false, {unknown} unknown");
         println!("conditions: {conditions}, without an answer: {gaps}");
         println!("not asked, of story nodes: {story_lists} lists, {story_conditions} conditions");
@@ -6341,6 +6355,11 @@ mod tests {
             }
         }
         println!("{} errors", facts.take_faults().len());
-        println!("{:?}", coverage(&connection).unwrap().covered);
+        let inventory = coverage(&connection).unwrap();
+        println!(
+            "static coverage: {} of {}",
+            inventory.covered, inventory.conditions
+        );
+        println!("outside static coverage: {:?}", inventory.missing);
     }
 }

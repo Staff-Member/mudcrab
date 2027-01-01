@@ -134,6 +134,8 @@ type Graphs = HashMap<FormId, HashMap<String, AnimationValue>>;
 #[derive(Debug, Default, Clone)]
 pub struct RuntimeInputs {
     activity: Option<Arc<super::ActivityContext>>,
+    // Capturing the clock must not clone the shared activity maps every frame.
+    pub(super) frame_seconds: Option<f32>,
     loads: Arc<HashMap<FormId, (f32, f32)>>,
     procedures: Arc<HashMap<FormId, ProcedureState>>,
     spells: Arc<HashMap<(FormId, SpellSlot), EquippedSpell>>,
@@ -247,6 +249,9 @@ impl RuntimeInputs {
         if let (Some((_, elapsed)), Some(days)) = (&mut self.calendar, days) {
             *elapsed = days;
         }
+        self.frame_seconds = world
+            .get_resource::<bevy::prelude::Time>()
+            .map(|clock| clock.delta_secs());
         // Speed is a graph input in this engine. Duplicate live references are ambiguous.
         let mut drives = world.query::<(&PlacedId, &ActorDrive)>();
         for (id, drive) in drives.iter(world) {
