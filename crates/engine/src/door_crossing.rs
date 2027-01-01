@@ -1264,7 +1264,13 @@ fn drive_door_crossing(
             if !ready && waited >= LANDING_TIMEOUT_SECONDS && !restoring {
                 warn!(
                     door = format_args!("{:08X}", active.door.ref_id),
-                    loaded = ready_frames >= SETTLE_FRAMES,
+                    resident = root.is_some(),
+                    pending_components = pending,
+                    assets_loading = report.as_ref().map_or(0, |report| report.waiting),
+                    first_not_loaded = report
+                        .as_ref()
+                        .and_then(|report| report.first_waiting.as_deref())
+                        .unwrap_or("none"),
                     waits_for = walk_landing.waits_for(),
                     "door crossing: the destination was not ready in time; putting the player back"
                 );
