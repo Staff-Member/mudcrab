@@ -32,8 +32,8 @@ use crate::{
     doors::{DoorDestination, LoadDoor},
     nif_material::{EffectPaletteDepthSource, EffectPaletteMaterial},
     physics::{
-        CursorCapture, MoveMode, MovementTuning, PlayerBody, TeleportPlayer, WalkSpawnHold,
-        WalkState, body_and_camera_for_feet,
+        CursorCapture, MoveMode, MovementTuning, PlayerBody, TeleportPlayer, WalkEntryStatus,
+        WalkSpawnHold, WalkState, body_and_camera_for_feet,
     },
     render::{TerrainMaterial, WaterMaterial},
     sky::CameraSpace,
@@ -371,6 +371,7 @@ pub(crate) fn walk_physics_allowed(crossing: Option<Res<DoorCrossing>>) -> bool 
 struct WalkLanding<'w, 's> {
     mode: Option<Res<'w, MoveMode>>,
     hold: Option<Res<'w, WalkSpawnHold>>,
+    status: Option<Res<'w, WalkEntryStatus>>,
     player: WalkLandingPlayerQuery<'w, 's>,
 }
 
@@ -387,6 +388,23 @@ type WalkLandingPlayerQuery<'w, 's> = Query<
 impl WalkLanding<'_, '_> {
     fn walking(&self) -> bool {
         self.mode.as_deref() == Some(&MoveMode::Walk)
+    }
+
+    /// What keeps the player from standing, for the log.
+    fn waits_for(&self) -> String {
+        if let Some(reason) = self.status.as_ref().and_then(|s| s.blocked_reason.as_ref()) {
+            return reason.to_string();
+        }
+        if self.hold.as_ref().is_none_or(|hold| hold.is_active()) {
+            return "ground to stand on".to_owned();
+        }
+        let Ok((state, output)) = self.player.single() else {
+            return "the first step of the player's body".to_owned();
+        };
+        format!(
+            "the player to stand still: moves by {}, slides by {}, on the ground: {}",
+            state.horizontal_velocity, output.effective_translation, output.grounded
+        )
     }
 
     fn ready(&self) -> bool {
@@ -1246,6 +1264,8 @@ fn drive_door_crossing(
             if !ready && waited >= LANDING_TIMEOUT_SECONDS && !restoring {
                 warn!(
                     door = format_args!("{:08X}", active.door.ref_id),
+                    loaded = ready_frames >= SETTLE_FRAMES,
+                    waits_for = walk_landing.waits_for(),
                     "door crossing: the destination was not ready in time; putting the player back"
                 );
                 let restore = active.restore.landing();
