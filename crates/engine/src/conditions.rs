@@ -3444,6 +3444,7 @@ impl GameState for EngineFacts<'_> {
                 && (6..=23).contains(&value)
                 && let Some(growth) = self.providers.and_then(|live| live.growth.as_ref())
             {
+                // silent-ok: the number is one of a skill, as checked above.
                 let skill = usize::try_from(value - 6).ok()?;
                 return Some(start + growth.risen(skill));
             }

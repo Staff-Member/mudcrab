@@ -67,10 +67,9 @@ impl RuntimeConditions {
     pub(super) fn capture(world: &mut World, days: Option<f64>) -> Self {
         // silent-ok: the world can have no plugin providers.
         let mut snapshot = world.get_resource::<Self>().cloned().unwrap_or_default();
-        snapshot.player_perks = world
-            .get_resource::<crate::things::Perks>()
-            .cloned()
-            .unwrap_or_default();
+        if let Some(perks) = world.get_resource::<crate::things::Perks>() {
+            snapshot.player_perks = perks.clone();
+        }
         // Holders exists before the starting inventory is populated. Preserve
         // the distinction between an unloaded inventory and an empty one.
         snapshot.player_items = if world.contains_resource::<Things>() {
@@ -81,14 +80,12 @@ impl RuntimeConditions {
             None
         };
         snapshot.growth = world.get_resource::<Learned>().map(|learned| learned.0);
-        snapshot.learned_spells = world
-            .get_resource::<Holders>()
-            .map(|held| held.learned_spells().collect())
-            .unwrap_or_default();
-        snapshot.pools = world
-            .get_resource::<Vitals>()
-            .map(Vitals::pools)
-            .unwrap_or_default();
+        if let Some(held) = world.get_resource::<Holders>() {
+            snapshot.learned_spells = held.learned_spells().collect();
+        }
+        if let Some(vitals) = world.get_resource::<Vitals>() {
+            snapshot.pools = vitals.pools();
+        }
         if let Some(routines) = world.get_resource::<crate::routines::Routines>() {
             snapshot.duties = routines.duties();
         }

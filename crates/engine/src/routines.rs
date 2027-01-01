@@ -698,8 +698,8 @@ fn walk(
         [sits, slides.and_then(|sliding| sliding.leaves)]
     };
     let mut taken: HashSet<_> = seats.iter().flat_map(taken).flatten().collect();
-    // silent-ok: unloaded physics and worlds without open leaves use the planned way.
     let solid = (!leaves.is_empty())
+        // silent-ok: unloaded physics and worlds without open leaves use the planned way.
         .then(|| physics.single().ok())
         .flatten();
     for (entity, mut walking, mut place, global, mut drive, speeds, doing) in &mut walkers {

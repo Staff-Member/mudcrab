@@ -286,6 +286,7 @@ fn check(
     step.scope = Some(scope);
     // The function comes first, so that one without a provider is always reported as that.
     let answer = facts.function(Call { item, scope });
+    // silent-ok: the reason comes back as the error below.
     step.answer = answer.ok();
     // Whatever the comparison is: `== 0` fails too.
     if found_nothing(item, scope)

@@ -253,6 +253,7 @@ pub(crate) fn changed(now: u32, gold: i64, adds: bool) -> u32 {
         gold
     };
     // silent-ok: nobody can owe more than that.
+    // STAND-IN(#1321): the highest number that fits is the limit here.
     u32::try_from(gold.max(0)).unwrap_or(u32::MAX)
 }
 
@@ -2072,9 +2073,9 @@ fn bind_crimes(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<()
         native(lua, runtime, "Faction", name, move |_, target, _| {
             let bounty = state.borrow().crimes.of(form_of(target)?);
             // silent-ok: a script cannot count further than that.
-            Ok(Value::Integer(
-                i32::try_from(ask(bounty)).unwrap_or(i32::MAX),
-            ))
+            // STAND-IN(#1321): the highest number that fits is the limit here.
+            let gold = i32::try_from(ask(bounty)).unwrap_or(i32::MAX);
+            Ok(Value::Integer(gold))
         })?;
     }
     let state = world.clone();
@@ -2090,8 +2091,9 @@ fn bind_crimes(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<()
             let owes = i64::from(world.crimes.of(form_of(target)?).sum());
             let added = world.items.get(&(PLAYER_REFERENCE, GOLD)).copied();
             let start = source.start_items(PLAYER_REFERENCE, GOLD).map(i64::from);
-            // silent-ok: the player begins without gold, and without changes has what there was then.
-            let has = start.unwrap_or(0) + added.unwrap_or(0) - world.owed_gold;
+            // Without a known start only what changed since counts.
+            let has: i64 = [start, added].into_iter().flatten().sum();
+            let has = has - world.owed_gold;
             Ok(Value::Boolean(has >= owes))
         },
     )?;
