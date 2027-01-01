@@ -999,6 +999,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 crate::swing_doors::SwingDoorPlugin,
                 crate::things::ThingsPlugin,
                 crate::startup_cover::StartupCoverPlugin,
+                crate::interface::GameInterfacePlugin,
                 crate::hud::HudPlugin,
                 crate::coordinates::CoordinatesPlugin,
             ));

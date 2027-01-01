@@ -99,6 +99,21 @@ pub enum Picture {
     },
 }
 
+impl Picture {
+    /// Width and height in pixels. `None` for a file of a kind that is not read.
+    pub fn size(&self) -> Option<[u16; 2]> {
+        match self {
+            Self::File { bytes, .. } => {
+                let bytes = raster::swf_jpeg(bytes);
+                let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+                let (width, height) = reader.with_guessed_format().ok()?.into_dimensions().ok()?;
+                Some([u16::try_from(width).ok()?, u16::try_from(height).ok()?])
+            }
+            Self::Pixels { size, .. } => Some(*size),
+        }
+    }
+}
+
 /// What a button shows in each of its states.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Button {

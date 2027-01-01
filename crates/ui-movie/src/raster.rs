@@ -6,7 +6,7 @@
 use crate::{
     Box2, Colour, Draw, Library, Matrix, Movie, Paint, Part, Picture, Point,
     library::Found,
-    shape::{Layer, Path, Spread},
+    shape::{Edge, Layer, Path, Spread},
     text::{self, Letter},
     timeline::{Filter, Tint},
 };
@@ -368,7 +368,7 @@ pub fn decode(picture: &Picture) -> Option<Pixels> {
 }
 
 /// A file without the needless marks in front.
-fn swf_jpeg(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn swf_jpeg(bytes: &[u8]) -> Vec<u8> {
     const ENDS: [u8; 4] = [0xFF, 0xD9, 0xFF, 0xD8];
     if !bytes.starts_with(&[0xFF, 0xD8]) && !bytes.starts_with(&ENDS) {
         return bytes.to_vec();
@@ -422,6 +422,15 @@ fn between(colours: &[(f32, Colour)], at: f32) -> Colour {
     };
     let share = ((at - low) / (high - low).max(1e-6)).clamp(0.0, 1.0);
     std::array::from_fn(|part| before[part] + (after[part] - before[part]) * share)
+}
+
+/// From the corner at zero, with its inside on the right of its edges.
+fn rectangle([width, height]: Point) -> Path {
+    let corners = [[width, 0.0], [width, height], [0.0, height], [0.0, 0.0]];
+    Path {
+        from: [0.0; 2],
+        edges: corners.map(|to| Edge { bend: None, to }).to_vec(),
+    }
 }
 
 /// How a stage is shown on a screen of this size: as large as it can be, and in the middle.
@@ -567,6 +576,32 @@ impl<'a> Painter<'a> {
     ) {
         let matrix = self.view.after(matrix);
         for letter in letters {
+            if let Some(Part::Picture(picture)) = letter.face.part() {
+                let Some(size) = picture.size().map(|size| size.map(f32::from)) else {
+                    continue;
+                };
+                let layer = Layer::Fill {
+                    paint: Paint::Picture {
+                        part: letter.face.id,
+                        matrix: Matrix::ONE,
+                        is_smooth: true,
+                        repeats: false,
+                    },
+                    outlines: vec![rectangle(size)],
+                };
+                let scale = [letter.width / size[0], letter.height / size[1]];
+                let [x, y] = letter.at;
+                let place = Matrix([scale[0], 0.0, 0.0, scale[1], x, y - letter.height]);
+                self.layer(
+                    canvas,
+                    cut,
+                    &letter.face,
+                    &layer,
+                    &matrix.after(&place),
+                    tint,
+                );
+                continue;
+            }
             let Some(Part::Face(face)) = letter.face.part() else {
                 continue;
             };

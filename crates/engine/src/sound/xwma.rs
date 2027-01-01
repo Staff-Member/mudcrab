@@ -278,7 +278,8 @@ mod tests {
             data: Some(data),
             ..Default::default()
         };
-        let files = game_files::sounds::SoundFiles::open(&sources).unwrap();
+        let files =
+            game_files::files::GameFiles::open(&sources, game_files::sounds::sound_key).unwrap();
         let file = files.read("music/special/mus_maintheme.xwm");
         let file = file.unwrap().unwrap();
         // The table of what is decoded after each block ends with the whole length.

@@ -127,7 +127,7 @@ fn of_field(
     extent: &mut Extent,
 ) {
     for letter in text::lay_out(library, &what.movie, field, words) {
-        let (height, [x, y]) = (letter.height, letter.at);
+        let (height, [x, y]) = (letter.height.max(letter.width), letter.at);
         let mut own = Extent::NONE;
         for corner in [[-0.3, -1.3], [1.3, -1.3], [-0.3, 0.5], [1.3, 0.5]] {
             own.add(matrix.apply([x + corner[0] * height, y + corner[1] * height]));
@@ -148,7 +148,7 @@ fn of_part(library: &Library, what: &Found, matrix: &Matrix, extent: &mut Extent
         }) => {
             let matrix = matrix.after(inner);
             for letter in text::letters_of(library, &what.movie, lines) {
-                let (height, [x, y]) = (letter.height, letter.at);
+                let (height, [x, y]) = (letter.height.max(letter.width), letter.at);
                 extent.add(matrix.apply([x - 0.3 * height, y - 1.3 * height]));
                 extent.add(matrix.apply([x + 1.3 * height, y + 0.5 * height]));
             }

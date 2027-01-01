@@ -17,7 +17,9 @@ use bevy::{
 };
 use pages::Pages;
 use std::sync::Arc;
-use ui_movie::{Library, Player, pieces, raster};
+pub use ui_movie as movie;
+pub use ui_movie::Library;
+use ui_movie::{Player, pieces, player::Node, raster};
 
 /// The camera over whose picture the interface is laid.
 #[derive(Component, Clone, Copy, Debug, Default, ExtractComponent)]
@@ -56,6 +58,61 @@ impl Layer {
     pub fn show(&mut self, is_visible: bool) {
         self.has_changed |= self.is_visible != is_visible;
         self.is_visible = is_visible;
+    }
+
+    /// Changes one thing in it. Answers `false`, and shows nothing anew, if it is not there or is
+    /// so already.
+    fn set(&mut self, path: &str, set: impl FnOnce(&mut Node) -> bool) -> bool {
+        let is_new = self.player.find_mut(path).is_some_and(set);
+        self.has_changed |= is_new;
+        is_new
+    }
+
+    /// Lets a text field say something.
+    pub fn say(&mut self, path: &str, words: &str) -> bool {
+        self.set(path, |node| node.say(words))
+    }
+
+    /// The same for text with marks for its looks.
+    pub fn say_marked(&mut self, path: &str, marked: &str) -> bool {
+        self.set(path, |node| {
+            let is_new = node.text.as_deref() != Some(marked);
+            if is_new {
+                node.text = Some(marked.to_owned());
+            }
+            is_new
+        })
+    }
+
+    pub fn set_visible(&mut self, path: &str, is_visible: bool) -> bool {
+        self.set(path, |node| {
+            let node = node.take();
+            std::mem::replace(&mut node.is_visible, is_visible) != is_visible
+        })
+    }
+
+    /// Moves something to the side, in pixels of the stage.
+    pub fn set_x(&mut self, path: &str, x: f32) -> bool {
+        self.set(path, |node| {
+            std::mem::replace(&mut node.take().matrix.0[4], x) != x
+        })
+    }
+
+    /// Moves something up or down.
+    pub fn set_y(&mut self, path: &str, y: f32) -> bool {
+        self.set(path, |node| {
+            std::mem::replace(&mut node.take().matrix.0[5], y) != y
+        })
+    }
+
+    /// Puts a part that the movie knows by name into a clip, over all that is there.
+    pub fn attach(&mut self, path: &str, part: &str, name: &str) -> bool {
+        self.change().attach(path, part, name).is_some()
+    }
+
+    /// Takes something away.
+    pub fn detach(&mut self, path: &str) -> bool {
+        self.change().detach(path)
     }
 
     fn advance(&mut self, seconds: f32) {

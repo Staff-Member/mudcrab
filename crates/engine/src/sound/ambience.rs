@@ -20,9 +20,10 @@ use crate::{
 use bevy::prelude::*;
 use color_eyre::eyre::{Result, eyre};
 use game_files::{
+    files::GameFiles,
     music::Music,
     plugin::{Plugins, Record, fields},
-    sounds::{SoundFiles, Sounds},
+    sounds::{Sounds, sound_key},
 };
 use shared::coordinates::creation_to_runtime_vector;
 use std::{
@@ -124,12 +125,12 @@ impl Display for Library {
 }
 
 impl Library {
-    pub fn read(config: &EngineConfig) -> Result<(Self, SoundFiles)> {
+    pub fn read(config: &EngineConfig) -> Result<(Self, GameFiles)> {
         let sources = crate::game_textures::sources(config)?;
         let sources = sources.ok_or_else(|| eyre!("the game is not found"))?;
         let data = sources.data.clone();
         let data = data.ok_or_else(|| eyre!("the game's folder is not known"))?;
-        let files = SoundFiles::open(&sources)?;
+        let files = GameFiles::open(&sources, sound_key)?;
         for problem in files.unreadable() {
             warn!("sounds are missing: {problem}");
         }

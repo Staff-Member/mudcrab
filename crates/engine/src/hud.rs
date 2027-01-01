@@ -1,205 +1,135 @@
-//! The player HUD: a crosshair, and a prompt naming where the looked-at door leads.
+//! The display over the picture while the player walks: the crosshair, the prompt of what is looked
+//! at, and the compass. All of it is drawn from the game's own movie, `hudmenu.swf`, by the names
+//! that its parts have there.
 //!
-//! STAND-IN(#569): plain Bevy crosshair and door prompt; retail draws its HUD from `hudmenu.swf`.
-//! The prompt takes its font, text size, letter spacing, height on the screen and key symbol from
-//! the game's files. Its wording, the size of the key symbol and its distance to the words are
-//! unverified.
+//! STAND-IN(#569): only these parts and the messages are filled. The meters and the markers on the
+//! compass wait for what they show. The distance between the key and the words is this
+//! engine's own, and the compass takes the north of the world inside houses too.
+
+mod notices;
 
 use crate::{
-    config::EngineConfig,
     door_crossing::{DoorCrossing, DoorCrossingSet, DoorTarget},
     doors::LoadDoor,
-    game_textures::GameTextureNames,
+    objectives::ObjectiveNotice,
     physics::CursorCapture,
     settings::RenderingSettings,
     things::ThingTarget,
+    world::components::StreamingCamera,
 };
-use bevy::{
-    prelude::*,
-    text::{FontSize, FontSource, LetterSpacing, LineHeight},
-    ui::UiSystems,
-};
-use shared::world_assets::HUD_FONT;
+use bevy::prelude::*;
+use ui::{Layer, Library, Screen, ShowInterface};
 
-/// Side of the square crosshair dot, in logical pixels.
-const CROSSHAIR_SIZE: f32 = 4.0;
+pub const MOVIE: &str = "hudmenu.swf";
+/// Below every menu.
+const DEPTH: i32 = 2;
 
-/// Height of the stage of `hudmenu.swf`, which the game stretches over the window.
-const STAGE_HEIGHT: f32 = 720.0;
-/// Text size, letter spacing and extra line spacing of the prompt on that stage.
-const PROMPT_TEXT_SIZE: f32 = 22.0;
-const PROMPT_LETTER_SPACING: f32 = 1.0;
-const PROMPT_LINE_GAP: f32 = 5.0;
-/// Top of the prompt on that stage: the HUD sits at 475.45, and the prompt 39.85 above it.
-const PROMPT_TOP: f32 = 475.45 - 39.85;
-/// Side of the key symbol, and its distance to the words, on that stage.
-const KEY_SIZE: f32 = 32.0;
+/// The name of everything in the movie.
+const ROOT: &str = "HUDMovieBaseInstance";
+const NAME: &str = "RolloverNameInstance";
+const KEY: &str = "ActivateButton_tf";
+const CROSSHAIR: &str = "Crosshair";
+const COMPASS: &str = "CompassShoutMeterHolder.Compass";
+const STRIP: &str = "DirectionRect";
+/// What has nothing to show yet. Most of it is only seen for a moment in the game too.
+const HIDDEN: [&str; 21] = [
+    "TutorialLockInstance",
+    "LocationLockBase",
+    "CompassShoutMeterHolder.ShoutMeterInstance",
+    "CompassShoutMeterHolder.ShoutWarningInstance",
+    "CompassShoutMeterHolder.Compass.CompassTemperatureHolderInstance",
+    "StealthMeterInstance",
+    "SubtitleTextHolder",
+    "RolloverInfoInstance",
+    "GrayBarInstance",
+    "WeightTranslated",
+    "ValueTranslated",
+    "FloatingQuestMarkerInstance",
+    "FavorBackButtonBase",
+    "Health",
+    "Magica",
+    "Stamina",
+    "BottomLeftLockInstance",
+    "BottomRightLockInstance",
+    "ArrowInfoInstance",
+    "EnemyHealth_mc",
+    "QuestUpdateBaseInstance.LevelMeterBaseInstance",
+];
+
+/// The key that uses what is looked at, as a picture of the movie, and its size on the stage.
+const KEY_PICTURE: &str =
+    "<p align='right'><img src='E.png' width='32' height='32' vspace='-8'></p>";
 const KEY_GAP: f32 = 6.0;
-/// The symbol of the key that opens doors.
-const KEY_SYMBOL: &str = "textures/interface/exported/e.png.ktx2";
-
-/// A length on the movie's stage, as a share of the window's height.
-const fn stage(length: f32) -> f32 {
-    100.0 * length / STAGE_HEIGHT
-}
 
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_hud).add_systems(
-            PostUpdate,
-            // After this frame's door target, before the UI measures the text.
-            update_hud.after(DoorCrossingSet).before(UiSystems::Content),
-        );
+        app.init_resource::<Hud>()
+            .init_resource::<notices::Notices>()
+            .add_message::<ObjectiveNotice>()
+            .add_systems(
+                PostUpdate,
+                // After this frame's door target.
+                (open, fill, turn, notices::take, notices::show)
+                    .chain()
+                    .after(DoorCrossingSet)
+                    .before(ShowInterface)
+                    .run_if(resource_exists::<Screen>),
+            );
     }
 }
 
-/// The full-screen node holding the HUD.
-#[derive(Component)]
-struct HudRoot;
-
-/// A line of the prompt.
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
-enum PromptLine {
-    /// What the key does.
-    Action,
-    /// Where the door leads.
-    Name,
+/// What the movie says about itself.
+#[derive(Resource, Default)]
+struct Hud {
+    /// Where the strip of the compass lies when the player looks north, and how far it moves in a
+    /// whole turn.
+    compass: Option<[f32; 2]>,
 }
 
-/// The key beside the first line.
-#[derive(Component)]
-struct PromptKey;
-
-/// The game's own art for the prompt, as far as the asset folder has it.
-#[derive(Default)]
-struct PromptArt {
-    font: Option<Handle<Font>>,
-    key: Option<Handle<Image>>,
+fn path(part: &str) -> String {
+    format!("{ROOT}.{part}")
 }
 
-impl PromptArt {
-    fn load(
-        config: Option<&EngineConfig>,
-        assets: Option<&AssetServer>,
-        game: Option<&GameTextureNames>,
-    ) -> Self {
-        let Some((config, assets)) = config.zip(assets) else {
-            return Self::default();
-        };
-        let has = |path: &str| {
-            config.assets_dir().join(path).is_file()
-                || game.is_some_and(|names| names.contains(path))
-        };
-        let art = Self {
-            font: has(HUD_FONT).then(|| assets.load(HUD_FONT)),
-            key: has(KEY_SYMBOL).then(|| assets.load(KEY_SYMBOL)),
-        };
-        if art.font.is_none() {
-            info!("the assets have no {HUD_FONT}: the HUD uses a placeholder font");
+fn open(mut hud: ResMut<Hud>, mut screen: ResMut<Screen>) {
+    if screen.layer(MOVIE).is_some() || screen.library().movie(MOVIE).is_none() {
+        return;
+    }
+    let Some(layer) = screen.open(MOVIE, DEPTH) else {
+        return;
+    };
+    for part in HIDDEN {
+        if !layer.set_visible(&path(part), false) {
+            debug!("the movie of the HUD has no {part}");
         }
-        art
     }
-
-    /// The look of a line of the prompt.
-    fn text(&self) -> impl Bundle {
-        (
-            TextFont {
-                font: self
-                    .font
-                    .clone()
-                    .map_or_else(FontSource::default, FontSource::Handle),
-                font_size: FontSize::Vh(stage(PROMPT_TEXT_SIZE)),
-                ..default()
-            },
-            LetterSpacing::Px(PROMPT_LETTER_SPACING),
-            LineHeight::RelativeToFont(1.0 + PROMPT_LINE_GAP / PROMPT_TEXT_SIZE),
-            TextLayout::justify(Justify::Center),
-            TextShadow::default(),
-        )
+    layer.show(false);
+    let player = layer.change();
+    player.go_to(&path(CROSSHAIR), "NoTarget", false);
+    player.cut(&path(COMPASS), STRIP, "CompassMask_mc");
+    hud.compass = compass(layer);
+    if hud.compass.is_none() {
+        warn!("the compass does not turn: its strip is not as expected");
     }
 }
 
-fn spawn_hud(
-    mut commands: Commands,
-    config: Option<Res<EngineConfig>>,
-    assets: Option<Res<AssetServer>>,
-    game: Option<Res<GameTextureNames>>,
-) {
-    let art = PromptArt::load(config.as_deref(), assets.as_deref(), game.as_deref());
-    commands
-        .spawn((
-            HudRoot,
-            Node {
-                width: percent(100),
-                height: percent(100),
-                position_type: PositionType::Absolute,
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            Visibility::Hidden,
-        ))
-        .with_children(|root| {
-            root.spawn((
-                Node {
-                    width: px(CROSSHAIR_SIZE),
-                    height: px(CROSSHAIR_SIZE),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.8)),
-            ));
-            // Below the centre, so it never covers what the player is aiming at.
-            root.spawn(Node {
-                position_type: PositionType::Absolute,
-                top: percent(stage(PROMPT_TOP)),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                ..default()
-            })
-            .with_children(|prompt| {
-                // The key hangs off the line's left side, so the words stay centred.
-                prompt
-                    .spawn(Node {
-                        align_items: AlignItems::Center,
-                        ..default()
-                    })
-                    .with_children(|line| {
-                        spawn_key(line, &art);
-                        line.spawn((PromptLine::Action, Text::default(), art.text()));
-                    });
-                prompt.spawn((PromptLine::Name, Text::default(), art.text()));
-            });
-        });
-}
-
-fn spawn_key(line: &mut ChildSpawnerCommands, art: &PromptArt) {
-    let node = Node {
-        position_type: PositionType::Absolute,
-        right: percent(100),
-        margin: UiRect::right(vh(stage(KEY_GAP))),
-        ..default()
-    };
-    match &art.key {
-        Some(symbol) => line.spawn((
-            PromptKey,
-            ImageNode::new(symbol.clone()),
-            Node {
-                width: vh(stage(KEY_SIZE)),
-                height: vh(stage(KEY_SIZE)),
-                ..node
-            },
-            Visibility::Hidden,
-        )),
-        None => line.spawn((
-            PromptKey,
-            Text::new("E"),
-            art.text(),
-            node,
-            Visibility::Hidden,
-        )),
-    };
+/// The strip shows the four directions and then north again, as the five high signs on it.
+fn compass(layer: &Layer) -> Option<[f32; 2]> {
+    let strip = layer.player().find(&path(&format!("{COMPASS}.{STRIP}")))?;
+    let shape = strip.children().find_map(|(_, child)| child.shape())?;
+    let signs = shape.extents();
+    let high = |[low, high]: [[f32; 2]; 2]| high[1] - low[1];
+    let most = signs.iter().copied().map(high).fold(0.0, f32::max);
+    let middles = signs.iter().filter(|sign| high(**sign) > most * 0.5);
+    let mut middles: Vec<f32> = middles
+        .map(|[low, high]| (low[0] + high[0]) * 0.5)
+        .collect();
+    middles.sort_by(f32::total_cmp);
+    match middles[..] {
+        [north, _, _, _, again] => Some([strip.matrix.0[4], again - north]),
+        _ => None,
+    }
 }
 
 /// The two lines the prompt shows for a door. An automatic door needs no key, so it gets none.
@@ -211,29 +141,23 @@ fn prompt_lines(door: &LoadDoor) -> [&str; 2] {
     ["Open", door.destination_name().unwrap_or("")]
 }
 
-/// Show the HUD while the player has control, and fill the prompt from the door target.
-#[allow(clippy::too_many_arguments)]
-fn update_hud(
+/// Show the HUD while the player has control, and fill the prompt from what is looked at.
+fn fill(
     capture: Res<CursorCapture>,
     crossing: Res<DoorCrossing>,
     target: Res<DoorTarget>,
     thing: Option<Res<ThingTarget>>,
     settings: Option<Res<RenderingSettings>>,
     doors: Query<&LoadDoor>,
-    mut root: Query<&mut Visibility, With<HudRoot>>,
-    mut lines: Query<(&mut Text, &PromptLine)>,
-    mut key: Query<&mut Visibility, (With<PromptKey>, Without<HudRoot>)>,
+    mut screen: ResMut<Screen>,
 ) {
+    let library = screen.library().clone();
+    let Some(layer) = screen.bypass_change_detection().layer_mut(MOVIE) else {
+        return;
+    };
     let enabled = settings.is_none_or(|settings| settings.hud_enabled());
-    let visible = enabled && *capture == CursorCapture::Captured && !crossing.is_active();
-    for mut visibility in &mut root {
-        visibility.set_if_neq(if visible {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
-    }
-    let [action, name] = match target.door().map(|entity| doors.get(entity)) {
+    layer.show(enabled && *capture == CursorCapture::Captured && !crossing.is_active());
+    let lines = match target.door().map(|entity| doors.get(entity)) {
         Some(Ok(door)) => prompt_lines(door),
         // silent-ok: without anything to use the prompt is empty.
         _ => thing
@@ -241,21 +165,56 @@ fn update_hud(
             .and_then(ThingTarget::prompt)
             .unwrap_or([""; 2]), // silent-ok: nothing is looked at.
     };
-    for (mut current, line) in &mut lines {
-        let text = match line {
-            PromptLine::Action => action,
-            PromptLine::Name => name,
-        };
-        if current.0 != text {
-            text.clone_into(&mut current.0);
+    say(layer, &library, lines);
+}
+
+fn say(layer: &mut Layer, library: &Library, [action, name]: [&str; 2]) {
+    let words = match (action, name) {
+        (action, "") => action.to_owned(),
+        (action, name) => format!("{action}\n{name}"),
+    };
+    if !layer.say(&path(NAME), &words) {
+        return;
+    }
+    let key = path(KEY);
+    let begin = layer.player().find(&path(NAME));
+    let begin = begin.and_then(|words| words.text_begin(library));
+    layer.set_visible(&key, begin.is_some() && !action.is_empty());
+    if let Some(begin) = begin {
+        layer.say_marked(&key, KEY_PICTURE);
+        // The picture ends at the right border of its field.
+        let end = layer
+            .player()
+            .find(&key)
+            .and_then(|field| field.right_end());
+        if let Some((x, end)) = end {
+            layer.set_x(&key, x + begin - KEY_GAP - end);
         }
     }
-    for mut visibility in &mut key {
-        visibility.set_if_neq(if action.is_empty() {
-            Visibility::Hidden
-        } else {
-            Visibility::Inherited
-        });
+}
+
+/// From north over east, from 0 to 1.
+fn heading(camera: &GlobalTransform) -> f32 {
+    let ahead = camera.forward();
+    (ahead.x.atan2(-ahead.z) / std::f32::consts::TAU).rem_euclid(1.0)
+}
+
+/// Turns the compass with the player.
+fn turn(
+    hud: Res<Hud>,
+    cameras: Query<&GlobalTransform, With<StreamingCamera>>,
+    mut screen: ResMut<Screen>,
+) {
+    let (Some([north, turn]), Some(camera)) = (hud.compass, cameras.iter().next()) else {
+        return;
+    };
+    let strip = path(&format!("{COMPASS}.{STRIP}"));
+    // Smaller steps would not be seen, and each draws the interface anew.
+    let x = ((north - heading(camera) * turn) * 4.0).round() / 4.0;
+    if let Some(layer) = screen.bypass_change_detection().layer_mut(MOVIE)
+        && layer.is_visible()
+    {
+        layer.set_x(&strip, x);
     }
 }
 
@@ -292,102 +251,17 @@ mod tests {
         assert_eq!(prompt_lines(&door(None, Some(0x04))), ["Open", ""]);
     }
 
-    /// Whether the HUD and the key show, and the words of the prompt.
-    fn shown(app: &mut App) -> (Visibility, Visibility, [String; 2]) {
-        app.update();
-        let world = app.world_mut();
-        let hud = *world
-            .query_filtered::<&Visibility, With<HudRoot>>()
-            .single(world)
-            .unwrap();
-        let key = *world
-            .query_filtered::<&Visibility, With<PromptKey>>()
-            .single(world)
-            .unwrap();
-        let mut lines = world.query::<(&Text, &PromptLine)>();
-        let words = [PromptLine::Action, PromptLine::Name].map(|wanted| {
-            let mut found = lines.iter(world).filter(|(_, line)| **line == wanted);
-            let (text, _) = found.next().unwrap();
-            assert!(found.next().is_none());
-            text.0.clone()
-        });
-        (hud, key, words)
-    }
-
-    fn words(action: &str, name: &str) -> [String; 2] {
-        [action.to_owned(), name.to_owned()]
-    }
-
     #[test]
-    fn the_prompt_uses_the_games_font_and_key_only_when_the_assets_have_them() {
-        let assets = tempfile::tempdir().unwrap();
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin {
-                file_path: assets.path().to_string_lossy().into_owned(),
-                ..default()
-            },
-        ))
-        .init_asset::<Font>()
-        .init_asset::<Image>();
-        let server = app.world().resource::<AssetServer>().clone();
-        let config = EngineConfig {
-            assets_dir: assets.path().to_path_buf(),
-            ..default()
-        };
-
-        let art = PromptArt::load(Some(&config), Some(&server), None);
-        assert!(art.font.is_none() && art.key.is_none());
-
-        for path in [HUD_FONT, KEY_SYMBOL] {
-            let path = assets.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, b"").unwrap();
+    fn the_heading_goes_from_north_over_east() {
+        let looks = |to: Vec3| heading(&Transform::default().looking_to(to, Vec3::Y).into());
+        // North is the other way in the engine.
+        for (to, expected) in [
+            (Vec3::NEG_Z, 0.0),
+            (Vec3::X, 0.25),
+            (Vec3::Z, 0.5),
+            (Vec3::NEG_X, 0.75),
+        ] {
+            assert!((looks(to) - expected).abs() < 1e-5, "{to}");
         }
-        let art = PromptArt::load(Some(&config), Some(&server), None);
-        let font = art.font.expect("the font is there");
-        assert_eq!(font.path().unwrap().to_string(), HUD_FONT);
-        let key = art.key.expect("the key symbol is there");
-        assert_eq!(key.path().unwrap().to_string(), KEY_SYMBOL);
-    }
-
-    #[test]
-    fn the_hud_follows_the_target_the_cursor_and_the_setting() {
-        let mut app = App::new();
-        app.init_resource::<DoorTarget>()
-            .init_resource::<DoorCrossing>()
-            .init_resource::<RenderingSettings>()
-            .insert_resource(CursorCapture::Captured)
-            .add_plugins(HudPlugin);
-        let entity = app.world_mut().spawn(door(Some("Skyrim"), None)).id();
-        assert_eq!(
-            shown(&mut app),
-            (Visibility::Inherited, Visibility::Hidden, words("", ""))
-        );
-
-        app.insert_resource(DoorTarget::for_test(entity));
-        assert_eq!(
-            shown(&mut app),
-            (
-                Visibility::Inherited,
-                Visibility::Inherited,
-                words("Open", "Skyrim")
-            )
-        );
-
-        app.world_mut().resource_mut::<RenderingSettings>().hud = false;
-        assert_eq!(shown(&mut app).0, Visibility::Hidden);
-        app.world_mut().resource_mut::<RenderingSettings>().hud = true;
-
-        app.insert_resource(CursorCapture::Released);
-        assert_eq!(shown(&mut app).0, Visibility::Hidden);
-        app.insert_resource(CursorCapture::Captured);
-
-        app.insert_resource(DoorTarget::default());
-        assert_eq!(
-            shown(&mut app),
-            (Visibility::Inherited, Visibility::Hidden, words("", ""))
-        );
     }
 }

@@ -1,25 +1,14 @@
 //! The objectives of quests on the screen: the text of an objective, and the notice that appears when
 //! a script shows, completes or fails one. See `docs/specs/engine/quests.md`.
 
-use std::collections::VecDeque;
-
 use bevy::prelude::*;
 use condition_rules::{FormId, GameState};
 
 use crate::conditions::{EngineFacts, Fields};
 
-/// How long a notice stays. This engine's own choice, as is the place on the screen.
-const NOTICE_SECONDS: f32 = 6.0;
-const FADE_SECONDS: f32 = 1.0;
-/// How many notices are on the screen at once. The others wait.
-const SHOWN: usize = 4;
 /// What stands for a name or a number that is not known (Creation Kit wiki, Text Replacement,
 /// revision 24702, for an empty alias).
 const NO_TEXT: &str = "[...]";
-
-const TEXT: Color = Color::srgb(0.9, 0.92, 0.95);
-const TEXT_MUTED: Color = Color::srgb(0.58, 0.63, 0.7);
-const PANEL: Color = Color::srgba(0.03, 0.035, 0.045, 0.82);
 
 /// What a script did to an objective.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +29,8 @@ pub struct ObjectiveText {
 /// An objective of a quest changed. The notice shows it.
 #[derive(Message, Clone, Debug)]
 pub struct ObjectiveNotice {
+    /// Whether the words are an objective. Other messages have a place of their own.
+    is_about_a_quest: bool,
     change: ObjectiveChange,
     text: ObjectiveText,
 }
@@ -51,11 +42,30 @@ impl ObjectiveNotice {
             quest: None,
             objective: words,
         };
-        Self::new(ObjectiveChange::Shown, text)
+        Self {
+            is_about_a_quest: false,
+            ..Self::new(ObjectiveChange::Shown, text)
+        }
     }
 
     pub fn new(change: ObjectiveChange, text: ObjectiveText) -> Self {
-        Self { change, text }
+        Self {
+            is_about_a_quest: true,
+            change,
+            text,
+        }
+    }
+
+    pub fn change(&self) -> ObjectiveChange {
+        self.change
+    }
+
+    pub fn objective(&self) -> &str {
+        &self.text.objective
+    }
+
+    pub fn is_about_a_quest(&self) -> bool {
+        self.is_about_a_quest
     }
 }
 
@@ -178,170 +188,17 @@ fn global_text(facts: &EngineFacts<'_>, quest: &Fields, name: &str) -> Option<St
     Some(facts.global_value(FormId(global))?.to_string())
 }
 
-/// The notices on the screen and the ones that wait.
-#[derive(Resource, Default)]
-struct Notices(VecDeque<Notice>);
-
-struct Notice {
-    content: ObjectiveNotice,
-    /// The seconds that the notice still has on the screen.
-    left: f32,
-    /// Its box, once it is on the screen.
-    entity: Option<Entity>,
-}
-
-impl Notice {
-    /// How much of the notice is visible, from 0 to 1.
-    fn strength(&self) -> f32 {
-        (self.left / FADE_SECONDS).clamp(0.0, 1.0)
-    }
-}
-
-/// The colour of a part of a notice before it fades.
-#[derive(Component)]
-struct FullColor(Color);
-
-/// The box with the notices.
-#[derive(Component)]
-struct NoticePanel;
-
-/// Shows a notice for each [`ObjectiveNotice`].
+/// Lets scripts tell of objectives. The HUD shows them.
 pub struct ObjectivesPlugin;
 
 impl Plugin for ObjectivesPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<ObjectiveNotice>()
-            .init_resource::<Notices>()
-            .add_systems(Startup, spawn_panel)
-            .add_systems(Update, (take_notices, show_notices, fade_notices).chain());
-    }
-}
-
-fn spawn_panel(mut commands: Commands) {
-    commands.spawn((
-        NoticePanel,
-        Node {
-            position_type: PositionType::Absolute,
-            flex_direction: FlexDirection::Column,
-            left: Val::Percent(3.0),
-            top: Val::Percent(5.0),
-            max_width: Val::Percent(36.0),
-            row_gap: Val::Px(8.0),
-            ..default()
-        },
-        GlobalZIndex(19),
-    ));
-}
-
-/// Add the new notices and drop the ones whose time is over.
-fn take_notices(
-    mut commands: Commands,
-    mut new: MessageReader<ObjectiveNotice>,
-    mut notices: ResMut<Notices>,
-    time: Res<Time>,
-) {
-    if !notices.0.is_empty() {
-        for notice in notices.0.iter_mut().take(SHOWN) {
-            notice.left -= time.delta_secs();
-        }
-        notices.0.retain(|notice| {
-            if notice.left <= 0.0
-                && let Some(entity) = notice.entity
-            {
-                commands.entity(entity).despawn();
-            }
-            notice.left > 0.0
-        });
-    }
-    for notice in new.read() {
-        notices.0.push_back(Notice {
-            content: notice.clone(),
-            left: NOTICE_SECONDS,
-            entity: None,
-        });
-    }
-}
-
-/// Give the notices that have a place now their box.
-fn show_notices(
-    mut commands: Commands,
-    mut notices: ResMut<Notices>,
-    panel: Single<Entity, With<NoticePanel>>,
-) {
-    let waits = |notice: &Notice| notice.entity.is_none();
-    if !notices.0.iter().take(SHOWN).any(waits) {
-        return;
-    }
-    for notice in notices.0.iter_mut().take(SHOWN) {
-        if !waits(notice) {
-            continue;
-        }
-        let ObjectiveNotice { change, text } = &notice.content;
-        let line = |text: String, size: f32, color: Color| {
-            (
-                Text::new(text),
-                TextFont::from_font_size(size),
-                TextColor(color),
-                FullColor(color),
-            )
-        };
-        let (lead, color) = match change {
-            ObjectiveChange::Shown => ("", TEXT),
-            ObjectiveChange::Completed => ("Completed: ", TEXT_MUTED),
-            ObjectiveChange::Failed => ("Failed: ", TEXT_MUTED),
-        };
-        let node = Node {
-            flex_direction: FlexDirection::Column,
-            padding: UiRect::axes(Val::Px(16.0), Val::Px(10.0)),
-            row_gap: Val::Px(3.0),
-            ..default()
-        };
-        let mut spawned = commands.spawn((
-            node,
-            BackgroundColor(PANEL),
-            FullColor(PANEL),
-            ChildOf(*panel),
-        ));
-        spawned.with_children(|parent| {
-            if let Some(quest) = &text.quest {
-                parent.spawn(line(quest.clone(), 14.0, TEXT_MUTED));
-            }
-            parent.spawn(line(format!("{lead}{}", text.objective), 18.0, color));
-        });
-        notice.entity = Some(spawned.id());
-    }
-}
-
-/// Let the notices fade away in their last second.
-fn fade_notices(
-    notices: Res<Notices>,
-    children: Query<&Children>,
-    mut boxes: Query<(&FullColor, &mut BackgroundColor)>,
-    mut texts: Query<(&FullColor, &mut TextColor)>,
-) {
-    for notice in notices.0.iter().filter(|notice| notice.strength() < 1.0) {
-        let Some(entity) = notice.entity else {
-            continue;
-        };
-        let faded = |color: &FullColor| {
-            let color = color.0;
-            color.with_alpha(color.alpha() * notice.strength())
-        };
-        if let Ok((full, mut color)) = boxes.get_mut(entity) {
-            color.0 = faded(full);
-        }
-        for text in children.iter_descendants(entity) {
-            if let Ok((full, mut color)) = texts.get_mut(text) {
-                color.0 = faded(full);
-            }
-        }
+        app.add_message::<ObjectiveNotice>();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     #[test]
@@ -405,64 +262,5 @@ mod tests {
             }
         }
         println!("texts: whole {whole}, with an unknown name {open}, none {without}");
-    }
-
-    #[test]
-    fn notices_wait_for_a_place_and_go_away() {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, ObjectivesPlugin));
-        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-            Duration::from_secs(4),
-        ));
-        let mut time = app.world_mut().resource_mut::<Time<Virtual>>();
-        time.set_max_delta(Duration::from_secs(10));
-        app.update();
-        for number in 0..=SHOWN {
-            app.world_mut().write_message(ObjectiveNotice {
-                change: ObjectiveChange::Shown,
-                text: ObjectiveText {
-                    quest: (number == 0).then(|| "Test Quest".to_owned()),
-                    objective: format!("Objective {number}"),
-                },
-            });
-        }
-        let words = |app: &mut App| {
-            app.update();
-            let mut texts = app.world_mut().query::<&Text>();
-            texts
-                .iter(app.world())
-                .map(|text| text.0.clone())
-                .collect::<Vec<_>>()
-        };
-        let first = words(&mut app);
-        assert_eq!(first.len(), SHOWN + 1);
-        let entities = |app: &mut App| {
-            let mut texts = app.world_mut().query_filtered::<Entity, With<Text>>();
-            texts.iter(app.world()).collect::<Vec<_>>()
-        };
-        let before = entities(&mut app);
-        assert!(first.contains(&"Test Quest".to_owned()));
-        assert!(!first.contains(&format!("Objective {SHOWN}")));
-        assert_eq!(words(&mut app).len(), SHOWN + 1);
-        // The notices stay what they are while their time goes by.
-        assert_eq!(entities(&mut app), before);
-        // The time of the last one starts when it has a place.
-        assert_eq!(words(&mut app), [format!("Objective {SHOWN}")]);
-        // It fades in its last second.
-        let mut manual = |seconds| {
-            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-                Duration::from_secs_f32(seconds),
-            ));
-            app.update();
-            let mut texts = app.world_mut().query::<&TextColor>();
-            texts
-                .iter(app.world())
-                .map(|color| color.0.alpha())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(manual(1.0), [1.0]);
-        let faded = manual(4.5);
-        assert!((faded[0] - 0.5).abs() < 0.01, "{faded:?}");
-        assert_eq!(manual(1.0), Vec::<f32>::new());
     }
 }

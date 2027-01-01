@@ -2,8 +2,9 @@
 //! nothing of what the menu is for.
 
 use crate::{
-    Change, Command, Field, Frame, Matrix, Movie, Part, Place,
+    Change, Command, Field, Frame, Matrix, Movie, Part, Place, Shape,
     library::{Found, Library},
+    text,
     timeline::{Filter, Timeline, Tint},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -81,6 +82,15 @@ impl Node {
         self.clip.as_ref().map(|clip| clip.frame)
     }
 
+    /// Whether the clip is at a label or behind it.
+    pub fn has_passed(&self, label: &str) -> bool {
+        let Some(Part::Clip(timeline)) = self.what.part() else {
+            return false;
+        };
+        let (label, now) = (timeline.frame(label), self.frame());
+        label.zip(now).is_some_and(|(label, now)| now >= label)
+    }
+
     pub fn plays(&self) -> bool {
         self.clip.as_ref().is_some_and(|clip| clip.plays)
     }
@@ -102,6 +112,47 @@ impl Node {
     pub fn take(&mut self) -> &mut Self {
         self.is_taken = true;
         self
+    }
+
+    /// The left end of the first row of a text field, in the space that the field lies in.
+    pub fn text_begin(&self, library: &Library) -> Option<f32> {
+        let Some(Part::Field(field)) = self.what.part() else {
+            return None;
+        };
+        let words = self.text.as_deref().unwrap_or(&field.text);
+        let letters = text::lay_out(library, &self.what.movie, field, words);
+        let first = letters.first()?;
+        Some(self.matrix.apply(first.at)[0])
+    }
+
+    /// The shape that it shows, if it is one.
+    pub fn shape(&self) -> Option<&Shape> {
+        match self.what.part() {
+            Some(Part::Shape(shape)) => Some(shape),
+            _ => None,
+        }
+    }
+
+    /// Where a text field lies and where it ends on the right, in the space that it lies in.
+    pub fn right_end(&self) -> Option<(f32, f32)> {
+        let Some(Part::Field(field)) = self.what.part() else {
+            return None;
+        };
+        let [end, _] = self.matrix.apply([field.bounds.max[0], 0.0]);
+        Some((self.matrix.0[4], end))
+    }
+
+    /// Lets a text field say something. `false` if it says that already or is no text field.
+    pub fn say(&mut self, words: &str) -> bool {
+        let Some(Part::Field(field)) = self.what.part() else {
+            return false;
+        };
+        let words = field.dressed(words);
+        let is_new = self.text.as_ref() != Some(&words);
+        if is_new {
+            self.text = Some(words);
+        }
+        is_new
     }
 
     fn child(&self, name: &str) -> Option<&Self> {
@@ -239,6 +290,24 @@ impl Player {
         true
     }
 
+    /// Let one thing in a clip be seen only where another in the same clip is.
+    /// `false` if one of them is missing.
+    pub fn cut(&mut self, path: &str, cut: &str, by: &str) -> bool {
+        let Some(clip) = self.find_mut(path).and_then(|node| node.clip.as_mut()) else {
+            return false;
+        };
+        let mut children = clip.children.iter();
+        let last = children.find(|(_, child)| is_called(child, cut));
+        let last = last.map(|(depth, _)| *depth);
+        let mut children = clip.children.values_mut();
+        let by = children.find(|child| is_called(child, by));
+        if let (Some(by), true) = (by, last.is_some()) {
+            by.cuts_to = last;
+            return true;
+        }
+        false
+    }
+
     /// Put a part that the movie knows by name into a clip, over all that is there. Answers its depth.
     pub fn attach(&mut self, path: &str, part: &str, name: &str) -> Option<u16> {
         let library = self.library.clone();
@@ -255,6 +324,22 @@ impl Player {
         node.name = Some(name.to_owned());
         clip.children.insert(depth, node);
         Some(depth)
+    }
+
+    /// Take something away. `false` if it is not there.
+    pub fn detach(&mut self, path: &str) -> bool {
+        let (parent, name) = path.rsplit_once('.').unwrap_or(("", path));
+        let parent = match parent {
+            "" => Some(&mut self.main.root),
+            parent => self.main.root.find_mut(parent),
+        };
+        let Some(clip) = parent.and_then(|parent| parent.clip.as_mut()) else {
+            return false;
+        };
+        let mut children = clip.children.iter();
+        let found = children.find(|(_, child)| is_called(child, name));
+        let found = found.map(|(depth, _)| *depth);
+        found.is_some_and(|depth| clip.children.remove(&depth).is_some())
     }
 
     /// Everything to draw now, in its order.

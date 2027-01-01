@@ -2948,6 +2948,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracy-client",
+ "ui",
  "url",
  "uuid",
  "wgpu",

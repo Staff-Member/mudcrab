@@ -171,6 +171,26 @@ fn paint(style: &FillStyle) -> Paint {
     }
 }
 
+impl Shape {
+    /// The lowest and the highest corner of each filled outline.
+    pub fn extents(&self) -> Vec<[Point; 2]> {
+        let fills = self.layers.iter().filter_map(|layer| match layer {
+            Layer::Fill { outlines, .. } => Some(outlines),
+            Layer::Stroke { .. } => None,
+        });
+        let extents = fills.flatten().map(|path| {
+            let ends = path.edges.iter().map(|edge| edge.to);
+            ends.fold([path.from; 2], |[low, high], at| {
+                [
+                    [low[0].min(at[0]), low[1].min(at[1])],
+                    [high[0].max(at[0]), high[1].max(at[1])],
+                ]
+            })
+        });
+        extents.collect()
+    }
+}
+
 /// The edges of one set of paints.
 #[derive(Default)]
 struct Edges {

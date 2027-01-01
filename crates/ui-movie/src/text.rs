@@ -189,9 +189,12 @@ pub(crate) fn field(from: &swf::EditText<'_>, words: &'static Encoding) -> Field
 /// A letter in its place. `at` is where it begins on the base line.
 #[derive(Debug, Clone)]
 pub struct Letter {
+    /// A font, or a picture that stands between letters.
     pub face: Found,
     pub glyph: usize,
     pub height: f32,
+    /// For a picture only.
+    pub width: f32,
     pub at: Point,
     pub colour: Colour,
 }
@@ -209,6 +212,7 @@ pub fn letters_of(library: &Library, movie: &Arc<Movie>, lines: &[Line]) -> Vec<
                 face: face.clone(),
                 glyph: *glyph as usize,
                 height: line.height,
+                width: 0.0,
                 at,
                 colour: line.colour,
             });
@@ -229,6 +233,16 @@ struct Style {
     spacing: f32,
     /// Whether pairs of letters move closer.
     has_pairs: bool,
+    picture: Option<Shown>,
+}
+
+/// A picture between letters.
+#[derive(Debug, Clone)]
+struct Shown {
+    what: Found,
+    size: [f32; 2],
+    /// How far it reaches below the base line.
+    down: f32,
 }
 
 /// The free border around the text of a field, in pixels.
@@ -245,6 +259,7 @@ pub fn lay_out(library: &Library, movie: &Arc<Movie>, field: &Field, words: &str
         align: field.align,
         spacing: 0.0,
         has_pairs: true,
+        picture: None,
     };
     let spans = match field.is_html {
         true => marked(library, movie, words, &style),
@@ -265,6 +280,10 @@ pub fn lay_out(library: &Library, movie: &Arc<Movie>, field: &Field, words: &str
     };
     page.row.x = field.indent;
     for (words, style) in &spans {
+        if let Some(picture) = &style.picture {
+            page.picture(picture, style);
+            continue;
+        }
         for letter in words.chars() {
             match letter {
                 '\r' | '\n' if !field.has_lines && !field.is_html => {}
@@ -305,6 +324,21 @@ struct Page {
 }
 
 impl Page {
+    fn picture(&mut self, picture: &Shown, style: &Style) {
+        self.row.align.get_or_insert(style.align);
+        self.row.last = None;
+        let [width, height] = picture.size;
+        self.row.letters.push(Letter {
+            face: picture.what.clone(),
+            glyph: 0,
+            height,
+            width,
+            at: [self.row.x, picture.down],
+            colour: [1.0; 4],
+        });
+        self.row.x += width;
+    }
+
     fn letter(&mut self, letter: char, style: &Style) {
         let Some(found) = &style.face else { return };
         let Some(Part::Face(face)) = found.part() else {
@@ -332,6 +366,7 @@ impl Page {
             face: found.clone(),
             glyph: index,
             height: style.height,
+            width: 0.0,
             at: [before, 0.0],
             colour: style.colour,
         });
@@ -380,7 +415,13 @@ impl Page {
             };
             each.fold(own, f32::max)
         };
-        let (ascent, descent) = (tallest(|face| face.ascent), tallest(|face| face.descent));
+        let pictures = row.letters.iter().filter(|letter| letter.width > 0.0);
+        let reach = pictures.fold([0.0_f32; 2], |[up, down], picture| {
+            let low = picture.at[1];
+            [up.max(picture.height - low), down.max(low)]
+        });
+        let ascent = tallest(|face| face.ascent).max(reach[0]);
+        let descent = tallest(|face| face.descent).max(reach[1]);
         let free = (self.room - row.x).max(0.0);
         let shift = match row.align.unwrap_or(style.align) {
             Align::Left | Align::Justify => 0.0,
@@ -394,11 +435,17 @@ impl Page {
         let base = self.top + ascent;
         self.letters
             .extend(row.letters.into_iter().map(|letter| Letter {
-                at: [self.from + shift + letter.at[0], base],
+                at: [self.from + shift + letter.at[0], base + letter.at[1]],
                 ..letter
             }));
         self.top += ascent + descent;
         self.row.x = if is_paragraph { self.indent } else { 0.0 };
+    }
+}
+
+fn say(spans: &mut Vec<(String, Style)>, words: &str, style: &Style) {
+    if !words.is_empty() {
+        spans.push((plain(words), style.clone()));
     }
 }
 
@@ -413,17 +460,12 @@ fn marked(
     let mut spans: Vec<(String, Style)> = Vec::new();
     let mut styles = vec![(String::new(), first.clone())];
     let mut rest = words;
-    let mut say = |words: &str, style: &Style| {
-        if !words.is_empty() {
-            spans.push((plain(words), style.clone()));
-        }
-    };
     while let Some(begin) = rest.find('<') {
         let Some(end) = rest[begin..].find('>') else {
             break;
         };
         let now = styles.last().map_or(first, |(_, style)| style).clone();
-        say(&rest[..begin], &now);
+        say(&mut spans, &rest[..begin], &now);
         let mark = rest[begin + 1..begin + end].trim();
         rest = &rest[begin + end + 1..];
         let name = mark.split(|letter: char| letter.is_whitespace() || letter == '/');
@@ -431,7 +473,7 @@ fn marked(
         if let Some(ended) = mark.strip_prefix('/') {
             let ended = ended.trim().to_ascii_lowercase();
             if ended == "p" && !rest.is_empty() {
-                say("\n", &now);
+                say(&mut spans, "\n", &now);
             }
             if let Some(at) = styles.iter().rposition(|(name, _)| *name == ended)
                 && at > 0
@@ -440,8 +482,19 @@ fn marked(
             }
             continue;
         }
+        if name == "img" {
+            let picture = shown(library, movie, &mark[name.len()..]);
+            spans.extend(picture.map(|picture| {
+                let style = Style {
+                    picture: Some(picture),
+                    ..now
+                };
+                (String::new(), style)
+            }));
+            continue;
+        }
         if name == "br" {
-            say("\n", &now);
+            say(&mut spans, "\n", &now);
             continue;
         }
         let mut style = now;
@@ -474,8 +527,34 @@ fn marked(
         }
     }
     let now = styles.last().map_or(first, |(_, style)| style).clone();
-    say(rest, &now);
+    say(&mut spans, rest, &now);
     spans
+}
+
+/// A picture as `<img src='E.png' width='32' height='32' vspace='-5'>` names it.
+fn shown(library: &Library, movie: &Arc<Movie>, mark: &str) -> Option<Shown> {
+    let values = values(mark);
+    let value = |wanted: &str| {
+        let found = values.iter().find(|(key, _)| key == wanted);
+        found.map(|(_, value)| *value)
+    };
+    let number = |wanted: &str| value(wanted).and_then(|value| value.parse::<f32>().ok());
+    let what = library.named(movie, value("src")?)?;
+    let Some(Part::Picture(picture)) = what.part() else {
+        return None;
+    };
+    let own = picture.size()?.map(f32::from);
+    let width = number("width");
+    let height = number("height");
+    let size = [
+        width.or(height.map(|height| height * own[0] / own[1])),
+        height.or(width.map(|width| width * own[1] / own[0])),
+    ];
+    Some(Shown {
+        what,
+        size: [size[0].unwrap_or(own[0]), size[1].unwrap_or(own[1])],
+        down: number("vspace").map_or(0.0, |space| -space),
+    })
 }
 
 /// The pairs of a mark, as in `a='1' b="2"`.
@@ -512,4 +591,38 @@ fn plain(words: &str) -> String {
         words = words.replace(mark, letter);
     }
     words.replace("&amp;", "&")
+}
+
+impl Field {
+    /// Words with the look that the movie gave its example text. What is in the words stays as
+    /// it is, also where it looks like a mark.
+    pub fn dressed(&self, words: &str) -> String {
+        if !self.is_html {
+            return words.to_owned();
+        }
+        let mut begin = self.text.as_str();
+        let mut names = Vec::new();
+        while let Some(mark) = begin.strip_prefix('<') {
+            let Some((mark, rest)) = mark.split_once('>') else {
+                break;
+            };
+            if mark.starts_with('/') {
+                break;
+            }
+            names.push(mark.split_whitespace().next().unwrap_or(mark));
+            begin = rest;
+        }
+        let begin = &self.text[..self.text.len() - begin.len()];
+        let lines = words.lines().map(|line| {
+            let line = line.replace('&', "&amp;").replace('<', "&lt;");
+            let ends: String = (names.iter().rev())
+                .map(|name| format!("</{name}>"))
+                .collect();
+            format!("{begin}{line}{ends}")
+        });
+        let lines: Vec<String> = lines.collect();
+        // A paragraph ends its line by itself.
+        let between = if names.contains(&"p") { "" } else { "<br>" };
+        lines.join(between)
+    }
 }

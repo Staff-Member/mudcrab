@@ -209,26 +209,8 @@ fn a_piece_keeps_its_picture_while_only_its_place_changes() {
     assert_eq!(key(1.0, 0.0), None);
 }
 
-/// Letters as wide as half their height.
-fn words(text: &str, align: Align, width: f32, wraps: bool) -> Vec<(char, [f32; 2])> {
-    let glyph = |code: u16| Glyph {
-        code,
-        outlines: Vec::new(),
-        advance: 0.5,
-    };
-    let mut codes: Vec<u16> = (32..127).collect();
-    codes.sort_unstable();
-    let face = Face {
-        name: "Plain".into(),
-        is_bold: false,
-        is_italic: false,
-        ascent: 0.75,
-        descent: 0.25,
-        leading: 0.0,
-        glyphs: codes.iter().copied().map(glyph).collect(),
-        kerning: Vec::new(),
-    };
-    let field = Field {
+fn field(align: Align, width: f32, wraps: bool) -> Field {
+    Field {
         bounds: Box2 {
             min: [0.0; 2],
             max: [width + 4.0, 100.0],
@@ -249,7 +231,29 @@ fn words(text: &str, align: Align, width: f32, wraps: bool) -> Vec<(char, [f32; 
         grows: false,
         is_read_only: true,
         longest: None,
+    }
+}
+
+/// Letters as wide as half their height.
+fn words(text: &str, align: Align, width: f32, wraps: bool) -> Vec<(char, [f32; 2])> {
+    let glyph = |code: u16| Glyph {
+        code,
+        outlines: Vec::new(),
+        advance: 0.5,
     };
+    let mut codes: Vec<u16> = (32..127).collect();
+    codes.sort_unstable();
+    let face = Face {
+        name: "Plain".into(),
+        is_bold: false,
+        is_italic: false,
+        ascent: 0.75,
+        descent: 0.25,
+        leading: 0.0,
+        glyphs: codes.iter().copied().map(glyph).collect(),
+        kerning: Vec::new(),
+    };
+    let field = field(align, width, wraps);
     let (library, player) = play(movie(BTreeMap::from([(1, Part::Face(face))]), vec![]));
     let letters = text::lay_out(&library, player.movie(), &field, text);
     let letters = letters.iter().map(|letter| {
@@ -283,4 +287,14 @@ fn marks_set_place_spacing_and_rows() {
         ('<', [22.0, 37.0]),
     ];
     assert_eq!(letters, expected);
+}
+
+#[test]
+fn new_words_look_like_the_example() {
+    let mut field = field(Align::Left, 100.0, true);
+    field.text = r#"<p align="center"><font size="22">Example</font></p><p>Other</p>"#.into();
+    let expected = r#"<p align="center"><font size="22">Open</font></p><p align="center"><font size="22">A &lt; B</font></p>"#;
+    assert_eq!(field.dressed("Open\nA < B"), expected);
+    field.is_html = false;
+    assert_eq!(field.dressed("A < B"), "A < B");
 }
