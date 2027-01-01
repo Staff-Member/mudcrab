@@ -130,7 +130,11 @@ pub(super) fn draw(
     }
     fill_state(layer, &things, &holders, &view);
     fill_health(layer, vitals.as_deref());
-    fill_bar(layer, &library, &things, &holders, &view);
+    let keys = match shows.craft {
+        Some(_) => vec![["E".to_owned(), things.word("sCreate").to_owned()]],
+        None => keys_of(&things, &view, view.shelves.contains(&None)),
+    };
+    fill_bar(layer, &library, &things, &holders, keys);
 }
 
 fn prepare(layer: &mut Layer) {
@@ -354,7 +358,14 @@ fn fill_health(layer: &mut Layer, vitals: Option<&Vitals>) {
     layer.set_part(&format!("{meter}.Meter_mc"), ["Empty", "Full"], part);
 }
 
-fn fill_bar(layer: &mut Layer, library: &Library, things: &Things, holders: &Holders, view: &View) {
+/// `keys` are what the keys do at the moment.
+fn fill_bar(
+    layer: &mut Layer,
+    library: &Library,
+    things: &Things,
+    holders: &Holders,
+    keys: Vec<[String; 2]>,
+) {
     let card = format!("{BAR}.PlayerInfoCard_mc");
     let gold = holders.player.count(GOLD);
     let held = holders.player.weight(|form| things.weight(form));
@@ -365,7 +376,6 @@ fn fill_bar(layer: &mut Layer, library: &Library, things: &Things, holders: &Hol
         &format!("{card}.CarryWeightValue"),
         &format!("{held:.0}{limit}"),
     );
-    let keys = keys_of(things, view, view.shelves.contains(&None));
     let mut x = None;
     for at in 0..BUTTONS {
         let button = format!("{BAR}.Button{at}");
