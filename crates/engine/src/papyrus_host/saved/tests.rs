@@ -191,7 +191,10 @@ fn a_quest_whose_last_functions_are_lost_is_over_in_the_saved_game() {
         world.aliases.insert((CHEST, 3), Some(STONE));
     }
     let other = again(&folder, &host);
-    assert_eq!(other.world().aliases, [((CHEST, 3), Some(STONE))].into());
+    assert_eq!(
+        other.world().aliases,
+        HashMap::from([((CHEST, 3), Some(STONE))])
+    );
     other.advance(11.0);
     let count = |form| {
         let object = other.script_object(form, "Keeper").unwrap();
