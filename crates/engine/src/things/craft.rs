@@ -180,6 +180,41 @@ mod tests {
     }
 
     #[test]
+    fn repeated_ingredients_are_paid_in_full_or_left_alone() {
+        let need = [INGOT.to_le_bytes(), 2_u32.to_le_bytes()].concat();
+        let (makes, forge) = (DAGGER.to_le_bytes(), FORGES[0].to_le_bytes());
+        let fields: [(&[u8], &[u8]); 4] = [
+            (b"CNTO", &need),
+            (b"CNAM", &makes),
+            (b"CNTO", &need),
+            (b"BNAM", &forge),
+        ];
+        let mut things = Things::default();
+        things.recipes.push(Recipe::read(fields).unwrap());
+        things.add_bench(
+            BENCH,
+            Bench {
+                name: String::new(),
+                keywords: vec![FORGES[0]],
+            },
+        );
+        let mut holders = Holders::default();
+        holders.player.add(INGOT, 3, None);
+        assert!(matches!(
+            things.make(&mut holders, BENCH, DAGGER),
+            Made::Lacks
+        ));
+        assert_eq!(holders.player.count(INGOT), 3);
+        assert_eq!(holders.player.count(DAGGER), 0);
+        holders.player.add(INGOT, 1, Some(99));
+        assert!(
+            matches!(things.make(&mut holders, BENCH, DAGGER), Made::Thing(_, moved, _) if moved.len() == 2)
+        );
+        assert_eq!(holders.player.count(INGOT), 0);
+        assert_eq!(holders.player.count(DAGGER), 1);
+    }
+
+    #[test]
     fn a_forge_turns_ingots_into_a_dagger() {
         let mut things = Things::default();
         things.recipes = vec![recipe(DAGGER, FORGES[0]), recipe(9, IMPROVES[0])];

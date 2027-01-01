@@ -92,7 +92,16 @@ impl Recipe {
                     let number = field.first_chunk::<2>()?;
                     count = u32::from(u16::from_le_bytes(*number)).max(1);
                 }
-                b"CNTO" => needs.push((long(field, 0)?, long(field, 4)?)),
+                b"CNTO" => {
+                    // The same form can occur more than once. Check the whole cost
+                    // before the bench removes anything, keeping the first-seen order.
+                    let (form, count) = (long(field, 0)?, long(field, 4)?);
+                    if let Some((_, total)) = needs.iter_mut().find(|(id, _)| *id == form) {
+                        *total = total.checked_add(count)?;
+                    } else {
+                        needs.push((form, count));
+                    }
+                }
                 b"CTDA" => conditions.push(condition_item(field)?),
                 _ => {}
             }
@@ -172,6 +181,29 @@ mod tests {
         for flag in [2, 4, 8] {
             assert!(!recipe(&[condition(flag, 448, 5, 0.0)]).is_open_for(20, |_, _| Some(0.0)));
         }
+    }
+
+    #[test]
+    fn repeated_costs_are_combined_in_order_and_cannot_wrap() {
+        let ingredient = |id: u32, count: u32| [id.to_le_bytes(), count.to_le_bytes()].concat();
+        let first = ingredient(7, 2);
+        let second = ingredient(8, 1);
+        let read = |extra: u32| {
+            let last = ingredient(7, extra);
+            let fields: [(&[u8], &[u8]); 5] = [
+                (b"CNAM", &1u32.to_le_bytes()),
+                (b"BNAM", &2u32.to_le_bytes()),
+                (b"CNTO", &first),
+                (b"CNTO", &second),
+                (b"CNTO", &last),
+            ];
+            Recipe::read(fields)
+        };
+        let combined = read(3).unwrap();
+        assert_eq!(combined.needs, [(7, 5), (8, 1)]);
+        assert!(!combined.is_enough(|_| 3));
+        assert!(combined.is_enough(|_| 5));
+        assert!(read(u32::MAX).is_none());
     }
 
     #[test]
