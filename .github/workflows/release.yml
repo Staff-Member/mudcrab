@@ -208,9 +208,11 @@ jobs:
       - name: Build release binaries
         shell: bash
         run: |
+          # The converter brings SQLite. Built together with it, the engine would have it too.
           cargo build --locked --release --target ${{ matrix.target }} \
-            -p launcher -p engine -p converter \
-            --bin launcher --bin engine --bin converter --bin world-inspect
+            -p engine --bin engine --bin world-inspect
+          cargo build --locked --release --target ${{ matrix.target }} \
+            -p launcher -p converter --bin launcher --bin converter
 
       - name: Stage distribution payload
         shell: bash
