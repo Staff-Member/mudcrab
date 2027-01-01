@@ -90,6 +90,7 @@ mod retail_lighting_gpu_tests;
 pub mod room_culling;
 pub mod route;
 pub mod routines;
+pub mod saving;
 mod scene_evidence;
 pub mod schedule_timing;
 pub mod settings;

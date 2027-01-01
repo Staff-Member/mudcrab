@@ -1,10 +1,12 @@
 //! What somebody or something holds.
 
+use serde::{Deserialize, Serialize};
+
 /// Gold, in every load order.
 pub const GOLD: u32 = 0xF;
 
 /// Things of one form that are alike.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stack {
     pub form: u32,
     pub count: u32,
@@ -13,7 +15,7 @@ pub struct Stack {
 }
 
 /// The stacks of one holder, in the order they came. No two are alike, and none is empty.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inventory {
     stacks: Vec<Stack>,
 }

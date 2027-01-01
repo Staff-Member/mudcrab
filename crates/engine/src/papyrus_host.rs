@@ -27,6 +27,7 @@ use crate::quests::{Fill, QuestStart};
 use crate::world::enable_state::INITIALLY_DISABLED;
 use condition_rules::{FormId, GameState, Scope, Verdict};
 use mlua::{Function, IntoLua, Lua, MultiValue, Table, Value};
+use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -55,6 +56,10 @@ const VMAD_NO_ALIAS: u16 = u16::MAX;
 /// The alias types the engine declares natively, as `__types` spells them in lowercase.
 /// Any other type that derives from `Alias` is a script with its own property values.
 const BASE_ALIAS_TYPES: [&str; 3] = ["alias", "referencealias", "locationalias"];
+
+mod saved;
+
+pub use saved::SavedScripts;
 
 /// `VMAD.Property.Flags` as the converter writes them to `script_properties.status`
 /// (xEdit 053da98 `wbDefinitionsTES5.pas`, the `Flags` enum of a VMAD property: `1 = Edited`,
@@ -128,7 +133,7 @@ impl ItemsMoved {
 }
 
 /// Per-quest state the stage natives read and write.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestState {
     pub running: bool,
     /// The stage that was set last.
@@ -154,7 +159,8 @@ impl QuestState {
 }
 
 /// Everything the natives read and write. Public so tests can seed and inspect it.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WorldState {
     /// References a script disabled, and references a script enabled although they start disabled.
     pub disabled: HashSet<u32>,
@@ -162,22 +168,29 @@ pub struct WorldState {
     pub locked: HashMap<u32, bool>,
     /// Items that scripts added, per (container reference, item form). They come on top of what the
     /// reference has in a new game.
+    #[serde(with = "crate::saving::pairs")]
     pub items: HashMap<(u32, u32), i64>,
     /// Faction rank per (actor reference, faction form). `None` when a script removed the actor.
     /// An absent entry leaves the membership of the actor record in force.
+    #[serde(with = "crate::saving::pairs")]
     pub factions: HashMap<(u32, u32), Option<i64>>,
     /// The rank between two actor references that a script set, the lower id first.
+    #[serde(with = "crate::saving::pairs")]
     pub relationships: HashMap<(u32, u32), i8>,
     /// The global variables that scripts set. The clock keeps its own.
     pub globals: HashMap<u32, f32>,
     /// The quests that scripts changed. The others are as a new game starts them.
     pub quests: HashMap<u32, QuestState>,
     /// Shutdown fragments can still read aliases after IsRunning becomes false.
+    #[serde(skip)]
     shutting_down: HashSet<u32>,
     /// Those of them whose shutdown fragments wait, for example in `Utility.Wait`.
+    #[serde(skip)]
     waiting_stops: BTreeSet<u32>,
     /// The triggering payload lives through the shutdown fragments of this quest.
+    #[serde(skip)]
     pub(crate) story_events: HashMap<u32, HashMap<u16, StoryMember>>,
+    #[serde(skip)]
     pending_story: Vec<StoryEvent>,
     story_history: StoryHistory,
     last_location: Option<Option<u32>>,
@@ -186,28 +199,38 @@ pub struct WorldState {
     attached: HashSet<u32>,
     /// The numbers in the variables of attached scripts, by form and lowercase name. There is one
     /// for each script of the form that has the variable.
+    #[serde(skip)]
     variables: HashMap<(u32, String), Vec<f32>>,
     /// Reference bound to each (quest, alias id). `None` when a script cleared the alias.
+    #[serde(with = "crate::saving::pairs")]
     pub aliases: HashMap<(u32, u16), Option<u32>>,
     /// The same for the aliases of locations.
+    #[serde(with = "crate::saving::pairs")]
     locations: HashMap<(u32, u16), Option<u32>>,
     /// What scripts did to the actor values, by actor reference and number of the value.
+    #[serde(with = "crate::saving::pairs")]
     actor_values: HashMap<(u32, i32), ActorValueChange>,
     /// The reaction of a faction to another one that a script set.
+    #[serde(with = "crate::saving::pairs")]
     reactions: HashMap<(u32, u32), u8>,
     /// The objectives that scripts touched, by quest and number.
+    #[serde(with = "crate::saving::pairs")]
     pub objectives: BTreeMap<(u32, i64), Objective>,
     /// The time of the game: days since the start and hour of the day.
+    #[serde(skip)]
     clock: Option<(f64, f64)>,
     /// What the conditions of scripts can ask about the running game.
+    #[serde(skip)]
     pub live: LiveFacts,
+    #[serde(skip)]
     pub effects: Vec<Effect>,
     /// The numbers that scripts stored on a keyword of a location.
+    #[serde(with = "crate::saving::pairs")]
     keyword_data: HashMap<(u32, u32), f32>,
 }
 
 /// What scripts did to one actor value (Creation Kit wiki, Actor Value, revision 23158).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct ActorValueChange {
     base: Option<f32>,
     /// The permanent modifier. It is added to the base.
@@ -215,7 +238,7 @@ struct ActorValueChange {
 }
 
 /// What scripts did to an objective of a quest.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Objective {
     pub displayed: bool,
     pub completed: bool,

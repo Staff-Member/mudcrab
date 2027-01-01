@@ -12,6 +12,7 @@ use crate::{
     console::{AppConsoleExt, ConsoleCommand},
     precipitation::{Fall, Falling, Particles, coming, going},
     retail_image_space::RetailImageSpaceInputs,
+    saving::AppSavingExt,
     streaming::{ActiveSpace, RenderOrigin},
     sun::{GameClock, is_frozen_run},
     weather_sky::WeatherSky,
@@ -28,6 +29,7 @@ use game_files::{
     detection,
     plugin::{Plugins, fields},
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     hash::{BuildHasher, Hasher, RandomState},
@@ -79,8 +81,10 @@ impl Plugin for WeatherPlugin {
             wish: None,
             struck: f32::MAX,
             sway: (0, 0.0),
+            kept: false,
         })
         .init_resource::<Airing>()
+        .add_saved("weather", take, put)
         .add_systems(Update, (choose, strike, turn, fall).chain());
     }
 }
@@ -195,6 +199,8 @@ struct Sky {
     struck: f32,
     /// The wind's turn away from the angle of its weather, in degrees, and of which weather.
     sway: (u32, f32),
+    /// The weather comes from a saved game, and the first look at the place leaves it as it is.
+    kept: bool,
 }
 
 impl Sky {
@@ -232,6 +238,32 @@ impl Airing {
 }
 
 /// Hours of the game since the start.
+/// The weather in a saved game.
+#[derive(Serialize, Deserialize)]
+struct SavedWeather {
+    weather: u32,
+    /// The hour of the game when it came.
+    began: f64,
+}
+
+fn take(world: &mut World) -> Option<SavedWeather> {
+    let sky = world.get_resource::<Sky>()?;
+    let catalog = world.get_resource::<EnvironmentCatalog>()?;
+    // silent-ok: nothing is on its way, so the weather that is there counts.
+    let wished = sky.wish.map(|(wished, _)| wished);
+    Some(SavedWeather {
+        weather: wished.unwrap_or_else(|| catalog.shown_weather_id()),
+        began: sky.began,
+    })
+}
+
+fn put(world: &mut World, saved: Option<SavedWeather>) {
+    if let (Some(saved), Some(mut sky)) = (saved, world.get_resource_mut::<Sky>()) {
+        (sky.wish, sky.turn) = (Some((saved.weather, true)), None);
+        (sky.began, sky.next_look, sky.kept) = (saved.began, 0.0, true);
+    }
+}
+
 fn hours(clock: &GameClock) -> f64 {
     clock.days() * 24.0 + clock.hour()
 }
@@ -293,6 +325,9 @@ fn choose(
         return;
     }
     sky.next_look = now + ASK;
+    if mem::take(&mut sky.kept) {
+        return;
+    }
     let climate = catalog.worldspace_climate(world);
     let list: Vec<Chance> = match place.region {
         Some(region) => sky.lists.regions[region].weathers.clone(),

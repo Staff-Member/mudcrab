@@ -22,6 +22,7 @@ use crate::door_crossing::{
 };
 use crate::line_scripts::LineSaid;
 use crate::physics::{PlayerBody, PlayerInput};
+use crate::saving::AppSavingExt;
 use crate::settings_ui::SettingsMenuState;
 use crate::world::components::{ExpectedModelBounds, FormId, StreamingCamera};
 
@@ -396,6 +397,11 @@ impl Plugin for ConversationPlugin {
         app.init_resource::<Conversation>()
             .init_resource::<Worker>()
             .init_resource::<DialogueMemory>()
+            .add_saved(
+                "conversations",
+                |world| world.resource::<DialogueMemory>().clone(),
+                |world, memory: DialogueMemory| world.insert_resource(memory),
+            )
             .add_message::<CursorMoved>()
             .add_message::<LineSaid>()
             .add_systems(Startup, spawn_panel)

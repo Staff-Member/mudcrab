@@ -8,6 +8,7 @@ publish = false
 
 # Keep this crate free of Bevy, so that it builds quickly and can be tested without the game.
 [dependencies]
+serde.workspace = true
 shared = { path = "../shared", default-features = false }
 
 [lints]

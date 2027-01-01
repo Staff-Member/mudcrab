@@ -1085,7 +1085,8 @@ impl SettingsFile {
     }
 }
 
-fn preferences_path() -> Option<PathBuf> {
+/// The folder for what belongs to the player: settings and saved games.
+pub fn user_folder() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let root = std::env::var_os("HOME")
         .map(|root| PathBuf::from(root).join("Library/Application Support"));
@@ -1096,7 +1097,11 @@ fn preferences_path() -> Option<PathBuf> {
         .filter(|root| Path::new(root).is_absolute())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|root| PathBuf::from(root).join(".config")));
-    root.map(|root| root.join("Mudcrab/settings.json"))
+    root.map(|root| root.join("Mudcrab"))
+}
+
+fn preferences_path() -> Option<PathBuf> {
+    Some(user_folder()?.join("settings.json"))
 }
 
 pub(crate) fn prepare_settings(config: &mut EngineConfig) -> (RenderingSettings, SettingsFile) {

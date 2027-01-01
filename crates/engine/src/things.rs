@@ -1,7 +1,7 @@
 //! Things that lie in the world or in a container, and who has them.
 //!
 //! E takes a thing that the player looks at, and opens a container. What was taken stays away, and
-//! what a container holds stays as it was left, until the game ends: saving comes later.
+//! what a container holds stays as it was left, also in a saved game.
 //!
 //! STAND-IN(#563): a taken book cannot be read yet, a lock opens with its key only, and
 //! nobody minds a theft. The dead keep the looks of clothes that were taken from them. A picked
@@ -20,6 +20,7 @@ use crate::{
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     papyrus_plugin::ScriptDisabled,
     physics::{GROUP_WORLD, PlayerInput},
+    saving::AppSavingExt,
     sound::Hear,
     swing_doors::SwingTarget,
     world::{
@@ -41,6 +42,7 @@ use inventory_rules::{
     person::{self, Person},
     plant::Plant,
 };
+use serde::{Deserialize, Serialize};
 use shared::{leveled::LeveledList, records::ArchivedRecordData};
 use std::{
     collections::{HashMap, HashSet},
@@ -95,7 +97,20 @@ impl Lock {
 
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 17] = [
+const WORDS: [(&str, &str); 24] = [
+    ("sQuickSaving", "Quicksaving..."),
+    ("sAutoSaving", "Autosaving..."),
+    ("sSaveFailed", "Save failed."),
+    ("sCantSaveNow", "You cannot save right now."),
+    (
+        "sCantQuickLoad",
+        "You can't Quickload while the game is paused.",
+    ),
+    ("sSaveNotAvailable", "No valid save game found."),
+    (
+        "sSaveGameIsCorrupt",
+        "The save game is corrupt.  Returning to game.",
+    ),
     (
         "sOverEncumbered",
         "You are carrying too much to be able to run.",
@@ -146,7 +161,8 @@ pub struct Things {
 struct Reading(Receiver<Result<Things>>);
 
 /// Who holds what, apart from containers that nobody opened yet.
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Holders {
     pub player: Inventory,
     /// By the references of the containers.
@@ -224,6 +240,11 @@ impl Plugin for ThingsPlugin {
             .add_message::<PlayerMoved>()
             .add_message::<ScriptMoved>()
             .add_plugins(BagPlugin)
+            .add_saved(
+                "things",
+                |world| world.resource::<Holders>().clone(),
+                |world, holders| *world.resource_mut::<Holders>() = holders,
+            )
             .add_systems(
                 Update,
                 (
@@ -452,7 +473,8 @@ impl Things {
         container.fill(reference, PLAYER_LEVEL, lies.owner, lists)
     }
 
-    fn word(&self, name: &str) -> &str {
+    /// The words of one of the settings that are known here.
+    pub fn word(&self, name: &str) -> &str {
         let given = self.words.get(name).map(String::as_str);
         let stands_in = || WORDS.iter().find(|(known, _)| *known == name);
         // silent-ok: every name asked for is in the list, so nothing is ever missing.

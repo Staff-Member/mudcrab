@@ -1014,6 +1014,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 crate::conversation::ConversationPlugin,
                 crate::objectives::ObjectivesPlugin,
             ));
+            app.add_plugins(crate::saving::SavingPlugin);
         }
         if app.world().resource::<EngineConfig>().streaming_fixture {
             app.init_resource::<StreamingFixtureState>()

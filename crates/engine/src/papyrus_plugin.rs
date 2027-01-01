@@ -26,9 +26,11 @@ use crate::{
     line_scripts::LineSaid,
     objectives::ObjectiveNotice,
     papyrus_host::{
-        Effect, HostConfig, PLAYER_REFERENCE, PackedForms, PapyrusHost, SLICE_SCRIPTS, WorldState,
+        Effect, HostConfig, PLAYER_REFERENCE, PackedForms, PapyrusHost, SLICE_SCRIPTS,
+        SavedScripts, WorldState,
     },
     physics::{CursorCapture, PlayerBody},
+    saving::AppSavingExt,
     things::{PlayerMoved, ScriptMoved},
     world::components::{ExpectedModelBounds, FormId, StreamingCamera},
 };
@@ -54,6 +56,29 @@ pub fn script_state(world: &World) -> Option<std::cell::RefMut<'_, WorldState>> 
     let host = &world.get_non_send::<PapyrusHostResource>()?.0;
     host.note_variables();
     Some(host.world())
+}
+
+/// Whether a script is in the middle of something that no saved game can hold.
+pub fn scripts_have_unfinished_work(world: &World) -> bool {
+    let host = world.get_non_send::<PapyrusHostResource>();
+    host.is_some_and(|host| host.0.has_unfinished_work())
+}
+
+fn take_scripts(world: &mut World) -> SavedScripts {
+    world
+        .non_send::<PapyrusHostResource>()
+        .0
+        .saved()
+        .unwrap_or_else(|error| {
+            error!(target: "papyrus", "the saved game begins the scripts anew: {error}");
+            SavedScripts::default()
+        })
+}
+
+fn put_scripts(world: &mut World, saved: SavedScripts) {
+    if let Err(error) = world.non_send::<PapyrusHostResource>().0.restore(saved) {
+        error!(target: "papyrus", "not all scripts came back: {error}");
+    }
 }
 
 /// Spawned reference entities by form id, for applying effects. It holds every spawned
@@ -113,6 +138,7 @@ impl Plugin for PapyrusScriptsPlugin {
 /// install exactly the systems the plugin installs.
 pub fn install(app: &mut App, host: PapyrusHost) {
     app.insert_non_send(PapyrusHostResource(host))
+        .add_saved("scripts", take_scripts, put_scripts)
         .init_resource::<ReferenceEntities>()
         .add_message::<crate::conditions::StoryDispatch>()
         .add_message::<crate::conditions::StoryEvent>()
