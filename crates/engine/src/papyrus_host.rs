@@ -2051,7 +2051,10 @@ fn bind_crimes(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<()
         let state = world.clone();
         native(lua, runtime, "Faction", name, move |_, target, _| {
             let bounty = state.borrow().crimes.of(form_of(target)?);
-            Ok(Value::Integer(ask(bounty).into()))
+            // silent-ok: a script cannot count further than that.
+            Ok(Value::Integer(
+                i32::try_from(ask(bounty)).unwrap_or(i32::MAX),
+            ))
         })?;
     }
     let state = world.clone();
