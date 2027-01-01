@@ -28,7 +28,7 @@ pub(super) struct Models {
 }
 
 impl Models {
-    /// `data` is the folder that the user named, if any.
+    /// `data` is the folder from which the textures come, if it is known.
     pub fn new(data: Option<&Path>) -> Self {
         Self {
             data: data.map(Path::to_owned),

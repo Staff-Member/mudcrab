@@ -3024,7 +3024,7 @@ fn setup_world(
     config: Res<EngineConfig>,
     ground_height: Option<Res<InitialCameraGroundHeight>>,
     tuning: Option<Res<MovementTuning>>,
-    start_camera: Option<Res<InitialWorldCameraPose>>,
+    (start_camera, shots): (Option<Res<InitialWorldCameraPose>>, Option<Res<ShotsRun>>),
     environment: Option<Res<crate::world::environment::EnvironmentCatalog>>,
 ) {
     let ground_height = ground_height.as_deref().map_or(0.0, |height| height.0);
@@ -3063,7 +3063,10 @@ fn setup_world(
         perspective.fov =
             crate::shots::vertical_fov_degrees(pose.shot.hfov, pose.aspect).to_radians();
     }
-    let smooth = start_camera.is_some_and(|pose| pose.shot.has_smooth_edges());
+    // The samples of a pixel are fixed at the start, so the first picture decides for a run.
+    let first = shots.as_deref().and_then(|run| run.file.shots.first());
+    let first = first.or(start_camera.as_deref().map(|pose| &pose.shot));
+    let smooth = first.is_some_and(|shot| shot.has_smooth_edges());
     let mut camera = commands.spawn((
         Camera3d::default(),
         crate::color_pipeline::SceneColorPipeline::default(),
