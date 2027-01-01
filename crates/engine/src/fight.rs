@@ -166,6 +166,10 @@ fn use_hands(
             hand_type(weapon.map(|(_, weapon)| weapon.hold)),
         );
         arms.set("iRightHandEquipped", 1.0);
+        debug!(
+            "the player's hands are drawn: {}, with {form:x?}",
+            hands.drawn
+        );
         arms.send(if hands.drawn { "WeapEquip" } else { "Unequip" });
     } else if strikes {
         arms.send("attackStart");

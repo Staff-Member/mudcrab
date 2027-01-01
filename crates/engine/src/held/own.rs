@@ -16,6 +16,7 @@ use crate::{
     world::components::StreamingCamera,
 };
 use bevy::{
+    camera::visibility::NoFrustumCulling,
     light::NotShadowCaster,
     mesh::skinning::SkinnedMesh,
     prelude::*,
@@ -78,11 +79,18 @@ fn raise(
         commands.insert_resource(Models(models));
         return;
     };
-    let (Ok(camera), AttachmentLoad::Ready) =
-        (cameras.single(), attachment_load(&server, &models.0[0]))
-    else {
+    let Ok(camera) = cameras.single() else {
         return;
     };
+    match attachment_load(&server, &models.0[0]) {
+        AttachmentLoad::Ready => {}
+        AttachmentLoad::Loading => return,
+        AttachmentLoad::Failed(error) => {
+            warn_once!("the player's arms are not shown: {error}");
+            return;
+        }
+    }
+    debug!("the player's arms are made");
     commands.spawn((
         Name::new("Own arms"),
         Arms::default(),
@@ -119,11 +127,15 @@ fn bind_arms(
         bones.insert(CAMERA_BONE.to_owned(), camera);
         arms.camera = Some(camera);
     }
+    debug!("the player's arms have {} bones", bones.len());
     rules.take_bones(&bones);
     arms.bones = bones;
     for mesh in children.iter_descendants(ready.entity) {
         if skinned.contains(mesh) {
-            commands.entity(mesh).insert(NotShadowCaster);
+            // The box of the model is that of the pose in which it was made.
+            commands
+                .entity(mesh)
+                .insert((NotShadowCaster, NoFrustumCulling));
         }
     }
 }
@@ -178,7 +190,9 @@ fn bind_hands(
     match rehost_scene_skins(ready.entity, &own, &names, &children, &skinned) {
         RehostedSkins::Ready(meshes) => {
             for (mesh, skin) in meshes {
-                commands.entity(mesh).insert((skin, NotShadowCaster));
+                commands
+                    .entity(mesh)
+                    .insert((skin, NotShadowCaster, NoFrustumCulling));
             }
         }
         RehostedSkins::Skinless | RehostedSkins::Unresolved { .. } => {
