@@ -381,10 +381,10 @@ fn mean_colour(image: &Image) -> Option<Vec3> {
     };
     let (mut sum, mut weight) = (Vec3::ZERO, 0.0);
     for &[red, green, blue, alpha] in pixels.as_chunks::<4>().0 {
-        // colour-space: mudcrab-only, the bytes as the format says the shader reads them.
+        // colour-space: mudcrab-only, so that the mean is in the units the shader reads.
         let stored = Color::srgb_u8(red, green, blue);
         let colour = if format.is_srgb() {
-            // colour-space: mudcrab-only, as above.
+            // colour-space: mudcrab-only, so that the mean is in the units the shader reads.
             stored.to_linear().to_vec3()
         } else {
             stored.to_srgba().to_vec3()

@@ -395,7 +395,7 @@ pub static SETTING_SPECS: &[SettingSpec] = &[
     number!(Graphics, "Distance (applies on next start)", "Rocks and houses in full detail (cells, 0 is Skyrim's)", far_view.full_detail_radius; 0.0, 16.0, 1.0),
     number!(Graphics, "Distance (applies on next start)", "Detailed ground (cells, 0 is Skyrim's)", far_view.detailed_ground_radius; 0.0, 8.0, 1.0),
     number!(Graphics, "Distance (applies on next start)", "Sun shadows (cells, 0 is Skyrim's)", far_view.sun_shadow_radius; 0.0, 32.0, 2.0),
-    // What Skyrim does not do at all. A raised limit of its own stays in its group.
+    // New techniques only. A raised limit stays in the group above.
     number!(Graphics, "Extras, not in Skyrim (apply on next start)", "Grass clumps on distant land (cells, 0 is off)", far_view.grass_clump_radius; 0.0, 24.0, 2.0)
         .when(|s| s.grass),
     toggle!("Extras, not in Skyrim (apply on next start)", "Distant land in the colour of its grass", far_view.grass_colour)

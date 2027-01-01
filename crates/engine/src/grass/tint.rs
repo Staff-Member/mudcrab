@@ -8,11 +8,13 @@ use super::{GrassMetrics, GrassTerrain, clumps::FarGrassPlace, generation, grass
 use crate::{
     config::EngineConfig,
     grass_render::GrassColours,
-    terrain_lod_noise::{GRASS_TINT_SIDE, GrassTintUpload},
     world::{components::CELL_SIZE, grass_cache::GrassCache},
 };
 use bevy::{
+    asset::RenderAssetUsages,
+    ecs::system::SystemParam,
     prelude::*,
+    render::storage::ShaderBuffer,
     tasks::{Task, block_on, poll_once},
 };
 use std::collections::{BTreeMap, HashMap};
@@ -29,6 +31,67 @@ const FARTHEST: i32 = 27;
 const BLOCKS_AT_ONCE: usize = 2;
 /// Square units of ground that one tuft of scale one hides from a low eye.
 const TUFT_AREA: f32 = 5000.0;
+
+/// Points per side of the map with the colour of the grass. It repeats beyond its edge.
+pub const GRASS_TINT_SIDE: i32 = 512;
+/// Bytes before the points: `GrassTint::place` in `terrain_lod_noise.wgsl`.
+const GRASS_TINT_HEAD: usize = 16;
+
+/// The buffer with the colour of the grass on the distant land (`GrassTint` in
+/// `terrain_lod_noise.wgsl`), shared by every LOD land material and written as a whole.
+#[derive(Resource, Clone)]
+pub struct GrassTintBuffer {
+    pub handle: Handle<ShaderBuffer>,
+    /// Without the colour the buffer has no room for the map.
+    has_map: bool,
+}
+
+/// Writes [`GrassTintBuffer`].
+#[derive(SystemParam)]
+pub struct GrassTintUpload<'w> {
+    tint: Option<Res<'w, GrassTintBuffer>>,
+    buffers: Option<ResMut<'w, Assets<ShaderBuffer>>>,
+}
+
+impl GrassTintUpload<'_> {
+    pub fn ready(&self) -> bool {
+        self.buffers.is_some() && self.tint.as_deref().is_some_and(|tint| tint.has_map)
+    }
+
+    /// `offset` is the point of the map at the render origin, and the colour ends at `reach` units.
+    pub fn write(&mut self, offset: IVec2, points_per_unit: f32, reach: f32, texels: &[u32]) {
+        let (Some(tint), Some(buffers)) = (&self.tint, self.buffers.as_deref_mut()) else {
+            return;
+        };
+        let Some(mut buffer) = buffers.get_mut(&tint.handle) else {
+            return;
+        };
+        let place = [offset.x as f32, offset.y as f32, points_per_unit, reach];
+        let mut data = Vec::with_capacity(GRASS_TINT_HEAD + size_of_val(texels));
+        data.extend_from_slice(bytemuck::cast_slice(&place));
+        data.extend_from_slice(bytemuck::cast_slice(texels));
+        buffer.data = Some(data);
+    }
+}
+
+/// The materials need the buffer even without grass.
+pub fn create_tint_buffer(
+    mut commands: Commands,
+    config: Res<EngineConfig>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    let has_map = config.colours_distant_land();
+    let points = if has_map {
+        (GRASS_TINT_SIDE * GRASS_TINT_SIDE) as usize
+    } else {
+        1
+    };
+    let empty = vec![0; GRASS_TINT_HEAD + points * size_of::<u32>()];
+    commands.insert_resource(GrassTintBuffer {
+        handle: buffers.add(ShaderBuffer::new(&empty, RenderAssetUsages::default())),
+        has_map,
+    });
+}
 
 /// What one kind of grass covers in each point of a block.
 pub(super) struct Kind {

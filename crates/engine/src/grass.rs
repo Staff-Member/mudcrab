@@ -6,6 +6,7 @@ pub mod wind;
 
 pub use clumps::GrassClumps;
 pub(crate) use tint::FarTint;
+pub use tint::{GrassTintBuffer, create_tint_buffer};
 
 #[cfg(test)]
 use bevy::tasks::AsyncComputeTaskPool;

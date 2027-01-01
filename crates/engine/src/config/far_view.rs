@@ -43,7 +43,7 @@ pub struct FarView {
     /// Cells around the camera with a few wide clumps of grass on the distant land, beyond the grass
     /// on real ground. 0 draws none. Applies on the next start.
     pub grass_clump_radius: i32,
-    /// Give the distant land the colour of the grass that grows there. Skyrim does not. Applies on the
+    /// Give the distant land the colour of the grass that grows there. An extra. Applies on the
     /// next start.
     pub grass_colour: bool,
     /// Cells around the camera with real trees, bushes and plants. 0 restores Skyrim's own distance:
