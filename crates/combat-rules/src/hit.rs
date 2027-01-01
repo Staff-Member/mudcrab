@@ -144,6 +144,32 @@ pub fn power_cost(weight: f32, mult: f32, settings: &Settings) -> f32 {
     usual * settings.power_stamina * mult
 }
 
+/// How much a blow lets somebody reel, from 0 to 1. `offset` is that of the attack, and 0 for one
+/// that no record describes: a usual blow lets nobody reel.
+///
+/// STAND-IN(#1321): that the settings with these names are the ones of the rule is unverified. Perks
+/// are missing.
+pub fn stagger(
+    weapon: Option<&Weapon>,
+    offset: f32,
+    (mass, is_player): (f32, bool),
+    settings: &Settings,
+) -> f32 {
+    let mass = mass
+        * if is_player {
+            settings.stagger_player
+        } else {
+            1.0
+        };
+    let holds = settings.stagger_base + settings.stagger_mass * mass;
+    if holds <= 0.0 {
+        return 0.0;
+    }
+    let heavy = (mass - settings.stagger_heavy).max(0.0) * settings.stagger_heavy_mult;
+    let strength = weapon.map_or(1.0, |weapon| weapon.stagger);
+    (strength * offset / holds - heavy).clamp(0.0, 1.0)
+}
+
 /// The stamina that it takes to keep this much damage away.
 ///
 /// STAND-IN(#1321): how the settings make the number is unverified.
@@ -241,6 +267,20 @@ mod tests {
             &Settings::default(),
         );
         (harm.health * 1000.0).round() / 1000.0
+    }
+
+    #[test]
+    fn strong_blows_let_light_ones_reel() {
+        let reels = |weapon, offset, mass, is_player| {
+            stagger(weapon, offset, (mass, is_player), &Settings::default())
+        };
+        assert_eq!(reels(Some(&SWORD), 0.0, 1.0, false), 0.0);
+        assert_eq!(reels(Some(&SWORD), 1.0, 1.0, false), 0.75);
+        assert_eq!(reels(None, 1.5, 1.0, false), 1.0);
+        // A giant is too heavy for a sword.
+        assert_eq!(reels(Some(&SWORD), 1.0, 4.0, false), 0.0);
+        assert!((reels(None, 1.0, 1.0, true) - 0.34).abs() < 1e-6);
+        assert_eq!(reels(None, 1.0, 0.0, false), 0.0);
     }
 
     #[test]

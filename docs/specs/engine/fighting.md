@@ -17,7 +17,13 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
 - What somebody wears protects them by its armour, its number of pieces and their skills.
 - The animation graph decides when a blow lands. It sends `HitFrame` in the middle of each blow.
   People have their own graph, and the player has the one of the first person.
-- A blow reaches the nearest one who stands close enough and ahead, with nothing solid between.
+- Of all who stand close enough and ahead, a blow reaches the one nearest to the middle of the view,
+  with nothing solid between.
+- The stamina for a blow with power goes when the weapon swings, also if it meets nobody. Whatever is
+  left is enough for it. What was lacking has to come back first, which takes five seconds at most.
+- A usual blow lets nobody reel. A strong one does, by the weapon, the attack and how heavy the other
+  one is: a power attack with a sword moves a person and not a giant. Whoever reels already does not
+  start again.
 - Whoever is struck forgets their daily routine, draws, comes after the other one and strikes back.
   They find their way as in the daily routines.
 - At no health somebody falls, lies as they fell and can be searched. They still lie there when
@@ -54,5 +60,5 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
 ## What is missing
 
 Each has a stand-in comment in the code: the player always has the bare arms of a man of the north,
-nobody flees or searches, others do not shoot, block or strike with power, and only the player is attacked by
+nobody flees or searches, the player does not reel, others do not shoot, block or strike with power, and only the player is attacked by
 somebody who was not struck. Magic is missing too.

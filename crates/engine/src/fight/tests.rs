@@ -31,6 +31,7 @@ fn blow(app: &mut App, who: Entity, by: Entity, health: f32) {
         by,
         health,
         blocked: None,
+        stagger: 0.0,
     });
     app.update();
 }
@@ -60,6 +61,40 @@ fn whoever_is_struck_strikes_back_and_dies_at_no_health() {
 }
 
 #[test]
+fn only_a_strong_blow_lets_somebody_reel() {
+    let (mut app, player, one) = app(0);
+    app.add_systems(PreUpdate, stand_firm);
+    blow(&mut app, one, player, 5.0);
+    assert!(app.world().get::<Reels>(one).is_none());
+    let strong = Struck {
+        who: one,
+        by: player,
+        health: 5.0,
+        blocked: None,
+        stagger: 0.75,
+    };
+    app.world_mut().write_message(strong);
+    app.update();
+    assert!(app.world().get::<Reels>(one).is_some());
+    let time = std::time::Duration::from_secs_f32(REELS + 0.1);
+    app.world_mut().resource_mut::<Time>().advance_by(time);
+    app.update();
+    assert!(app.world().get::<Reels>(one).is_none());
+}
+
+#[test]
+fn a_blow_comes_from_a_side() {
+    let at = GlobalTransform::IDENTITY;
+    let part = |x, z| (side(&at, Vec3::new(x, 0.0, z)) * 100.0).round();
+    let sides = [(0.0, -9.0), (9.0, 0.0), (0.0, 9.0), (-9.0, 0.0)];
+    assert_eq!(sides.map(|(x, z)| part(x, z)), [0.0, 25.0, 50.0, 75.0]);
+    assert!(
+        aside(Vec3::new(9.0, 5.0, -90.0), Vec3::NEG_Z)
+            < aside(Vec3::new(9.0, 0.0, -20.0), Vec3::NEG_Z)
+    );
+}
+
+#[test]
 fn some_people_cannot_be_killed() {
     let (mut app, player, one) = app(ESSENTIAL);
     blow(&mut app, one, player, 500.0);
@@ -83,6 +118,7 @@ fn a_dead_player_lives_on_if_nothing_was_saved() {
         by: one,
         health: 500.0,
         blocked: None,
+        stagger: 0.0,
     });
     app.update();
     assert!(app.world().resource::<Vitals>().player_is_dead());
@@ -179,6 +215,7 @@ fn a_guard_takes_stamina() {
         by,
         health: 1.0,
         blocked,
+        stagger: 0.0,
     };
     app.world_mut().write_message(blow(None));
     app.update();

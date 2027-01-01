@@ -103,6 +103,17 @@ impl Vitals {
         Some(pool.left())
     }
 
+    /// Takes the stamina that a blow of the player costs.
+    pub fn pay(&mut self, things: &Things, cost: f32) {
+        let settings = things.fight_settings();
+        let waits = (settings.stamina_wait, settings.stamina_wait_most);
+        let Some(body) = self.body(things, PLAYER_REFERENCE, PLAYER_BASE) else {
+            return;
+        };
+        let at = Vital::Stamina as usize;
+        body.pools[at].pay(cost, body.heals[at], waits);
+    }
+
     pub fn player_is_dead(&self) -> bool {
         let health = self.of(PLAYER_REFERENCE, Vital::Health);
         health.is_some_and(Pool::is_empty)

@@ -20,6 +20,8 @@ pub struct Race {
     pub start: Three,
     /// The part of each, in hundredths, that comes back in a second.
     pub heals: Three,
+    /// How heavy somebody is when a blow lets them reel. People have 1.
+    pub mass: f32,
     pub unarmed_damage: f32,
     pub unarmed_reach: f32,
     /// Skills with the points that the race gives.
@@ -36,6 +38,7 @@ impl Race {
         Some(Self {
             start: three(36)?,
             heals: three(84)?,
+            mass: float(data, 52)?,
             unarmed_damage: float(data, 96)?,
             unarmed_reach: float(data, 100)?,
             skills: skills.try_into().ok()?, // silent-ok: 14 bytes are always 7 pairs.

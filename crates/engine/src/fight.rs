@@ -26,10 +26,10 @@ use crate::{
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 use combat_rules::{
-    hit::{Blow, Difficulty, Harm, Striker, Target, block_cost, fall, power_cost, strike},
+    hit::{Blow, Difficulty, Harm, Striker, Target, block_cost, fall, power_cost, stagger, strike},
     weapon::{Attack, Hold, Weapon},
 };
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 /// Whoever is further away than this is no longer fought.
 const LOST: f32 = 4096.0;
@@ -64,6 +64,8 @@ pub struct Hands {
     waits: Option<f32>,
     /// The blow with power that was the last one. `None` after a usual one.
     power: Option<Attack>,
+    /// The stamina that the blow costs as soon as the weapon swings.
+    owes: f32,
     blocks: bool,
     /// Seconds since the bow is being drawn.
     draws: Option<f32>,
@@ -131,7 +133,17 @@ struct Struck {
     health: f32,
     /// What a guard kept away.
     blocked: Option<f32>,
+    /// How much it lets the other one reel, from 0 to 1.
+    stagger: f32,
 }
+
+/// Somebody who reels, with the seconds until they stand firm again at the latest. Another blow
+/// does not let them reel anew.
+#[derive(Component)]
+struct Reels(f32);
+
+/// `fStaggerMaxDuration`.
+const REELS: f32 = 3.0;
 
 /// The rules that move the player's own arms.
 type ArmRules<'w, 's> = Query<'w, 's, &'static mut Behaving, With<OwnArms>>;
@@ -151,14 +163,13 @@ impl Plugin for FightPlugin {
                 Update,
                 (
                     sneak::crouch,
-                    (use_hands, sneak::pace).chain(),
+                    (use_hands, sneak::pace, pay).chain(),
                     hit_the_ground,
                     (shoot::loose, shoot::fly, player_strikes, others_strike).chain(),
                     (watch::watch, sneak::look_out).chain(),
                     name_foe,
                     hold_off,
-                    suffer,
-                    fight,
+                    (stand_firm, suffer, fight).chain(),
                     fall_down,
                     lie,
                     end,
@@ -190,7 +201,7 @@ fn use_hands(
     (time, input): (Res<Time<Virtual>>, PlayerInput),
     (things, holders): (Res<Things>, Res<Holders>),
     view: View,
-    mut vitals: ResMut<Vitals>,
+    vitals: Res<Vitals>,
     mut hands: ResMut<Hands>,
     mut arms: ArmRules,
 ) {
@@ -264,17 +275,28 @@ fn use_hands(
         let event = power_event(view.inverse() * input.wish(), weapon.is_none());
         things.attack_called(PLAYER_BASE, event).cloned()
     });
-    hands.power = attack.flatten();
+    (hands.power, hands.owes) = (attack.flatten(), 0.0);
     let Some(attack) = &hands.power else {
         arms.send("attackStart");
         return;
     };
     arms.send(&attack.event);
-    // silent-ok: bare hands have no weight.
-    let weight = weapon.map_or(0.0, |weapon| weapon.weight);
-    let cost = power_cost(weight, attack.stamina_mult, things.fight_settings());
-    let player = (PLAYER_REFERENCE, PLAYER_BASE);
-    vitals.take(&things, player, Vital::Stamina, cost);
+    // silent-ok: bare hands count as the weight 1.
+    let weight = weapon.map_or(1.0, |weapon| weapon.weight);
+    hands.owes = power_cost(weight, attack.stamina_mult, things.fight_settings());
+}
+
+/// Takes the stamina for a blow when the weapon swings, whether or not it meets somebody.
+fn pay(
+    arms: Query<&Behaving, With<OwnArms>>,
+    things: Res<Things>,
+    mut vitals: ResMut<Vitals>,
+    mut hands: ResMut<Hands>,
+) {
+    let swings = |arms: &Behaving| arms.has("weaponSwing") || arms.has("HitFrame");
+    if hands.owes > 0.0 && arms.iter().any(swings) {
+        vitals.pay(&things, std::mem::take(&mut hands.owes));
+    }
 }
 
 /// The blow with power for the way that the player goes, seen from the player.
@@ -326,6 +348,18 @@ fn reaches(to: Vec3, ahead: Vec3, reach: f32, width: f32) -> bool {
     to.length() - WIDTH <= reach && to.angle_between(ahead) <= width * PI / 180.0
 }
 
+/// How far somebody is from where a blow goes, in parts of a half turn.
+fn aside(to: Vec3, ahead: Vec3) -> f32 {
+    to.with_y(0.0).angle_between(ahead.with_y(0.0)) / PI
+}
+
+/// From where a blow comes for somebody, as a part of a full turn to the right.
+fn side(at: &GlobalTransform, from: Vec3) -> f32 {
+    let to = from - at.translation();
+    let right = to.dot(at.right().as_vec3());
+    (right.atan2(to.dot(at.forward().as_vec3())) / TAU).rem_euclid(1.0)
+}
+
 type Standing = (With<Lives>, Without<Falls>, Without<PendingAssetProfile>);
 
 fn player_strikes(
@@ -359,8 +393,8 @@ fn player_strikes(
         let is_level = (-250.0..120.0).contains(&to.y);
         (is_level && reaches(to, ahead, reach, USUAL_WIDTH)).then_some((entity, to, (actor, place)))
     });
-    let nearest = near.min_by(|a, b| a.1.length().total_cmp(&b.1.length()));
-    let Some((who, to, (actor, place))) = nearest else {
+    let faced = near.min_by(|a, b| aside(a.1, ahead).total_cmp(&aside(b.1, ahead)));
+    let Some((who, to, (actor, place))) = faced else {
         return;
     };
     let middle = to + Vec3::Y * 70.0;
@@ -378,12 +412,23 @@ fn player_strikes(
         return;
     };
     ambush.tell(&things, &harm);
+    // silent-ok: no record describes a usual blow, and it lets nobody reel.
+    let offset = hands.power.as_ref().map_or(0.0, |power| power.stagger);
     struck.write(Struck {
         who,
         by: player,
         health: harm.health,
         blocked: harm.blocked,
+        stagger: reeling(&things, weapon.as_ref(), offset, base),
     });
+}
+
+/// How much a blow lets somebody reel. Nobody does whose mass is not known.
+fn reeling(things: &Things, weapon: Option<&Weapon>, offset: f32, base: u32) -> f32 {
+    things.mass(base).map_or(0.0, |mass| {
+        let other = (mass, base == PLAYER_BASE);
+        stagger(weapon, offset, other, things.fight_settings())
+    })
 }
 
 /// What a blow or a shot of the player does to somebody. `None` if nobody knows how strong they are.
@@ -498,6 +543,8 @@ fn others_strike(
             by,
             health: harm.health,
             blocked: harm.blocked,
+            // STAND-IN(#1321): the player does not reel yet.
+            stagger: 0.0,
         });
     }
 }
@@ -542,6 +589,7 @@ type Sufferers<'w, 's> = Query<
         &'static FormId,
         Option<&'static mut Behaving>,
         Has<Fighter>,
+        Has<Reels>,
     ),
     (Without<Dead>, Without<Falls>),
 >;
@@ -581,12 +629,27 @@ fn take_up(things: &Things, base: u32, foe: Entity) -> (Fighter, Hunts) {
     (fighter, Hunts::new(foe, reach * 0.8 + WIDTH))
 }
 
+/// Ends the reeling when the animation says so.
+fn stand_firm(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut reeling: Query<(Entity, &mut Reels, Option<&Behaving>)>,
+) {
+    for (entity, mut reels, behaving) in &mut reeling {
+        reels.0 -= time.delta_secs();
+        if reels.0 <= 0.0 || behaving.is_some_and(|behaving| behaving.has("staggerStop")) {
+            commands.entity(entity).remove::<Reels>();
+        }
+    }
+}
+
 /// Takes the health away, and lets whoever is struck answer.
 fn suffer(
     mut commands: Commands,
     mut blows: MessageReader<Struck>,
     mut sufferers: Sufferers,
     players: Query<(), With<PlayerBody>>,
+    places: Query<&GlobalTransform>,
     things: Res<Things>,
     mut vitals: ResMut<Vitals>,
 ) {
@@ -597,7 +660,7 @@ fn suffer(
             debug!("the player loses {:.1} and has {left:?}", blow.health);
             continue;
         }
-        let Ok((actor, id, behaving, fights)) = sufferers.get_mut(blow.who) else {
+        let Ok((actor, id, behaving, fights, reels)) = sufferers.get_mut(blow.who) else {
             continue;
         };
         let who = (id.0, actor.base_form_id);
@@ -624,9 +687,15 @@ fn suffer(
             sufferer.remove::<(Fighter, Hunts)>();
             continue;
         }
-        if let Some(mut behaving) = behaving {
-            behaving.set("staggerMagnitude", 0.1);
-            behaving.send("staggerStart");
+        if blow.stagger > 0.0 && !reels {
+            if let (Some(mut behaving), Ok([at, by])) =
+                (behaving, places.get_many([blow.who, blow.by]))
+            {
+                behaving.set("staggerDirection", side(at, by.translation()));
+                behaving.set("staggerMagnitude", blow.stagger);
+                behaving.send("staggerStart");
+            }
+            sufferer.insert(Reels(REELS));
         }
         if !fights {
             sufferer.insert(take_up(&things, actor.base_form_id, blow.by));

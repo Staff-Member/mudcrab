@@ -226,6 +226,9 @@ pub(super) fn fly(
                     by: player,
                     health: harm.health,
                     blocked: harm.blocked,
+                    // silent-ok: no record of an attack belongs to a shot, and only a perk lets
+                    // it make somebody reel.
+                    stagger: 0.0,
                 });
             }
             commands.entity(entity).despawn();

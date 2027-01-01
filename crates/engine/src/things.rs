@@ -628,7 +628,13 @@ impl Things {
     pub(crate) fn two_people(other: u32, flags: u32) -> Self {
         const RACE: u32 = 0xA0;
         let mut race = vec![0; 104];
-        for (at, number) in [(36, 50.0_f32), (44, 50.0), (96, 4.0), (100, 77.0)] {
+        for (at, number) in [
+            (36, 50.0_f32),
+            (44, 50.0),
+            (52, 1.0),
+            (96, 4.0),
+            (100, 77.0),
+        ] {
             race[at..at + 4].copy_from_slice(&number.to_le_bytes());
         }
         let mut stats = vec![0; 24];
@@ -674,6 +680,12 @@ impl Things {
             damage: race.unarmed_damage,
         };
         Some((skills, hands))
+    }
+
+    /// How heavy somebody is when a blow lets them reel.
+    pub fn mass(&self, base: u32) -> Option<f32> {
+        let race = person::stats(self, base)?.race?;
+        self.races.get(&race).map(|race| race.mass)
     }
 
     /// Whether somebody can be killed by anybody, and whether nobody can kill them.

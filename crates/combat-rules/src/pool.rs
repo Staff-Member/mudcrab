@@ -45,6 +45,19 @@ impl Pool {
         }
     }
 
+    /// Takes what a blow costs. What is not there anymore has to come back before anything else
+    /// does, which takes `most` seconds at most. `heals` is as in [`Self::pass`].
+    pub fn pay(&mut self, amount: f32, heals: f32, (wait, most): (f32, f32)) {
+        let lacks = amount - self.left();
+        let second = self.most * heals * 0.01;
+        let wait = match lacks >= 0.0 {
+            true if second > 0.0 => (lacks / second).max(wait).min(most),
+            true => most,
+            false => wait,
+        };
+        self.take(amount, wait);
+    }
+
     pub fn give(&mut self, amount: f32) {
         self.missing = (self.missing - amount.max(0.0)).max(0.0);
     }
@@ -78,6 +91,18 @@ mod tests {
         assert_eq!(pool.left(), 160.0);
         assert!(pool.pass(60.0, 5.0));
         assert_eq!(pool.left(), 200.0);
+    }
+
+    #[test]
+    fn who_pays_with_the_last_waits_longer() {
+        let mut pool = Pool::full(100.0);
+        pool.pay(60.0, 5.0, (0.5, 5.0));
+        assert_eq!((pool.left(), pool.waits), (40.0, 0.5));
+        // 10 are lacking, and 5 come back in a second.
+        pool.pay(50.0, 5.0, (0.5, 5.0));
+        assert_eq!((pool.left(), pool.waits), (0.0, 2.0));
+        pool.pay(90.0, 5.0, (0.5, 5.0));
+        assert_eq!(pool.waits, 5.0);
     }
 
     #[test]

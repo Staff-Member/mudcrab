@@ -67,6 +67,14 @@ settings! {
     health_wait = "fDamagedHealthRegenDelay", 0.5;
     magicka_wait = "fDamagedMagickaRegenDelay", 0.5;
     stamina_wait = "fDamagedStaminaRegenDelay", 0.5;
+    /// The longest that stamina waits before it comes back.
+    stamina_wait_most = "fStaminaRegenDelayMax", 5.0;
+    stagger_base = "fStaggerMassBase", 0.0;
+    stagger_mass = "fStaggerMassMult", 1.0;
+    /// From this mass on somebody reels less, by so much for each more of it.
+    stagger_heavy = "fStaggerMassOffsetBase", 2.1;
+    stagger_heavy_mult = "fStaggerMassOffsetMult", 0.15;
+    stagger_player = "fStaggerPlayerMassMult", 2.5;
     attack_stamina = "fStaminaAttackWeaponBase", 20.0;
     attack_stamina_weight = "fStaminaAttackWeaponMult", 1.0;
     power_stamina = "fPowerAttackStaminaPenalty", 2.0;
