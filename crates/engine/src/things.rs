@@ -280,6 +280,7 @@ impl Plugin for ThingsPlugin {
             .init_resource::<ThingTarget>()
             .init_resource::<Holders>()
             .init_resource::<Overloaded>()
+            .add_message::<ArrowShot>()
             .add_message::<ObjectiveNotice>()
             .add_message::<PlayerMoved>()
             .add_message::<ScriptMoved>()
@@ -296,6 +297,7 @@ impl Plugin for ThingsPlugin {
                     (
                         begin.run_if(resource_added::<Things>),
                         follow_scripts,
+                        spend_arrows,
                         weigh.run_if(resource_changed::<Holders>),
                         mark,
                         keep_taken_away,
@@ -1046,6 +1048,21 @@ impl Holders {
         }
         let held = self.containers.entry(holder);
         Some(held.or_insert_with(|| things.fill(holder)))
+    }
+}
+
+/// The player shot an arrow with this form.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct ArrowShot(pub u32);
+
+/// Takes away what the player shot, whoever it belongs to.
+fn spend_arrows(mut shots: MessageReader<ArrowShot>, mut holders: ResMut<Holders>) {
+    for ArrowShot(form) in shots.read() {
+        let mut stacks = holders.player.stacks().iter();
+        let Some(stack) = stacks.find(|stack| stack.form == *form).copied() else {
+            continue;
+        };
+        holders.player.take(stack.form, 1, stack.owner);
     }
 }
 

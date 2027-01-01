@@ -453,3 +453,16 @@ fn a_record_names_its_converted_model() {
     assert_eq!(named("meshes/weapons/iron/longsword.NIF"), sword);
     assert_eq!(named("nothing"), None);
 }
+
+#[test]
+fn a_shot_arrow_is_gone_even_if_it_was_stolen() {
+    let mut app = App::new();
+    app.init_resource::<Holders>()
+        .add_message::<ArrowShot>()
+        .add_systems(Update, spend_arrows);
+    let mut holders = app.world_mut().resource_mut::<Holders>();
+    holders.player.add(SWORD, 2, Some(7));
+    app.world_mut().write_message(ArrowShot(SWORD));
+    app.update();
+    assert_eq!(app.world().resource::<Holders>().player.count(SWORD), 1);
+}

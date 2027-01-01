@@ -371,7 +371,7 @@ fn player_strikes(
 /// What a blow or a shot of the player does to somebody. `None` if nobody knows how strong they are.
 fn strike_other(
     things: &Things,
-    actor: &Actor,
+    base: u32,
     weapon: Option<Weapon>,
     power: Option<&Attack>,
     dice: f32,
@@ -396,11 +396,9 @@ fn strike_other(
         is_sneak: false,
         dice,
     };
-    let other = things.fight_skills(actor.base_form_id);
+    let other = things.fight_skills(base);
     // silent-ok: animals have no armour.
-    let (armor, pieces) = other.map_or((0.0, 0), |(skills, _)| {
-        things.own_armor(actor.base_form_id, &skills)
-    });
+    let (armor, pieces) = other.map_or((0.0, 0), |(skills, _)| things.own_armor(base, &skills));
     Some(strike(
         &striker,
         &blow,

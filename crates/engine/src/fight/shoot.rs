@@ -9,7 +9,7 @@ use crate::{
     actors::Actor,
     physics::{PlayerBody, render_origin_displacement},
     streaming::{ActiveSpace, RenderOrigin},
-    things::{Holders, Things},
+    things::{ArrowShot, Holders, Things},
 };
 use bevy::{prelude::*, world_serialization::WorldAssetRoot};
 use bevy_rapier3d::prelude::*;
@@ -77,8 +77,9 @@ pub(super) fn loose(
     arms: Query<&Behaving, With<OwnArms>>,
     view: View,
     origin: Option<Res<RenderOrigin>>,
-    (things, mut holders): (Res<Things>, ResMut<Holders>),
+    (things, holders): (Res<Things>, Res<Holders>),
     mut hands: ResMut<Hands>,
+    mut shots: MessageWriter<ArrowShot>,
 ) {
     let has = |word: &str| arms.iter().any(|arms| arms.has(word));
     if has("arrowAttach") {
@@ -97,7 +98,7 @@ pub(super) fn loose(
         debug!("the arrow {form:08X} cannot fly");
         return;
     };
-    holders.player.take(form, 1, None);
+    shots.write(ArrowShot(form));
     let damage = shot(
         bow.damage,
         arrow.damage,
@@ -213,7 +214,9 @@ pub(super) fn fly(
             .filter(|(at, ..)| wall.is_none_or(|wall| *at <= wall + 2.0 * WIDTH / way.length()));
         if let Some((_, who, actor)) = person {
             let weapon = Some(arrow.weapon);
-            if let Some(harm) = strike_other(&things, actor, weapon, None, dice(&mut seed)) {
+            if let Some(harm) =
+                strike_other(&things, actor.base_form_id, weapon, None, dice(&mut seed))
+            {
                 struck.write(Struck {
                     who,
                     by: player,
