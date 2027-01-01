@@ -164,14 +164,14 @@ fn a_spell_that_hurts_is_a_blow_and_others_are_not() {
     let (mut app, player, one) = app(0);
     let mut things = Things::two_people(BASE, 0);
     things.add_harmful_spell(FIRE, 24, 8.0);
-    things.add_harmful_spell(DRAIN, 25, 10.0);
+    things.add_harmful_spell(DRAIN, 26, 10.0);
     let mut vitals = app.world_mut().resource_mut::<Vitals>();
     let who = (one, ONE, BASE);
     let blow = cast::reach(&things, &mut vitals, who, (player, FIRE, 0.25));
     assert_eq!(blow.map(|blow| (blow.who, blow.health)), Some((one, 2.0)));
     assert!(cast::reach(&things, &mut vitals, who, (player, DRAIN, 1.0)).is_none());
-    let magicka = vitals.of(ONE, Vital::Magicka).map(|pool| pool.left());
-    assert_eq!(magicka, Some(40.0));
+    let stamina = vitals.of(ONE, Vital::Stamina).map(|pool| pool.left());
+    assert_eq!(stamina, Some(40.0));
 }
 
 #[test]
