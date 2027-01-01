@@ -41,11 +41,6 @@
           "path": "crates/engine/src/physics.rs"
         }
       ],
-      "mapping": {
-        "expression": "form_id",
-        "ordinal": 1,
-        "query": "SELECT key, form_id"
-      },
       "owner": "Mudcrab maintainers (#298)",
       "reason": "The default movement type's FormID. It is looked up in movement_types for the Player race's unset WKMV or RNMV.",
       "roles": [
@@ -83,11 +78,6 @@
           "path": "crates/engine/src/physics.rs"
         }
       ],
-      "mapping": {
-        "expression": "key",
-        "ordinal": 0,
-        "query": "SELECT key, form_id"
-      },
       "owner": "Mudcrab maintainers (#298)",
       "reason": "The DOBJ use code (DMWL or DMRN) selects the default walk or run movement type for a race slot with no link.",
       "roles": [
@@ -424,11 +414,6 @@
           "path": "crates/engine/src/physics.rs"
         }
       ],
-      "mapping": {
-        "expression": "m.forward_run",
-        "ordinal": 6,
-        "query": "SELECT m.editor_id, m.left_walk"
-      },
       "owner": "Mudcrab maintainers (#298)",
       "reason": "Selected NPC_Default_MT speed feeds directional target_speed. Selection and sprint multiplier remain #264 research gaps.",
       "roles": [
@@ -470,11 +455,6 @@
           "path": "crates/engine/src/physics.rs"
         }
       ],
-      "mapping": {
-        "expression": "run_movt_id",
-        "ordinal": 1,
-        "query": "SELECT walk_movt_id, run_movt_id"
-      },
       "owner": "Mudcrab maintainers (#298)",
       "reason": "Selects the Player race's run movement type. A null link uses the default object for that slot (DMWL or DMRN); whether the game blends two different slots is not established.",
       "roles": [
@@ -512,11 +492,6 @@
           "path": "crates/engine/src/physics.rs"
         }
       ],
-      "mapping": {
-        "expression": "walk_movt_id",
-        "ordinal": 0,
-        "query": "SELECT walk_movt_id, run_movt_id"
-      },
       "owner": "Mudcrab maintainers (#298)",
       "reason": "Selects the Player race's walk movement type. A null link uses the default object for that slot (DMWL or DMRN); whether the game blends two different slots is not established.",
       "roles": [
