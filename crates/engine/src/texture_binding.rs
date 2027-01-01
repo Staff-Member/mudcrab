@@ -719,14 +719,8 @@ fn sanitize_precipitation_material(
     images: &Assets<Image>,
     model: &str,
 ) -> usize {
-    material.sanitize_textures(|texture| {
-        check_optional_slot(
-            texture,
-            images,
-            model,
-            "precipitation.particle",
-            TextureSlotExpectation::FLAT_2D_LINEAR,
-        )
+    material.sanitize_textures(|texture, expected| {
+        check_optional_slot(texture, images, model, "precipitation.particle", expected)
     })
 }
 

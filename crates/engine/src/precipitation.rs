@@ -15,6 +15,7 @@ use crate::{
     physics::GROUP_WORLD,
     sky::{FogLook, RetailSkyInputs, SkyPalette},
     streaming::{ActiveSpace, RenderOrigin},
+    texture_binding::TextureSlotExpectation,
     world::components::StreamingCamera,
 };
 use bevy::{
@@ -193,16 +194,22 @@ pub struct PrecipitationMaterial {
     #[sampler(2)]
     texture: Option<Handle<Image>>,
     #[texture(3, sample_type = "float", filterable = false, visibility(vertex))]
-    roofs: Handle<Image>,
+    roofs: Option<Handle<Image>>,
 }
 
 impl PrecipitationMaterial {
-    /// Lets `keep` drop a texture that the shader cannot read. Returns how many were dropped.
+    /// Lets `keep` drop a texture that the shader cannot read, by what it expects of the picture
+    /// of the particles and of the map of roofs. Returns how many were dropped.
     pub(crate) fn sanitize_textures(
         &mut self,
-        keep: impl FnOnce(&mut Option<Handle<Image>>) -> bool,
+        mut keep: impl FnMut(&mut Option<Handle<Image>>, TextureSlotExpectation) -> bool,
     ) -> usize {
-        usize::from(!keep(&mut self.texture))
+        let picture = keep(&mut self.texture, TextureSlotExpectation::FLAT_2D_LINEAR);
+        let roofs = keep(
+            &mut self.roofs,
+            TextureSlotExpectation::FLAT_2D_UNFILTERABLE_FLOAT,
+        );
+        usize::from(!picture) + usize::from(!roofs)
     }
 }
 
@@ -476,7 +483,7 @@ fn draw(
             let material = materials.add(PrecipitationMaterial {
                 fall: FallUniform::default(),
                 texture: texture.map(|path| cloud_texture(&server, &path)),
-                roofs: roofs.image.clone(),
+                roofs: Some(roofs.image.clone()),
             });
             let most = fall.particles.density.abs().min(MOST_LAYERS);
             commands.spawn((
