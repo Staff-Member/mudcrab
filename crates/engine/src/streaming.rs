@@ -3,6 +3,7 @@ use crate::nif_material::{
 };
 use crate::physics::{DebugTankard, PlayerBody, PlayerControlsSystems};
 use crate::{
+    actor_behavior::Lives,
     config::EngineConfig,
     profiling::ProfilingState,
     render::{
@@ -160,16 +161,21 @@ struct PendingMergedTerrain;
 #[derive(Component)]
 pub(crate) struct MergedTerrainCell;
 
+/// Cells that were read are put into the world.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CellsArrive;
+
 /// The resources `collect_cells` fills a cell's entities from. Grouped because the system would
 /// otherwise pass Bevy's limit of sixteen parameters.
 #[derive(SystemParam)]
-struct CellAssets<'w> {
+struct CellAssets<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
     terrain_materials: ResMut<'w, Assets<TerrainMaterial>>,
     water_materials: ResMut<'w, Assets<WaterMaterial>>,
     /// Present when the run installed the merged terrain plugin.
     merge: Option<ResMut<'w, TerrainMerge>>,
     routines: Option<Res<'w, crate::routines::Routines>>,
+    people: Query<'w, 's, &'static FormId, With<Lives>>,
 }
 
 /// The merged data a cell is drawn from, once it has passed every check and been welded.
@@ -269,7 +275,12 @@ impl Plugin for StreamingPlugin {
                         plan_cells,
                         despawn_cells,
                         lod::plan_lod_chunks,
-                        (collect_cells, admit_arrivals, large_references::update).chain(),
+                        (
+                            collect_cells.in_set(CellsArrive),
+                            admit_arrivals,
+                            large_references::update,
+                        )
+                            .chain(),
                         lod::collect_lod_chunks,
                         requests::dispatch_scene_requests,
                         arm_pending_models,
@@ -1836,7 +1847,8 @@ fn collect_cells(
         match response.result {
             Ok(mut payload) => {
                 if let Some(routines) = &assets.routines {
-                    routines.settle(&mut payload);
+                    let present = assets.people.iter().map(|id| id.0).collect();
+                    routines.settle(&mut payload, &present);
                 }
                 let mut terrain = cache.terrain(payload.cell_id);
                 if let Some(terrain) = &mut terrain {

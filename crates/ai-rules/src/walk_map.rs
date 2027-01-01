@@ -55,6 +55,8 @@ pub enum How {
     Walk,
     ClimbUp,
     DropDown,
+    /// Something that is switched on and off.
+    Portal,
 }
 
 /// The triangle in front of a door.
@@ -91,6 +93,7 @@ impl WalkMap {
                 0 => How::Walk,
                 1 => How::ClimbUp,
                 2 => How::DropDown,
+                3 => How::Portal,
                 other => bail!("the map has a link of the kind {other}"),
             };
             Ok(Link {

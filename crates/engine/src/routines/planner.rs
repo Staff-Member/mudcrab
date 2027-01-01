@@ -21,6 +21,7 @@ use std::{
 };
 use world_data::{
     areas::{CellKey, ReferenceRow},
+    database::ACTOR_STARTS_DEAD,
     packed::Areas,
 };
 
@@ -31,14 +32,12 @@ const LOOK_AROUND: f32 = 2_048.0;
 const STAY: u32 = 40;
 /// Nobody is spread out further than this from the middle of a place.
 const SPREAD: f32 = 700.0;
-/// A reference that is deleted or not there at the start of the game.
-const GONE: u32 = 0x820;
+/// The flag of a reference that is deleted.
+const DELETED: u32 = 0x20;
 /// How far a marker may be from the ground that people walk on.
 const TO_GROUND: f32 = 300.0;
 /// How far people keep from walls.
 const BODY: f32 = 20.0;
-/// The points of a way are this close, so that it follows the ground up and down.
-const STRIDE: f32 = 64.0;
 /// Walk maps to keep unpacked. A town has about a hundred.
 const KEPT_MAPS: usize = 1_500;
 const DAYS_OF_MONTHS: [u32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -300,6 +299,12 @@ impl Planner {
             .collect();
         let areas = Areas::open(&pack.join("skyrim_world.db"))?;
         let records = facts.records();
+        let start = Moment::default();
+        let at_start = facts.facts(&start);
+        // Nobody uses what is not drawn, and who is not there takes no seat from others.
+        let is_there = |id: u32, flags: Option<u32>, gone: u32| {
+            flags.is_some_and(|flags| flags & gone == 0) && at_start.starts_enabled(id)
+        };
         let mut furniture = reading.finish(data);
         let mut doors = Doors::default();
         let of_door = records.of_type(*b"DOOR").map_err(|error| eyre!(error))?;
@@ -317,7 +322,7 @@ impl Planner {
                 continue;
             }
             if let Some(base) = placed.base.filter(|base| furniture.is_base(*base))
-                && placed.header_flags.is_some_and(|flags| flags & GONE == 0)
+                && is_there(id, placed.header_flags, DELETED)
                 && let Some(stand) = stand(&placed)
             {
                 furniture.place(id, base, stand);
@@ -326,11 +331,14 @@ impl Planner {
         let mut residents = Vec::new();
         for id in records.of_type(*b"ACHR").map_err(|error| eyre!(error))? {
             let placed = records.placed(id).map_err(|error| eyre!(error))?;
-            let Some((base, home)) =
-                placed.and_then(|placed| Some((placed.base?, stand(&placed)?)))
+            let Some((base, home, flags)) = placed
+                .and_then(|placed| Some((placed.base?, stand(&placed)?, placed.header_flags)))
             else {
                 continue;
             };
+            if !is_there(id, flags, DELETED | ACTOR_STARTS_DEAD) {
+                continue;
+            }
             // silent-ok: an actor of a race that was not read uses no furniture.
             let folk = race_of.get(&base).and_then(|race| races.get(race)).copied();
             let folk = folk.unwrap_or_default();
@@ -341,6 +349,7 @@ impl Planner {
                 folk,
             });
         }
+        drop(at_start);
         Ok(Self {
             facts,
             areas,
@@ -444,7 +453,8 @@ impl Planner {
     ) -> Option<Errand> {
         let package = self.packages.get(&id)?;
         let template = self.packages.get(&package.template);
-        let steps = package.steps.as_ref().or(template?.steps.as_ref())?;
+        let steps = package.steps.as_ref();
+        let steps = steps.or_else(|| template?.steps.as_ref())?;
         let input = |number: &u8| {
             let given = package.inputs.get(number);
             given.or_else(|| template.and_then(|template| template.inputs.get(number)))
@@ -526,7 +536,7 @@ impl Planner {
         let free = |furniture, seat| !taken.contains(&(furniture, seat));
         let mut seats = after.iter().chain(before);
         let found = seats.find_map(|furniture| self.furniture.seat(*furniture, folk, free))?;
-        taken.insert((found.furniture, found.seat));
+        taken.insert(found.how.place);
         Some(found)
     }
 
@@ -595,8 +605,8 @@ impl Planner {
         })
     }
 
-    /// The way as points that follow the ground, and whether it ends at a door that leads on to
-    /// another place. `None` if there is none.
+    /// The way along the ground, and whether it ends at a door that leads on to another place.
+    /// `None` if there is none.
     pub fn way(&self, from: &Stand, to: &Stand) -> Option<(Vec<[f32; 3]>, bool)> {
         if from.space != to.space {
             let door = self.doors.first(from, to.space)?;
@@ -604,23 +614,7 @@ impl Planner {
         }
         let start = self.ground.spot(from, TO_GROUND)?;
         let goal = self.ground.spot(to, TO_GROUND)?;
-        let corners = find(&self.ground, start, goal, BODY)?;
-        let mut way = vec![corners.first().copied()?];
-        for two in corners.windows(2) {
-            let line = [0, 1, 2].map(|axis| two[1][axis] - two[0][axis]);
-            let steps = (line[0].hypot(line[1]) / STRIDE).ceil().max(1.0);
-            for step in 1..=steps as usize {
-                let share = step as f32 / steps;
-                let at = [0, 1, 2].map(|axis| two[0][axis] + line[axis] * share);
-                let on = Stand { at, ..*from };
-                let height = self
-                    .ground
-                    .spot(&on, TO_GROUND)
-                    .map_or(at[2], |spot| spot.at[2]);
-                way.push([at[0], at[1], height]);
-            }
-        }
-        Some((way, false))
+        Some((find(&self.ground, start, goal, BODY)?, false))
     }
 }
 
