@@ -36,6 +36,7 @@ fn things() -> Things {
     database
         .execute_batch(
             "CREATE TABLE records(form_id INTEGER PRIMARY KEY, record_type TEXT, data BLOB);
+             CREATE TABLE door_links(ref_id INTEGER PRIMARY KEY, destination_cell_id INTEGER);
              CREATE TABLE cells(id INTEGER PRIMARY KEY, data BLOB);
              CREATE TABLE \"references\"(id INTEGER PRIMARY KEY, base_form_id INTEGER,
                 cell_id INTEGER, data BLOB, header_flags INTEGER);
