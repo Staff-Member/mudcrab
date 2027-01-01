@@ -1606,6 +1606,11 @@ fn begin(things: Res<Things>, mut holders: ResMut<Holders>) {
 }
 
 impl Holders {
+    /// Spells added by reading books, separate from the actor and race records.
+    pub(crate) fn learned_spells(&self) -> impl Iterator<Item = u32> + '_ {
+        self.learned.iter().copied()
+    }
+
     /// What a holder has now. A container is filled the first time.
     fn of(&mut self, things: &Things, holder: u32) -> Option<&mut Inventory> {
         if holder == PLAYER_REFERENCE {

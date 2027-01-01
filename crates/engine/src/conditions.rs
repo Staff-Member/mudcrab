@@ -3091,6 +3091,9 @@ impl GameState for EngineFacts<'_> {
         if let Some(&dead) = self.scenario.as_ref().and_then(|s| s.dead.get(&reference)) {
             return Some(dead);
         }
+        if let Some(health) = self.providers.and_then(|live| live.pool(reference.0, 24)) {
+            return Some(health.is_empty());
+        }
         if reference.0 == PLAYER_REFERENCE {
             return Some(false);
         }
@@ -3424,7 +3427,22 @@ impl GameState for EngineFacts<'_> {
         let set = self
             .scripts
             .and_then(|scripts| scripts.actor_base(reference.0, value));
-        set.or_else(|| self.authored_actor_value(reference, value))
+        set.or_else(|| {
+            self.providers?
+                .pool(reference.0, value)
+                .map(|pool| pool.most)
+        })
+        .or_else(|| {
+            let start = self.authored_actor_value(reference, value)?;
+            if reference.0 == PLAYER_REFERENCE
+                && (6..=23).contains(&value)
+                && let Some(growth) = self.providers.and_then(|live| live.growth.as_ref())
+            {
+                let skill = usize::try_from(value - 6).ok()?;
+                return Some(start + growth.risen(skill));
+            }
+            Some(start)
+        })
     }
 
     // Without an observation the fallback excludes worn and consumed modifiers.
@@ -3436,6 +3454,25 @@ impl GameState for EngineFacts<'_> {
         {
             return value.is_finite().then_some(value);
         }
+        if let Some(pool) = self
+            .providers
+            .and_then(|live| live.pool(reference.0, value))
+        {
+            // GetActorValue(Health) has no verified result. The separate percentage
+            // condition reads the pool directly. Explicit observations above still win.
+            if value == 24 {
+                return None;
+            }
+            // A separate script base or delta is not reflected in the simulation pool.
+            if self.base_actor_value(reference, value)? != pool.most
+                || self
+                    .scripts
+                    .is_some_and(|scripts| scripts.actor_modifier(reference.0, value) != 0.0)
+            {
+                return None;
+            }
+            return Some(pool.left());
+        }
         let base = self.base_actor_value(reference, value)?;
         let changed =
             self.has_effect(reference, None, |effect| self.changes_value(effect, value))?;
@@ -3446,12 +3483,30 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn actor_value_part(&self, reference: FormId, value: i32) -> Option<f32> {
-        // Health, magicka and stamina. Nothing damages a living actor yet.
         if self
             .scripts
             .is_some_and(|scripts| scripts.actor_modifier(reference.0, value) != 0.0)
         {
             return None;
+        }
+        if let Some(pool) = self
+            .providers
+            .and_then(|live| live.pool(reference.0, value))
+        {
+            let base = self.base_actor_value(reference, value)?;
+            if base <= 0.0 || !base.is_finite() {
+                return None;
+            }
+            if let Some(current) = self
+                .scenario
+                .as_ref()
+                .and_then(|s| s.current_values.get(&(reference, value)))
+            {
+                return current
+                    .is_finite()
+                    .then(|| (current / base).clamp(0.0, 1.0));
+            }
+            return (base == pool.most).then(|| pool.part());
         }
         let is_whole = matches!(value, 24..=26) && !self.is_dead(reference)?;
         is_whole.then_some(1.0)
@@ -3676,6 +3731,11 @@ impl GameState for EngineFacts<'_> {
         if let Some(level) = self.binding(|c| c.references.get(&reference)?.level) {
             return Some(level);
         }
+        if reference.0 == PLAYER_REFERENCE
+            && let Some(growth) = self.providers.and_then(|live| live.growth.as_ref())
+        {
+            return Some(growth.level);
+        }
         let actor = self.actor_part(self.authored_base(reference)?, USE_STATS)?;
         let data = actor.find(b"ACBS")?;
         // How the game rounds a multiple of the player's level is not known.
@@ -3686,7 +3746,7 @@ impl GameState for EngineFacts<'_> {
         Some(u16::from_le_bytes(*level))
     }
 
-    // Nothing in the engine kills an actor yet. It is open whether a corpse counts.
+    // It is open whether a corpse counts.
     fn dead_count(&self, base: FormId) -> Option<u32> {
         if self.record_type(base.0)? != "NPC_" {
             return None;
@@ -3788,6 +3848,13 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn has_spell(&self, reference: FormId, spell: FormId) -> Option<bool> {
+        if reference.0 == PLAYER_REFERENCE
+            && self
+                .providers
+                .is_some_and(|live| live.learned_spells.contains(&spell.0))
+        {
+            return Some(true);
+        }
         let known = self.known_spells(reference)?;
         if known.contains(&spell.0) {
             return Some(true);
@@ -4785,6 +4852,71 @@ mod tests {
                 worn: 0
             })
         );
+    }
+
+    #[test]
+    fn level_skill_increases_and_spell_books_belong_to_the_loaded_player() {
+        use crate::things::{Holders, Learned};
+        let connection = pack_with_items();
+        let fields = vec![(*b"ACBS", acbs(false, 0)), (*b"DNAM", vec![15; 18])];
+        insert(&connection, PLAYER_BASE, "NPC_", fields);
+        let mut world = World::new();
+        let mut learned = Learned::default();
+        learned.0.level = 8;
+        assert!(learned.0.rise_once(0, 15.0).is_some());
+        world.insert_resource(learned);
+        let held: Holders = serde_json::from_value(serde_json::json!({"learned":[1234]})).unwrap();
+        world.insert_resource(held);
+        let trained = RuntimeConditions::capture(&mut world, None);
+        world.insert_resource(Learned::default());
+        world.insert_resource(Holders::default());
+        let new_game = RuntimeConditions::capture(&mut world, None);
+        let player = FormId(PLAYER_REFERENCE);
+        let facts = EngineFacts::new(&connection, None, None).with_providers(&trained);
+        assert_eq!(facts.level(player), Some(8));
+        assert_eq!(facts.base_actor_value(player, 6), Some(16.0));
+        assert_eq!(facts.base_actor_value(player, 7), Some(15.0));
+        assert_eq!(facts.has_spell(player, FormId(1234)), Some(true));
+        assert_ne!(facts.has_spell(FormId(ALIVE), FormId(1234)), Some(true));
+        let facts = EngineFacts::new(&connection, None, None).with_providers(&new_game);
+        assert_eq!(facts.level(player), Some(1));
+        assert_eq!(facts.base_actor_value(player, 6), Some(15.0));
+        assert_ne!(facts.has_spell(player, FormId(1234)), Some(true));
+    }
+
+    #[test]
+    fn damage_and_death_are_read_from_the_same_moment_as_the_other_facts() {
+        use crate::{
+            things::Things,
+            vitals::{Vital, Vitals},
+        };
+        let connection = pack_with_items();
+        let things = Things::two_people(MERCHANT, 0);
+        let mut vitals = Vitals::default();
+        let actor = FormId(ALIVE);
+        let who = (ALIVE, MERCHANT);
+        let left = vitals.take(&things, who, Vital::Health, 10.0).unwrap();
+        let most = vitals.of(ALIVE, Vital::Health).unwrap().most;
+        let stamina = vitals.take(&things, who, Vital::Stamina, 4.0).unwrap();
+        assert!(left > 0.0 && left < most);
+        let mut world = World::new();
+        world.insert_resource(vitals);
+        let hurt = RuntimeConditions::capture(&mut world, None);
+        world
+            .resource_mut::<Vitals>()
+            .take(&things, who, Vital::Health, most)
+            .unwrap();
+        let killed = RuntimeConditions::capture(&mut world, None);
+        for (moment, health) in [(&hurt, left), (&killed, 0.0)] {
+            let facts = EngineFacts::new(&connection, None, None).with_providers(moment);
+            assert_eq!(facts.base_actor_value(actor, 24), Some(most));
+            assert_eq!(facts.actor_value(actor, 24), None);
+            assert_eq!(facts.actor_value_part(actor, 24), Some(health / most));
+            assert_eq!(facts.is_dead(actor), Some(health == 0.0));
+            assert_eq!(facts.is_dead(FormId(PLAYER_REFERENCE)), Some(false));
+            assert_eq!(facts.actor_value_part(actor, 23), None);
+            assert_eq!(facts.actor_value(actor, 26), Some(stamina));
+        }
     }
 
     #[test]

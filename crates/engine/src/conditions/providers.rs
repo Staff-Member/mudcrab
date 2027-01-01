@@ -1,13 +1,15 @@
 //! Optional runtime providers captured with the rest of a condition evaluation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
 use bevy::prelude::{Resource, World};
 
 use super::RuntimeInputs;
-use crate::things::{Holders, Things};
+use crate::things::{Holders, Learned, Things};
+use crate::vitals::Vitals;
+use combat_rules::pool::Pool;
 use condition_rules::{ConditionFunction, RuntimeQuery, UnknownReason};
 use inventory_rules::{inventory::Inventory, worn::Worn};
 
@@ -23,6 +25,9 @@ pub struct RuntimeConditions {
     // saved resource directly, even before the skills menu has synchronized.
     pub(super) player_perks: crate::things::Perks,
     pub(super) player_items: Option<(Inventory, Worn)>,
+    pub(super) growth: Option<inventory_rules::growth::Growth>,
+    pub(super) learned_spells: Vec<u32>,
+    pools: HashMap<u32, [Pool; 3]>,
     functions: Arc<BTreeMap<u16, Arc<Provider>>>,
 }
 
@@ -47,6 +52,16 @@ impl RuntimeConditions {
         &mut self.inputs
     }
 
+    pub(super) fn pool(&self, reference: u32, value: i32) -> Option<Pool> {
+        let slot = match value {
+            24 => 0,
+            25 => 1,
+            26 => 2,
+            _ => return None,
+        };
+        self.pools.get(&reference).map(|pools| pools[slot])
+    }
+
     pub(super) fn capture(world: &mut World, days: Option<f64>) -> Self {
         // silent-ok: the world can have no plugin providers.
         let mut snapshot = world.get_resource::<Self>().cloned().unwrap_or_default();
@@ -63,6 +78,15 @@ impl RuntimeConditions {
         } else {
             None
         };
+        snapshot.growth = world.get_resource::<Learned>().map(|learned| learned.0);
+        snapshot.learned_spells = world
+            .get_resource::<Holders>()
+            .map(|held| held.learned_spells().collect())
+            .unwrap_or_default();
+        snapshot.pools = world
+            .get_resource::<Vitals>()
+            .map(Vitals::pools)
+            .unwrap_or_default();
         snapshot.inputs.capture(world, days);
         snapshot
     }

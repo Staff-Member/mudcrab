@@ -1,7 +1,7 @@
 //! Health, magicka and stamina of the player and of everybody who has been hurt.
 //!
-//! STAND-IN(#1321): effects, perks and what is worn do not change them yet, and scripts and
-//! conditions still see whole ones.
+//! STAND-IN(#1321): perks and worn gear do not change these pools yet. Script modifiers
+//! are kept separately from combat damage and regeneration.
 
 use crate::{
     console::{AppConsoleExt, ConsoleCommand},
@@ -64,6 +64,11 @@ struct Lasting {
 pub struct Vitals(HashMap<u32, Body>);
 
 impl Vitals {
+    /// Snapshot only the values conditions can read, leaving timed effects with the simulation.
+    pub(crate) fn pools(&self) -> HashMap<u32, [Pool; 3]> {
+        self.0.iter().map(|(&id, body)| (id, body.pools)).collect()
+    }
+
     /// What somebody has at most and has left. `None` for who has not been hurt yet.
     pub fn of(&self, reference: u32, vital: Vital) -> Option<&Pool> {
         let body = self.0.get(&reference)?;
