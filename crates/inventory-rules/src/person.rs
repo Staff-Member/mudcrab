@@ -371,6 +371,7 @@ mod tests {
             outfits: [(0x50, vec![robe])].into(),
             // The second one asks for a higher level than the guard has.
             lists: [(0x60, list(5, teeth)), (0x61, list(6, 9))].into(),
+            ..Small::default()
         };
         for id in [0x10, 0x11] {
             let has = belongings(&world, id);

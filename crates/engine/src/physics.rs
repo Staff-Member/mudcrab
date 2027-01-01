@@ -59,7 +59,7 @@ const BASE_CAPSULE_RADIUS: f32 = 28.0;
 /// STAND-IN(#1117): keeps Mudcrab's 100.8 unscaled height until retail skeleton BSBound (`BBX`, 128.0, RF-CC-020) replaces it.
 const BASE_CAPSULE_STANDING_HEIGHT: f32 = 100.8;
 /// Where the bone `Camera1st [Cam1]` of the first person rests above the feet (RF-CAM-008).
-pub(crate) const EYES_ABOVE_FEET: f32 = 120.5;
+pub const EYES_ABOVE_FEET: f32 = 120.5;
 /// Unscaled first-person eye offset above capsule center in Creation units.
 const BASE_EYE_HEIGHT: f32 =
     EYES_ABOVE_FEET - BASE_CAPSULE_STANDING_HEIGHT * 0.5 - PLAYER_CONTROLLER_OFFSET;
@@ -232,15 +232,13 @@ impl MovementProfile {
 }
 
 /// How fast somebody is to the left, to the right, ahead and back, walking and running.
-pub(crate) type Speeds = [[f32; 2]; 4];
+pub type Speeds = [[f32; 2]; 4];
 
 /// The speeds of every movement type by its name in the animations, such as `NPCSneaking`.
 ///
 /// STAND-IN(#1321): the field with that name is not converted. The editor's name of each type in
 /// the game is the same with underscores and `MT` at the end.
-pub(crate) fn speeds_by_state(
-    tables: &WorldTables,
-) -> Result<std::collections::HashMap<String, Speeds>> {
+pub fn speeds_by_state(tables: &WorldTables) -> Result<std::collections::HashMap<String, Speeds>> {
     if !tables.has_table("movement_types") {
         return Ok(default());
     }
@@ -254,15 +252,6 @@ pub(crate) fn speeds_by_state(
         Ok((name.to_owned(), profile.directions()))
     });
     speeds.collect()
-}
-
-/// What the animations say about the player's body.
-#[derive(Resource, Debug, Default, PartialEq)]
-pub(crate) struct PlayerPosture {
-    /// The speeds of what the player does. `None` for the usual ones of the race.
-    pub(crate) speeds: Option<Speeds>,
-    /// How far the eyes are above where they rest.
-    pub(crate) eyes: f32,
 }
 
 /// The `DOBJ` default movement types that the converter exported.
@@ -3474,7 +3463,7 @@ pub struct WalkIntent {
 
 /// WALK sprint toggle; cleared whenever movement or controls stop.
 #[derive(Debug, Clone, Copy, Default, Resource)]
-pub(crate) struct SprintLatch(pub(crate) bool);
+pub struct SprintLatch(pub bool);
 
 /// Horizontal motion and one owner of character flight history.
 #[derive(Debug, Clone, Copy, Default, Component)]
@@ -3489,6 +3478,13 @@ pub struct WalkState {
     /// True for the one tick in which support returned after the air state (retail flag 0x80,
     /// RF-CC-015).
     pub landed: bool,
+}
+
+impl WalkState {
+    /// How fast the player goes, without going up or down.
+    pub fn speed(&self) -> f32 {
+        self.horizontal_velocity.length()
+    }
 }
 
 impl WalkState {
@@ -4110,7 +4106,10 @@ fn walk_camera_follow_system(
     virtual_time: Res<Time<Virtual>>,
     mut camera_clock: CameraClock,
     mode: Res<MoveMode>,
-    (tuning, posture): (Res<MovementTuning>, Option<Res<PlayerPosture>>),
+    (tuning, posture): (
+        Res<MovementTuning>,
+        Option<Res<crate::fight::sneak::PlayerPosture>>,
+    ),
     look: Res<LookIntent>,
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
@@ -4169,7 +4168,7 @@ fn walk_camera_follow_system(
     }
     let feet = pose.shown(fixed.overstep_fraction());
     // silent-ok: without the animations the eyes rest.
-    let bent = posture.map_or(0.0, |posture| posture.eyes) * tuning.actor_scale();
+    let bent = posture.map_or(0.0, |posture| posture.eyes()) * tuning.actor_scale();
     let target = feet + Vec3::Y * (tuning.eye_height + bent);
     if !follow.initialized {
         // The authored startup camera pose is authoritative for the first frame.
@@ -6970,7 +6969,7 @@ fn walk_intent_system(
     held: Option<Res<carry::HeldObject>>,
     carry_tuning: Option<Res<carry::CarryTuning>>,
     overloaded: Option<Res<crate::things::Overloaded>>,
-    posture: Option<Res<PlayerPosture>>,
+    posture: Option<Res<crate::fight::sneak::PlayerPosture>>,
 ) {
     if *mode != MoveMode::Walk || *capture != CursorCapture::Captured {
         return;
@@ -6996,7 +6995,7 @@ fn walk_intent_system(
         .is_some_and(|(held, carry)| carry.blocks_running(held.mass))
         || overloaded.is_some_and(|overloaded| overloaded.0);
     intent.target_speed = if moving {
-        let state = posture.and_then(|posture| posture.speeds);
+        let state = posture.and_then(|posture| posture.speeds());
         tuning.target_speed_of(state.as_ref(), strafe, slow || heavy, sprint.0)
     } else {
         0.0
