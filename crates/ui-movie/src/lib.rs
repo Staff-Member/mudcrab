@@ -8,7 +8,9 @@
 //! The format: SWF File Format Specification, version 19, and the source of the `swf` crate.
 
 pub mod library;
+pub mod pieces;
 pub mod player;
+pub mod raster;
 pub mod script;
 pub mod shape;
 pub mod text;

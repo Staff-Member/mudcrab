@@ -7347,7 +7347,9 @@ checksum = "2896d95c02a80c6d6a5d6e953d479f5ddf2dfdb6a244441010e373ac0fb88971"
 name = "ui-movie"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "game-files",
+ "image 0.25.10",
  "swf",
 ]
 

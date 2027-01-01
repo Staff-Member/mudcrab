@@ -1,6 +1,10 @@
 //! Fonts and text.
 
-use crate::{Box2, Colour, PartId, Point, bounds, colour, pixels, shape};
+use crate::{
+    Box2, Colour, Library, Movie, Part, PartId, Point, bounds, colour, library::Found, pixels,
+    shape,
+};
+use std::sync::Arc;
 use swf::{Encoding, FontFlag, ShapeStyles};
 
 /// A letter. Its outlines are in units of the font, from the base line up is negative.
@@ -180,4 +184,323 @@ pub(crate) fn field(from: &swf::EditText<'_>, words: &'static Encoding) -> Field
         is_read_only: from.is_read_only(),
         longest: from.max_length(),
     }
+}
+
+/// A letter in its place. `at` is where it begins on the base line.
+#[derive(Debug, Clone)]
+pub struct Letter {
+    pub face: Found,
+    pub glyph: usize,
+    pub height: f32,
+    pub at: Point,
+    pub colour: Colour,
+}
+
+/// Fixed text as letters.
+pub fn letters_of(library: &Library, movie: &Arc<Movie>, lines: &[Line]) -> Vec<Letter> {
+    let mut letters = Vec::new();
+    for line in lines {
+        let Some(face) = library.face(movie, line.face) else {
+            continue;
+        };
+        let mut at = line.from;
+        for (glyph, advance) in &line.glyphs {
+            letters.push(Letter {
+                face: face.clone(),
+                glyph: *glyph as usize,
+                height: line.height,
+                at,
+                colour: line.colour,
+            });
+            at[0] += advance;
+        }
+    }
+    letters
+}
+
+/// How a part of a text looks.
+#[derive(Debug, Clone)]
+struct Style {
+    face: Option<Found>,
+    height: f32,
+    colour: Colour,
+    align: Align,
+}
+
+/// The free border around the text of a field, in pixels.
+const BORDER: f32 = 2.0;
+
+/// The letters of a field that says `words`, in the space of the field.
+pub fn lay_out(library: &Library, movie: &Arc<Movie>, field: &Field, words: &str) -> Vec<Letter> {
+    let by_name = || library.face_named(movie, field.face_name.as_deref()?);
+    let face = field.face.and_then(|face| library.face(movie, face));
+    let style = Style {
+        face: face.or_else(by_name),
+        height: field.height,
+        colour: field.colour,
+        align: field.align,
+    };
+    let spans = match field.is_html {
+        true => marked(library, movie, words, &style),
+        false => vec![(words.to_owned(), style)],
+    };
+    let width = field.bounds.max[0] - field.bounds.min[0];
+    let room = width - 2.0 * BORDER - field.left - field.right;
+    let mut page = Page {
+        room,
+        top: field.bounds.min[1] + BORDER,
+        from: field.bounds.min[0] + BORDER + field.left,
+        leading: field.leading,
+        indent: field.indent,
+        wraps: field.wraps && field.has_lines,
+        row: Row::default(),
+        letters: Vec::new(),
+        is_first: true,
+    };
+    page.row.x = field.indent;
+    for (words, style) in &spans {
+        for letter in words.chars() {
+            match letter {
+                '\r' | '\n' if !field.has_lines && !field.is_html => {}
+                '\r' | '\n' => page.end(style, true),
+                letter => page.letter(letter, style),
+            }
+        }
+    }
+    if let Some((_, style)) = spans.last()
+        && !page.row.letters.is_empty()
+    {
+        page.end(style, true);
+    }
+    page.letters
+}
+
+#[derive(Default)]
+struct Row {
+    letters: Vec<Letter>,
+    x: f32,
+    /// Where the last blank was: how many letters came before it, and where it ended.
+    blank: Option<(usize, f32, f32)>,
+    align: Option<Align>,
+    last: Option<u16>,
+}
+
+/// Fills rows from the top.
+struct Page {
+    room: f32,
+    top: f32,
+    from: f32,
+    leading: f32,
+    indent: f32,
+    wraps: bool,
+    row: Row,
+    letters: Vec<Letter>,
+    is_first: bool,
+}
+
+impl Page {
+    fn letter(&mut self, letter: char, style: &Style) {
+        let Some(found) = &style.face else { return };
+        let Some(Part::Face(face)) = found.part() else {
+            return;
+        };
+        let Ok(code) = u16::try_from(u32::from(letter)) else {
+            return;
+        };
+        let Some(index) = face.glyphs.iter().position(|glyph| glyph.code == code) else {
+            return;
+        };
+        self.row.align.get_or_insert(style.align);
+        let pair = self.row.last.map(|last| [last, code]);
+        let pull = pair.and_then(|pair| face.kerning.iter().find(|(codes, _)| *codes == pair));
+        self.row.x += pull.map_or(0.0, |(_, pull)| pull * style.height);
+        let before = self.row.x;
+        let advance = face.glyphs[index].advance * style.height;
+        self.row.x += advance;
+        self.row.last = Some(code);
+        if letter == ' ' {
+            self.row.blank = Some((self.row.letters.len(), before, self.row.x));
+        }
+        self.row.letters.push(Letter {
+            face: found.clone(),
+            glyph: index,
+            height: style.height,
+            at: [before, 0.0],
+            colour: style.colour,
+        });
+        if self.wraps && letter != ' ' && self.row.x > self.room {
+            self.wrap(style);
+        }
+    }
+
+    /// Takes the last word into the next row.
+    fn wrap(&mut self, style: &Style) {
+        let Some((count, width, next)) = self.row.blank.take() else {
+            return;
+        };
+        let rest = self.row.letters.split_off(count);
+        let (x, align, last) = (self.row.x, self.row.align, self.row.last);
+        self.row.x = width;
+        self.end(style, false);
+        // The blank itself is at the end of the row and not seen.
+        let mut rest: Vec<_> = rest.into_iter().skip(1).collect();
+        for letter in &mut rest {
+            letter.at[0] -= next;
+        }
+        self.row = Row {
+            letters: rest,
+            x: x - next,
+            blank: None,
+            align,
+            last,
+        };
+    }
+
+    /// Puts the row in its place.
+    fn end(&mut self, style: &Style, is_paragraph: bool) {
+        let row = std::mem::take(&mut self.row);
+        let tallest = |of: fn(&Face) -> f32| {
+            let each = row.letters.iter().filter_map(|letter| {
+                let Some(Part::Face(face)) = letter.face.part() else {
+                    return None;
+                };
+                Some(of(face) * letter.height)
+            });
+            let own = style.face.as_ref().and_then(Found::part);
+            let own = match own {
+                Some(Part::Face(face)) if row.letters.is_empty() => of(face) * style.height,
+                _ => 0.0,
+            };
+            each.fold(own, f32::max)
+        };
+        let (ascent, descent) = (tallest(|face| face.ascent), tallest(|face| face.descent));
+        let free = (self.room - row.x).max(0.0);
+        let shift = match row.align.unwrap_or(style.align) {
+            Align::Left | Align::Justify => 0.0,
+            Align::Center => free * 0.5,
+            Align::Right => free,
+        };
+        if !self.is_first {
+            self.top += self.leading;
+        }
+        self.is_first = false;
+        let base = self.top + ascent;
+        self.letters
+            .extend(row.letters.into_iter().map(|letter| Letter {
+                at: [self.from + shift + letter.at[0], base],
+                ..letter
+            }));
+        self.top += ascent + descent;
+        self.row.x = if is_paragraph { self.indent } else { 0.0 };
+    }
+}
+
+/// Text with marks for its looks, as `<font face='$Bold' size='20' color='#FFFFFF'>` and
+/// `<p align='center'>`. Other marks are left out.
+fn marked(
+    library: &Library,
+    movie: &Arc<Movie>,
+    words: &str,
+    first: &Style,
+) -> Vec<(String, Style)> {
+    let mut spans: Vec<(String, Style)> = Vec::new();
+    let mut styles = vec![(String::new(), first.clone())];
+    let mut rest = words;
+    let mut say = |words: &str, style: &Style| {
+        if !words.is_empty() {
+            spans.push((plain(words), style.clone()));
+        }
+    };
+    while let Some(begin) = rest.find('<') {
+        let Some(end) = rest[begin..].find('>') else {
+            break;
+        };
+        let now = styles.last().map_or(first, |(_, style)| style).clone();
+        say(&rest[..begin], &now);
+        let mark = rest[begin + 1..begin + end].trim();
+        rest = &rest[begin + end + 1..];
+        let name = mark.split(|letter: char| letter.is_whitespace() || letter == '/');
+        let name = name.clone().next().unwrap_or("").to_ascii_lowercase();
+        if let Some(ended) = mark.strip_prefix('/') {
+            let ended = ended.trim().to_ascii_lowercase();
+            if ended == "p" && !rest.is_empty() {
+                say("\n", &now);
+            }
+            if let Some(at) = styles.iter().rposition(|(name, _)| *name == ended)
+                && at > 0
+            {
+                styles.truncate(at);
+            }
+            continue;
+        }
+        if name == "br" {
+            say("\n", &now);
+            continue;
+        }
+        let mut style = now;
+        for (key, value) in values(&mark[name.len()..]) {
+            match key.as_str() {
+                "face" => style.face = library.face_named(movie, value).or(style.face),
+                "size" => style.height = value.parse().unwrap_or(style.height),
+                "color" => {
+                    let number = u32::from_str_radix(value.trim_start_matches('#'), 16);
+                    if let Ok(number) = number {
+                        let [_, r, g, b] = number.to_be_bytes().map(|part| f32::from(part) / 255.0);
+                        style.colour = [r, g, b, style.colour[3]];
+                    }
+                }
+                "align" => {
+                    style.align = match value.to_ascii_lowercase().as_str() {
+                        "center" => Align::Center,
+                        "right" => Align::Right,
+                        "justify" => Align::Justify,
+                        _ => Align::Left,
+                    };
+                }
+                _ => {}
+            }
+        }
+        if !mark.ends_with('/') {
+            styles.push((name, style));
+        }
+    }
+    let now = styles.last().map_or(first, |(_, style)| style).clone();
+    say(rest, &now);
+    spans
+}
+
+/// The pairs of a mark, as in `a='1' b="2"`.
+fn values(mark: &str) -> Vec<(String, &str)> {
+    let mut values = Vec::new();
+    let mut rest = mark;
+    while let Some((key, after)) = rest.split_once('=') {
+        let after = after.trim_start();
+        let Some(quote) = after
+            .chars()
+            .next()
+            .filter(|first| matches!(first, '"' | '\''))
+        else {
+            break;
+        };
+        let Some((value, next)) = after[1..].split_once(quote) else {
+            break;
+        };
+        values.push((key.trim().to_ascii_lowercase(), value));
+        rest = next;
+    }
+    values
+}
+
+fn plain(words: &str) -> String {
+    let marks = [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&apos;", "'"),
+    ];
+    let mut words = words.replace("&nbsp;", "\u{a0}");
+    for (mark, letter) in marks {
+        words = words.replace(mark, letter);
+    }
+    words.replace("&amp;", "&")
 }

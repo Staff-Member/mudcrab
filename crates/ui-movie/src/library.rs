@@ -26,6 +26,8 @@ const DEEPEST: usize = 8;
 #[derive(Debug, Clone, Default)]
 pub struct Library {
     movies: HashMap<String, Arc<Movie>>,
+    /// Names that the movies use for fonts, in small letters, with the names of the fonts.
+    fonts: HashMap<String, String>,
 }
 
 /// The name of a file without its folders, in small letters.
@@ -62,6 +64,54 @@ impl Library {
             movie = other;
         }
         None
+    }
+
+    /// Reads which font stands for which name, as the game's `fontconfig.txt` says it:
+    /// `map "$ConsoleFont" = "Arial" Normal`. Answers the movies that hold the fonts.
+    pub fn read_fonts(&mut self, config: &str) -> Vec<String> {
+        let mut movies = Vec::new();
+        for line in config.lines() {
+            let mut words = line.split('"');
+            match (words.next().map(str::trim), words.next(), words.nth(1)) {
+                (Some("fontlib"), Some(movie), _) => movies.push(movie.to_owned()),
+                (Some("map"), Some(name), Some(font)) => {
+                    self.fonts
+                        .insert(name.to_ascii_lowercase(), font.to_owned());
+                }
+                _ => {}
+            }
+        }
+        movies
+    }
+
+    /// The font that a part of a movie stands for. Most movies only name theirs.
+    pub fn face(&self, movie: &Arc<Movie>, id: PartId) -> Option<Found> {
+        let found = self.part(movie, id)?;
+        match found.part()? {
+            Part::Face(face) if face.glyphs.is_empty() => {
+                let other = self.face_named(movie, &face.name);
+                other.or(Some(found))
+            }
+            Part::Face(_) => Some(found),
+            _ => None,
+        }
+    }
+
+    /// A font with letters by its own name or the one that the movies use for it.
+    pub fn face_named(&self, movie: &Arc<Movie>, name: &str) -> Option<Found> {
+        let real = self.fonts.get(&name.to_ascii_lowercase());
+        let name = real.map_or(name, String::as_str);
+        let has_letters = |part: &Part| match part {
+            Part::Face(face) => !face.glyphs.is_empty() && face.name.eq_ignore_ascii_case(name),
+            _ => false,
+        };
+        let all = [movie].into_iter().chain(self.movies.values());
+        all.flat_map(|movie| movie.parts.iter().map(move |(id, part)| (movie, id, part)))
+            .find(|(_, _, part)| has_letters(part))
+            .map(|(movie, id, _)| Found {
+                movie: movie.clone(),
+                id: *id,
+            })
     }
 
     /// A part by the name under which a movie gives it away or got it.

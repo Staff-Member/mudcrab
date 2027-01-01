@@ -171,6 +171,8 @@ pub enum Draw<'a> {
     Group {
         filters: &'a [Filter],
         blend: BlendMode,
+        /// For the picture with its filters.
+        tint: Tint,
     },
     GroupEnds,
 }
@@ -498,8 +500,10 @@ fn one<'a>(node: &'a Node, matrix: Matrix, tint: Tint, draws: &mut Vec<Draw<'a>>
         draws.push(Draw::Group {
             filters: &node.filters,
             blend: node.blend,
+            tint,
         });
     }
+    let tint = if is_group { Tint::NONE } else { tint };
     match node.what.part() {
         Some(Part::Clip(_)) => draw(node, matrix, tint, draws),
         Some(Part::Field(field)) => draws.push(Draw::Field {
