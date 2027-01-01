@@ -162,7 +162,12 @@ impl Library {
 
     /// The font that a part of a movie stands for. Most movies only name theirs.
     pub fn face(&self, movie: &Arc<Movie>, id: PartId) -> Option<Found> {
-        let found = self.part(movie, id)?;
+        let Some(found) = self.part(movie, id) else {
+            // Brought in from a movie that only stands for the list of fonts.
+            let mut imported = movie.imports.iter().flat_map(|import| &import.parts);
+            let (_, name) = imported.find(|(known, _)| *known == id)?;
+            return self.face_named(movie, name);
+        };
         match found.part()? {
             Part::Face(face) if face.glyphs.is_empty() => {
                 let other = self.face_named(movie, &face.name);

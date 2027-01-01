@@ -234,8 +234,8 @@ fn field(align: Align, width: f32, wraps: bool) -> Field {
     }
 }
 
-/// Letters as wide as half their height.
-fn words(text: &str, align: Align, width: f32, wraps: bool) -> Vec<(char, [f32; 2])> {
+/// A font whose letters are as wide as half their height.
+fn plain_face() -> Face {
     let glyph = |code: u16| Glyph {
         code,
         outlines: Vec::new(),
@@ -243,16 +243,21 @@ fn words(text: &str, align: Align, width: f32, wraps: bool) -> Vec<(char, [f32; 
     };
     let mut codes: Vec<u16> = (32..127).collect();
     codes.sort_unstable();
-    let face = Face {
+    Face {
         name: "Plain".into(),
         is_bold: false,
         is_italic: false,
         ascent: 0.75,
         descent: 0.25,
         leading: 0.0,
-        glyphs: codes.iter().copied().map(glyph).collect(),
+        glyphs: codes.into_iter().map(glyph).collect(),
         kerning: Vec::new(),
-    };
+    }
+}
+
+fn words(text: &str, align: Align, width: f32, wraps: bool) -> Vec<(char, [f32; 2])> {
+    let face = plain_face();
+    let codes: Vec<u16> = face.glyphs.iter().map(|glyph| glyph.code).collect();
     let field = field(align, width, wraps);
     let (library, player) = play(movie(BTreeMap::from([(1, Part::Face(face))]), vec![]));
     let letters = text::lay_out(&library, player.movie(), &field, text);
@@ -297,4 +302,23 @@ fn new_words_look_like_the_example() {
     assert_eq!(field.dressed("Open\nA < B"), expected);
     field.is_html = false;
     assert_eq!(field.dressed("A < B"), "A < B");
+}
+
+#[test]
+fn a_font_that_a_movie_brings_in_is_found_by_its_name() {
+    let mut menu = movie(BTreeMap::new(), vec![]);
+    menu.imports.push(crate::Import {
+        movie: "list of fonts".into(),
+        parts: vec![(1, "$Menu".into())],
+    });
+    let mut library = Library::default();
+    library.add(
+        "fonts",
+        movie(BTreeMap::from([(7, Part::Face(plain_face()))]), vec![]),
+    );
+    let menu = library.add("menu", menu);
+    assert!(library.face(&menu, 1).is_none());
+    library.read_fonts("map \"$Menu\" = \"Plain\" Normal");
+    assert_eq!(library.face(&menu, 1).unwrap().id, 7);
+    assert!(library.face(&menu, 2).is_none());
 }
