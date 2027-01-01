@@ -162,7 +162,10 @@ fn converted_parameter_shapes_reach_the_provider_for_each_extension_number() {
                 gap.reason == UnknownReason::Fact("the requested animation variable and type"),
             571 | 572 => gap.reason == UnknownReason::Fact("the spell at this casting source"),
             497 => gap.reason == UnknownReason::ParameterMissing(0),
-            _ => gap.reason == UnknownReason::Function,
+            36 | 407 | 664 | 678 => matches!(gap.reason, UnknownReason::Unsettled(_)),
+            143 => gap.reason == UnknownReason::Fact("the actor's current AI process"),
+            170 => gap.reason == UnknownReason::Function,
+            _ => gap.reason == UnknownReason::Fact("the requested interaction observation"),
         }));
     }
     let functions = sources.facts(&captured);
@@ -734,15 +737,22 @@ fn a_scenario_keeps_directed_facts_distinct_and_preserves_missing_data() {
     ])
     .unwrap()
     .unwrap();
-    let actor = state.actors.get_mut(&a).unwrap();
+    let actor = state.interactions.actors.get_mut(&a).unwrap();
     actor.disease_sources = Some(vec![false, true]);
     actor.crime_faction = Some(FormId(81));
     actor.clothing = Some(25.5);
-    state.actors.entry(b).or_default().crime_faction = Some(FormId(81));
     state
+        .interactions
+        .actors
+        .entry(b)
+        .or_default()
+        .crime_faction = Some(FormId(81));
+    state
+        .interactions
         .clearance
         .insert(b, [Some(0.0), Some(4.0), Some(5.0), Some(6.0)]);
     state
+        .interactions
         .legacy
         .insert(b, HashMap::from([("Old".to_owned(), 1.5)]));
     let mut providers = RuntimeConditions::default();
@@ -811,9 +821,9 @@ fn attack_desire_preserves_direction_and_rejects_bad_inputs() {
         .unwrap();
     let a = FormId(1);
     let b = FormId(2);
-    assert_eq!(state.pairs[&(a, b)].attack_desire, Some(0.0));
-    assert_eq!(state.pairs[&(b, a)].attack_desire, Some(-1.0));
-    assert_eq!(state.pairs[&(a, b)].hostile, None);
+    assert_eq!(state.interactions.pairs[&(a, b)].attack_desire, Some(0.0));
+    assert_eq!(state.interactions.pairs[&(b, a)].attack_desire, Some(-1.0));
+    assert_eq!(state.interactions.pairs[&(a, b)].hostile, None);
 }
 
 #[test]
@@ -1188,6 +1198,7 @@ fn observed_actor_fields_are_local_and_missing_values_can_fall_back() {
     .unwrap();
     let mut conflicting = observed.clone();
     conflicting
+        .interactions
         .actors
         .get_mut(&FormId(INSIDE))
         .unwrap()
@@ -1739,7 +1750,7 @@ fn explicit_loaded_flags_and_relation_codes_are_scoped() {
         (player, a, Relation::Ally),
         (a, player, Relation::Friend),
     ] {
-        let pair = &state.pairs[&(from, to)];
+        let pair = &state.interactions.pairs[&(from, to)];
         assert_eq!(pair.relation, Some(expected));
         assert_eq!(pair.hostile, None);
     }
@@ -2174,7 +2185,7 @@ fn documented_legacy_results_do_not_supply_values_for_other_obsolete_functions()
         ask(521, None, None),
         Ok(f32::from(u8::from(cfg!(target_os = "windows"))))
     );
-    for id in [225, 229, 315, 454] {
+    for id in [225, 229, 315, 479, 1028] {
         assert_eq!(ask(id, actor, None), Err(UnknownReason::Function));
     }
 }
@@ -2271,6 +2282,9 @@ fn typed_scenarios_supply_each_activity_and_slot_with_its_own_parameters() {
         "graph-float.200.Rate=0.25",
         "protected.200=1",
         "camera=201",
+        "visible.201.back=0",
+        "visible.201.front=1",
+        "target-linear.200.Z=42",
         "visible.201.right=1",
         "visible.201.left=0",
         "spell.200.right=2,4",
@@ -2306,7 +2320,7 @@ fn typed_scenarios_supply_each_activity_and_slot_with_its_own_parameters() {
     let ask = |id, who, raw, package| {
         let mut test = item(id);
         test.parameters[0].raw = Some(raw);
-        if matches!(id, 27 | 624 | 250 | 625) {
+        if matches!(id, 27 | 624 | 250 | 625 | 524 | 525) {
             test.parameters[0].form = Some(FormId(OUTSIDE));
         }
         if matches!(id, 447 | 675) {
@@ -2324,6 +2338,9 @@ fn typed_scenarios_supply_each_activity_and_slot_with_its_own_parameters() {
     let cases = [
         (27, 0, 1.0),
         (247, 4, 1.0),
+        (524, 0, 0.0),
+        (525, 0, 1.0),
+        (619, 90, 42.0),
         (250, 0, 0.0),
         (325, 75, 1.0),
         (332, 0, 0.0),
@@ -2362,7 +2379,7 @@ fn typed_scenarios_supply_each_activity_and_slot_with_its_own_parameters() {
         (732, 0, 1.0),
         (733, 0, 0.0),
     ];
-    assert_eq!(cases.len(), 39);
+    assert_eq!(cases.len(), 42);
     for (id, raw, expected) in cases {
         assert_eq!(ask(id, INSIDE, raw, 0x333), Ok(expected), "function {id}");
     }
@@ -3887,5 +3904,406 @@ fn get_is_id_compares_the_placed_record_of_a_leveled_actor() {
             let result = evaluate(&[test], scope, &Functions(facts)).strict();
             assert_eq!(result.unwrap(), answer);
         }
+    }
+}
+
+mod additional_context {
+    use super::*;
+    use condition_rules::Facts;
+
+    fn ask(
+        facts: &EngineFacts<'_>,
+        id: u16,
+        actor: u32,
+        first: u32,
+        second: u32,
+    ) -> Result<f32, UnknownReason> {
+        let mut test = item(id);
+        for (param, arg) in test.parameters.iter_mut().zip([first, second]) {
+            param.raw = Some(arg);
+            param.form = (arg != 0).then_some(FormId(arg));
+        }
+        if matches!(id, 53 | 79) {
+            test.parameters[1].text = Some("State".into());
+        }
+        Functions(facts).function(Call {
+            item: &test,
+            scope: Scope {
+                subject: Some(FormId(actor)),
+                ..Scope::default()
+            },
+        })
+    }
+
+    #[test]
+    fn readings_use_actor_counterpart_and_exact_parameter() {
+        let db = pack();
+        let mut live = RuntimeConditions::default();
+        let activity = live.inputs_mut().activity_mut();
+        let id = FormId(INSIDE);
+        let other = FormId(OUTSIDE);
+        activity.faction_ranks.insert((id, FormId(GUARDS)), 5);
+        activity.faction_ranks.insert((other, FormId(GUARDS)), 1);
+        let c = &mut activity.events_context;
+        c.assistance.insert((id, other), true);
+        let a = c.actors.entry(id).or_default();
+        a.rotating = Some(true);
+        a.aggro_radius_violated = Some(false);
+        a.warmth = Some(33.5);
+        a.last_idle = Some(Some(FormId(600)));
+        a.known_shouts = Some(HashSet::from([FormId(601)]));
+        a.permanent_values.insert(24, 110.0);
+        a.script_variables.insert("State".into(), -2.0);
+        a.animation_action = Some(4);
+        a.warning_list = Some(Some(FormId(602)));
+        a.killer_object = Some(None);
+        a.water_object = Some(false);
+        a.broken_lock = Some(false);
+        a.planted_explosive = Some(true);
+        a.crime_enemy = Some(false);
+        a.model_addons = Some(true);
+        a.populated_value_node = Some(false);
+        let facts = EngineFacts::new(&db, None, None).with_providers(&live);
+        for (f, n, v) in [
+            (53, INSIDE, -2.0),
+            (81, 0, 1.0),
+            (118, 0, 0.0),
+            (153, 0, 1.0),
+            (154, 0, 0.0),
+            (219, 0, 4.0),
+            (262, 602, 1.0),
+            (262, 603, 0.0),
+            (304, 0, 0.0),
+            (378, 601, 1.0),
+            (378, 600, 0.0),
+            (409, 600, 0.0),
+            (427, 0, 1.0),
+            (450, 600, 1.0),
+            (450, 601, 0.0),
+            (458, 0, 0.0),
+            (494, 24, 110.0),
+            (519, 0, 0.0),
+            (705, OUTSIDE, 1.0),
+            (735, 0, 33.5),
+        ] {
+            assert_eq!(ask(&facts, f, INSIDE, n, 0), Ok(v), "{f}");
+        }
+        assert_eq!(ask(&facts, 60, INSIDE, GUARDS, OUTSIDE), Ok(4.0));
+        assert_eq!(ask(&facts, 60, OUTSIDE, GUARDS, INSIDE), Ok(-4.0));
+        assert!(ask(&facts, 60, OUTSIDE, TRADERS, INSIDE).is_err());
+        assert!(ask(&facts, 53, INSIDE, OUTSIDE, 0).is_err());
+        assert!(ask(&facts, 494, INSIDE, 25, 0).is_err());
+        assert!(ask(&facts, 705, OUTSIDE, INSIDE, 0).is_err());
+        live.inputs_mut().remove_reference(other);
+        let facts = EngineFacts::new(&db, None, None).with_providers(&live);
+        assert!(ask(&facts, 705, INSIDE, OUTSIDE, 0).is_err());
+        assert_eq!(ask(&facts, 735, INSIDE, 0, 0), Ok(33.5));
+        live.inputs_mut().remove_reference(id);
+        let facts = EngineFacts::new(&db, None, None).with_providers(&live);
+        assert!(ask(&facts, 735, INSIDE, 0, 0).is_err());
+    }
+
+    #[test]
+    fn live_interactions_are_directed_and_leave_old_snapshots_intact() {
+        let db = pack();
+        let mut live = RuntimeConditions::default();
+        let a = FormId(INSIDE);
+        let b = FormId(OUTSIDE);
+        let ctx = &mut live.inputs_mut().activity_mut().interactions;
+        ctx.pairs.insert(
+            (a, b),
+            ActorPair {
+                detected: Some(false),
+                hostile: Some(true),
+                attack_desire: Some(2.5),
+                relation: Some(Relation::Friend),
+                threat_ratio: Some(0.5),
+            },
+        );
+        let actor = ctx.actors.entry(a).or_default();
+        actor.diseased = Some(false);
+        actor.clothing = Some(25.0);
+        actor.procedure = Some(7);
+        actor.load = Some((15.0, 14.0));
+        actor.injured = Some(false);
+        actor.speaking = Some(true);
+        actor.intimidatable = Some(false);
+        actor.reaction = Some(4);
+        actor.previous_hands[1] = Some(6);
+        actor.crime_faction = Some(FormId(7));
+        ctx.actors.entry(b).or_default().crime_faction = Some(FormId(7));
+        ctx.camera.target = Some(b);
+        ctx.camera.distance = Some(12.0);
+        ctx.clearance
+            .insert(b, [Some(0.0), Some(1.0), Some(2.0), Some(3.0)]);
+        ctx.effect = Some((a, true));
+        ctx.player_greeter = Some(a);
+        ctx.last_hostile = Some(b);
+        ctx.physical_hit = Some((b, false));
+        ctx.legacy
+            .insert(b, HashMap::from([("State".to_string(), 7.5)]));
+        let snapshot = live.clone();
+        live.inputs_mut().remove_reference(b);
+        let facts = EngineFacts::new(&db, None, None).with_providers(&snapshot);
+        for (f, n, v) in [
+            (45, OUTSIDE, 0.0),
+            (66, OUTSIDE, 2.5),
+            (719, OUTSIDE, 1.0),
+            (449, OUTSIDE, 3.0),
+            (39, 0, 0.0),
+            (41, 0, 25.0),
+            (143, 0, 7.0),
+            (734, 0, 1.0),
+            (645, 0, 0.0),
+            (141, 0, 1.0),
+            (655, 0, 0.0),
+            (305, 0, 4.0),
+            (664, 1, 6.0),
+            (652, OUTSIDE, 1.0),
+            (407, 4, 12.0),
+            (515, 0, 0.0),
+            (516, 0, 1.0),
+            (517, 0, 2.0),
+            (518, 0, 3.0),
+            (724, 0, 1.0),
+            (123, 0, 1.0),
+            (674, 0, 0.0),
+            (79, OUTSIDE, 7.5),
+        ] {
+            assert_eq!(ask(&facts, f, INSIDE, n, 0), Ok(v), "{f}");
+        }
+        assert_eq!(ask(&facts, 678, PLAYER_REFERENCE, OUTSIDE, 0), Ok(1.0));
+        assert!(ask(&facts, 66, OUTSIDE, INSIDE, 0).is_err());
+        let after = EngineFacts::new(&db, None, None).with_providers(&live);
+        for (f, n) in [(66, OUTSIDE), (407, 4), (515, 0), (674, 0), (652, OUTSIDE)] {
+            assert!(ask(&after, f, INSIDE, n, 0).is_err(), "{f}");
+        }
+        let overlay = scenario::console_scenario(&["speaking.200=0"])
+            .unwrap()
+            .unwrap();
+        let observed = facts.with_scenario(overlay);
+        assert_eq!(ask(&observed, 141, INSIDE, 0, 0), Ok(0.0));
+        assert_eq!(ask(&observed, 66, INSIDE, OUTSIDE, 0), Ok(2.5));
+    }
+
+    #[test]
+    fn frame_duration_belongs_to_the_captured_moment() {
+        let sources = sources();
+        let mut world = World::new();
+        let mut clock = bevy::prelude::Time::<()>::default();
+        clock.advance_by(std::time::Duration::from_millis(250));
+        world.insert_resource(clock);
+        let before = Moment::now(&mut world);
+        world
+            .resource_mut::<bevy::prelude::Time>()
+            .advance_by(std::time::Duration::from_millis(125));
+        let after = Moment::now(&mut world);
+        assert_eq!(ask(&sources.facts(&before), 12, INSIDE, 0, 0), Ok(0.25));
+        assert_eq!(ask(&sources.facts(&after), 12, INSIDE, 0, 0), Ok(0.125));
+    }
+
+    #[test]
+    fn observations_preserve_explicit_zero_and_reject_incomplete_sets() {
+        let db = pack();
+        let scenario = scenario::console_scenario(&[
+            "frame-seconds=0.125",
+            "teammates=0",
+            "warmth.200=25",
+            "permanent.200.24=12",
+            "known-shouts.200=none",
+            "assistance.200.201=0",
+            "used-item=none",
+            "legacy-variable.200.State=9",
+            "magnitudes.200.1=none",
+        ])
+        .unwrap()
+        .unwrap();
+        let facts = EngineFacts::new(&db, None, None).with_scenario(scenario);
+        for (f, arg, value) in [
+            (12, 0, 0.125),
+            (454, 0, 0.0),
+            (735, 0, 25.0),
+            (494, 24, 12.0),
+            (378, 1, 0.0),
+            (705, OUTSIDE, 0.0),
+            (246, 1, 0.0),
+            (53, INSIDE, 9.0),
+        ] {
+            assert_eq!(ask(&facts, f, INSIDE, arg, 0), Ok(value), "{f}");
+        }
+        assert!(ask(&facts, 735, OUTSIDE, 0, 0).is_err());
+        for bad in [
+            "magnitudes.200.1=1,NaN",
+            "known-shouts.200=1,",
+            "frame-seconds=-1",
+            "rotating.200=2",
+        ] {
+            assert!(scenario::console_scenario(&[bad]).is_err(), "{bad}");
+        }
+        assert!(scenario::console_scenario(&["warmth.200=1", "warmth.200=2"]).is_err());
+    }
+
+    #[test]
+    fn spell_usage_requires_a_unique_effect_and_complete_readings() {
+        let db = pack();
+        insert(&db, 0x888, "SPEL", vec![(*b"EFID", link(1))]);
+        insert(
+            &db,
+            0x889,
+            "SPEL",
+            vec![(*b"EFID", link(1)), (*b"EFID", link(2))],
+        );
+        let mut live = RuntimeConditions::default();
+        let actor = live
+            .inputs_mut()
+            .activity_mut()
+            .events_context
+            .actors
+            .entry(FormId(INSIDE))
+            .or_default();
+        actor.magnitudes.insert(FormId(1), vec![1.0, 2.5, -1.5]);
+        actor.magnitudes.insert(FormId(2), vec![100.0]);
+        let facts = EngineFacts::new(&db, None, None).with_providers(&live);
+        assert_eq!(ask(&facts, 552, INSIDE, 0x888, 0), Ok(2.0));
+        assert!(ask(&facts, 552, OUTSIDE, 0x888, 0).is_err());
+        assert!(ask(&facts, 552, INSIDE, 0x889, 0).is_err());
+        assert!(ask(&facts, 454, INSIDE, 0, 0).is_err());
+    }
+
+    #[test]
+    fn absent_packed_selectors_do_not_imply_a_console_default() {
+        let db = pack();
+        let mut live = RuntimeConditions::default();
+        let query = |live: &RuntimeConditions| {
+            let facts = EngineFacts::new(&db, None, None).with_providers(live);
+            Functions(&facts).function(Call {
+                item: &item(98),
+                scope: Scope::default(),
+            })
+        };
+        live.inputs_mut()
+            .activity_mut()
+            .events_context
+            .disabled_controls = Some([true; 7]);
+        assert!(matches!(query(&live), Err(UnknownReason::Unsettled(_))));
+        live.inputs_mut()
+            .activity_mut()
+            .events_context
+            .disabled_controls = Some([false; 7]);
+        assert_eq!(query(&live), Ok(0.0));
+    }
+
+    #[test]
+    fn player_history_settings_and_extension_version_require_evidence() {
+        let db = pack();
+        insert(
+            &db,
+            0x888,
+            "FACT",
+            vec![(*b"XNAM", [link(0x889), link(0), link(3)].concat())],
+        );
+        insert(&db, 0x889, "FACT", vec![]);
+        let mut live = RuntimeConditions::default();
+        let c = &mut live.inputs_mut().activity_mut().events_context;
+        c.frame_seconds = Some(0.25);
+        c.extension_version = Some([2, 3, 1, 42]);
+        c.default_class = Some(FormId(123));
+        c.disabled_controls = Some([true, false, false, false, false, false, false]);
+        c.ignores_crime = Some(false);
+        c.teammates = Some(2);
+        c.used_item = Some(Some(FormId(123)));
+        c.idle_done_once = Some(true);
+        c.camera_mode = Some(2);
+        c.camera_target_height = Some(53.0);
+        c.faction_attacks.insert(FormId(123), 4);
+        c.faction_murders.insert(FormId(123), 1);
+        c.stolen_value.insert(FormId(123), 47);
+        c.faction_enemies.insert(FormId(123), false);
+        let facts = EngineFacts::new(&db, None, None).with_providers(&live);
+        let empty = EngineFacts::new(&db, None, None);
+        for (f, n, v) in [
+            (12, 0, 0.25),
+            (98, 1, 1.0),
+            (192, 0, 0.0),
+            (195, 123, 1.0),
+            (197, 123, 0.0),
+            (199, 123, 4.0),
+            (224, 0, 2.0),
+            (228, 123, 1.0),
+            (235, 0, 53.0),
+            (246, 123, 1.0),
+            (318, 0, 1.0),
+            (373, 123, 47.0),
+            (454, 0, 2.0),
+            (1024, 0, 2.0),
+            (1025, 0, 3.0),
+            (1026, 0, 1.0),
+            (1027, 0, 42.0),
+        ] {
+            assert_eq!(ask(&facts, f, INSIDE, n, 0), Ok(v), "{f}");
+            assert!(ask(&empty, f, INSIDE, n, 0).is_err(), "{f}");
+        }
+        assert!(ask(&facts, 98, INSIDE, 0, 1).is_err());
+        assert!(ask(&facts, 373, INSIDE, 124, 0).is_err());
+        assert_eq!(ask(&facts, 410, INSIDE, 0x888, 0x889), Ok(3.0));
+        assert_eq!(ask(&facts, 410, INSIDE, 0x889, 0x888), Ok(0.0));
+        assert!(ask(&facts, 1028, INSIDE, 0, 0).is_err());
+    }
+
+    #[test]
+    fn scenario_perk_event_replaces_the_whole_live_invocation() {
+        let db = pack();
+        let mut live = RuntimeConditions::default();
+        live.inputs_mut().activity_mut().events_context.perk = Some(PerkEvent::MagicSkill(18));
+        let scenario = scenario::console_scenario(&["perk-event.alchemy.1=9,10"])
+            .unwrap()
+            .unwrap();
+        let facts = EngineFacts::new(&db, None, None)
+            .with_providers(&live)
+            .with_scenario(scenario);
+        assert_eq!(ask(&facts, 500, INSIDE, 0, 0), Ok(1.0));
+        assert_eq!(ask(&facts, 501, INSIDE, 9, 0), Ok(1.0));
+        assert!(ask(&facts, 681, INSIDE, 18, 0).is_err());
+        assert!(
+            scenario::console_scenario(&["perk-event.magic=18", "perk-event.alchemy.0=none"])
+                .is_err()
+        );
+        assert!(scenario::console_scenario(&["perk-event.tempering.2=none"]).is_err());
+    }
+
+    #[test]
+    fn perk_inputs_do_not_leak_between_invocations() {
+        let db = pack();
+        let mut live = RuntimeConditions::default();
+        let check = |live: &RuntimeConditions, f, n| {
+            let facts = EngineFacts::new(&db, None, None).with_providers(live);
+            ask(&facts, f, INSIDE, n, 0)
+        };
+        let keys = HashSet::from([FormId(9)]);
+        live.inputs_mut().activity_mut().events_context.perk = Some(PerkEvent::Alchemy {
+            poison: true,
+            effect_keywords: keys.clone(),
+        });
+        assert_eq!(check(&live, 500, 0), Ok(1.0));
+        assert_eq!(check(&live, 501, 9), Ok(1.0));
+        assert_eq!(check(&live, 501, 8), Ok(0.0));
+        let captured = live.clone();
+        live.inputs_mut().activity_mut().events_context.perk = Some(PerkEvent::Tempering {
+            enchanted: true,
+            item_keywords: keys.clone(),
+        });
+        assert_eq!(check(&live, 660, 9), Ok(1.0));
+        assert!(check(&live, 501, 9).is_err());
+        assert!(check(&captured, 660, 9).is_err());
+        live.inputs_mut().activity_mut().events_context.perk = Some(PerkEvent::MagicSkill(18));
+        assert_eq!(check(&live, 681, 18), Ok(1.0));
+        live.inputs_mut().activity_mut().events_context.perk = Some(PerkEvent::SkillUse {
+            action: 3,
+            object_keywords: keys,
+        });
+        assert_eq!(check(&live, 691, 9), Ok(1.0));
+        assert_eq!(check(&live, 692, 3), Ok(1.0));
+        assert_eq!(check(&live, 692, 4), Ok(0.0));
+        assert!(check(&live, 681, 18).is_err());
     }
 }

@@ -411,7 +411,9 @@ async fn warm_repair_rejects_cached_dash_and_underscore_companions() {
                     Entry::new("textures/rejected_only.dds", &bad),
                 ],
             );
-            let config = fixture.config();
+            let mut config = fixture.config();
+            // The samples are textures, which a conversion leaves in their archives otherwise.
+            config.extract_all_archive_files = true;
             publish(config.clone()).await;
             let original_plugins = database_provenance(&fixture.output);
             assert_eq!(original_plugins.len(), 3);
@@ -585,6 +587,7 @@ async fn ignored_input_extensions_publish_counts_and_one_notice_across_resume() 
             "Good.bsa",
             &[
                 Entry::new("textures/shared.dds", &healthy),
+                Entry::new("strings/good_english.strings", &[0; 8]),
                 Entry::new("interface/archived.SWF", b"unsupported movie"),
                 Entry::new("meshes/archived.tri", b"unsupported morph"),
                 Entry::new(
@@ -647,7 +650,7 @@ async fn failed_archive_payload_keeps_its_completed_ignored_input_counts() {
     let fixture = Fixture::new(Selection::Automatic);
     let mut archive = bsa::v105(
         &[
-            Entry::new("textures/corrupt.dds", &vec![0u8; 1234]),
+            Entry::new("meshes/corrupt.nif", &vec![0u8; 1234]),
             Entry::new("interface/lost.SWF", b"unsupported movie"),
         ],
         bsa::Compression::Zlib,

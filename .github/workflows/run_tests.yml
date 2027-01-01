@@ -950,8 +950,10 @@ jobs:
     needs: [orchestrate]
     if: needs.orchestrate.outputs.check_rust == 'true'
     runs-on: ubuntu-latest
-    # Cold release builds can take ~34 minutes; kache + mold reuse compiled crates on warm runs.
+    # The quick profile builds the engine without link-time optimization, which took most of the time.
     timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -974,22 +976,22 @@ jobs:
       - name: Setup kache compiler cache
         uses: kunobi-ninja/kache-action@v1
         with:
-          # Release performance tests compile a different profile than clippy or test_build.
-          cache-key-prefix: kache-release-perf
+          # These tests compile a different profile than clippy or test_build.
+          cache-key-prefix: kache-quick-perf
 
-      - name: Run release performance budgets
-        run: cargo test --locked --release -p dummy-content --test performance -- --ignored --nocapture --test-threads=1
+      - name: Run performance budgets
+        run: cargo test --locked --profile quick -p dummy-content --test performance -- --ignored --nocapture --test-threads=1
         env:
           # Fixture generation syncs every file. Keep runner disk-flush latency
           # out of the generator budgets without relaxing their thresholds.
           TMPDIR: /dev/shm
 
-      - name: Run release grass budgets
-        run: cargo test --locked --release -p engine --test grass_performance -- --ignored --nocapture --test-threads=1
+      - name: Run grass budgets
+        run: cargo test --locked --profile quick -p engine --test grass_performance -- --ignored --nocapture --test-threads=1
 
-      - name: Run release coloured grass budgets
+      - name: Run coloured grass budgets
         if: success() || failure()
-        run: cargo test --locked --release -p engine --lib grass::generation::tests::performance_coloured_terrain_generation -- --ignored --exact --nocapture --test-threads=1
+        run: cargo test --locked --profile quick -p engine --lib grass::generation::tests::performance_coloured_terrain_generation -- --ignored --exact --nocapture --test-threads=1
 
   tests_pass:
     needs:
