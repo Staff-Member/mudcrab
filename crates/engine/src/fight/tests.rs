@@ -24,7 +24,12 @@ fn app(flags: u32) -> (App, Entity, Entity) {
 }
 
 fn blow(app: &mut App, who: Entity, by: Entity, health: f32) {
-    app.world_mut().write_message(Struck { who, by, health });
+    app.world_mut().write_message(Struck {
+        who,
+        by,
+        health,
+        blocked: None,
+    });
     app.update();
 }
 
@@ -75,6 +80,7 @@ fn a_dead_player_lives_on_if_nothing_was_saved() {
         who: player,
         by: one,
         health: 500.0,
+        blocked: None,
     });
     app.update();
     assert!(app.world().resource::<Vitals>().player_is_dead());
@@ -140,4 +146,38 @@ fn the_display_knows_the_foe_for_some_time() {
     app.world_mut().resource_mut::<Time>().advance_by(time);
     app.update();
     assert_eq!(app.world().resource::<Foe>().who, None);
+}
+
+#[test]
+fn a_blow_with_power_goes_where_the_player_goes() {
+    let event = |x: f32, z: f32| power_event(Vec3::new(x, 0.0, z), false);
+    assert_eq!(event(0.0, 0.0), "attackPowerStartInPlace");
+    assert_eq!(event(0.0, -1.0), "attackPowerStartForward");
+    assert_eq!(event(0.0, 1.0), "attackPowerStartBackward");
+    assert_eq!(event(0.8, -0.2), "attackPowerStartRight");
+    assert_eq!(event(-0.8, 0.2), "attackPowerStartLeft");
+    let bare = power_event(Vec3::X, true);
+    assert_eq!(bare, "attackPowerStartForwardH2HRightHand");
+}
+
+#[test]
+fn a_guard_takes_stamina() {
+    let (mut app, who, by) = app(0);
+    app.add_systems(Update, hold_off);
+    let stamina = |app: &App| {
+        let pool = app.world().resource::<Vitals>().of(0x14, Vital::Stamina);
+        pool.map(|pool| (1.0 - pool.part()) * 50.0)
+    };
+    let blow = |blocked| Struck {
+        who,
+        by,
+        health: 1.0,
+        blocked,
+    };
+    app.world_mut().write_message(blow(None));
+    app.update();
+    assert_eq!(stamina(&app), Some(0.0));
+    app.world_mut().write_message(blow(Some(20.0)));
+    app.update();
+    assert_eq!(stamina(&app), Some(5.0));
 }

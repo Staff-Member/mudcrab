@@ -4,8 +4,8 @@
 //! it. The player has the graph of the first person.
 //!
 //! STAND-IN(#1321): everybody who is struck fights back, until one of both is dead or far away.
-//! Nobody starts a fight, calls for help, flees, blocks or shoots, and all hits count as those of
-//! an attack without power.
+//! Nobody starts a fight, calls for help, flees or shoots, and only the player blocks and strikes
+//! with power.
 
 use crate::{
     actor_behavior::{Behaving, Lives, OwnArms},
@@ -13,7 +13,7 @@ use crate::{
     actors::Actor,
     door_crossing::DoorCrossing,
     papyrus_host::PLAYER_REFERENCE,
-    physics::{PlayerBody, PlayerInput, WalkState},
+    physics::{PlayerBody, PlayerInput, WalkIntent, WalkState},
     routines::{Hunts, RoutineSet},
     streaming::PendingAssetProfile,
     things::{Holders, Things},
@@ -23,7 +23,7 @@ use crate::{
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 use combat_rules::{
-    hit::{Blow, Difficulty, Striker, Target, fall, strike},
+    hit::{Blow, Difficulty, Striker, Target, block_cost, fall, power_cost, strike},
     weapon::{Attack, Hold},
 };
 use std::f32::consts::PI;
@@ -34,6 +34,8 @@ const LOST: f32 = 4096.0;
 const WIDTH: f32 = 20.0;
 /// How far to each side a blow goes that has no data, in degrees.
 const USUAL_WIDTH: f32 = 35.0;
+/// The place of blocking among the skills.
+const BLOCK: usize = 3;
 /// Seconds between two blows of somebody.
 const PAUSE: [f32; 2] = [0.4, 1.6];
 /// Seconds that somebody takes to fall.
@@ -50,7 +52,17 @@ pub struct Hands {
     pub drawn: bool,
     /// The weapon that the animations know of.
     holds: Option<u32>,
+    /// Seconds since the button went down for a blow that has not begun.
+    waits: Option<f32>,
+    /// The blow with power that was the last one. `None` after a usual one.
+    power: Option<Attack>,
+    blocks: bool,
 }
+
+/// Seconds that the button is down before a blow has power.
+///
+/// STAND-IN(#1321): `fInitialPowerAttackDelay` is not read, and its value is unverified.
+const UNTIL_POWER: f32 = 0.3;
 
 /// Whom the player fights, for the display.
 #[derive(Resource, Debug, Default, PartialEq)]
@@ -96,7 +108,11 @@ struct Struck {
     who: Entity,
     by: Entity,
     health: f32,
+    /// What a guard kept away.
+    blocked: Option<f32>,
 }
+
+type View<'w, 's> = Query<'w, 's, &'static GlobalTransform, With<StreamingCamera>>;
 
 pub struct FightPlugin;
 
@@ -112,6 +128,7 @@ impl Plugin for FightPlugin {
                     hit_the_ground,
                     (player_strikes, others_strike),
                     name_foe,
+                    hold_off,
                     suffer,
                     fight,
                     fall_down,
@@ -142,37 +159,94 @@ fn use_hands(
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     (time, input): (Res<Time<Virtual>>, PlayerInput),
     (things, holders): (Res<Things>, Res<Holders>),
+    (walk, view): (Option<Res<WalkIntent>>, View),
+    mut vitals: ResMut<Vitals>,
     mut hands: ResMut<Hands>,
     mut arms: Query<&mut Behaving, With<OwnArms>>,
 ) {
-    let Ok(mut arms) = arms.single_mut() else {
+    let (Ok(mut arms), Some(buttons)) = (arms.single_mut(), buttons) else {
         return;
     };
     if time.is_paused() || !input.moves_player() {
         return;
     }
-    let strikes = buttons.is_some_and(|buttons| buttons.just_pressed(MouseButton::Left));
+    let strikes = buttons.just_pressed(MouseButton::Left);
     let turns = keys.just_pressed(KeyCode::KeyR) || (strikes && !hands.drawn);
     let weapon = things.held_weapon(&holders);
     let form = weapon.map(|(form, _)| form);
+    let weapon = weapon.map(|(_, weapon)| weapon);
     let changes = hands.drawn && form != hands.holds;
     if turns {
         hands.drawn = !hands.drawn;
     }
     if turns || changes {
-        hands.holds = form;
-        arms.set(
-            "iRightHandType",
-            hand_type(weapon.map(|(_, weapon)| weapon.hold)),
-        );
+        (hands.holds, hands.waits, hands.blocks) = (form, None, false);
+        arms.set("iRightHandType", hand_type(weapon.map(|it| it.hold)));
         arms.set("iRightHandEquipped", 1.0);
         debug!(
             "the player's hands are drawn: {}, with {form:x?}",
             hands.drawn
         );
         arms.send(if hands.drawn { "WeapEquip" } else { "Unequip" });
-    } else if strikes {
+        return;
+    }
+    if !hands.drawn {
+        return;
+    }
+    let blocks = buttons.pressed(MouseButton::Right) && things.guard(&holders).is_some();
+    if blocks != hands.blocks {
+        hands.blocks = blocks;
+        arms.send(if blocks { "blockStart" } else { "blockStop" });
+    }
+    if blocks {
+        // STAND-IN(#1321): a blow with the shield or the handle is missing.
+        hands.waits = None;
+        return;
+    }
+    if strikes {
+        hands.waits = Some(0.0);
+    }
+    let Some(waits) = &mut hands.waits else {
+        return;
+    };
+    *waits += time.delta_secs();
+    let is_long = *waits >= UNTIL_POWER;
+    if !is_long && buttons.pressed(MouseButton::Left) {
+        return;
+    }
+    hands.waits = None;
+    let stamina = vitals.of(PLAYER_REFERENCE, Vital::Stamina);
+    let is_strong = stamina.is_none_or(|stamina| !stamina.is_empty());
+    let attack = (is_long && is_strong).then(|| {
+        let wish = walk.map_or(Vec3::ZERO, |walk| walk.wish_dir);
+        let view = view.single().map_or(Quat::IDENTITY, |view| view.rotation());
+        let event = power_event(view.inverse() * wish, weapon.is_none());
+        things.attack_called(PLAYER_BASE, event).cloned()
+    });
+    hands.power = attack.flatten();
+    let Some(attack) = &hands.power else {
         arms.send("attackStart");
+        return;
+    };
+    arms.send(&attack.event);
+    // silent-ok: bare hands have no weight.
+    let weight = weapon.map_or(0.0, |weapon| weapon.weight);
+    let cost = power_cost(weight, attack.stamina_mult, things.fight_settings());
+    let player = (PLAYER_REFERENCE, PLAYER_BASE);
+    vitals.take(&things, player, Vital::Stamina, cost);
+}
+
+/// The blow with power for the way that the player goes, seen from the player.
+fn power_event(way: Vec3, is_bare: bool) -> &'static str {
+    let (right, ahead) = (way.x, -way.z);
+    match () {
+        // Bare hands have no other one.
+        () if is_bare => "attackPowerStartForwardH2HRightHand",
+        () if way.length() < 0.1 => "attackPowerStartInPlace",
+        () if ahead.abs() >= right.abs() && ahead > 0.0 => "attackPowerStartForward",
+        () if ahead.abs() >= right.abs() => "attackPowerStartBackward",
+        () if right > 0.0 => "attackPowerStartRight",
+        () => "attackPowerStartLeft",
     }
 }
 
@@ -215,7 +289,7 @@ type Standing = (With<Lives>, Without<Falls>, Without<PendingAssetProfile>);
 
 fn player_strikes(
     arms: Query<&Behaving, With<OwnArms>>,
-    camera: Query<&GlobalTransform, With<StreamingCamera>>,
+    (camera, hands): (View, Res<Hands>),
     (player, physics): (Query<Entity, With<PlayerBody>>, ReadRapierContext),
     others: Query<(Entity, &GlobalTransform, &Actor), Standing>,
     (things, holders): (Res<Things>, Res<Holders>),
@@ -227,9 +301,7 @@ fn player_strikes(
         return;
     };
     let settings = things.fight_settings();
-    let weapon = things
-        .best_weapon(&holders.player)
-        .map(|(_, weapon)| weapon);
+    let weapon = things.held_weapon(&holders).map(|(_, weapon)| weapon);
     let Some((skills, unarmed)) = things.fight_skills(PLAYER_BASE) else {
         debug!("the player cannot strike: the strength is not known");
         return;
@@ -269,10 +341,11 @@ fn player_strikes(
         unarmed: unarmed.damage,
         critical: 0.0,
     };
+    let power = hands.power.as_ref();
     let blow = Blow {
         weapon,
-        mult: 1.0,
-        is_power: false,
+        mult: power.map_or(1.0, |power| power.damage_mult),
+        is_power: power.is_some(),
         is_sneak: false,
         dice: dice(&mut seed),
     };
@@ -296,6 +369,7 @@ fn player_strikes(
         who,
         by: player,
         health: harm.health,
+        blocked: harm.blocked,
     });
 }
 
@@ -303,6 +377,7 @@ fn others_strike(
     fighters: Query<(Entity, &Actor, &Fighter, &Behaving, &GlobalTransform), Standing>,
     places: Query<(&GlobalTransform, Has<PlayerBody>)>,
     (things, holders): (Res<Things>, Res<Holders>),
+    (hands, view): (Res<Hands>, View),
     mut struck: MessageWriter<Struck>,
     mut seed: Local<u32>,
 ) {
@@ -348,10 +423,16 @@ fn others_strike(
         let (armor, pieces) = own.map_or((0.0, 0), |(skills, _)| {
             things.armor(holders.worn.forms(), &skills, true)
         });
+        // STAND-IN(#1321): from how far to the side a blow can be blocked is unverified.
+        let sees = view.single().is_ok_and(|view| view.forward().dot(to) < 0.0);
+        let guard = (is_player && hands.blocks && sees)
+            .then(|| things.guard(&holders))
+            .flatten();
         let target = Target {
             is_player,
             armor,
             pieces,
+            guard: guard.zip(own.map(|(skills, _)| skills[BLOCK])),
             ..default()
         };
         let harm = strike(&striker, &blow, &target, Difficulty::default(), settings);
@@ -359,6 +440,7 @@ fn others_strike(
             who: fighter.foe,
             by,
             health: harm.health,
+            blocked: harm.blocked,
         });
     }
 }
@@ -406,6 +488,27 @@ type Sufferers<'w, 's> = Query<
     ),
     (Without<Dead>, Without<Falls>),
 >;
+
+/// Lets the arms of the player shake behind the guard, and takes the stamina for it.
+fn hold_off(
+    mut blows: MessageReader<Struck>,
+    players: Query<(), With<PlayerBody>>,
+    mut arms: Query<&mut Behaving, With<OwnArms>>,
+    things: Res<Things>,
+    mut vitals: ResMut<Vitals>,
+) {
+    for blow in blows.read().filter(|blow| players.contains(blow.who)) {
+        let Some(blocked) = blow.blocked else {
+            continue;
+        };
+        let cost = block_cost(blocked, things.fight_settings());
+        let player = (PLAYER_REFERENCE, PLAYER_BASE);
+        vitals.take(&things, player, Vital::Stamina, cost);
+        for mut arms in &mut arms {
+            arms.send("blockHitStart");
+        }
+    }
+}
 
 /// Takes the health away, and lets whoever is struck answer.
 fn suffer(

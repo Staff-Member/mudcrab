@@ -36,6 +36,7 @@ use bevy_rapier3d::prelude::{
 use color_eyre::eyre::{Result, eyre};
 use combat_rules::{
     actor::{Class, Race, SKILLS, Three},
+    hit::Guard,
     weapon::{Attack, Hold, Weapon},
 };
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
@@ -678,6 +679,28 @@ impl Things {
             }
         }
         plain.last().copied()
+    }
+
+    /// The attack of somebody that the animations call this, whatever the letters' size.
+    pub fn attack_called(&self, base: u32, event: &str) -> Option<&Attack> {
+        let attacks = self.attacks.get(&person::stats(self, base)?.race?)?;
+        attacks
+            .iter()
+            .find(|attack| attack.event.eq_ignore_ascii_case(event))
+    }
+
+    /// What the player can block with. `None` for bare hands.
+    pub fn guard(&self, holders: &Holders) -> Option<Guard> {
+        let shield = holders.worn.forms().find_map(|form| {
+            let item = self.item(form).filter(|item| item.places.left)?;
+            match item.strength {
+                Some(Strength::Armor(armor)) => Some(Guard::Shield(armor)),
+                _ => None,
+            }
+        });
+        let weapon = || self.held_weapon(holders);
+        let weapon = || weapon().map(|(_, weapon)| Guard::Weapon(weapon.damage));
+        shield.or_else(weapon)
     }
 
     /// The weapon that the player holds. `None` for bare hands.

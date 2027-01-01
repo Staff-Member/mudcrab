@@ -217,6 +217,8 @@ mod tests {
                 value: 7,
                 weight: 0.5,
                 strength: (kind == Kind::Ammo).then_some(Strength::Damage(f32::from_bits(3))),
+                places: Places::default(),
+                is_heavy: None,
                 is_food: false,
                 taken: Some(9),
                 put: None,
@@ -230,8 +232,15 @@ mod tests {
         let sword = [bytes(&[25, 9.0f32.to_bits()]), vec![7, 0]].concat();
         let sword = read(b"WEAP", &[(b"DATA", sword)]).unwrap();
         assert_eq!(sword.strength, Some(Strength::Damage(7.0)));
-        let armor = read(b"ARMO", &[(b"DNAM", bytes(&[2050]))]).unwrap();
+        assert_eq!((sword.places, sword.is_heavy), (Places::RIGHT, None));
+        let fields = [(b"DNAM", bytes(&[2050])), (b"BOD2", bytes(&[0x4, 1]))];
+        let armor = read(b"ARMO", &fields).unwrap();
         assert_eq!(armor.strength, Some(Strength::Armor(20.5)));
+        assert_eq!(armor.places, Places::of_body(0x4));
+        assert_eq!(armor.is_heavy, Some(true));
+        let clothes = read(b"ARMO", &[(b"BODT", bytes(&[0x2, 0, 2]))]).unwrap();
+        assert_eq!(clothes.places, Places::of_body(0x2));
+        assert_eq!(clothes.is_heavy, None);
     }
 
     #[test]

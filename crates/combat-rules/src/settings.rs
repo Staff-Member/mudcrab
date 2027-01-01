@@ -67,6 +67,11 @@ settings! {
     health_wait = "fDamagedHealthRegenDelay", 0.5;
     magicka_wait = "fDamagedMagickaRegenDelay", 0.5;
     stamina_wait = "fDamagedStaminaRegenDelay", 0.5;
+    attack_stamina = "fStaminaAttackWeaponBase", 20.0;
+    attack_stamina_weight = "fStaminaAttackWeaponMult", 1.0;
+    power_stamina = "fPowerAttackStaminaPenalty", 2.0;
+    block_stamina = "fStaminaBlockBase", 0.0;
+    block_stamina_damage = "fStaminaBlockDmgMult", 0.25;
     /// Units that the player falls without harm.
     fall_harmless = "fJumpFallHeightMin", 600.0;
     fall_mult = "fJumpFallHeightMult", 0.1;

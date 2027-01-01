@@ -82,8 +82,8 @@ impl Difficulty {
 pub struct Harm {
     /// What the health loses.
     pub health: f32,
-    /// The part that the guard took, from 0 to 1.
-    pub blocked: f32,
+    /// What the guard kept away. `None` for somebody without one.
+    pub blocked: Option<f32>,
     pub is_critical: bool,
 }
 
@@ -133,6 +133,22 @@ pub fn fall(height: f32, settings: &Settings) -> f32 {
     (too_far * settings.fall_mult).powf(settings.fall_exponent)
 }
 
+/// The stamina that a blow with power takes, by the weight of the weapon and the factor of the
+/// attack.
+///
+/// STAND-IN(#1321): how the settings make the number is unverified.
+pub fn power_cost(weight: f32, mult: f32, settings: &Settings) -> f32 {
+    let usual = settings.attack_stamina + weight * settings.attack_stamina_weight;
+    usual * settings.power_stamina * mult
+}
+
+/// The stamina that it takes to keep this much damage away.
+///
+/// STAND-IN(#1321): how the settings make the number is unverified.
+pub fn block_cost(blocked: f32, settings: &Settings) -> f32 {
+    settings.block_stamina + blocked * settings.block_stamina_damage
+}
+
 fn blocked((guard, skill): (Guard, f32), is_power: bool, settings: &Settings) -> f32 {
     let skill = between(settings.armor_min, settings.armor_max, skill);
     let (value, scaling, base) = match guard {
@@ -170,10 +186,10 @@ pub fn strike(
         + f32::from(target.pieces) * settings.armor_per_piece;
     health *= 1.0 - protection.clamp(0.0, settings.armor_most * 0.01);
     health *= 1.0 - target.resists.clamp(0.0, 100.0) * 0.01;
-    let blocked = target
-        .guard
-        .map_or(0.0, |guard| blocked(guard, blow.is_power, settings));
-    health *= 1.0 - blocked;
+    let guarded = target.guard;
+    let blocked = guarded.map(|guard| health * blocked(guard, blow.is_power, settings));
+    // silent-ok: nothing is kept away without a guard.
+    health -= blocked.unwrap_or(0.0);
     Harm {
         health: (health * difficulty.mult(target.is_player)).max(0.0),
         blocked,
