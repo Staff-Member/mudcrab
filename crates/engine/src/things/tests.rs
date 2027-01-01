@@ -345,18 +345,18 @@ fn a_soup_heals_and_a_sword_goes_into_the_hand() {
     assert!(soup.is_food && soup.used == Some(0x99));
     assert_eq!(things.describe(soup), "Restore 20 points.");
     game.press(KeyCode::KeyI);
-    // The things lie in the order of their names.
+    // The sword comes before the soup.
     game.press(KeyCode::KeyD);
+    game.press(KeyCode::KeyE);
+    assert!(game.holders().worn.has(SWORD));
+    game.press(KeyCode::KeyE);
+    assert!(!game.holders().worn.has(SWORD));
+    game.press(KeyCode::KeyS);
     game.press(KeyCode::KeyE);
     assert_eq!(game.holders().player.count(SOUP), 1);
     let vitals = game.app.world().resource::<Vitals>();
     let health = vitals.of(PLAYER_REFERENCE, Vital::Health).unwrap();
     assert_eq!(health.left(), before + 20.0);
-    game.press(KeyCode::KeyS);
-    game.press(KeyCode::KeyE);
-    assert!(game.holders().worn.has(SWORD));
-    game.press(KeyCode::KeyE);
-    assert!(!game.holders().worn.has(SWORD));
 }
 
 #[test]

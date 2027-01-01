@@ -4654,8 +4654,8 @@ impl PlayerInput<'_, '_> {
 
     /// Where the player wants to go in the world. Zero without a wish.
     pub fn wish(&self) -> Vec3 {
-        let intent = self.motion.intent.as_deref();
-        intent.map_or(Vec3::ZERO, |intent| intent.wish_dir)
+        let intent = self.motion.intent.as_deref().copied();
+        intent.unwrap_or_default().wish_dir // silent-ok: nobody walks in this run.
     }
 
     /// Show the cursor, and drop what was pressed so far.

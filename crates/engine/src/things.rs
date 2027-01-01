@@ -602,7 +602,7 @@ impl Things {
     pub(crate) fn two_people(other: u32, flags: u32) -> Self {
         const RACE: u32 = 0xA0;
         let mut race = vec![0; 104];
-        for (at, number) in [(36, 50.0_f32), (96, 4.0), (100, 77.0)] {
+        for (at, number) in [(36, 50.0_f32), (44, 50.0), (96, 4.0), (100, 77.0)] {
             race[at..at + 4].copy_from_slice(&number.to_le_bytes());
         }
         let mut stats = vec![0; 24];
