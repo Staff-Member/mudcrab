@@ -77,6 +77,8 @@ const PLAYER: u32 = 0x7;
 /// Where the data of a race has what its people carry.
 const CARRIED_WEIGHT: usize = 48;
 const LOCKPICK: u32 = 0xA;
+/// Opens locks as a pick that never breaks.
+const SKELETON_KEY: u32 = 0x3A070;
 
 /// A thing or a container in its place.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1256,7 +1258,7 @@ impl Locks<'_> {
         };
         let key = lock.key.filter(|key| holders.player.count(*key) > 0);
         if key.is_none()
-            && holders.player.count(LOCKPICK) > 0
+            && [LOCKPICK, SKELETON_KEY].map(|pick| holders.player.count(pick)) != [0, 0]
             && let Some(picks) = &mut self.picks
             && picks.begin(reference, lock.level)
         {

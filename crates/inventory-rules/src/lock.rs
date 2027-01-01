@@ -61,6 +61,8 @@ pub struct Picking {
     /// How far the lock is turned, from 0 to 1.
     pub turned: f32,
     pub pick: Pick,
+    /// The pick takes no harm, as the Skeleton Key.
+    pub lasts_forever: bool,
 }
 
 /// The pick in use. It keeps its wear when the lock is left.
@@ -99,7 +101,13 @@ impl Picking {
             angle: WAY * 0.5,
             turned: 0.0,
             pick,
+            lasts_forever: false,
         }
+    }
+
+    /// The angle of the pick at which the lock opens.
+    pub fn right_angle(&self) -> f32 {
+        self.hidden
     }
 
     /// How far the lock can turn with the pick where it is, from 0 to 1.
@@ -130,6 +138,9 @@ impl Picking {
         if self.turned < most {
             return Outcome::Turns;
         }
+        if self.lasts_forever {
+            return Outcome::Strains;
+        }
         self.pick.health -= seconds / self.lasts;
         if self.pick.health > 0.0 {
             return Outcome::Strains;
@@ -156,6 +167,17 @@ mod tests {
         lock.move_pick(50.0);
         assert_eq!(lock.angle, 90.0);
         assert_eq!(lock.pass(0.4, true), Outcome::Opens);
+    }
+
+    #[test]
+    fn the_skeleton_key_never_breaks() {
+        let mut lock = lock(Hardness::Master);
+        lock.lasts_forever = true;
+        lock.move_pick(-90.0);
+        for _ in 0..100 {
+            assert_eq!(lock.pass(1.0, true), Outcome::Strains);
+        }
+        assert_eq!(lock.pick, Pick::default());
     }
 
     #[test]

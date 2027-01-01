@@ -3,10 +3,9 @@
 //! The lock, the blade and the pick are the game's own models, held before the camera as the
 //! player's arms are. `lockpickingmenu.swf` shows the words.
 //!
-//! STAND-IN(#362): nobody minds, no skill grows, and the skeleton key is a key as any other. The
-//! scene behind is the world as it is, and what was opened has to be used once more.
+//! STAND-IN(#362): nobody minds and no skill grows. The scene behind is the world as it is.
 
-use super::{Holders, LOCKPICK, PlayerMoved, Things, bag::BagInputSet};
+use super::{Holders, LOCKPICK, PlayerMoved, SKELETON_KEY, Things, bag::BagInputSet};
 use crate::{
     console::ConsoleState,
     held::scene,
@@ -64,6 +63,10 @@ pub struct Picks {
     open: Option<Open>,
     /// The key that closed it must not do anything else, so the input goes back a frame later.
     closing: bool,
+    /// What was behind the lock opens by itself, as if the player had used it once more.
+    enters: bool,
+    /// That key has to come up again.
+    entered: bool,
     /// The pick in use, with its wear.
     pick: Pick,
 }
@@ -86,6 +89,14 @@ impl Picks {
             self.wants = Some((reference, level));
         }
         can
+    }
+
+    /// Turns the lock as far as it goes.
+    #[cfg(test)]
+    pub(super) fn solve(&mut self) {
+        let open = self.open.as_mut().expect("a lock is being picked");
+        open.picking.angle = open.picking.right_angle();
+        open.picking.turned = 1.0;
     }
 
     pub fn is_open(&self) -> bool {
@@ -143,6 +154,10 @@ fn work(
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
     mut notices: MessageWriter<ObjectiveNotice>,
 ) {
+    if picks.entered {
+        picks.entered = false;
+        keys.release(KeyCode::KeyE);
+    }
     let idle = picks.wants.is_none() && picks.open.is_none() && !picks.closing;
     if idle
         || console.is_some_and(|console| console.has_keys())
@@ -153,6 +168,10 @@ fn work(
     let picks = &mut *picks;
     if std::mem::take(&mut picks.closing) {
         input.give_back();
+        if std::mem::take(&mut picks.enters) {
+            keys.press(KeyCode::KeyE);
+            picks.entered = true;
+        }
     }
     if let Some((reference, level)) = picks.wants.take()
         && let Some(hardness) = Hardness::of(level)
@@ -162,10 +181,12 @@ fn work(
         let skill = skill.map_or(0.0, |(skills, _)| skills[LOCKPICKING_SKILL]);
         let luck = RandomState::new().build_hasher().finish() >> 48;
         let luck = f32::from(u16::try_from(luck).unwrap_or(0)) / f32::from(u16::MAX);
+        let mut picking = Picking::new(hardness, skill, luck, picks.pick);
+        picking.lasts_forever = holders.player.count(SKELETON_KEY) > 0;
         picks.open = Some(Open {
             reference,
             level,
-            picking: Picking::new(hardness, skill, luck, picks.pick),
+            picking,
             last: Outcome::Rests,
             moved: 0.0,
         });
@@ -222,7 +243,7 @@ fn work(
         Outcome::Opens => {
             holders.unlocked.insert(open.reference);
             debug!("the player picks the lock of {:08X}", open.reference);
-            (picks.open, picks.closing) = (None, true);
+            (picks.open, picks.closing, picks.enters) = (None, true, true);
         }
         Outcome::Rests | Outcome::Turns | Outcome::Strains => {}
     }
@@ -242,9 +263,15 @@ fn turned(tumbler: &Tumbler, turned: f32) -> Transform {
     around * tumbler.rest
 }
 
+/// How far the pick shakes while it suffers, in degrees.
+fn shaking(seconds: f32) -> f32 {
+    (seconds * 71.0).sin() * 1.2 + (seconds * 113.0).sin() * 0.8
+}
+
 /// Shows the models while a lock is being picked, and moves them.
 fn hold(
     mut commands: Commands,
+    time: Res<Time<Real>>,
     server: Option<Res<AssetServer>>,
     picks: Res<Picks>,
     cameras: Query<Entity, (With<StreamingCamera>, With<Camera3d>)>,
@@ -296,11 +323,17 @@ fn hold(
         ));
         return;
     }
+    let shakes = match open.last {
+        Outcome::Strains => shaking(time.elapsed_secs_wrapped()),
+        _ => 0.0,
+    };
     for mut place in &mut needles {
-        place.set_if_neq(Transform::from_rotation(needle(open.picking.angle)));
+        let angle = open.picking.angle + shakes;
+        place.set_if_neq(Transform::from_rotation(needle(angle)));
     }
     for (tumbler, mut place) in &mut tumblers {
-        place.set_if_neq(turned(tumbler, open.picking.turned));
+        let part = open.picking.turned + shakes / 90.0;
+        place.set_if_neq(turned(tumbler, part));
     }
 }
 

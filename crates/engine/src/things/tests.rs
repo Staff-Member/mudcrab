@@ -458,6 +458,25 @@ fn a_lockpick_lets_the_player_try_the_lock() {
 }
 
 #[test]
+fn a_picked_chest_opens_by_itself() {
+    let (mut game, _) = Game::before(3);
+    let mut holders = game.app.world_mut().resource_mut::<Holders>();
+    holders.player.add(SKELETON_KEY, 1, None);
+    game.press(KeyCode::KeyE);
+    game.app.update();
+    let world = game.app.world_mut();
+    world.resource_mut::<Picks>().solve();
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyD);
+    for _ in 0..4 {
+        game.app.update();
+    }
+    assert_eq!(game.holders().unlocked.len(), 1);
+    assert!(game.app.world().resource::<bag::Bag>().is_open());
+}
+
+#[test]
 fn a_book_teaches_its_spell_once() {
     const TOME: u32 = 0x70;
     const FIRE: u32 = 0x71;
