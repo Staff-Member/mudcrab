@@ -23,6 +23,12 @@ const WALLS: &str = "wrcitywalls\\";
 /// A wall of the city and its outside copy stand on the same spot, but the copy can be this much
 /// lower or higher (up to 183 units in `skyrim_world.db`).
 const WALL_COPY_HEIGHT: f32 = 300.0;
+/// How far the city's side of a gate steps towards the city, in game units. The gate of Whiterun is
+/// two models on one spot, and most stones of one lie exactly where the other has stones, moss or
+/// dirt. Both would show in turns. The city lies east, so after this step the outside model is in
+/// front on the faces that look outside, and the city's on those that look into the city. The small
+/// steps north and up part the faces that look along the wall, and the tops.
+const GATE_STEP: [f32; 3] = [2.0, 0.7, 1.0];
 
 /// The city inside each world, with the folder of its stand-ins.
 pub(super) type Cities = HashMap<u32, (u32, &'static str)>;
@@ -232,6 +238,17 @@ fn replace(
                 .any(|other| can_be_drawn(other) && same_object(row, other))
         })
         .filter_map(|row| for_looks(row, worldspace_id))
+        .map(|mut row| {
+            let gate = outside
+                .iter()
+                .any(|other| can_be_drawn(other) && are_two_sides(&row, other, folder));
+            if gate {
+                for (place, step) in row.position.iter_mut().zip(GATE_STEP) {
+                    *place += step;
+                }
+            }
+            row
+        })
         .collect();
     let added = real.iter().map(|row| row.form_id).collect();
     if !real.is_empty() {
@@ -261,6 +278,14 @@ fn is_exact_copy(copy: &ReferenceRow, wall: &ReferenceRow) -> bool {
 fn is_moved_copy(copy: &ReferenceRow, wall: &ReferenceRow) -> bool {
     let [x, y, z] = offsets(copy, wall);
     x < SAME_PLACE && y < SAME_PLACE && z < WALL_COPY_HEIGHT && [x, y, z].iter().any(|d| *d >= 1.0)
+}
+
+/// Two different wall models at exactly the same place: the two sides of a gate.
+fn are_two_sides(row: &ReferenceRow, other: &ReferenceRow, folder: &str) -> bool {
+    row.base_form_id != other.base_form_id
+        && is_wall(row, folder)
+        && is_wall(other, folder)
+        && offsets(row, other).iter().all(|d| *d < 1.0)
 }
 
 fn offsets(a: &ReferenceRow, b: &ReferenceRow) -> [f32; 3] {
@@ -404,6 +429,17 @@ mod tests {
         replace(&mut outside, city, folder, 60);
         let ids: Vec<_> = outside.iter().map(|row| row.form_id).collect();
         assert_eq!(ids, [3, 4, 5, 11, 12, 14]);
+        // The two sides of the gate stand on one spot. Only the city's makes a small step.
+        let place = |id| {
+            outside
+                .iter()
+                .find(|row| row.form_id == id)
+                .unwrap()
+                .position
+        };
+        assert_eq!(place(4), [2000.0, 0.0, 0.0]);
+        assert_eq!(place(14), [2002.0, 0.7, 1.0]);
+        assert_eq!(place(12), [501.0, 0.0, 0.0]);
     }
 
     #[test]
