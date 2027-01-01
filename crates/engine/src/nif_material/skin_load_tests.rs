@@ -1565,7 +1565,22 @@ fn leaves_of_the_converted_data_take_their_soft_light() {
             CompressedImageFormats::BC,
             crate::visual_profile::VisualProfile::Skyrim,
         );
-        load_scene_world_from(&mut app, model);
+        // The textures are in the archives of the game, so only the model is waited for.
+        let scene: Handle<WorldAsset> = app
+            .world()
+            .resource::<AssetServer>()
+            .load(GltfAssetLabel::Scene(0).from_asset(model));
+        for _ in 0..5_000 {
+            app.update();
+            if app
+                .world()
+                .resource::<Assets<WorldAsset>>()
+                .contains(&scene)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let server = app.world().resource::<AssetServer>();
         let soft = |material: &StandardMaterial| {
             let path = server.get_path(material.retail_soft_map.as_ref()?.id())?;

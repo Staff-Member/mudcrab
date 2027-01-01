@@ -11,9 +11,7 @@ use crate::{
     sky::WeatherLighting,
     sun::GameClock,
     visual_profile::VisualProfile,
-    weather_sky::{
-        DEFAULT_WEATHER_FORM_ID, LightingGap, distant_tree_light, gap_label, slot_weights,
-    },
+    weather_sky::{LightingGap, distant_tree_light, gap_label, slot_weights},
     world::environment::{EnvironmentCatalog, TimeOfDay, interior::AmbientCube},
 };
 use bevy::{
@@ -256,7 +254,7 @@ fn retail_tree_lighting(
     world: u32,
     gaps: &mut Vec<LightingGap>,
 ) -> Option<TreeLighting> {
-    let weather = catalog.weather(DEFAULT_WEATHER_FORM_ID)?;
+    let weather = catalog.shown_weather()?;
     let timing = catalog
         .worldspace_climate(world)
         .and_then(|id| catalog.sun_timing(id))?;
@@ -285,7 +283,7 @@ fn mudcrab_tree_lighting(
     hour: f64,
     world: u32,
 ) -> Option<TreeLighting> {
-    let weather = catalog.weather(DEFAULT_WEATHER_FORM_ID)?;
+    let weather = catalog.shown_weather()?;
     let timing = catalog
         .worldspace_climate(world)
         .and_then(|id| catalog.sun_timing(id))?;
@@ -306,6 +304,7 @@ fn mudcrab_tree_lighting(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::weather_sky::DEFAULT_WEATHER_FORM_ID;
     use crate::world::environment::{DirectionalAmbient, ImageSpace, Weather};
     use bevy::ecs::schedule::SingleThreadedExecutor;
 

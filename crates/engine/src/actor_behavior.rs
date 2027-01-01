@@ -19,7 +19,7 @@ use crate::{
     world::components::FormId,
 };
 use animation_rules::{
-    behavior::{Behavior, Part},
+    behavior::{Behavior, NodeId, Part, Playback},
     character::{Character, plain, read_project},
     clip::{AnimationClip, SkeletonBones, decode_clip, decode_skeleton},
     graph::Graph,
@@ -41,6 +41,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::{
     collections::HashMap,
     fs::File,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock, PoisonError, RwLock},
     thread::JoinHandle,
@@ -283,7 +284,7 @@ impl Kinds {
                     None
                 }
             };
-            // Nobody else fills this slot.
+            // silent-ok: nobody else fills this slot.
             let _ = result.set(kind);
         };
         AsyncComputeTaskPool::get().spawn(read).detach();
@@ -302,7 +303,7 @@ pub fn let_live(actor: &mut EntityCommands) {
 
 /// An actor whose bones follow the rules.
 #[derive(Component)]
-pub(crate) struct Behaving {
+pub struct Behaving {
     kind: Arc<Kind>,
     player: Player,
     /// The entity of each bone of the skeleton that the body has.
@@ -311,10 +312,17 @@ pub(crate) struct Behaving {
     moves: bool,
     /// Seconds to skip at the start, so that people who appear together do not move in step.
     ahead: f32,
+    /// Where each clip was in the last frame.
+    clocks: HashMap<NodeId, f32>,
+    moments: Vec<String>,
 }
 
 #[derive(Resource)]
 struct ReadingKinds(Option<JoinHandle<Result<Kinds>>>);
+
+/// When actors move. What they do in a frame is known after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ActorsMove;
 
 /// Register after `EngineConfig` is inserted.
 pub struct ActorBehaviorPlugin;
@@ -340,7 +348,7 @@ impl Plugin for ActorBehaviorPlugin {
                     receive_kinds.run_if(resource_exists::<ReadingKinds>),
                     (
                         take_over,
-                        animate_actors,
+                        animate_actors.in_set(ActorsMove),
                         leave_converted_clips,
                         place_bones,
                     )
@@ -449,6 +457,8 @@ fn take_over(
                 bones,
                 placed: Vec::new(),
                 moves: false,
+                clocks: HashMap::new(),
+                moments: Vec::new(),
                 // Longer than the longest idle that people start with.
                 ahead: reference.map_or(0.0, |reference| idle_start(reference.0, 10.0)),
             },
@@ -483,6 +493,11 @@ fn animate_actors(time: Res<Time>, mut actors: Query<(Option<&ActorDrive>, &mut 
 }
 
 impl Behaving {
+    /// The words that the clips passed in this frame, such as `FootLeft`.
+    pub fn moments(&self) -> &[String] {
+        &self.moments
+    }
+
     /// Sends an event of the game's data. Rules that do not know it do nothing.
     pub(crate) fn send(&mut self, event: &str) {
         match self.kind.rules.graph.event(event) {
@@ -508,6 +523,8 @@ impl Behaving {
                 self.player.send(event);
             }
         }
+        self.moments.clear();
+        let starts = self.ahead > 0.0;
         let update = self
             .player
             .update(&kind.rules, seconds + self.ahead, |path| {
@@ -516,6 +533,7 @@ impl Behaving {
         self.placed.clear();
         // Until the first clips are read, the body keeps its pose.
         if update.clips.is_empty() {
+            self.clocks.clear();
             return;
         }
         self.ahead = 0.0;
@@ -525,12 +543,29 @@ impl Behaving {
             if let Part::Clip(part) = &graph.node(layer.node).part
                 && let Some(clip) = kind.clip(&part.path)
             {
-                playing.push((clip, layer));
+                playing.push((clip, layer, part));
             }
         }
+        // Blended clips step together. The one that counts most tells when.
+        let loudest = playing
+            .iter()
+            .filter(|(clip, ..)| !clip.notes.is_empty())
+            .max_by(|(_, a, _), (_, b, _)| a.weight.total_cmp(&b.weight));
+        if let Some((clip, layer, part)) = loudest
+            && let Some(before) = self.clocks.get(&layer.node)
+            && !starts
+        {
+            let end = clip.duration_seconds - part.crop_end;
+            let plays = part.crop_start..=end;
+            let turns = part.mode == Playback::PingPong;
+            self.moments = passed(&clip.notes, plays, turns, *before, layer.time).collect();
+        }
+        self.clocks.clear();
+        let clocks = playing.iter().map(|(_, layer, _)| (layer.node, layer.time));
+        self.clocks.extend(clocks);
         let layers: Vec<_> = playing
             .iter()
-            .map(|(clip, layer)| Layer {
+            .map(|(clip, layer, _)| Layer {
                 clip,
                 time: layer.time,
                 weight: layer.weight,
@@ -555,6 +590,30 @@ impl Behaving {
     }
 }
 
+/// The words between two moments of a clip, as far as it plays. One that starts again passes its
+/// end and its start. One that `turns` runs back instead.
+fn passed(
+    notes: &[(f32, String)],
+    plays: RangeInclusive<f32>,
+    turns: bool,
+    before: f32,
+    now: f32,
+) -> impl Iterator<Item = String> + '_ {
+    let between = move |time: f32| {
+        if !plays.contains(&time) {
+            false
+        } else if before <= now {
+            before < time && time <= now
+        } else if turns {
+            now <= time && time < before
+        } else {
+            before < time || time <= now
+        }
+    };
+    let notes = notes.iter().filter(move |(time, _)| between(*time));
+    notes.map(|(_, word)| word.clone())
+}
+
 fn place_bones(actors: Query<&Behaving, With<Lives>>, mut transforms: Query<&mut Transform>) {
     for behaving in &actors {
         for (bone, placed) in &behaving.placed {
@@ -570,6 +629,23 @@ mod tests {
     use super::*;
     use bevy::tasks::TaskPool;
     use std::time::Instant;
+
+    #[test]
+    fn a_clip_that_starts_again_passes_its_end_and_its_start() {
+        let notes = [(0.1, "FootLeft".to_owned()), (0.6, "FootRight".to_owned())];
+        let all = |plays, turns, before, now| {
+            passed(&notes, plays, turns, before, now).collect::<Vec<_>>()
+        };
+        let words = |before, now| all(0.0..=1.0, false, before, now);
+        assert_eq!(words(0.0, 0.1), ["FootLeft"]);
+        assert!(words(0.1, 0.5).is_empty());
+        assert_eq!(words(0.5, 0.7), ["FootRight"]);
+        assert_eq!(words(0.9, 0.2), ["FootLeft"]);
+        assert!(words(0.7, 0.05).is_empty());
+        // What is cut off is not heard, and a clip that runs back passes what is in between.
+        assert!(all(0.3..=1.0, false, 0.9, 0.35).is_empty());
+        assert_eq!(all(0.0..=1.0, true, 0.7, 0.5), ["FootRight"]);
+    }
 
     #[test]
     #[ignore = "needs an installed Skyrim"]
@@ -592,6 +668,8 @@ mod tests {
             placed: Vec::new(),
             moves: false,
             ahead: 0.0,
+            clocks: HashMap::new(),
+            moments: Vec::new(),
         };
         let thigh = |side: &str| {
             let bone = kind

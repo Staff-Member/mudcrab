@@ -2,8 +2,10 @@
 
 The engine draws Skyrim's daytime sky as a gradient dome around the world camera and fogs the
 world to meet it (`crates/engine/src/sky.rs`, `crates/engine/src/shaders/sky.wgsl`). The
-weather's cloud layers are drawn over the dome (`crates/engine/src/clouds.rs`). There are no sun,
-moons or stars yet, and the weather does not change.
+weather's cloud layers are drawn over the dome (`crates/engine/src/clouds.rs`). The sun, its glare,
+the moons and the stars are drawn between the two (`crates/engine/src/sky_bodies.rs`). The weather
+changes by region and climate (`crates/engine/src/weather.rs`), and lets rain and snow fall around
+the camera (`crates/engine/src/precipitation.rs`).
 
 ## What vanilla does
 
@@ -48,8 +50,8 @@ comparison; the output correction does not validate those assumptions.
   distances (`fog_ramp`), plus a linear brightness scale. With a world database the palette is
   built from the active weather record at the game clock's hour (`weather_sky.rs`, #891): the
   `NAM0` colours of the four time-of-day slots are mixed by the retail weights (RF-SUN-005). The
-  active weather is `SkyrimClear`, a fixed Mudcrab choice, since weather changes are not
-  simulated. Without a database (a fixture) the built-in palette is `SkyrimClear`'s day column
+  climate and the regions choose the weather, and one turns slowly into the next (`weather.rs`).
+  `SkyrimClear` shows until the first choice. Without a database (a fixture) the built-in palette is `SkyrimClear`'s day column
   (Upper 21,77,117; Lower 60,135,183; Horizon 125,163,183; Fog Near 35,98,124; Fog Far
   116,168,203, 8-bit sRGB; fog near 0, far 80,000, power 0.4, max 0.85). The table above is
   `DOME_MASKS`.
@@ -93,7 +95,7 @@ that finding: verified, inferred or unverified.
   (`C` to `D`), where `A` is sunrise begin less 0.5 hours (not below 0) and `D` is sunset end plus
   0.5 hours (not above 23.99). The colours use four weights with the half-interval blends in
   [visual-profiles.md](visual-profiles.md#sky-and-fog-source-891). During a weather change retail
-  also mixes in the previous weather; the engine has no weather change.
+  also mixes in the previous weather, and so does the engine (`Weather::turning_to`).
 - **Formula (verified).** With `d` the distance, `s = saturate((d - near) / (far - near))`,
   `F = min(s ^ power, max)` and the fog colour `Cf = near colour + F * (far colour - near colour)`.
   A fragment then runs from its lit colour to `Cf` by `F`. This is a power ramp capped by max,
@@ -147,11 +149,11 @@ that finding: verified, inferred or unverified.
 
 ## Not yet
 
-- Weather selection and weather transitions: the active weather is the fixed `SkyrimClear`, and the
-  transition factor is always 1. The sun and ambient light colours, the image space and the water
-  multiplier do not follow the weather's time-of-day slots yet. External emittance (#242) already stores
-  its sources' colours at sunrise, day, sunset and night, and the engine applies the day colour.
-- Stars, sun and glare, moons and aurora. For the clouds: the blend between two weathers, the
-  lightning flash.
+- The glare of the sun after the composite, with a size that follows how much of the disc is
+  hidden: it is drawn with the sky and cut by the land (STAND-IN(#891): the true order of drawing).
+- The climate's own star model, and the sizes and speeds of the moons and stars from the loaded
+  plugins: `sky_bodies.rs` has the values of `Skyrim.esm`.
+- Aurora, the sound of thunder, splashes on water, and weather that scripts ask for.
+- The pixels of the game's own rain and snow, which nobody has observed (STAND-IN(#891): the look of falling rain).
 - A calibrated sky brightness against lit surfaces; the scale is 1.0 until it is measured on
   reference screenshots.

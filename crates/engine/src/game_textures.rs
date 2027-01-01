@@ -109,21 +109,21 @@ pub fn sources(config: &crate::config::EngineConfig) -> Result<Option<TextureSou
         .map(Path::to_owned)
         .or_else(|| before.filter(|data| detection::is_skyrim_data_dir(data)))
         .or_else(|| (!complete).then(detection::find_skyrim_data_dir).flatten());
-    Ok(Some(if let Some(folder) = folder {
+    if let Some(folder) = folder {
         match recorded.filter(|sources| sources.data.is_some()) {
-            Some(sources) => sources.now_in(&folder)?,
-            None => TextureSources::from_data_dir(&folder, &plugins(pack)?)?,
+            Some(sources) => sources.now_in(&folder).map(Some),
+            None => TextureSources::from_data_dir(&folder, &plugins(pack)?).map(Some),
         }
     } else if let Some(sources) = recorded.filter(|_| complete) {
-        sources
+        Ok(Some(sources))
     } else if pack.join("textures").is_dir() {
-        return Ok(None);
+        Ok(None)
     } else {
         bail!(
             "cannot find Skyrim's textures: pass the game's Data folder with --data, for example \
              --data \"C:/Program Files (x86)/Steam/steamapps/common/Skyrim Special Edition/Data\""
         );
-    }))
+    }
 }
 
 /// The plugins the pack was converted from, in load order.

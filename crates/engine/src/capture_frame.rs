@@ -45,7 +45,7 @@ pub(crate) struct CaptureTicket {
 /// The camera's absolute position in Creation units, from its position relative to the render
 /// origin. Reuses the same origin conversion as the pose driver; the origin is an absolute cell
 /// offset.
-pub(crate) fn absolute_creation_position(translation: Vec3, origin: IVec2) -> [f32; 3] {
+pub fn absolute_creation_position(translation: Vec3, origin: IVec2) -> [f32; 3] {
     let offset = shot_camera_translation([0.0; 3], origin);
     let absolute = translation - offset;
     shared::coordinates::runtime_to_creation_vector(absolute.to_array())

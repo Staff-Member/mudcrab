@@ -56,6 +56,12 @@ impl ConsoleCommand {
             handler: Box::new(handler),
         }
     }
+
+    /// The command with Skyrim's short form of its name.
+    pub fn with_short(mut self, short: &'static str) -> Self {
+        self.short = Some(short);
+        self
+    }
 }
 
 /// A registered command. The handler is shared so a command can run with `&mut World`.

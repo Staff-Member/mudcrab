@@ -241,13 +241,17 @@ impl Material for CloudMaterial {
     }
 }
 
+type Offsets = [DVec2; MAX_LAYERS as usize];
+
 /// How far each layer's texture has moved. Retail keeps a running position per layer, so clouds
 /// carry on from where they are when their speed changes instead of jumping ([SPEC-4] section 8.2).
 ///
 /// [SPEC-4]: https://github.com/Mudcrab-Team/skyrim_decomp/blob/main/findings/spec-sky-weather-retail-facts.md
 #[derive(Resource, Debug, Default)]
 pub struct CloudScroll {
-    offsets: [DVec2; MAX_LAYERS as usize],
+    offsets: Offsets,
+    /// The weather that goes, and its layers. They go on from where they were at their own speed.
+    leaving: Option<(u32, Offsets)>,
     /// Set for automated captures, otherwise two shots of the same view would never match.
     frozen: bool,
 }
@@ -256,6 +260,7 @@ impl CloudScroll {
     pub fn from_config(config: &crate::config::EngineConfig) -> Self {
         Self {
             offsets: Default::default(),
+            leaving: None,
             frozen: crate::sun::is_frozen_run(config),
         }
     }
@@ -264,24 +269,52 @@ impl CloudScroll {
         if self.frozen {
             return;
         }
-        for look in looks {
-            if let Some(offset) = self.offsets.get_mut(usize::from(look.layer)) {
-                // The textures repeat, so only the fraction matters.
-                *offset = (*offset + look.velocity.as_dvec2() * seconds).fract();
-            }
-        }
+        scroll(&mut self.offsets, looks, seconds);
     }
 
-    fn offset(&self, layer: u8) -> Vec2 {
-        self.offsets
+    /// The same for the weather that goes, while there is one.
+    fn advance_leaving(&mut self, weather: Option<(u32, &[CloudLook])>, seconds: f64) {
+        let Some((id, looks)) = weather else {
+            self.leaving = None;
+            return;
+        };
+        if self.frozen {
+            return;
+        }
+        let (_, offsets) = match &mut self.leaving {
+            Some(leaving) if leaving.0 == id => leaving,
+            leaving => leaving.insert((id, self.offsets)),
+        };
+        scroll(offsets, looks, seconds);
+    }
+
+    fn offset(&self, layer: u8, leaves: bool) -> Vec2 {
+        let offsets = match &self.leaving {
+            Some((_, offsets)) if leaves => offsets,
+            _ => &self.offsets,
+        };
+        offsets
             .get(usize::from(layer))
             .map_or(Vec2::ZERO, |offset| offset.as_vec2())
     }
 }
 
+fn scroll(offsets: &mut Offsets, looks: &[CloudLook], seconds: f64) {
+    for look in looks {
+        if let Some(offset) = offsets.get_mut(usize::from(look.layer)) {
+            // The textures repeat, so only the fraction matters.
+            *offset = (*offset + look.velocity.as_dvec2() * seconds).fract();
+        }
+    }
+}
+
 /// A drawn cloud layer.
 #[derive(Component, Debug)]
-struct CloudShape(CloudLook);
+struct CloudShape {
+    look: CloudLook,
+    /// The weather that it belongs to.
+    weather: u32,
+}
 
 /// The cloud model while it loads, and the shapes read from it.
 #[derive(Resource, Default)]
@@ -295,15 +328,29 @@ enum CloudModel {
 }
 
 #[derive(Debug, Clone)]
-struct LayerShape {
-    layer: u8,
-    mesh: Handle<Mesh>,
-    transform: Transform,
+pub(crate) struct LayerShape {
+    pub layer: u8,
+    pub mesh: Handle<Mesh>,
+    pub transform: Transform,
 }
 
 /// The layers a dome was built for. A weather with other layers replaces them.
 #[derive(Component)]
-struct BuiltClouds(Vec<CloudLook>);
+struct BuiltClouds(Vec<(u32, CloudLook)>);
+
+/// The layers of the weather and of the one that it replaces.
+fn shown_layers(source: Option<&SceneGradeSource>) -> Vec<(u32, CloudLook)> {
+    let Some(source) = source else {
+        return Vec::new();
+    };
+    let leaving = source.turning.as_ref().map(|(weather, _)| weather);
+    let weathers = leaving.into_iter().chain(&source.weather);
+    let layers = weathers.flat_map(|weather| {
+        let form = weather.form_id;
+        weather.clouds.iter().map(move |look| (form, look.clone()))
+    });
+    layers.collect()
+}
 
 pub struct CloudsPlugin;
 
@@ -438,8 +485,8 @@ fn parents_first(children: &[Vec<usize>]) -> Result<Vec<(usize, Option<usize>)>,
     Ok(order)
 }
 
-/// Every cloud shape of the model with its transform under the sky root.
-fn layer_shapes(
+/// Every shape of a sky model with its transform under the sky root.
+pub(crate) fn layer_shapes(
     gltf: &Gltf,
     nodes: &Assets<GltfNode>,
     gltf_meshes: &Assets<GltfMesh>,
@@ -525,7 +572,8 @@ fn layer_shapes(
     Ok(shapes)
 }
 
-fn cloud_texture(server: &AssetServer, path: &str) -> Handle<Image> {
+/// A texture of the sky, as its stored bytes.
+pub(crate) fn cloud_texture(server: &AssetServer, path: &str) -> Handle<Image> {
     server
         .load_builder()
         .with_settings(|settings: &mut ImageLoaderSettings| {
@@ -544,12 +592,12 @@ fn cloud_texture(server: &AssetServer, path: &str) -> Handle<Image> {
         .load(path.to_owned())
 }
 
-/// Builds the layers for a new dome and swaps them out when the weather's layers change. They pop
-/// straight in, since we don't blend between the two sets yet.
+/// Builds the layers for a new dome, and those of a weather that comes. Those of a weather that is
+/// gone go with it.
 fn build_cloud_layers(
     mut commands: Commands,
     domes: Query<(Entity, Option<&BuiltClouds>), With<SkyDome>>,
-    drawn: Query<(Entity, &ChildOf), With<CloudShape>>,
+    drawn: Query<(Entity, &ChildOf, &CloudShape)>,
     model: Res<CloudModel>,
     source: Option<Res<SceneGradeSource>>,
     server: Option<Res<AssetServer>>,
@@ -558,17 +606,26 @@ fn build_cloud_layers(
     let (CloudModel::Ready(shapes), Some(server)) = (&*model, server) else {
         return;
     };
-    let weather = source.as_ref().and_then(|source| source.weather.as_ref());
-    let looks: &[CloudLook] = weather.map_or(&[], |weather| &weather.clouds);
+    let wanted = shown_layers(source.as_deref());
     for (dome, built) in &domes {
-        if built.is_some_and(|built| built.0 == looks) {
+        if built.is_some_and(|built| built.0 == wanted) {
             continue;
         }
-        for (shape, _) in drawn.iter().filter(|(_, parent)| parent.parent() == dome) {
-            commands.entity(shape).despawn();
+        let here = drawn
+            .iter()
+            .filter(|(_, parent, _)| parent.parent() == dome);
+        for (shape, _, cloud) in here {
+            let same = |(weather, look): &(u32, CloudLook)| {
+                *weather == cloud.weather && *look == cloud.look
+            };
+            if !wanted.iter().any(same) {
+                commands.entity(shape).despawn();
+            }
         }
-        commands.entity(dome).insert(BuiltClouds(looks.to_vec()));
-        for look in looks {
+        let missing = wanted
+            .iter()
+            .filter(|layer| built.is_none_or(|built| !built.0.contains(layer)));
+        for (weather, look) in missing {
             let mut drawn = false;
             // Every mesh we've seen has one shape per layer, but draw all the matches anyway so a
             // mod that splits a layer doesn't lose half of it.
@@ -585,7 +642,10 @@ fn build_cloud_layers(
                 });
                 commands.spawn((
                     Name::new(format!("Cloud layer {}", look.layer)),
-                    CloudShape(look.clone()),
+                    CloudShape {
+                        look: look.clone(),
+                        weather: *weather,
+                    },
                     ChildOf(dome),
                     Mesh3d(shape.mesh.clone()),
                     MeshMaterial3d(material),
@@ -601,6 +661,7 @@ fn build_cloud_layers(
                 );
             }
         }
+        commands.entity(dome).insert(BuiltClouds(wanted.clone()));
     }
 }
 
@@ -610,7 +671,11 @@ fn advance_clouds(
     mut scroll: ResMut<CloudScroll>,
 ) {
     if let Some(weather) = source.as_ref().and_then(|source| source.weather.as_ref()) {
-        scroll.advance(&weather.clouds, time.delta_secs_f64());
+        let seconds = time.delta_secs_f64();
+        let before = source.as_ref().and_then(|source| source.turning.as_ref());
+        let before = before.map(|(before, _)| (before.form_id, before.clouds.as_slice()));
+        scroll.advance_leaving(before, seconds);
+        scroll.advance(&weather.clouds, seconds);
     }
 }
 
@@ -637,6 +702,10 @@ impl CloudReadiness {
 /// Waits for the model and textures to load or fail. A failure is final and reported apart. Loaded
 /// doesn't mean drawn yet, but the shot's quiet window covers those last few frames. A hidden sky,
 /// as inside a house, has nothing to wait for.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a Bevy system: each argument is a resource or query it reads"
+)]
 fn read_cloud_readiness(
     domes: Query<(Option<&BuiltClouds>, Option<&Visibility>), With<SkyDome>>,
     drawn: Query<&MeshMaterial3d<CloudMaterial>, With<CloudShape>>,
@@ -644,10 +713,10 @@ fn read_cloud_readiness(
     model: Res<CloudModel>,
     source: Option<Res<SceneGradeSource>>,
     server: Option<Res<AssetServer>>,
+    bodies: Option<Res<crate::sky_bodies::BodiesLoad>>,
     mut readiness: ResMut<CloudReadiness>,
 ) {
-    let weather = source.as_ref().and_then(|source| source.weather.as_ref());
-    let looks: &[CloudLook] = weather.map_or(&[], |weather| &weather.clouds);
+    let looks = shown_layers(source.as_deref());
     let hidden = !domes.is_empty()
         && domes
             .iter()
@@ -684,6 +753,8 @@ fn read_cloud_readiness(
                         })
             }
         };
+    // The sun, the moons and the stars are waited for with them.
+    let pending = pending || (!hidden && bodies.is_some_and(|bodies| bodies.0));
     readiness.set_if_neq(CloudReadiness { pending, failed });
 }
 
@@ -736,6 +807,9 @@ fn drive_clouds(
         return;
     };
 
+    let share = source.as_ref().and_then(|source| source.weather_share());
+    // silent-ok: the weather above is there, and with it its share.
+    let share = share.unwrap_or(1.0);
     let weights = weather.slot_weights_at(game_clock.hour);
     let brightness = crate::sky::scaled_palette(&palette, settings.as_deref()).brightness;
     let sky_scale = (retail.look() == FogLook::Retail).then(|| retail.sky_scale());
@@ -755,8 +829,10 @@ fn drive_clouds(
             false
         };
 
-        let offset = scroll.offset(shape.0.layer);
-        let mut cloud = cloud_uniform(&shape.0, weights, offset, brightness, sky_scale);
+        let leaves = shape.weather != weather.form_id;
+        let offset = scroll.offset(shape.look.layer, leaves);
+        let mut cloud = cloud_uniform(&shape.look, weights, offset, brightness, sky_scale);
+        cloud.colour.w *= if leaves { 1.0 - share } else { share };
 
         if current.texture.is_none() || failed {
             cloud.colour.w = 0.0;
@@ -975,7 +1051,7 @@ mod tests {
             .world_mut()
             .query::<(&CloudShape, &MeshMaterial3d<CloudMaterial>)>()
             .iter(app.world())
-            .map(|(shape, material)| (shape.0.layer, material.0.clone()))
+            .map(|(shape, material)| (shape.look.layer, material.0.clone()))
             .collect();
         let of = |wanted: u8| {
             materials
@@ -1120,13 +1196,20 @@ mod tests {
         };
         let mut scroll = CloudScroll::default();
         scroll.advance(&look(254), 10.0);
-        assert!((scroll.offset(0).x - 0.1).abs() < 1.0e-6);
+        assert!((scroll.offset(0, false).x - 0.1).abs() < 1.0e-6);
         scroll.advance(&look(0), 4.0);
-        assert!((scroll.offset(0).x - 0.06).abs() < 1.0e-6);
+        assert!((scroll.offset(0, false).x - 0.06).abs() < 1.0e-6);
+        // The one that goes keeps its way, and the one that comes starts where it was.
+        scroll.advance_leaving(Some((1, &look(254))), 10.0);
+        scroll.advance(&look(0), 1.0);
+        assert!((scroll.offset(0, true).x - 0.16).abs() < 1.0e-6);
+        assert!((scroll.offset(0, false).x - 0.05).abs() < 1.0e-6);
+        scroll.advance_leaving(None, 1.0);
+        scroll.advance(&look(254), 1.0);
         scroll.frozen = true;
         scroll.advance(&look(254), 10.0);
         assert!(
-            (scroll.offset(0).x - 0.06).abs() < 1.0e-6,
+            (scroll.offset(0, false).x - 0.06).abs() < 1.0e-6,
             "a capture stays still"
         );
     }
@@ -1164,7 +1247,7 @@ mod tests {
             .world_mut()
             .query::<(&ChildOf, &CloudShape)>()
             .iter(app.world())
-            .map(|(parent, shape)| (parent.parent(), shape.0.layer))
+            .map(|(parent, shape)| (parent.parent(), shape.look.layer))
             .collect();
         drawn.sort();
         drawn
@@ -1215,7 +1298,7 @@ mod tests {
             .world_mut()
             .query::<&CloudShape>()
             .iter(app.world())
-            .map(|shape| shape.0.texture.clone())
+            .map(|shape| shape.look.texture.clone())
             .collect();
         assert!(textures.contains(&"textures/changed.ktx2".to_owned()));
     }

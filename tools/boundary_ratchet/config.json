@@ -114,6 +114,7 @@
       "modules": [
         "background_window",
         "exit_reason",
+        "late_commands",
         "focus_pause",
         "open_file_limit",
         "fingerprint",
@@ -123,6 +124,7 @@
       "paths": [
         "crates/engine/src/background_window.rs",
         "crates/engine/src/exit_reason.rs",
+        "crates/engine/src/late_commands.rs",
         "crates/engine/src/focus_pause.rs",
         "crates/engine/src/open_file_limit.rs",
         "crates/engine/src/fingerprint.rs",
@@ -272,7 +274,7 @@
     "doors": {
       "layer": 2,
       "owner": "doors",
-      "modules": ["doors", "door_crossing", "startup_cover"],
+      "modules": ["doors", "door_crossing", "startup_cover", "swing_doors"],
       "paths": [
         "crates/engine/src/doors.rs",
         "crates/engine/src/door_crossing.rs",
@@ -342,6 +344,10 @@
         "sky",
         "sun",
         "weather_sky",
+        "weather",
+        "weather::choice",
+        "sky_bodies",
+        "precipitation",
         "clouds",
         "lights",
         "light_dynamics",
@@ -376,6 +382,10 @@
         "crates/engine/src/sun.rs",
         "crates/engine/src/weather_sky.rs",
         "crates/engine/src/clouds.rs",
+        "crates/engine/src/weather.rs",
+        "crates/engine/src/weather/choice.rs",
+        "crates/engine/src/sky_bodies.rs",
+        "crates/engine/src/precipitation.rs",
         "crates/engine/src/lights.rs",
         "crates/engine/src/light_dynamics.rs",
         "crates/engine/src/light_dynamics",
@@ -451,6 +461,18 @@
         "crates/engine/src/capture_frame.rs",
         "crates/engine/src/frame_sequence.rs",
         "crates/engine/src/scene_evidence.rs"
+      ],
+      "api": [],
+      "enforce_api": false,
+      "allowed_deps": ["*"]
+    },
+    "sound": {
+      "layer": 3,
+      "owner": "engine",
+      "modules": ["sound", "sound::ambience", "sound::ground", "sound::music", "sound::steps", "sound::xwma"],
+      "paths": [
+        "crates/engine/src/sound.rs",
+        "crates/engine/src/sound"
       ],
       "api": [],
       "enforce_api": false,

@@ -116,6 +116,7 @@ mod tests {
                     samples: samples.clone(),
                 })
                 .collect(),
+            notes: Vec::new(),
         }
     }
 

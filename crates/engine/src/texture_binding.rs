@@ -15,10 +15,12 @@ use crate::{
     clouds::CloudMaterial,
     nif_depth::NifDepthMaterial,
     nif_material::{EffectPaletteDepthMaterial, EffectPaletteMaterial},
+    precipitation::PrecipitationMaterial,
     render::{TerrainMaterial, WaterMaterial},
     skin_material::{
         SkyrimSkinDepthMaterial, SkyrimSkinExtension, SkyrimSkinFlags, SkyrimSkinMaterial,
     },
+    sky_bodies::SkyBodyMaterial,
     streaming::lod_object_material::ObjectMaterial,
     terrain_lod_noise::NoisyTerrainLodMaterial,
     terrain_merge::material::MergedTerrainMaterial,
@@ -697,6 +699,32 @@ fn sanitize_cloud_material(
     })
 }
 
+fn sanitize_sky_body_material(
+    material: &mut SkyBodyMaterial,
+    images: &Assets<Image>,
+    model: &str,
+) -> usize {
+    material.sanitize_textures(|texture| {
+        check_optional_slot(
+            texture,
+            images,
+            model,
+            "sky.body",
+            TextureSlotExpectation::FLAT_2D_LINEAR,
+        )
+    })
+}
+
+fn sanitize_precipitation_material(
+    material: &mut PrecipitationMaterial,
+    images: &Assets<Image>,
+    model: &str,
+) -> usize {
+    material.sanitize_textures(|texture, expected| {
+        check_optional_slot(texture, images, model, "precipitation.particle", expected)
+    })
+}
+
 /// Helper used by material extensions that keep their texture fields private.
 pub(crate) fn sanitize_slot(
     slot_handle: &mut Option<Handle<Image>>,
@@ -813,6 +841,25 @@ impl Plugin for TextureBindingPlugin {
             Last,
             sanitize_store::<CloudMaterial, _>("CloudMaterial", sanitize_cloud_material).run_if(
                 resource_exists::<Assets<Image>>.and_then(resource_exists::<Assets<CloudMaterial>>),
+            ),
+        )
+        .add_systems(
+            Last,
+            sanitize_store::<SkyBodyMaterial, _>("SkyBodyMaterial", sanitize_sky_body_material)
+                .run_if(
+                    resource_exists::<Assets<Image>>
+                        .and_then(resource_exists::<Assets<SkyBodyMaterial>>),
+                ),
+        )
+        .add_systems(
+            Last,
+            sanitize_store::<PrecipitationMaterial, _>(
+                "PrecipitationMaterial",
+                sanitize_precipitation_material,
+            )
+            .run_if(
+                resource_exists::<Assets<Image>>
+                    .and_then(resource_exists::<Assets<PrecipitationMaterial>>),
             ),
         );
     }

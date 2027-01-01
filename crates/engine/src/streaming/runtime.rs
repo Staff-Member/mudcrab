@@ -112,6 +112,18 @@ struct ResourceWatch {
     claimable: bool,
 }
 
+/// Frames that an orphan has to leave the processor's and the graphics card's memory, which takes
+/// it a few. After that something outside the ledger keeps it.
+const LONGEST_DISPOSAL: u64 = 30;
+
+impl ResourceWatch {
+    /// Whether this orphan should have been disposed of by now.
+    fn is_overdue(&self, frame: u64) -> bool {
+        self.orphaned_frame
+            .is_some_and(|orphaned| frame.saturating_sub(orphaned) >= LONGEST_DISPOSAL)
+    }
+}
+
 /// The claim of one distant ground chunk on the memory of its merged meshes.
 struct MergedGroundReservation {
     owner: String,
@@ -323,6 +335,15 @@ impl StreamingRuntime {
         texture_path: Option<String>,
     ) {
         if let Some(watch) = self.watches.get_mut(&resource) {
+            if watch.is_overdue(self.frame) {
+                debug!("{resource} loads again while something else still uses its last copy");
+                if watch.texture_path.is_none() {
+                    // What the new load makes is watched, not what somebody else keeps.
+                    watch.demand.meshes.clear();
+                    watch.demand.images.clear();
+                    watch.demand.materials.clear();
+                }
+            }
             watch.orphaned_frame = None;
             watch.claimable = false;
             if root_scene.is_some() {
@@ -351,11 +372,13 @@ impl StreamingRuntime {
     }
 
     /// Whether an earlier generation of `resource` is still on its way out, so a new claim must wait
-    /// for it. Two kinds of orphan may never be disposed of, so a new claim takes over their charge:
+    /// for it. Three kinds of orphan may never be disposed of, so a new claim takes over their charge:
     /// - A texture whose one image something outside the ledger still uses (distant terrain does).
     ///   Loading its path returns that same image, and no second copy exists.
     /// - A resource of a scene that unloaded before its materials could be inspected. Its charge is
     ///   kept for the rest of the session, because its absence can never be proved.
+    /// - Anything that is still there after [`LONGEST_DISPOSAL`]: something outside the ledger keeps
+    ///   a part of it. Whoever waits for it would wait for as long as that lasts.
     fn awaits_disposal(&self, resource: &str) -> bool {
         self.ledger.contains_resource(resource)
             && !self.ledger.resource_has_owners(resource)
@@ -1564,10 +1587,11 @@ pub(super) fn observe_streaming_ownership(world: &mut World) {
         if runtime.prepared_resources.contains(resource) && watch.orphaned_frame.is_none() {
             continue;
         }
-        watch.claimable = watch.orphaned_frame.is_some()
-            && watch.unobserved_scenes.iter().any(|id| {
-                !scene_ids.contains(id) && !world.resource::<Assets<WorldAsset>>().contains(*id)
-            });
+        watch.claimable = watch.is_overdue(runtime.frame)
+            || watch.orphaned_frame.is_some()
+                && watch.unobserved_scenes.iter().any(|id| {
+                    !scene_ids.contains(id) && !world.resource::<Assets<WorldAsset>>().contains(*id)
+                });
         if let Some(path) = &watch.texture_path {
             let mut current: Vec<_> = world
                 .resource::<AssetServer>()
