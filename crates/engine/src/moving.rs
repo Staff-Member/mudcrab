@@ -8,7 +8,8 @@
 //! brightness and clearness change, and the shape in which a moving thing is solid stays.
 
 use crate::{
-    config::EngineConfig, nif_material::EffectPaletteMaterial, world::components::StreamingCamera,
+    config::EngineConfig, nif_material::EffectPaletteMaterial, streaming::PendingAssetProfile,
+    world::components::StreamingCamera,
 };
 use bevy::{
     math::Affine2,
@@ -222,7 +223,8 @@ impl Below<'_, '_> {
 fn turn(
     time: Res<Time<Virtual>>,
     eyes: Query<&GlobalTransform, With<StreamingCamera>>,
-    things: Query<(&Moves, &GlobalTransform)>,
+    // The size of a model is checked first, and that is the size at rest.
+    things: Query<(&Moves, &GlobalTransform), Without<PendingAssetProfile>>,
     mut places: Query<&mut Transform>,
 ) {
     let Ok(eyes) = eyes.single() else { return };
