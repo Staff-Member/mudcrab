@@ -555,15 +555,16 @@ fn object_lighting(
             if weight == 0.0 {
                 continue;
             }
-            // A day part with no form takes the default image space (SPEC-1 section 2.4).
             let form = form
                 .filter(|id| *id != 0)
+                // retail-default: SPEC-1 section 2.4, a day part with no form.
                 .unwrap_or(crate::retail_hdr::DEFAULT_IMAGE_SPACE_FORM);
             sunlight_scale += share
                 * weight
                 * catalog
                     .image_space(form)
                     .and_then(|image_space| image_space.sunlight_scale)
+                    // STAND-IN(#946): a record without the field takes the constructor default.
                     .unwrap_or(DEFAULT_SUNLIGHT_SCALE);
         }
     }
