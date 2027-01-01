@@ -1,5 +1,6 @@
 //! Who is on whose side, and who begins a fight.
 
+use crate::{Settings, hit::protection};
 use std::collections::HashMap;
 
 /// How one faction stands to another one.
@@ -106,6 +107,29 @@ impl Temper {
     }
 }
 
+/// How dangerous somebody is: by the damage that they do, the health that they have left, and their
+/// armour with the number of its pieces.
+pub fn threat(damage: f32, health: f32, (armor, pieces): (f32, u8), settings: &Settings) -> f32 {
+    // silent-ok: a setting of 100 lets nothing through, and then the health alone counts.
+    let open = 1.0 - protection(armor, pieces, settings);
+    damage * health / if open > 0.0 { open } else { 1.0 }
+}
+
+/// Whether somebody flees whose side has this part of the threat of the other side.
+///
+/// STAND-IN(#1321): the limits are unverified. The game describes them in words: those with 0 always
+/// flee, with 1 unless they are stronger, with 2 if outmatched, with 3 only if severely outmatched,
+/// and with 4 never.
+pub fn flees(confidence: u8, ratio: f32) -> bool {
+    match confidence {
+        0 => true,
+        1 => ratio < 1.0,
+        2 => ratio < 0.5,
+        3 => ratio < 0.25,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +156,18 @@ mod tests {
         assert_eq!(stance(&[PREY], &wolf, &factions), Stance::Enemy);
         assert_eq!(stance(&wolf, &[HUNTERS], &factions), Stance::Friend);
         assert_eq!(stance(&wolf, &[9], &factions), Stance::Neutral);
+    }
+
+    #[test]
+    fn the_weaker_side_flees_by_its_confidence() {
+        let settings = Settings::default();
+        let bare = threat(10.0, 50.0, (0.0, 0), &settings);
+        assert_eq!(bare, 500.0);
+        assert!(threat(10.0, 50.0, (100.0, 4), &settings) > bare);
+        let who = |ratio| [0, 1, 2, 3, 4].map(|confidence| flees(confidence, ratio));
+        assert_eq!(who(2.0), [true, false, false, false, false]);
+        assert_eq!(who(0.7), [true, true, false, false, false]);
+        assert_eq!(who(0.1), [true, true, true, true, false]);
     }
 
     #[test]

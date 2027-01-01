@@ -251,3 +251,68 @@ fn an_angry_one_attacks_whom_they_see() {
         assert_eq!(fights, attacks, "{ahead} {mode:?}");
     }
 }
+
+/// Somebody who fights a player who stands `ahead` of them, and time that goes by in looks.
+fn chased(ahead: f32) -> (App, Entity, Entity) {
+    let (mut app, player, one) = app(0);
+    app.insert_resource(MoveMode::Walk)
+        .insert_resource(crate::streaming::RenderOrigin(IVec2::ZERO))
+        .insert_resource(ActiveSpace {
+            interior: Some(1),
+            ..default()
+        })
+        .add_systems(Update, chase::chase.after(suffer));
+    let at = GlobalTransform::from_xyz(0.0, 0.0, ahead);
+    let state = WalkState::default();
+    app.world_mut().entity_mut(player).insert((state, at));
+    let fights = take_up(app.world().resource::<Things>(), BASE, player);
+    let place = GlobalTransform::default();
+    app.world_mut().entity_mut(one).insert((fights, place));
+    (app, player, one)
+}
+
+fn look(app: &mut App) {
+    let time = std::time::Duration::from_millis(251);
+    app.world_mut().resource_mut::<Time>().advance_by(time);
+    app.update();
+}
+
+#[test]
+fn whoever_loses_the_player_searches_and_gives_up() {
+    let goes = |app: &App, one| app.world().get::<Hunts>(one).map(|hunts| hunts.goes);
+    let (mut app, player, one) = chased(-300.0);
+    look(&mut app);
+    assert_eq!(goes(&app, one), Some(None), "the player is seen");
+    let far = GlobalTransform::from_xyz(0.0, 0.0, -9_000.0);
+    app.world_mut().entity_mut(player).insert(far);
+    look(&mut app);
+    let place = goes(&app, one).flatten().unwrap();
+    assert_eq!(place, [0.0, 300.0, 0.0], "where they were seen");
+    for _ in 0..115 {
+        look(&mut app);
+    }
+    assert!(app.world().get::<Fighter>(one).is_some());
+    for _ in 0..10 {
+        look(&mut app);
+    }
+    assert!(app.world().get::<Fighter>(one).is_none());
+    assert!(app.world().get::<Hunts>(one).is_none());
+}
+
+#[test]
+fn the_weaker_one_flees_once_struck() {
+    let (mut app, player, one) = chased(-300.0);
+    blow(&mut app, player, one, 0.1);
+    look(&mut app);
+    assert!(!app.world().get::<Fighter>(one).unwrap().flees);
+    blow(&mut app, one, player, 40.0);
+    look(&mut app);
+    assert!(app.world().get::<Fighter>(one).unwrap().flees);
+    let goes = app.world().get::<Hunts>(one).unwrap().goes.unwrap();
+    assert!(goes[1] < -100.0, "away from the player: {goes:?}");
+    // Nobody is afraid for ever.
+    for _ in 0..=480 {
+        look(&mut app);
+    }
+    assert!(!app.world().get::<Fighter>(one).unwrap().flees);
+}

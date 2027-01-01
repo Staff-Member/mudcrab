@@ -26,6 +26,11 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
   start again.
 - Whoever is struck forgets their daily routine, draws, comes after the other one and strikes back.
   They find their way as in the daily routines.
+- What one of those who fight the player notices, all of them know. If nobody notices the player any
+  more they go where the player was last, search around it, and give up after 30 seconds.
+- Whoever was struck in the last two minutes flees if their side is too weak for their confidence.
+  The threat of somebody is their damage times the health that is left, and more with armour. They
+  run away from the player, and fight again when the sides are more even.
 - At no health somebody falls, lies as they fell and can be searched. They still lie there when
   their cell comes back, and in a saved game.
 - Nobody kills an essential one. Only the player kills a protected one. Both are whole again and
@@ -60,5 +65,5 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
 ## What is missing
 
 Each has a stand-in comment in the code: the player always has the bare arms of a man of the north,
-nobody flees or searches, the player does not reel, others do not shoot, block or strike with power, and only the player is attacked by
+the player does not reel, others do not shoot, block or strike with power, and only the player is attacked by
 somebody who was not struck. Magic is missing too.

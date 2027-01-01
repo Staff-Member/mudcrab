@@ -50,7 +50,7 @@ pub(super) struct Around<'w, 's> {
 
 impl Around<'_, '_> {
     /// Whether somebody could attack the player now.
-    fn is_peaceful(&self) -> bool {
+    pub(super) fn is_peaceful(&self) -> bool {
         self.mode.as_deref() == Some(&MoveMode::Noclip)
             || self
                 .talk

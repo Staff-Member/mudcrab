@@ -192,6 +192,12 @@ fn blocked((guard, skill): (Guard, f32), is_power: bool, settings: &Settings) ->
     (part * power).clamp(0.0, settings.block_most * 0.01)
 }
 
+/// The part of a blow that armour keeps away.
+pub fn protection(armor: f32, pieces: u8, settings: &Settings) -> f32 {
+    let all = armor * settings.armor_scaling * 0.01 + f32::from(pieces) * settings.armor_per_piece;
+    all.clamp(0.0, settings.armor_most * 0.01)
+}
+
 pub fn strike(
     striker: &Striker,
     blow: &Blow,
@@ -210,9 +216,7 @@ pub fn strike(
         // Bare hands add their own damage once more.
         health += weapon.map_or(health, |weapon| weapon.critical_damage);
     }
-    let protection = target.armor * settings.armor_scaling * 0.01
-        + f32::from(target.pieces) * settings.armor_per_piece;
-    health *= 1.0 - protection.clamp(0.0, settings.armor_most * 0.01);
+    health *= 1.0 - protection(target.armor, target.pieces, settings);
     health *= 1.0 - target.resists.clamp(0.0, 100.0) * 0.01;
     let guarded = target.guard;
     let blocked = guarded.map(|guard| health * blocked(guard, blow.is_power, settings));

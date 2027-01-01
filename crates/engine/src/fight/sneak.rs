@@ -1,6 +1,6 @@
 //! Sneaking: the player crouches, and whoever does not notice them is struck harder.
 //!
-//! STAND-IN(#1321): the skill does not grow yet, and nobody searches for the player.
+//! STAND-IN(#1321): the skill does not grow yet.
 
 use super::{ArmRules, Fighter, Standing, watch::Around};
 use crate::{

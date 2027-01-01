@@ -2,6 +2,7 @@
 
 use super::{
     Ask, Doing, Routines, Seated, Sliding, Stand, TURN, Tells, Walking, place_of, to_game,
+    to_render,
 };
 use crate::{
     actor_behavior::Lives,
@@ -14,6 +15,8 @@ use bevy::prelude::*;
 
 /// Whoever is hunted may move this far before a new way is looked for.
 const MOVED: f32 = 96.0;
+/// Close enough to a place, in units.
+const THERE: f32 = 100.0;
 /// Seconds between two looks for a way.
 const ASK_AGAIN: f32 = 0.7;
 
@@ -25,6 +28,8 @@ pub struct Hunts {
     pub near: f32,
     /// Stands still for a while, as in a blow.
     pub stays: bool,
+    /// Goes here instead of to the other one, in the coordinates of the game.
+    pub goes: Option<[f32; 3]>,
     /// Where the other one was when the last way was looked for.
     asked: Option<Vec3>,
     waits: f32,
@@ -36,15 +41,24 @@ impl Hunts {
             whom,
             near,
             stays: false,
+            goes: None,
             asked: None,
             waits: 0.0,
         }
     }
 
-    /// The flat way from a place to whoever is hunted.
-    fn to(&self, from: &GlobalTransform, places: &Query<&GlobalTransform>) -> Option<Vec3> {
+    /// Where they go now, and how near is enough.
+    fn goal(
+        &self,
+        places: &Query<&GlobalTransform>,
+        inside: bool,
+        origin: &RenderOrigin,
+    ) -> Option<(Vec3, f32)> {
+        if let Some(goes) = self.goes {
+            return Some((to_render(goes, inside, origin), THERE));
+        }
         let to = places.get(self.whom).ok()?; // silent-ok: they have gone, and there is no way.
-        Some((to.translation() - from.translation()).with_y(0.0))
+        Some((to.translation(), self.near))
     }
 }
 
@@ -90,11 +104,12 @@ pub(super) fn hunt(
     let inside = routines.inside;
     for (entity, id, mut hunts, mut place, at, mut drive, walks) in &mut hunters {
         hunts.waits -= time.delta_secs();
-        let Some(to) = hunts.to(at, &places) else {
+        let Some((goal, near)) = hunts.goal(&places, inside, &origin) else {
             drive.speed = 0.0;
             continue;
         };
-        if hunts.stays || to.length() <= hunts.near {
+        let to = (goal - at.translation()).with_y(0.0);
+        if hunts.stays || to.length() <= near {
             drive.speed = 0.0;
             hunts.asked = None;
             if walks {
@@ -107,14 +122,10 @@ pub(super) fn hunt(
             }
             continue;
         }
-        let goal = at.translation() + to;
         let moved = hunts.asked.is_none_or(|asked| asked.distance(goal) > MOVED);
         if hunts.waits > 0.0 || (walks && !moved) {
             continue;
         }
-        let height = places
-            .get(hunts.whom)
-            .map_or(goal.y, |place| place.translation().y);
         let stand = |at: Vec3| Stand {
             space: here,
             at: to_game(at, inside, &origin),
@@ -124,7 +135,7 @@ pub(super) fn hunt(
         let way = Ask::Way {
             actor: entity,
             from: stand(at.translation()),
-            to: stand(goal.with_y(height)),
+            to: stand(goal),
         };
         if routines.asks.send(way).is_err() {
             debug!(

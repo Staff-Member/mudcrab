@@ -105,6 +105,12 @@ settings! {
     notice_base = "fSneakBaseValue", -15.0;
     player_sneak_mult = "fPlayerDetectionSneakMult", 0.4;
     player_sneak_base = "fPlayerDetectionSneakBase", 10.0;
+    /// Seconds after which whoever is not noticed any more is given up.
+    lost_time = "fCombatDetectionLostRemoveTime", 30.0;
+    /// Seconds without a blow after which nobody flees any more.
+    flee_calm = "fAIFleeSuccessTimeout", 120.0;
+    flee_outside = "fCombatFleeDistanceExterior", 4_096.0;
+    flee_inside = "fCombatFleeDistanceInterior", 2_048.0;
     /// How fast they come back in a fight, as a part of the usual.
     fight_health = "fCombatHealthRegenRateMult", 0.0;
     fight_magicka = "fCombatMagickaRegenRateMult", 0.33;

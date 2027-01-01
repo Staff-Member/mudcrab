@@ -6,6 +6,7 @@
 //! STAND-IN(#1321): whoever fights does it until one of both is dead or far away. Nobody flees, and
 //! only the player shoots, blocks and strikes with power.
 
+mod chase;
 mod shoot;
 pub mod sneak;
 mod watch;
@@ -115,6 +116,11 @@ pub struct Fighter {
     attack: Option<Attack>,
     /// Seconds until the next blow.
     waits: f32,
+    /// Seconds since somebody struck them.
+    calm: f32,
+    flees: bool,
+    /// Seconds until they choose another place to go to, while they flee or search.
+    until: f32,
 }
 
 /// Somebody who falls, with the seconds until they lie.
@@ -169,7 +175,7 @@ impl Plugin for FightPlugin {
                     (watch::watch, sneak::look_out).chain(),
                     name_foe,
                     hold_off,
-                    (stand_firm, suffer, fight).chain(),
+                    (stand_firm, suffer, chase::chase, fight).chain(),
                     fall_down,
                     lie,
                     end,
@@ -588,7 +594,7 @@ type Sufferers<'w, 's> = Query<
         &'static Actor,
         &'static FormId,
         Option<&'static mut Behaving>,
-        Has<Fighter>,
+        Option<&'static mut Fighter>,
         Has<Reels>,
     ),
     (Without<Dead>, Without<Falls>),
@@ -625,6 +631,10 @@ fn take_up(things: &Things, base: u32, foe: Entity) -> (Fighter, Hunts) {
         weapon,
         attack: None,
         waits: -1.0,
+        // Nobody has struck them yet.
+        calm: f32::INFINITY,
+        flees: false,
+        until: 0.0,
     };
     (fighter, Hunts::new(foe, reach * 0.8 + WIDTH))
 }
@@ -697,8 +707,17 @@ fn suffer(
             }
             sufferer.insert(Reels(REELS));
         }
-        if !fights {
-            sufferer.insert(take_up(&things, actor.base_form_id, blow.by));
+        if let Some(mut fighter) = fights {
+            fighter.calm = 0.0;
+        } else {
+            let (fighter, hunts) = take_up(&things, actor.base_form_id, blow.by);
+            sufferer.insert((
+                Fighter {
+                    calm: 0.0,
+                    ..fighter
+                },
+                hunts,
+            ));
         }
     }
 }
@@ -723,18 +742,22 @@ fn fight(
     mut commands: Commands,
     time: Res<Time>,
     mut fighters: Fighting,
-    places: Query<&GlobalTransform>,
+    places: Query<(&GlobalTransform, Has<PlayerBody>)>,
     things: Res<Things>,
     vitals: Res<Vitals>,
     mut seed: Local<u32>,
 ) {
     for (entity, actor, id, mut fighter, mut hunts, mut behaving, at) in &mut fighters {
-        let gone = places.get(fighter.foe).map_or(true, |foe| {
-            foe.translation().distance(at.translation()) > LOST
+        // The player is given up when nobody notices them any more.
+        let gone = places.get(fighter.foe).map_or(true, |(foe, is_player)| {
+            !is_player && foe.translation().distance(at.translation()) > LOST
         });
         if gone || vitals.player_is_dead() {
             behaving.send("Unequip");
             commands.entity(entity).remove::<(Fighter, Hunts)>();
+            continue;
+        }
+        if fighter.flees {
             continue;
         }
         // The first time: the weapon comes out.
@@ -757,7 +780,11 @@ fn fight(
             hunts.stays = false;
         }
         fighter.waits = (fighter.waits - time.delta_secs()).max(0.0);
-        let Ok(foe) = places.get(fighter.foe) else {
+        // Nobody strikes at a place where somebody was.
+        if hunts.goes.is_some() {
+            continue;
+        }
+        let Ok((foe, _)) = places.get(fighter.foe) else {
             continue;
         };
         let to = foe.translation() - at.translation();
