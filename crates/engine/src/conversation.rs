@@ -327,6 +327,11 @@ impl Conversation {
         Some(talk)
     }
 
+    /// Whether the last words of a conversation are still to come. They can run scripts.
+    pub fn says_farewell(&self) -> bool {
+        self.farewell.is_some()
+    }
+
     /// Whether the thread has a farewell with this number to answer.
     fn awaits_farewell(&self, number: u64) -> bool {
         let farewell = self.farewell.as_ref();
