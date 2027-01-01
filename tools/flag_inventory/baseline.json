@@ -1,5 +1,5 @@
 {
   "format_version": 1,
   "dropped_plus_partial": 297,
-  "raise_reason": "Soft light of leaves: SLSF2 bit 25 was listed as not implemented. The engine now reads it for leaves, but not for surfaces with model-space normals, so it is partial."
+  "raise_reason": "Soft light of leaves (#362): SLSF2 bit 25 was listed as not implemented. The engine now reads it for leaves, but not for surfaces with model-space normals, so it is partial."
 }
