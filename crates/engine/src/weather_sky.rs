@@ -406,9 +406,12 @@ impl WeatherSky {
             image_spaces: weather.image_spaces,
             image_space_shares: weather.image_space_shares(),
             wind: weather.wind_speed(),
-            // STAND-IN(#891): a body whose colour the record lacks is not drawn.
-            bodies: ["sun", "sun_glare", "moon_glare", "stars"]
-                .map(|name| TimeOfDay::ALL.map(|time| weather.color(name, time).unwrap_or([0; 3]))),
+            bodies: ["sun", "sun_glare", "moon_glare", "stars"].map(|name| {
+                TimeOfDay::ALL.map(|time| {
+                    // STAND-IN(#891): a body whose colour the record lacks is not drawn.
+                    weather.color(name, time).unwrap_or([0; 3])
+                })
+            }),
             glare: weather.sun_glare(),
             clouds,
             refused_clouds,

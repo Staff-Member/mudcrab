@@ -903,8 +903,8 @@ impl EnvironmentCatalog {
 
     /// The form ID of the weather that shows or that is coming.
     pub fn shown_weather_id(&self) -> u32 {
-        // STAND-IN(#891): a fixed weather shows until the first one is chosen.
         (self.shown_weather.as_ref())
+            // STAND-IN(#891): a fixed weather shows until the first one is chosen.
             .map_or(crate::weather_sky::DEFAULT_WEATHER_FORM_ID, |(id, _)| *id)
     }
 
