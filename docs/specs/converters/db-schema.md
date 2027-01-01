@@ -25,9 +25,9 @@ text contract for future input/menu consumers without a SQL-specific parser.
 These three paths are additive inputs, extracted separately from each enabled
 archive on every conversion. Only archive headers and the selected control
 payloads are read by this extra pass; unrelated payloads are not decompressed
-or repacked. Existing `converter-inputs-v4` and `runtime-english-v4` inventories
-retain their original coverage and remain reusable, without a second archive
-pack generation. Mesh, texture, database and script schema/cache versions stay
+or repacked. The `converter-inputs-v5` and `runtime-english-v5` inventories do not list them.
+They do not list textures either: the engine reads those from the archives, and a conversion
+fetches only the ground textures that it needs for distant land. Mesh, texture, database and script schema/cache versions stay
 the same.
 Archives overlay in the existing plugin load order, last provider wins, then
 loose Data files (or the effective MO2 loose winner) override archives. Paths

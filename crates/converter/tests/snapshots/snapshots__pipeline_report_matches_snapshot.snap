@@ -45,21 +45,21 @@ expression: report
     "skyrim - textures.ba2": {
       "cache_link_seconds": "[seconds]",
       "cache_restore_seconds": "[seconds]",
-      "checkpoint_sync_calls": 1,
+      "checkpoint_sync_calls": 0,
       "checkpoint_sync_worker_seconds": "[seconds]",
       "extraction_seconds": "[seconds]",
-      "payload_bytes_written": 29844,
+      "payload_bytes_written": 0,
       "payload_reuses": 0,
-      "payload_writes": 7,
+      "payload_writes": 0,
       "physical_copy_bytes_written": 0,
       "physical_copy_writes": 0,
-      "selected_bytes": 29844,
-      "selected_files": 7,
+      "selected_bytes": 0,
+      "selected_files": 0,
       "source_hash_seconds": "[seconds]",
       "sync_calls": 0,
       "sync_seconds": "[seconds]",
       "sync_worker_seconds": "[seconds]",
-      "unique_payloads": 7
+      "unique_payloads": 0
     }
   },
   "artifacts": [
@@ -92,7 +92,7 @@ expression: report
   ],
   "cache_hits": 0,
   "complete": true,
-  "converted": 13,
+  "converted": 6,
   "database_cache_files": 0,
   "database_cache_hit": false,
   "database_cache_key": "[database_cache_key]",

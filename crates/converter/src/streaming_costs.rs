@@ -48,7 +48,7 @@ pub fn analyze_pack(assets_root: &Path) -> Result<StreamingCostCatalog> {
     ensure!(parsed.is_object(), "conversion manifest must be an object");
     let fingerprint = crate::cache::hash_bytes(&manifest);
     let mut catalog = StreamingCostCatalog::empty(fingerprint.clone());
-    catalog.notes.push("KTX2 estimates reserve expanded texels for format fallback and CPU/GPU copies, even when native block compression would use less memory".to_owned());
+    catalog.notes.push("KTX2 estimates reserve CPU/GPU copies: BC blocks as they are stored, every other format as expanded texels".to_owned());
     catalog.notes.push("Collider/BVH and ECS costs use conservative allocation factors; these are estimates and require runtime memory-pressure feedback".to_owned());
     if parsed.get("complete").and_then(Value::as_bool) != Some(true) {
         catalog.notes.push("The conversion manifest is incomplete; absent or failed assets require unknown-resource fallback".to_owned());
@@ -789,8 +789,9 @@ fn inspect_texture_header(file: &mut (impl Read + Seek), file_bytes: u64) -> Res
     let raw_format = header.format.map_or(0, |format| format.value());
     let (texel_bytes, known_format) = match raw_format {
         0 => universal_texture_texel_bytes(file, &header, region_offset)?,
-        143 | 144 => (8, true), // BC6H may expand to RGBA16F on format fallback.
-        1..=70 | 122..=127 | 131..=184 => (4, true),
+        // The graphics card of a PC takes these blocks as they are.
+        131..=146 => (0, true),
+        1..=70 | 122..=127 | 147..=184 => (4, true),
         71..=97 | 128..=130 => (8, true),
         98..=109 => (16, true),
         110..=121 => (32, true),
@@ -806,14 +807,25 @@ fn inspect_texture_header(file: &mut (impl Read + Seek), file_bytes: u64) -> Res
         let width = u64::from((header.pixel_width >> level).max(1));
         let height = u64::from((header.pixel_height.max(1) >> level).max(1));
         let depth = u64::from((header.pixel_depth.max(1) >> level).max(1));
+        let (columns, rows, unit_bytes) = if texel_bytes == 0 {
+            // BC1 and BC4 store 16 pixels in 8 bytes, the others in 16.
+            let half = matches!(raw_format, 131..=134 | 139 | 140);
+            (
+                width.div_ceil(4),
+                height.div_ceil(4),
+                if half { 8 } else { 16 },
+            )
+        } else {
+            (width, height, texel_bytes)
+        };
         let bytes = checked_mul(
-            checked_mul(checked_mul(width, height)?, depth)?,
+            checked_mul(checked_mul(columns, rows)?, depth)?,
             checked_mul(
                 checked_mul(
                     u64::from(header.layer_count.max(1)),
                     u64::from(header.face_count),
                 )?,
-                texel_bytes,
+                unit_bytes,
             )?,
         )?;
         expanded_texels = checked_add(expanded_texels, bytes)?;
@@ -826,7 +838,7 @@ fn inspect_texture_header(file: &mut (impl Read + Seek), file_bytes: u64) -> Res
     let mut estimate = ByteEstimate::conservative(
         resident,
         transient,
-        "Dimensions, arrays/faces/depth and all mip levels expanded to at least RGBA8 (higher precision when needed), CPU/GPU copies and decode/upload buffers; compressed file bytes are transient only",
+        "Dimensions, arrays/faces/depth and all mip levels, as BC blocks or expanded to at least RGBA8 (higher precision when needed), CPU/GPU copies and decode/upload buffers; compressed file bytes are transient only",
     );
     if !known_format {
         estimate.quality = EstimateQuality::Unknown;
@@ -1023,7 +1035,7 @@ mod tests {
             0
         );
         let texture = &catalog.resources["textures/shared.ktx2"];
-        assert_eq!(texture.resident_bytes, 1024 * 1024 * 4 * 2 + 4096);
+        assert_eq!(texture.resident_bytes, 1024 * 1024 * 2 + 4096);
         assert!(
             texture.resident_bytes
                 > fs::metadata(fixture.path().join("textures/shared.ktx2"))
@@ -1084,14 +1096,32 @@ mod tests {
         write_ktx2(&cube, 8, 8, 6, 2, 0, 2);
         assert_eq!(
             inspect_texture(&cube).unwrap().resident_bytes,
-            (64 + 16) * 6 * 2 * 4 * 2 + 4096
+            (64 + 16) * 6 * 2 * 2 + 4096
         );
         let volume = fixture.path().join("textures/volume.ktx2");
         write_ktx2(&volume, 8, 8, 1, 0, 8, 2);
         assert_eq!(
             inspect_texture(&volume).unwrap().resident_bytes,
-            (8 * 8 * 8 + 4 * 4 * 4) * 4 * 2 + 4096
+            (8 * 8 * 8 + 4 * 4 * 4) * 2 + 4096
         );
+    }
+
+    #[test]
+    fn block_compressed_textures_cost_what_their_blocks_take() {
+        let fixture = fixture();
+        let path = fixture.path().join("textures/blocks.ktx2");
+        write_ktx2(&path, 1024, 512, 1, 0, 0, 1);
+        let mut bytes = fs::read(&path).unwrap();
+        let mut cost = |format: ktx2::Format| {
+            bytes[12..16].copy_from_slice(&format.value().to_le_bytes());
+            fs::write(&path, &bytes).unwrap();
+            inspect_texture(&path).unwrap().resident_bytes - 4096
+        };
+        let pixels = 1024 * 512;
+        assert_eq!(cost(ktx2::Format::BC1_RGBA_SRGB_BLOCK), pixels / 2 * 2);
+        assert_eq!(cost(ktx2::Format::BC4_UNORM_BLOCK), pixels / 2 * 2);
+        assert_eq!(cost(ktx2::Format::BC7_SRGB_BLOCK), pixels * 2);
+        assert_eq!(cost(ktx2::Format::R8G8B8A8_SRGB), pixels * 4 * 2);
     }
 
     #[test]
@@ -1155,7 +1185,7 @@ mod tests {
         assert_eq!(catalog.resources.len(), 1);
         let geometry = &catalog.resources["meshes/embedded.glb"];
         assert_eq!(geometry.quality, EstimateQuality::Conservative);
-        assert!(geometry.resident_bytes >= 1024 * 1024 * 4 * 2);
+        assert!(geometry.resident_bytes >= 1024 * 1024 * 2);
         let first = catalog.resolve_scene("meshes/embedded.glb", 4096).unwrap();
         let second = catalog.resolve_scene("meshes/embedded.glb", 4096).unwrap();
         let unique: BTreeMap<_, _> = first
