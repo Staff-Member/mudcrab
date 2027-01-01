@@ -171,9 +171,11 @@ impl Kind {
             Character::read(&files.read(&below(name))?)
         };
         let own = character(&project)?;
-        let graph = Graph::join(&own.behavior, |path| {
+        let mut graph = Graph::join(&own.behavior, |path| {
             Behavior::read(&files.read(&below(path))?)
         })?;
+        let skeleton = decode_skeleton(&files.read(&below(&own.skeleton))?)?;
+        graph.equip(&own, skeleton.bone_names.len());
         let mut instead = HashMap::new();
         for other in others.iter().filter(|other| **other != project) {
             let other = character(other)?;
@@ -200,7 +202,7 @@ impl Kind {
             is_npc: rules.graph.variable("IsNPC"),
             move_start: rules.graph.event("moveStart"),
             move_stop: rules.graph.event("moveStop"),
-            skeleton: decode_skeleton(&files.read(&below(&own.skeleton))?)?,
+            skeleton,
             files: files.clone(),
             clips,
             rules,

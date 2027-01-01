@@ -283,6 +283,30 @@ impl Blend {
     /// The weight of a child is the place on the parameter's scale where it plays alone.
     pub const PARAMETRIC: u16 = 0x10;
     pub const CYCLIC: u16 = 0x20;
+    /// Made from a part that lets others take over bones of the first child. No file has this.
+    pub const SWITCH: u16 = 0x8000;
+
+    /// Gives the first child of a [`Self::SWITCH`] what the others leave over of each bone.
+    pub(crate) fn share_out(&mut self, bones: usize) {
+        if self.flags & Self::SWITCH == 0 {
+            return;
+        }
+        let Some((first, takers)) = self.children.split_first_mut() else {
+            return;
+        };
+        let bones = takers
+            .iter()
+            .map(|taker| taker.bones.len())
+            .fold(bones, usize::max);
+        let mut left = vec![1.0; bones];
+        for taker in takers {
+            taker.bones.resize(bones, 0.0);
+            for (left, taken) in left.iter_mut().zip(&taker.bones) {
+                *left = f32::max(*left - taken, 0.0);
+            }
+        }
+        first.bones = left;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -751,36 +775,32 @@ impl<'a> Nodes<'a> {
     /// One pose for the body, and others that take over some of its bones. That is a blend whose
     /// first child has what the others leave over of each bone.
     fn bone_switch(&mut self, at: Reader) -> Result<Blend> {
-        let child = |generator, bones| BlendChild {
+        let child = |generator, bones, bindings| BlendChild {
             generator,
             weight: 1.0,
             motion_weight: 1.0,
             bones,
-            bindings: Vec::new(),
+            bindings,
         };
-        let mut children = vec![child(self.optional(at, 80)?, Vec::new())];
-        let mut left = Vec::new();
+        let mut children = vec![child(self.optional(at, 80)?, Vec::new(), Vec::new())];
         for taker in elements(self.packfile, at, 88, 8)? {
             let taker = self.packfile.reader(required(taker, 0, "bone switch")?);
-            let bones = self.bone_weights(taker)?;
+            let (bones, bindings) = (self.bone_weights(taker)?, self.bindings(taker)?);
             // Without weights it takes no bone from the others.
-            if bones.is_empty() {
+            if bones.is_empty() && bindings.is_empty() {
                 continue;
             }
-            left.resize(bones.len().max(left.len()), 1.0);
-            for (left, taken) in left.iter_mut().zip(&bones) {
-                *left = f32::max(*left - taken, 0.0);
-            }
-            children.push(child(self.optional(taker, 48)?, bones));
+            children.push(child(self.optional(taker, 48)?, bones, bindings));
         }
-        children[0].bones = left;
-        Ok(Blend {
+        let mut blend = Blend {
             parameter: 0.0,
             cycle: [0.0, 1.0],
-            flags: 0,
+            flags: Blend::SWITCH,
             master: None,
             children,
-        })
+        };
+        blend.share_out(0);
+        Ok(blend)
     }
 
     fn blend(&mut self, at: Reader) -> Result<Blend> {

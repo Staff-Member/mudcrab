@@ -231,6 +231,8 @@ pub struct Update {
 #[derive(Default)]
 pub struct Player {
     values: Vec<f32>,
+    /// What the character has for each property.
+    numbers: Vec<Option<f32>>,
     waiting: Vec<u32>,
     machines: HashMap<NodeId, Machine>,
     /// Seconds into a clip, or the part of the cycle of a synced blend.
@@ -333,6 +335,7 @@ impl Player {
         let variables = rules.graph.variables.iter();
         Self {
             values: variables.map(|variable| start(variable.start)).collect(),
+            numbers: rules.graph.numbers.clone(),
             ..Self::default()
         }
     }
@@ -462,8 +465,11 @@ impl Player {
                 let bits = self.value(at) as i64;
                 (bits >> bit.min(31) & 1) as f32
             }
-            // The character's own values are not read yet.
-            Some(Source::Property(_)) | None => own,
+            Some(Source::Property(at)) => {
+                let number = self.numbers.get(at as usize).copied().flatten();
+                number.unwrap_or(own)
+            }
+            None => own,
         }
     }
 
@@ -1358,6 +1364,7 @@ mod tests {
             events: ["walk", "sit", "sat", "step"].map(String::from).to_vec(),
             variables: Vec::new(),
             properties: Vec::new(),
+            numbers: Vec::new(),
         })
     }
 
@@ -1473,6 +1480,7 @@ mod tests {
             events: vec!["start".into()],
             variables: Vec::new(),
             properties: Vec::new(),
+            numbers: Vec::new(),
         });
         let mut player = Player::new(&rules);
         assert!(player.update(&rules, 0.25, |_| None).sent.is_empty());
@@ -1512,6 +1520,7 @@ mod tests {
             events: Vec::new(),
             variables: Vec::new(),
             properties: Vec::new(),
+            numbers: Vec::new(),
         });
         let mut player = Player::new(&rules);
         let length = |path: &str| Some(if path == "long" { 3.0 } else { 1.0 });
@@ -1533,6 +1542,7 @@ mod tests {
             events: Vec::new(),
             variables: Vec::new(),
             properties: Vec::new(),
+            numbers: Vec::new(),
         });
         let update = Player::new(&rules).update(&rules, 0.25, |_| Some(1.0));
         for (bone, expected) in [(0, [1.0, 0.0]), (1, [0.0, 1.0]), (2, [0.5, 0.5])] {

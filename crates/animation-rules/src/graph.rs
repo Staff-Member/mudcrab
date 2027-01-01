@@ -6,9 +6,12 @@
 //! a file is met before the files that it names, and those in their order. That is an assumption;
 //! no source for it is known yet.
 
-use crate::behavior::{
-    Behavior, Binding, Blend, Clip, Node, NodeId, Notice, Part, Source, StateMachine, Transition,
-    Variable,
+use crate::{
+    behavior::{
+        Behavior, Binding, Blend, Clip, Node, NodeId, Notice, Part, Source, StateMachine,
+        Transition, Variable,
+    },
+    character::{Character, Property},
 };
 use color_eyre::{
     Result,
@@ -23,6 +26,8 @@ pub struct Graph {
     pub events: Vec<String>,
     pub variables: Vec<Variable>,
     pub properties: Vec<String>,
+    /// The numbers of the character for the properties. `None` where it has none.
+    pub numbers: Vec<Option<f32>>,
 }
 
 impl Graph {
@@ -34,6 +39,7 @@ impl Graph {
             events: Vec::new(),
             variables: Vec::new(),
             properties: Vec::new(),
+            numbers: Vec::new(),
         };
         let mut names = Names::default();
         // The root of every file that was met; the files refer to each other more than once.
@@ -82,6 +88,38 @@ impl Graph {
         }
         graph.root = roots[&first.to_lowercase()];
         Ok(graph)
+    }
+
+    /// Gives the rules what they ask the character for. `bones` is how many the skeleton has.
+    pub fn equip(&mut self, character: &Character, bones: usize) {
+        let given = |name: &String| character.properties.get(&name.to_lowercase());
+        let given: Vec<_> = self.properties.iter().map(given).collect();
+        let numbers = given.iter().map(|given| match given {
+            Some(Property::Number(number)) => Some(*number),
+            _ => None,
+        });
+        self.numbers = numbers.collect();
+        for node in &mut self.nodes {
+            let Part::Blend(blend) = &mut node.part else {
+                continue;
+            };
+            for child in &mut blend.children {
+                for binding in &child.bindings {
+                    let Source::Property(at) = binding.source else {
+                        continue;
+                    };
+                    if !["spBoneWeight", "boneWeights"].contains(&binding.field.as_str()) {
+                        continue;
+                    }
+                    if let Some(Property::Bones(weights)) = given[at as usize] {
+                        child.bones.clone_from(weights);
+                        // Bones after the last number count whole.
+                        child.bones.resize(bones.max(weights.len()), 1.0);
+                    }
+                }
+            }
+            blend.share_out(bones);
+        }
     }
 
     pub fn node(&self, id: NodeId) -> &Node {
@@ -259,7 +297,7 @@ impl Numbers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::behavior::Value;
+    use crate::behavior::{BlendChild, Value};
 
     fn variable(name: &str, start: i32) -> Variable {
         Variable {
@@ -348,5 +386,47 @@ mod tests {
         };
         assert_eq!((modifier, on, off), (NodeId(2), Some(1), Some(2)));
         assert!(Graph::join("missing", read).is_err());
+    }
+
+    #[test]
+    fn a_switch_takes_the_bones_that_the_character_names() {
+        let child = |bones: &[f32], bindings| BlendChild {
+            generator: None,
+            weight: 1.0,
+            motion_weight: 1.0,
+            bones: bones.to_vec(),
+            bindings,
+        };
+        let bound = vec![Binding {
+            field: "spBoneWeight".into(),
+            source: Source::Property(0),
+        }];
+        let blend = Blend {
+            parameter: 0.0,
+            cycle: [0.0, 1.0],
+            flags: Blend::SWITCH,
+            master: None,
+            // The file only holds a place for the weights.
+            children: vec![child(&[], Vec::new()), child(&[1.0], bound)],
+        };
+        let mut file = file(Part::Blend(blend), &[], Vec::new(), Source::Property(1));
+        file.properties = vec!["UpperBody".into(), "IsMale".into()];
+        let mut graph = Graph::join("one", |_| Ok(file.clone())).unwrap();
+        let character = Character {
+            skeleton: String::new(),
+            behavior: String::new(),
+            clips: Vec::new(),
+            properties: HashMap::from([
+                ("upperbody".into(), Property::Bones(vec![0.0, 1.0, 0.25])),
+                ("ismale".into(), Property::Number(1.0)),
+            ]),
+        };
+        graph.equip(&character, 3);
+        assert_eq!(graph.numbers, [None, Some(1.0)]);
+        let Part::Blend(blend) = &graph.nodes[0].part else {
+            panic!("the blend is gone");
+        };
+        assert_eq!(blend.children[0].bones, [1.0, 0.0, 0.75]);
+        assert_eq!(blend.children[1].bones, [0.0, 1.0, 0.25]);
     }
 }
