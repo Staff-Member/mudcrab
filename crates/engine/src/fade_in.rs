@@ -320,11 +320,13 @@ type HeldGround = (
     Has<SwapPrepared>,
 );
 
+type GroundSurface = Or<(With<TerrainSurfaceReady>, With<FarGroundPart>)>;
+
 fn advance_ground(
     mut commands: Commands,
     time: Res<Time<Real>>,
     loading: Option<Res<LoadingPhase>>,
-    mut ground: Query<HeldGround, Or<(With<TerrainSurfaceReady>, With<FarGroundPart>)>>,
+    mut ground: Query<HeldGround, GroundSurface>,
 ) {
     let at_once = loading.is_some_and(|loading| loading.is_active());
     for (mesh, mut arrival, seen, waiting, prepared) in &mut ground {

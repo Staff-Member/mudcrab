@@ -503,8 +503,11 @@ fn read_flow_map_cells(pack: &Path) -> std::collections::HashSet<(i32, i32)> {
         .collect()
 }
 
+/// A cell and its place: world and grid square.
+type PlacedCell = ((u32, i32, i32), u32);
+
 /// The cells at each grid square of each world. The index of the table answers this alone.
-fn read_exterior_cells(connection: &Connection) -> Result<Vec<((u32, i32, i32), u32)>> {
+fn read_exterior_cells(connection: &Connection) -> Result<Vec<PlacedCell>> {
     // The small databases of some tests have no cells.
     if !connection.table_exists(None, "cells")? {
         return Ok(Vec::new());
@@ -1046,8 +1049,7 @@ impl WorldDatabase {
             .name("mudcrab-world-db".into())
             .spawn(move || {
                 worker(
-                    path,
-                    features,
+                    (path, features),
                     request_rx,
                     response_tx,
                     worker_lod_response_tx,
@@ -1521,8 +1523,7 @@ impl CellReader {
 }
 
 fn worker(
-    path: std::path::PathBuf,
-    features: WorldDatabaseFeatures,
+    (path, features): (std::path::PathBuf, WorldDatabaseFeatures),
     requests: Receiver<DatabaseRequest>,
     responses: Sender<DatabaseResponse>,
     lod_responses: Sender<LodChunkResponse>,
@@ -2766,8 +2767,7 @@ pub(crate) mod tests {
         let subscriber = Registry::default().with(report_log_layer(&mut app));
         tracing::subscriber::with_default(subscriber, || {
             worker(
-                path,
-                WorldDatabaseFeatures::default(),
+                (path, WorldDatabaseFeatures::default()),
                 inbox,
                 unbounded().0,
                 unbounded().0,
@@ -4468,8 +4468,7 @@ pub(crate) mod tests {
         request_tx.send(DatabaseRequest::Shutdown).unwrap();
 
         worker(
-            path,
-            WorldDatabaseFeatures::default(),
+            (path, WorldDatabaseFeatures::default()),
             request_rx,
             response_tx,
             lod_response_tx,
@@ -4523,8 +4522,7 @@ pub(crate) mod tests {
         request_tx.send(DatabaseRequest::Shutdown).unwrap();
 
         worker(
-            path,
-            WorldDatabaseFeatures::default(),
+            (path, WorldDatabaseFeatures::default()),
             request_rx,
             response_tx,
             unbounded().0,
@@ -4563,8 +4561,7 @@ pub(crate) mod tests {
         request_tx.send(DatabaseRequest::Shutdown).unwrap();
 
         worker(
-            path,
-            WorldDatabaseFeatures::default(),
+            (path, WorldDatabaseFeatures::default()),
             request_rx,
             cell_response_tx,
             lod_response_tx,
@@ -4605,8 +4602,7 @@ pub(crate) mod tests {
         request_tx.send(DatabaseRequest::Shutdown).unwrap();
 
         worker(
-            path,
-            WorldDatabaseFeatures::default(),
+            (path, WorldDatabaseFeatures::default()),
             request_rx,
             cell_response_tx,
             lod_response_tx,
@@ -4701,8 +4697,7 @@ pub(crate) mod tests {
         request_tx.send(DatabaseRequest::Shutdown).unwrap();
 
         worker(
-            path,
-            WorldDatabaseFeatures::default(),
+            (path, WorldDatabaseFeatures::default()),
             request_rx,
             cell_response_tx,
             lod_response_tx,
@@ -5709,8 +5704,7 @@ pub(crate) mod tests {
         let worker = thread::Builder::new()
             .spawn(move || {
                 worker(
-                    path,
-                    WorldDatabaseFeatures::default(),
+                    (path, WorldDatabaseFeatures::default()),
                     request_rx,
                     response_tx,
                     lod_tx,

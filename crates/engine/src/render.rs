@@ -3674,7 +3674,7 @@ mod tests {
                 "textureSampleLevel(view_transmission_texture, view_transmission_sampler"
             )
         );
-        assert!(source.contains("refracted * (1.0 - a) * (1.0 - m) + water_colour * (1.0 - m) * a + reflection * m + sun, 1.0)"));
+        assert!(source.contains("refracted * (1.0 - a) * (1.0 - mirrored) + water_colour * (1.0 - mirrored) * a + reflection * mirrored + sun, 1.0)"));
     }
 
     #[test]
