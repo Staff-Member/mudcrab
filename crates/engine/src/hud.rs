@@ -115,6 +115,8 @@ fn open(mut hud: ResMut<Hud>, mut screen: ResMut<Screen>) {
     meters::prepare(layer);
     layer.show(false);
     let player = layer.change();
+    // The other state makes the crosshair red. Only a script stops between them.
+    player.go_to(ROOT, "Normal", false);
     player.go_to(&path(CROSSHAIR), "NoTarget", false);
     player.cut(&path(COMPASS), STRIP, "CompassMask_mc");
     hud.compass = compass(layer);
