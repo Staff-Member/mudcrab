@@ -214,13 +214,16 @@ fn a_timeline_places_changes_and_removes() {
 }
 
 #[test]
-fn only_scripts_that_just_move_the_timeline_become_commands() {
+fn scripts_that_move_the_timeline_become_commands() {
     let plain = script(&[
         Action::GotoFrame(swf::avm1::types::GotoFrame { frame: 4 }),
         Action::Play,
         Action::End,
     ]);
-    let more = script(&[Action::Stop, Action::GetTime, Action::Pop, Action::End]);
+    let goal = Action::GotoFrame(swf::avm1::types::GotoFrame { frame: 1 });
+    let choice = Action::If(swf::avm1::types::If { offset: 0 });
+    let rest = [Action::GetTime, goal, choice, Action::Play, Action::End];
+    let more = script(&[&[Action::Stop][..], &rest].concat());
     let movie = movie(&[
         Tag::DoAction(&plain),
         Tag::ShowFrame,
@@ -232,7 +235,9 @@ fn only_scripts_that_just_move_the_timeline_become_commands() {
     };
     assert_eq!(first.commands, [Command::GoTo(4), Command::Play]);
     assert_eq!(first.script, 0);
-    assert_eq!((second.commands.len(), second.script), (0, more.len()));
+    // What comes after a choice may not happen, and where the rest goes is not known.
+    assert_eq!(second.commands, [Command::Stop]);
+    assert_eq!(second.script, more.len());
 }
 
 #[test]
