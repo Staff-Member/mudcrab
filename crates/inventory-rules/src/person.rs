@@ -90,7 +90,10 @@ impl Person {
                     let skills = data.first_chunk().copied();
                     person.own = three(data, [36, 38, 40]).zip(skills);
                 }
-                b"SNAM" => person.factions.extend(long(data, 0)),
+                // Whoever has a rank below zero is no member.
+                b"SNAM" if data.get(4).is_none_or(|rank| rank.cast_signed() >= 0) => {
+                    person.factions.extend(long(data, 0));
+                }
                 b"QNAM" => {
                     let color = [0, 4, 8].map(|at| long(data, at).map(f32::from_bits));
                     if let [Some(red), Some(green), Some(blue)] = color {

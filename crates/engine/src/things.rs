@@ -12,7 +12,8 @@ mod pages;
 mod picks;
 
 pub use bag::{Bag, BagPlugin};
-use picks::{Picks, PicksPlugin};
+pub use picks::Picks;
+use picks::PicksPlugin;
 
 use crate::{
     config::EngineConfig,
@@ -306,7 +307,13 @@ impl Plugin for ThingsPlugin {
             .add_saved(
                 "things",
                 |world| world.resource::<Holders>().clone(),
-                |world, holders| *world.resource_mut::<Holders>() = holders,
+                |world, holders| {
+                    *world.resource_mut::<Holders>() = holders;
+                    // The lock that was being picked belongs to the game before.
+                    if let Some(mut picks) = world.get_resource_mut::<Picks>() {
+                        picks.stop();
+                    }
+                },
             )
             .add_systems(
                 Update,
@@ -399,7 +406,14 @@ impl Things {
             let Some(row) = records.first("form_id", own)? else {
                 continue;
             };
-            let model = model(&decode(row.get("data")?)?);
+            let data = match decode(row.get("data")?) {
+                Ok(data) => data,
+                Err(error) => {
+                    warn!("the own model of the weapon {weapon:08X} cannot be read: {error}");
+                    continue;
+                }
+            };
+            let model = model(&data);
             if let (Some(models), Some(model)) = (things.models.get_mut(&weapon), model) {
                 models[1] = model;
             }
@@ -874,7 +888,9 @@ impl Things {
             (arrow.is_bolt == (hold == Hold::Crossbow)).then_some((form, arrow))
         };
         let held = holders.player.stacks().iter().map(|stack| stack.form);
-        holders.worn.forms().chain(held).find_map(fits)
+        let worn = holders.worn.forms();
+        let worn = worn.filter(|form| holders.player.count(*form) > 0);
+        worn.chain(held).find_map(fits)
     }
 
     /// How a projectile flies, and its model.
@@ -890,7 +906,8 @@ impl Things {
         words.collect::<Vec<_>>().join(" ")
     }
 
-    /// What a potion or a meal changes in whoever takes it. `None` for other things.
+    /// What a potion or a meal changes in whoever takes it. `None` for other things, and for one
+    /// that would do nothing, so that it is not wasted.
     ///
     /// STAND-IN(#1321): effects that end with their time, as more strength for a minute, do
     /// nothing, and poison cannot be put on a weapon.
@@ -900,7 +917,8 @@ impl Things {
         }
         let effects = item.effects.iter();
         let changes = effects.filter_map(|effect| self.magic.get(&effect.kind)?.change(effect));
-        Some(changes.collect())
+        let changes = changes.collect::<Vec<_>>();
+        (!changes.is_empty()).then_some(changes)
     }
 
     /// What a weapon in the hands of the player does before anything protects from it. `None` are
@@ -1174,13 +1192,21 @@ impl Holders {
 pub struct ArrowShot(pub u32);
 
 /// Takes away what the player shot, whoever it belongs to.
-fn spend_arrows(mut shots: MessageReader<ArrowShot>, mut holders: ResMut<Holders>) {
+fn spend_arrows(
+    mut shots: MessageReader<ArrowShot>,
+    mut holders: ResMut<Holders>,
+    mut moved: MessageWriter<PlayerMoved>,
+) {
+    let holders = &mut *holders;
     for ArrowShot(form) in shots.read() {
         let mut stacks = holders.player.stacks().iter();
         let Some(stack) = stacks.find(|stack| stack.form == *form).copied() else {
             continue;
         };
         holders.player.take(stack.form, 1, stack.owner);
+        holders.worn.keep(&holders.player);
+        let gone = ItemsMoved::between(Some(PLAYER_REFERENCE), None, stack.form, 1);
+        moved.write(PlayerMoved(gone));
     }
 }
 

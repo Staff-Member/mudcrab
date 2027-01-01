@@ -357,6 +357,12 @@ fn save_after_travel(
 }
 
 /// Loads the game that was saved last. Answers `false` if there is none.
+pub fn forget_load(world: &mut World) {
+    if let Some(mut wishes) = world.get_resource_mut::<Wishes>() {
+        wishes.load = None;
+    }
+}
+
 pub fn load_newest(world: &mut World) -> bool {
     let newest = world.get_resource_mut::<Folder>().and_then(|mut folder| {
         if let Err(error) = folder.finish() {

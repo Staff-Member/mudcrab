@@ -266,6 +266,7 @@ fn menu_keyboard(
     others: (
         Option<Res<crate::conversation::Conversation>>,
         Option<Res<crate::things::Bag>>,
+        Option<Res<crate::things::Picks>>,
     ),
 ) {
     if menu.closing {
@@ -273,9 +274,10 @@ fn menu_keyboard(
         *capture = menu.previous_capture;
     }
     // Escape leaves a conversation or a list first, but the settings can be open in front of one.
-    let (conversation, bag) = others;
+    let (conversation, bag, picks) = others;
     let is_for_others = conversation.is_some_and(|conversation| conversation.blocks_gameplay())
-        || bag.is_some_and(|bag| bag.has_escape());
+        || bag.is_some_and(|bag| bag.has_escape())
+        || picks.is_some_and(|picks| picks.has_keys());
     if console.is_some_and(|console| console.open || console.closing) || !menu.open && is_for_others
     {
         return;

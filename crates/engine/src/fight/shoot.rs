@@ -143,17 +143,22 @@ fn meets(from: Vec3, to: Vec3, feet: Vec3) -> Option<f32> {
     let (along, aside) = (way.xz(), off.xz());
     let (a, b) = (along.length_squared(), along.dot(aside));
     let c = aside.length_squared() - WIDTH * WIDTH;
-    let at = if c <= 0.0 {
-        0.0
+    // From where to where it is near enough, and from where to where at the right height.
+    let near = if a < 1e-6 {
+        (c <= 0.0).then_some((0.0, 1.0))?
     } else {
         let root = b * b - a * c;
-        if a < 1e-6 || root < 0.0 {
-            return None;
-        }
-        (-b - root.sqrt()) / a
+        let root = (root >= 0.0).then(|| root.sqrt())?;
+        ((-b - root) / a, (-b + root) / a)
     };
-    let height = (off + way * at).y;
-    ((0.0..=1.0).contains(&at) && (0.0..=TALL).contains(&height)).then_some(at)
+    let level = if way.y.abs() < 1e-6 {
+        (0.0..=TALL).contains(&off.y).then_some((0.0, 1.0))?
+    } else {
+        let (feet, head) = (-off.y / way.y, (TALL - off.y) / way.y);
+        (feet.min(head), feet.max(head))
+    };
+    let (first, last) = (near.0.max(level.0).max(0.0), near.1.min(level.1).min(1.0));
+    (first <= last).then_some(first)
 }
 
 /// Moves the arrows until they hit something.
@@ -161,7 +166,8 @@ pub(super) fn fly(
     mut commands: Commands,
     (time, things, mut ambush): (Res<Time>, Res<Things>, Ambush),
     (origin, space): (Option<Res<RenderOrigin>>, Option<Res<ActiveSpace>>),
-    (physics, players): (ReadRapierContext, Query<Entity, With<PlayerBody>>),
+    (physics, parents): (ReadRapierContext, Query<&ChildOf>),
+    players: Query<Entity, With<PlayerBody>>,
     others: Query<(Entity, &GlobalTransform, &Actor), Standing>,
     mut arrows: Query<(Entity, &mut Arrow, &mut Transform)>,
     (mut struck, mut seed): (MessageWriter<Struck>, Local<u32>),
@@ -211,9 +217,17 @@ pub(super) fn fly(
             solid.cast_ray(from, *ahead, way.length(), true, filter)
         });
         let wall = solid.map(|(_, far)| far / way.length());
+        let is_of = |who: Entity| {
+            solid.is_some_and(|(hit, _)| {
+                let mut of = std::iter::once(hit).chain(parents.iter_ancestors(hit));
+                of.any(|of| of == who)
+            })
+        };
         // People are solid too, and their bodies are not exactly round.
-        let person = person
-            .filter(|(at, ..)| wall.is_none_or(|wall| *at <= wall + 2.0 * WIDTH / way.length()));
+        let person = person.filter(|(at, who, _)| {
+            let more = if is_of(*who) { 2.0 * WIDTH } else { 0.0 };
+            wall.is_none_or(|wall| *at <= wall + more / way.length())
+        });
         if let Some((_, who, (at, actor))) = person {
             let weapon = Some(arrow.weapon);
             let base = actor.base_form_id;
@@ -263,5 +277,7 @@ mod tests {
         let short = Vec3::new(0.0, 100.0, -400.0);
         assert_eq!(meets(from, short, feet), None, "not there yet");
         assert_eq!(meets(feet + Vec3::Y * 50.0, short, feet), Some(0.0));
+        let above = meets(feet + Vec3::Y * 230.0, feet, feet).unwrap();
+        assert!((above - 100.0 / 230.0).abs() < 1e-3, "on the head: {above}");
     }
 }

@@ -1,8 +1,8 @@
 //! Somebody goes after somebody else instead of following their day.
 
 use super::{
-    Ask, Doing, Routines, Seated, Sliding, Stand, TURN, Tells, Walking, place_of, to_game,
-    to_render,
+    Ask, Doing, Routines, Seated, Sliding, Stand, TURN, Tells, Vanishes, Walking, place_of,
+    to_game, to_render,
 };
 use crate::{
     actor_behavior::Lives,
@@ -33,6 +33,8 @@ pub struct Hunts {
     /// Where the other one was when the last way was looked for.
     asked: Option<Vec3>,
     waits: f32,
+    /// Where they were to go before. An answer about the way there comes too late.
+    before: Option<Stand>,
 }
 
 impl Hunts {
@@ -44,7 +46,13 @@ impl Hunts {
             goes: None,
             asked: None,
             waits: 0.0,
+            before: None,
         }
+    }
+
+    /// Whether a way to a place belongs to the hunt.
+    pub(super) fn wants(&self, to: &Stand) -> bool {
+        self.before.as_ref() != Some(to)
     }
 
     /// Where they go now, and how near is enough.
@@ -65,13 +73,14 @@ impl Hunts {
 /// Everybody whose day is interrupted gets up and forgets what they were about.
 pub(super) fn begin(
     mut commands: Commands,
-    mut hunters: Query<(Entity, &mut ActorDrive), Added<Hunts>>,
+    mut hunters: Query<(Entity, &mut ActorDrive, &mut Hunts, Option<&Doing>), Added<Hunts>>,
 ) {
-    for (hunter, mut drive) in &mut hunters {
+    for (hunter, mut drive, mut hunts, doing) in &mut hunters {
         drive.speed = 0.0;
+        hunts.before = doing.map(|doing| doing.0.stand);
         commands
             .entity(hunter)
-            .remove::<(Walking, Doing, Seated, Sliding, Tells)>();
+            .remove::<(Walking, Doing, Seated, Sliding, Tells, Vanishes)>();
     }
 }
 
@@ -106,6 +115,9 @@ pub(super) fn hunt(
         hunts.waits -= time.delta_secs();
         let Some((goal, near)) = hunts.goal(&places, inside, &origin) else {
             drive.speed = 0.0;
+            if walks {
+                commands.entity(entity).remove::<Walking>();
+            }
             continue;
         };
         let to = (goal - at.translation()).with_y(0.0);

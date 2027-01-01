@@ -371,7 +371,8 @@ impl Player {
     /// Lets a clip stand between two labels, at `part` of the way from the first to the second.
     /// `false` if it stands there already or has no such labels.
     pub fn go_between(&mut self, path: &str, [from, to]: [&str; 2], part: f32) -> bool {
-        let now = self.find(path).and_then(Node::frame);
+        let stands = self.find(path).filter(|node| !node.plays());
+        let now = stands.and_then(Node::frame);
         self.jump_to(path, false, |timeline| {
             let (from, to) = (timeline.frame(from)?, timeline.frame(to)?);
             let way = (to as f32 - from as f32) * part.clamp(0.0, 1.0);

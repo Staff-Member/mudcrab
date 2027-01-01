@@ -478,12 +478,23 @@ fn a_shot_arrow_is_gone_even_if_it_was_stolen() {
     let mut app = App::new();
     app.init_resource::<Holders>()
         .add_message::<ArrowShot>()
+        .add_message::<PlayerMoved>()
         .add_systems(Update, spend_arrows);
     let mut holders = app.world_mut().resource_mut::<Holders>();
     holders.player.add(SWORD, 2, Some(7));
-    app.world_mut().write_message(ArrowShot(SWORD));
-    app.update();
-    assert_eq!(app.world().resource::<Holders>().player.count(SWORD), 1);
+    assert!(
+        holders
+            .worn
+            .put_on(SWORD, inventory_rules::worn::Places::of_body(1))
+    );
+    for left in [1, 0] {
+        app.world_mut().write_message(ArrowShot(SWORD));
+        app.update();
+        let holders = app.world().resource::<Holders>();
+        assert_eq!(holders.player.count(SWORD), left);
+        assert_eq!(holders.worn.has(SWORD), left > 0);
+    }
+    assert_eq!(app.world().resource::<Messages<PlayerMoved>>().len(), 1);
 }
 
 #[test]

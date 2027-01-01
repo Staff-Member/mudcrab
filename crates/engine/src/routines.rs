@@ -344,7 +344,7 @@ type Told<'w, 's> = Query<
         &'static mut ActorDrive,
         Option<&'static Seated>,
         Option<&'static Doing>,
-        Has<Hunts>,
+        Option<&'static Hunts>,
     ),
     With<Lives>,
 >;
@@ -373,9 +373,11 @@ fn hear(
                     continue;
                 };
                 // They have been told something else since.
-                if !hunts && doing.is_none_or(|doing| doing.0.stand != to) {
+                let is_daily = doing.is_some_and(|doing| doing.0.stand == to);
+                if hunts.map_or(!is_daily, |hunts| is_daily || !hunts.wants(&to)) {
                     continue;
                 }
+                let hunts = hunts.is_some();
                 drive.speed = 0.0;
                 let (Some((way, leaves)), Ok(root)) = (way, roots.get(parent.parent())) else {
                     if !hunts {
