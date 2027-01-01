@@ -28,7 +28,7 @@ const LINES: Rows = Rows {
 /// Seconds after which the world begins without the menu, if its movie never comes.
 const PATIENCE: f32 = 15.0;
 /// What belongs to other pages of this movie, or to shops.
-const OTHERS: [&str; 11] = [
+const OTHERS: [&str; 13] = [
     "DeleteButton",
     "ChangeUserButton",
     "GamerTagWidget_mc",
@@ -40,6 +40,8 @@ const OTHERS: [&str; 11] = [
     "SaveLoadPanel_mc",
     "ButtonRect",
     "VersionText",
+    "BottomButtons_mc",
+    "LoginHolder_mc",
 ];
 const SHOP: [&str; 3] = ["bg_Sky10", "Sky10Text", "Sky10SelectionHint_mc"];
 
@@ -179,6 +181,8 @@ fn draw(
         *is_shown = true;
         holds.write(HoldStart::Hidden);
         layer.cover();
+        // The list cannot be seen in the first frames of the movie.
+        layer.change().go_to(MENU, "MainStartAnim", false);
         for other in OTHERS {
             layer.set_visible(&format!("{MENU}.{other}"), false);
         }
