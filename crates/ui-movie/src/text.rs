@@ -225,6 +225,10 @@ struct Style {
     height: f32,
     colour: Colour,
     align: Align,
+    /// What is added after each letter, in pixels.
+    spacing: f32,
+    /// Whether pairs of letters move closer.
+    has_pairs: bool,
 }
 
 /// The free border around the text of a field, in pixels.
@@ -239,6 +243,8 @@ pub fn lay_out(library: &Library, movie: &Arc<Movie>, field: &Field, words: &str
         height: field.height,
         colour: field.colour,
         align: field.align,
+        spacing: 0.0,
+        has_pairs: true,
     };
     let spans = match field.is_html {
         true => marked(library, movie, words, &style),
@@ -311,11 +317,12 @@ impl Page {
             return;
         };
         self.row.align.get_or_insert(style.align);
-        let pair = self.row.last.map(|last| [last, code]);
+        let last = self.row.last.filter(|_| style.has_pairs);
+        let pair = last.map(|last| [last, code]);
         let pull = pair.and_then(|pair| face.kerning.iter().find(|(codes, _)| *codes == pair));
         self.row.x += pull.map_or(0.0, |(_, pull)| pull * style.height);
         let before = self.row.x;
-        let advance = face.glyphs[index].advance * style.height;
+        let advance = face.glyphs[index].advance * style.height + style.spacing;
         self.row.x += advance;
         self.row.last = Some(code);
         if letter == ' ' {
@@ -449,6 +456,8 @@ fn marked(
                         style.colour = [r, g, b, style.colour[3]];
                     }
                 }
+                "letterspacing" => style.spacing = value.parse().unwrap_or(style.spacing),
+                "kerning" => style.has_pairs = value != "0",
                 "align" => {
                     style.align = match value.to_ascii_lowercase().as_str() {
                         "center" => Align::Center,
