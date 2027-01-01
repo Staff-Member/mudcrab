@@ -123,7 +123,7 @@ struct Files {
     ask: Sender<String>,
     answers: Receiver<Loaded>,
     asked: HashSet<String>,
-    /// `None` for a file that the game does not have.
+    /// `None` for a file that no archive has.
     known: HashMap<String, Option<Handle<AudioSource>>>,
     bytes: usize,
 }
