@@ -2701,7 +2701,7 @@ mod tests {
         assert_eq!(document["images"][1], serde_json::json!({ "uri": uri }));
         let texture = &document["textures"][1];
         assert_eq!(texture["source"], 1);
-        let sampler = texture["sampler"].as_u64().unwrap() as usize;
+        let sampler = usize::try_from(texture["sampler"].as_u64().unwrap()).unwrap();
         assert_eq!(document["samplers"][sampler]["wrapS"], 10497);
         assert_eq!(document["samplers"][0]["wrapS"], 33071);
         assert_eq!(
