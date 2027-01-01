@@ -393,7 +393,7 @@ impl WalkLanding<'_, '_> {
     /// What keeps the player from standing, for the log.
     fn waits_for(&self) -> String {
         if let Some(reason) = self.status.as_ref().and_then(|s| s.blocked_reason.as_ref()) {
-            return reason.to_string();
+            return reason.clone();
         }
         if self.hold.as_ref().is_none_or(|hold| hold.is_active()) {
             return "ground to stand on".to_owned();
@@ -1267,10 +1267,9 @@ fn drive_door_crossing(
                     resident = root.is_some(),
                     pending_components = pending,
                     assets_loading = report.as_ref().map_or(0, |report| report.waiting),
-                    first_not_loaded = report
+                    first_not_loaded = ?report
                         .as_ref()
-                        .and_then(|report| report.first_waiting.as_deref())
-                        .unwrap_or("none"),
+                        .and_then(|report| report.first_waiting.as_deref()),
                     unfinished = root.map(|root| pending_under.describe(root)),
                     waits_for = walk_landing.waits_for(),
                     "door crossing: the destination was not ready in time; putting the player back"

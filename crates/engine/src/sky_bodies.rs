@@ -328,7 +328,7 @@ pub struct BodiesLoad(pub bool);
 fn wait_for_bodies(
     model: Res<StarModel>,
     source: Option<Res<SceneGradeSource>>,
-    bodies: Query<&MeshMaterial3d<SkyBodyMaterial>>,
+    bodies: Query<(&Body, &MeshMaterial3d<SkyBodyMaterial>)>,
     materials: Res<Assets<SkyBodyMaterial>>,
     server: Option<Res<AssetServer>>,
     mut load: ResMut<BodiesLoad>,
@@ -337,16 +337,22 @@ fn wait_for_bodies(
         return;
     };
     let model = matches!(*model, StarModel::Unloaded | StarModel::Loading(_));
+    // A moon of a new dome asks for its picture only later in the frame.
+    let moons = bodies
+        .iter()
+        .any(|(body, _)| matches!(body, Body::Moon(_, None)));
     let mut pictures = bodies
         .iter()
-        .filter_map(|body| materials.get(&body.0))
+        .filter_map(|(_, material)| materials.get(&material.0))
         .flat_map(|material| [&material.texture, &material.mask])
         .flatten();
     let pictures = pictures.any(|picture| {
         let state = server.get_load_state(picture.id());
         matches!(state, Some(LoadState::NotLoaded | LoadState::Loading))
     });
-    load.set_if_neq(BodiesLoad(source.weather.is_some() && (model || pictures)));
+    load.set_if_neq(BodiesLoad(
+        source.weather.is_some() && (model || moons || pictures),
+    ));
 }
 
 /// The bodies of a dome: for which climate, and whether the stars are there.

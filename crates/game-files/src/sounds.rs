@@ -461,19 +461,25 @@ mod tests {
             Entry::new("sound/fx/a.wav", b"old a"),
             Entry::new("sound/fx/b.wav", b"old b"),
             Entry::new("textures/c.dds", b"c"),
+            Entry::new("music/d.xwm", b"old d"),
         ];
         let archive = data.path().join("Game.bsa");
         let bytes = fixture::v105(&entries, fixture::Compression::Lz4).unwrap();
         fs::write(&archive, bytes).unwrap();
         fs::create_dir_all(data.path().join("Sound/FX")).unwrap();
         fs::write(data.path().join("Sound/FX/B.wav"), b"new b").unwrap();
+        fs::create_dir_all(data.path().join("Music")).unwrap();
+        fs::write(data.path().join("Music/D.wav"), b"new d").unwrap();
         let sources = TextureSources {
             archives: vec![archive],
             loose: Vec::new(),
             data: Some(data.path().to_owned()),
         };
         let files = GameFiles::open(&sources, &["sound", "music"], sound_key).unwrap();
-        let read = |key| files.read(key).map(|file| file.unwrap());
+        let read = |key: &str| files.read(key).map(|file| file.unwrap());
+        // The same for a piece of music that the archive has in the other format.
+        let piece = crate::music::file_names("music/d.xwm");
+        assert_eq!(piece.iter().find_map(|name| read(name)).unwrap(), b"new d");
         assert_eq!(read("sound/fx/a.wav").unwrap(), b"old a");
         assert_eq!(read("sound/fx/b.wav").unwrap(), b"new b");
         assert!(read("textures/c.dds").is_none() && read("sound/fx/d.wav").is_none());
