@@ -321,6 +321,8 @@ pub fn apply_guarded(
         &changed.iter().copied().collect::<Vec<_>>(),
     )?;
     tx.commit()?;
+    drop(conn);
+    crate::pipeline::renew_packed_world(lock.asset_dir())?;
     let mut affected_cells = cells.into_iter().collect::<Vec<_>>();
     affected_cells.sort_unstable();
     let mut created_cells = fresh_cells.into_iter().collect::<Vec<_>>();

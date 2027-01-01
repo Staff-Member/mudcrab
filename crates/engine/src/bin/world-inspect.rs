@@ -565,6 +565,13 @@ fn load_lod_chunks(
         "anchor_y",
         "payload_path",
         "content_hash",
+        "bounds_min_x",
+        "bounds_min_y",
+        "bounds_min_z",
+        "bounds_max_x",
+        "bounds_max_y",
+        "bounds_max_z",
+        "source_cells",
     ])?;
     let mut rows = table
         .rows_where("worldspace_id", worldspace)?
@@ -630,8 +637,22 @@ fn load_references(
     let references = tables.table("references")?;
     let columns = ["id", "worldspace_id", "pos_x", "pos_y"];
     let [id, world, x, y] = references.columns(columns)?;
+    let near: Vec<Row<'_>> = match tables.optional("exterior_spatial") {
+        Some(spatial) => {
+            // The index rounds a place to a smaller number, so the search begins a little earlier.
+            let from = (corner[0] - 1.0).next_down();
+            let (from, to) = (f64::from(from), f64::from(corner[0] + CELL_SIZE));
+            let world = [worldspace.into()];
+            let columns = ["worldspace_id", "minX"];
+            let places = spatial.find_range(&columns, &world, from.into(), to.into())?;
+            let rows = places.map(|place| references.first("id", place.get::<u32>("id")?));
+            let rows = rows.collect::<TableResult<Vec<_>>>()?;
+            rows.into_iter().flatten().collect()
+        }
+        None => references.rows().collect(),
+    };
     let mut found = Vec::new();
-    for row in references.rows() {
+    for row in near {
         if row.at::<Option<u32>>(world)? != Some(worldspace)
             || reference.is_some_and(|wanted| !matches!(row.at::<u32>(id), Ok(id) if id == wanted))
         {
