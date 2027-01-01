@@ -1120,8 +1120,8 @@ impl GltfExtensionHandler for NativeMaterialHandler {
                 }
             }
             retail::apply(source, &standard, values, &self.textures, &mut material);
-            if material.retail_soft_map.is_some()
-                && let Some(surface) = &mut material.retail_surface
+            if let Some(surface) = &mut material.retail_surface
+                && surface.soft_width > 0.0
                 && let Some(block) = retail::shader_block(source)
             {
                 let model = context.path().path();

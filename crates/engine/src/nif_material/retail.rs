@@ -304,7 +304,8 @@ pub(super) fn apply(
         alpha_reference: blended_reference,
         // retail-default: SPEC-1 section 9.2, a surface without the technique reflects nothing.
         environment_scale: environment.unwrap_or(0.0),
-        soft_width: SOFT_WIDTH,
+        // Without soft light there is no width, whether the model has a map for it or not.
+        soft_width: if soft { SOFT_WIDTH } else { 0.0 },
     });
 }
 
