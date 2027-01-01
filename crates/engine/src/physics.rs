@@ -4775,6 +4775,17 @@ pub struct TeleportPlayer {
     pub yaw: f32,
 }
 
+impl TeleportPlayer {
+    /// To a place whose ground nobody has looked at.
+    pub fn to(feet: Vec3, yaw: f32) -> Self {
+        Self {
+            position: feet,
+            sampled_ground_y: None,
+            yaw,
+        }
+    }
+}
+
 /// How far the body's origin (the capsule centre) sits above the feet.
 pub fn body_height_above_feet(tuning: &MovementTuning) -> f32 {
     tuning.capsule_half_height() + tuning.capsule_radius

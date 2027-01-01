@@ -23,10 +23,10 @@ use crate::{
     door_crossing::{DoorCrossing, DoorTarget},
     doors::LoadDoor,
     physics::{
-        CursorCapture, LookIntent, MoveMode, PlayerBody, WalkEntryStatus, WalkSpawnHold, WalkState,
-        give_input, take_input, turn_view,
+        CursorCapture, LookIntent, MoveMode, PlayerBody, TeleportPlayer, WalkEntryStatus,
+        WalkSpawnHold, WalkState, give_input, take_input, turn_view,
     },
-    streaming::{ActiveSpace, RenderOrigin, StreamingMetrics},
+    streaming::{ActiveSpace, RenderOrigin, StreamingMetrics, creation_to_bevy},
     world::components::StreamingCamera,
 };
 
@@ -105,6 +105,12 @@ impl Plugin for LiveControlPlugin {
                 "Look <right> <up>",
                 "turn the view by degrees",
                 look,
+            ))
+            .add_console_command(ConsoleCommand::new(
+                "Stand",
+                "Stand <x> <y> <z> <yaw>",
+                "put the player at a place inside, and turn them by degrees",
+                stand,
             ))
             .add_console_command(ConsoleCommand::new(
                 "PlayerState",
@@ -205,6 +211,21 @@ fn look(world: &mut World, args: &[&str]) -> Result<String, String> {
     let (right, up) = (number(right)?, number(up)?);
     let (yaw, pitch) = turn_view(world, right, up).ok_or("no player to turn in this run")?;
     Ok(format!("looking at yaw {yaw:.1}, pitch {pitch:.1}"))
+}
+
+/// The numbers are those of the records, and of the line at the bottom of the screen.
+fn stand(world: &mut World, args: &[&str]) -> Result<String, String> {
+    let [x, y, z, yaw] = args else {
+        return Err("usage: Stand <x> <y> <z> <yaw>".into());
+    };
+    let (x, y, z, yaw) = (number(x)?, number(y)?, number(z)?, number(yaw)?);
+    let space = world.get_resource::<ActiveSpace>();
+    if space.is_none_or(|space| space.interior_cell().is_none()) {
+        return Err("only inside a building, use coe outside".into());
+    }
+    let feet = creation_to_bevy(Vec3::new(x, y, z));
+    world.write_message(TeleportPlayer::to(feet, yaw.to_radians()));
+    Ok(format!("standing at {x} {y} {z}"))
 }
 
 fn number(text: &str) -> Result<f32, String> {
