@@ -13,6 +13,7 @@ pub mod load_order;
 pub mod motion;
 pub mod music;
 mod nif;
+pub mod particles;
 pub mod plugin;
 pub mod skeleton;
 pub mod sounds;

@@ -868,6 +868,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 crate::clouds::CloudsPlugin,
                 crate::sky_bodies::SkyBodiesPlugin,
                 crate::precipitation::PrecipitationPlugin,
+                crate::particles::ParticlesPlugin,
             ),
             SkyrimCinematicPostPlugin,
             ConsolePlugin,

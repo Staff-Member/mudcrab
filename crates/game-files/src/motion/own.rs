@@ -4,7 +4,10 @@
 //! Models that a behaviour file moves are left out: there the file says when something moves.
 
 use super::{Motion, Part, Track, motions, part};
-use crate::nif::{Bytes, Model};
+use crate::{
+    nif::{Bytes, Model},
+    particles::{Emitter, emitters},
+};
 use color_eyre::eyre::Result;
 
 /// The movements that the game plays by themselves, by their names.
@@ -17,6 +20,8 @@ pub struct Own {
     pub flows: Vec<Flow>,
     /// How its lid opens and closes.
     pub lid: Option<Box<[Motion; 2]>>,
+    /// What gives off smoke, sparks or mist.
+    pub emitters: Vec<Emitter>,
 }
 
 /// How the time of the game becomes that of a movement.
@@ -58,7 +63,10 @@ pub struct Flow {
 
 impl Own {
     pub fn is_empty(&self) -> bool {
-        self.parts.is_empty() && self.flows.is_empty() && self.lid.is_none()
+        self.parts.is_empty()
+            && self.flows.is_empty()
+            && self.lid.is_none()
+            && self.emitters.is_empty()
     }
 }
 
@@ -113,6 +121,7 @@ pub fn own(file: &[u8]) -> Result<Own> {
     if has(b"BSBehaviorGraphExtraData") {
         return Ok(own);
     }
+    own.emitters = emitters(&model)?;
     if has(b"NiControllerManager") {
         let mut all = motions(file)?;
         let mut named = |name: &str| {

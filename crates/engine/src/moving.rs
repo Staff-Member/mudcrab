@@ -183,10 +183,11 @@ fn receive(mut models: ResMut<Models>, mut commands: Commands, below: Below) {
         let waiting = models.wait.remove(&key);
         if let Some(own) = &own {
             debug!(
-                "{key} moves: {} parts, {} textures, a lid: {}",
+                "{key} moves: {} parts, {} textures, a lid: {}, particles: {}",
                 own.parts.len(),
                 own.flows.len(),
-                own.lid.is_some()
+                own.lid.is_some(),
+                own.emitters.len()
             );
             for entity in waiting.into_iter().flatten() {
                 below.fit(&mut commands, entity, own);
@@ -231,6 +232,10 @@ impl Below<'_, '_> {
                     flows: flows.clone(),
                 });
             }
+        }
+        if !own.emitters.is_empty() {
+            let gives = crate::particles::Gives(own.clone());
+            commands.entity(thing).try_insert(gives);
         }
         if !lid.is_empty() {
             commands.entity(thing).try_insert(Lid {

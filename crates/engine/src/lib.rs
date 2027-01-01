@@ -73,6 +73,7 @@ pub mod pacing;
 pub mod papyrus_host;
 pub mod papyrus_plugin;
 pub mod papyrus_runtime;
+pub mod particles;
 pub mod physics;
 #[cfg(test)]
 mod post_process_order;
