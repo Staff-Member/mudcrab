@@ -97,7 +97,8 @@ impl Item {
             _ => (long(data, 0), float(data, 4)),
         };
         const FOOD: u32 = 0x2;
-        let potion = long(potion.unwrap_or_default(), 4).filter(|_| kind == Kind::Potion);
+        let potion = potion.filter(|_| kind == Kind::Potion);
+        let is_food = potion.and_then(|potion| long(potion, 4));
         let strength = match kind {
             Kind::Weapon => short(data, 8).map(|damage| Strength::Damage(damage.into())),
             Kind::Ammo => float(data, 8).map(Strength::Damage),
@@ -111,7 +112,7 @@ impl Item {
             value: value.unwrap_or(0),
             weight: weight.filter(|weight| weight.is_finite()).unwrap_or(0.0),
             strength,
-            is_food: potion.is_some_and(|flags| flags & FOOD != 0),
+            is_food: is_food.is_some_and(|flags| flags & FOOD != 0),
             taken,
             put,
         })

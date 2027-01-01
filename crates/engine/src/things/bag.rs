@@ -244,8 +244,8 @@ fn keys(
             return;
         }
         Wish::TakeAll if !own => {
-            // silent-ok: a container that has gone is empty.
             let list = shows.list(false, &holders);
+            // silent-ok: a container that has gone is empty.
             let stacks = list.map(|list| listed(&things, list)).unwrap_or_default();
             for stack in &stacks {
                 moved.write_batch(shows.give(&mut holders, false, *stack, stack.count));

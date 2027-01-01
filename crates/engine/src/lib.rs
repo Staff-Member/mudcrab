@@ -44,7 +44,7 @@ pub mod grass_tuning;
 pub mod hdr_probe;
 pub mod hud;
 pub mod indirect_metrics;
-mod interface;
+pub mod interface;
 pub mod light_dynamics;
 pub mod lights;
 pub mod line_scripts;
