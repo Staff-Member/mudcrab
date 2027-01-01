@@ -57,7 +57,8 @@ pub(super) fn learn(
         if let Some(value) = rose {
             let name = things.skill_names.get(&skill).map_or("", String::as_str);
             let words = things.word("sSkillIncreased");
-            notices.write(say(format!("{name} {words} {value:.0}")));
+            let words = words.replace("%s", name);
+            notices.write(say(words.replace("%i", &format!("{value:.0}"))));
         }
         if !could && learned.0.can_rise() {
             notices.write(say(things.word("sLevelUpAvailable").to_owned()));
