@@ -451,6 +451,7 @@ accept 0 or 1. Missing observations remain unknown.
 | --- | --- |
 | `alias.333.1=201 location-alias.333.2=222` | Reference and location fills for separate quest slots. |
 | `package-ref.444.1=201 within.200.444.75=1` | An input reference and an independent location test for actor 200 on package 444. |
+| `package-range.200.444.75=64` | Distance in game units from subject 200 to the resolved center of package 444 input 75. Supply this each time the center changes. |
 | `sight.200.201=1 container.200=201` | Sight from the first actor to the second reference and the container holding reference 200. |
 | `cleared.222=0 location-loaded.222=1` | Independent location flags. |
 | `camera=201 visible.201.right=0 visible.201.left=1` | Visibility on each side of this camera target. |
@@ -715,3 +716,9 @@ alias or package reference overrides only the matching live binding. An explicit
 slot still consults the live provider before script and record fallbacks. The pack
 measurement groups missing subjects by owner kind and run-on source so an empty
 quest slot can be distinguished from a missing package or linked reference.
+
+### Package location radius
+
+An explicit `within` observation answers GetWithinPackageLocation directly. Otherwise the evaluator compares a measured package range with a positive radius. It can also obtain a distance to a named reference or to the filled reference alias in the package's own quest. These interpretations are inferred from the package input layout and the radius example in Creation Kit wiki revision 7687. Revision 11695 does not describe the comparison itself.
+
+An exact boundary, a nonpositive radius or an unresolved center leaves the result unknown. A package start or editor position requires an observed range. The current position alone cannot identify either origin.
