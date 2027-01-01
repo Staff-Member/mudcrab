@@ -111,6 +111,8 @@ pub(crate) struct FarGround {
     reading: Option<Task<Result<HashSet<IVec2>, String>>>,
     cut: HashSet<IVec2>,
     cells: HashMap<IVec2, Cell>,
+    /// The cells that blend out, until their ground is gone.
+    leaving: HashMap<IVec2, Entity>,
     /// The cells whose ground is fully drawn, so the distant land below can go.
     solid: HashSet<IVec2>,
 }
@@ -133,12 +135,14 @@ impl FarGround {
         }
     }
 
-    /// The cells whose ground is drawn, but still blends in.
+    /// The cells whose ground is drawn, but still blends in or already blends out. The distant
+    /// land shows through the pixels left out, and must not cover the others.
     pub(super) fn arriving(&self) -> impl Iterator<Item = IVec2> {
         self.cells
             .iter()
             .filter(|(cell, state)| matches!(state, Cell::Drawn(..)) && !self.solid.contains(*cell))
             .map(|(&cell, _)| cell)
+            .chain(self.leaving.keys().copied())
     }
 
     fn reset(&mut self, commands: &mut Commands, worldspace: Option<u32>) {
@@ -146,6 +150,9 @@ impl FarGround {
             if let Cell::Drawn(root, _) = cell {
                 commands.entity(root).try_despawn();
             }
+        }
+        for root in self.leaving.values() {
+            commands.entity(*root).try_despawn();
         }
         *self = Self {
             worldspace,
@@ -247,6 +254,9 @@ pub(super) fn update(
             (-camera.translation.z / CELL_SIZE).floor() as i32,
         );
 
+    let standing: HashSet<Entity> = parts.iter().map(|(parent, ..)| parent.parent()).collect();
+    ground.leaving.retain(|_, root| standing.contains(root));
+    let leaving = &mut ground.leaving;
     ground.cells.retain(|&cell, state| {
         let away = distance(cell, center);
         let replaced = away <= loaded && lod.near_land_is_solid(cell);
@@ -256,6 +266,7 @@ pub(super) fn update(
                 commands.entity(*root).try_despawn();
             } else {
                 commands.entity(*root).try_insert(Leaving::default());
+                leaving.insert(cell, *root);
             }
         }
         keep

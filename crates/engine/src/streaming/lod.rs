@@ -3541,6 +3541,10 @@ struct OverlapSurvey {
     arriving: HashSet<IVec2>,
 }
 
+/// The mask of the lowered cells has 32 columns. Land that stands further out after a long jump
+/// would make other cells share the last one.
+const FARTHEST_MASKED_CELL: i32 = 15;
+
 impl OverlapSurvey {
     /// The cells that may be lowered with these land fades.
     fn lowered(&self, fades: &LandFades, settings: &LodFadeSettings) -> HashSet<IVec2> {
@@ -3565,7 +3569,8 @@ impl OverlapSurvey {
     ) -> impl Iterator<Item = IVec2> + 'a {
         self.grid.into_iter().flat_map(move |grid| {
             self.drawn_land.iter().copied().filter(move |&cell| {
-                super::far_ground::distance(cell, grid.centre) > grid.radius
+                let away = super::far_ground::distance(cell, grid.centre);
+                (away > grid.radius && away <= FARTHEST_MASKED_CELL)
                     && !fades.is_fading(cell, settings)
             })
         })

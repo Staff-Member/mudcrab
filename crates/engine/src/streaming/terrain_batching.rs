@@ -62,6 +62,8 @@ pub(crate) struct LandMesh;
 #[derive(Resource, Default)]
 pub(crate) struct LandBlend {
     ready: bool,
+    /// The anti-aliasing that the pipelines were made for. Each has pipelines of its own.
+    samples: Option<u32>,
     /// Draws no pixel. It is there so that the pipelines are made.
     probe: Option<Entity>,
 }
@@ -71,7 +73,16 @@ pub(in crate::streaming) fn prepare_land_blend(
     mut blend: ResMut<LandBlend>,
     chunks: Query<(Entity, &LodTerrainBatches), With<TerrainSurfaceReady>>,
     probes: Query<Has<SwapDrawn>>,
+    camera: Query<&Msaa, With<crate::world::components::StreamingCamera>>,
 ) {
+    let samples = camera.iter().next().map(Msaa::samples);
+    if blend.samples != samples {
+        if let Some(probe) = blend.probe.take() {
+            commands.entity(probe).try_despawn();
+        }
+        blend.ready = false;
+        blend.samples = samples;
+    }
     if blend.ready {
         return;
     }
@@ -2539,6 +2550,7 @@ mod tests {
         install_fixture(&mut app, &chunk, prepared);
         app.insert_resource(LandBlend {
             ready: true,
+            samples: None,
             probe: None,
         });
         app.world_mut()

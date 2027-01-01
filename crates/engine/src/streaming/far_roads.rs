@@ -728,7 +728,8 @@ fn collect_models(
         let Ok((ready, pending, swapped)) = templates.get(template) else {
             continue;
         };
-        if pending || matches!(swapped, Some(ObjectTextureSwapState::Pending)) {
+        // A model that could not be loaded never gets its texture swap.
+        if pending || (ready && matches!(swapped, Some(ObjectTextureSwapState::Pending))) {
             continue;
         }
         let mut parts = Vec::new();

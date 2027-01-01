@@ -233,7 +233,7 @@ chunks. A pack without the table has no object LOD and the engine does nothing f
 object path (`streaming/lod_objects.rs`) works as follows.
 
 - **Rule (RF-LOD-004, RF-LOD-005, RF-LOD-006).** A block is dropped when its box distance is at or beyond
-  `fBlockMaximumDistance`, checked at every visited block and never scaled. Otherwise a level-16
+  `fBlockMaximumDistance`, checked at every visited block and never scaled by `NAMA`. Otherwise a level-16
   block splits under `fBlockLevel1Distance` x sqrt(NAMA) and a level-8 block under
   `fBlockLevel0Distance` x sqrt(NAMA), or whenever its closed cell-edge rectangle overlaps
   `[camera_cell - floor(uLargeRefLODGridSize / 2), + uLargeRefLODGridSize]` on both axes
@@ -327,7 +327,9 @@ Mudcrab adds this; retail draws nothing there.
 `streaming/far_ground.rs` draws the game's real ground out to `--detailed-ground-radius` cells (4),
 and grass grows on it out to `--distant-grass-radius` cells (4), with fewer but wider tufts the further
 out it stands. `grass/clumps.rs` carries the same tufts on over distant land out to
-`--grass-clump-radius` cells (12), in blocks of 4 by 4 cells. 0 puts any of them back to Skyrim's own distance. Where near ground arrives below distant land, the
+`--grass-clump-radius` cells (12), in blocks of 4 by 4 cells. 0 puts any of them back to Skyrim's own distance.
+Grass needs real ground, so it never reaches further than `--detailed-ground-radius`, and clumps only
+follow on grass beyond Skyrim's own distance: with either of the first two at 0 there are no clumps. Where near ground arrives below distant land, the
 distant land steps back in depth, so the near ground fills in instead of switching on. Cells that the camera
 leaves behind keep the distant land lowered while their own ground still stands.
 
@@ -365,7 +367,8 @@ Only Whiterun is listed; another city needs its two worlds compared first.
 ### Objects and trees further out
 
 `--distant-object-scale` (2) multiplies the object LOD distances and `fTreeLoadDistance` after the
-game's INI files are read, up to the end of the distant land. 1 is Skyrim's own. Terrain keeps its
+game's INI files are read, up to the end of the distant land. The distances named for
+object LOD above are the ones before this step. 1 is Skyrim's own. Terrain keeps its
 distances.
 
 ### Blending near objects in

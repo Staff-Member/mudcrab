@@ -85,6 +85,9 @@ struct VertexOutput {
 #ifdef VERTEX_COLORS
     @location(2) color: vec4<f32>,
 #endif
+#ifdef VISIBILITY_RANGE_DITHER
+    @location(3) @interpolate(flat) visibility_range_dither: i32,
+#endif
 }
 struct FragmentOutput { @location(0) color: vec4<f32> }
 "#;
@@ -622,4 +625,25 @@ fn prepass_cutoff_guard_rejects_literals_beside_an_unused_correct_copy() {
         local_cutoff_sites(&mutant).is_err(),
         "the guard accepted literal cutoffs in the called discard beside a correct unused copy"
     );
+}
+
+#[test]
+fn palette_surfaces_leave_out_the_pixels_of_a_running_fade() {
+    for (source, name) in [
+        (MAIN, "effect_palette.wgsl"),
+        (PREPASS, "effect_palette_prepass.wgsl"),
+    ] {
+        let defs = [
+            "PREPASS_FRAGMENT",
+            "VERTEX_UVS_A",
+            "VISIBILITY_RANGE_DITHER",
+        ];
+        let module = compose(source, name, &defs).unwrap_or_else(|error| panic!("{error}"));
+        assert!(
+            entry_calls(&module, "fragment")
+                .iter()
+                .any(|call| call.contains("visibility_range_dither")),
+            "{name}"
+        );
+    }
 }

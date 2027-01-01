@@ -1680,7 +1680,7 @@ impl EngineConfig {
     /// Cells around the camera with grass: Skyrim's own ring, or further where real ground is drawn.
     pub fn grass_reach(&self) -> i32 {
         let near = self.effective_grass_radius();
-        if !self.grass_enable_fade {
+        if !self.grass_enable_fade || self.is_acceptance_picture() {
             return near;
         }
         let ground = if self.far_view.detailed_ground_radius > self.stream_radius {
@@ -2810,6 +2810,7 @@ fn cell_count(flag: &'static str, most: i32, value: Option<String>) -> Result<i3
         MAX_MOUNTAIN_RADIUS => "a whole number of cells from 0 to 60",
         MAX_SUN_SHADOW_RADIUS => "a whole number of cells from 0 to 32",
         MAX_FULL_DETAIL_RADIUS => "a whole number of cells from 0 to 16",
+        MAX_DISTANT_TREE_RADIUS => "a whole number of cells from 0 to 20",
         _ => "a whole number of cells from 0 to 8",
     };
     let raw = take_raw(flag, expected, value)?;
@@ -3643,6 +3644,17 @@ mod tests {
         assert!(clumps.colours_distant_land());
         assert!(!config(&["--no-grass-colour"]).colours_distant_land());
         assert!(!config(&["--no-grass"]).colours_distant_land());
+        let mut picture = clumps;
+        picture.acceptance_screenshot = Some("picture.png".into());
+        assert_eq!(picture.grass_reach(), picture.effective_grass_radius());
+        assert_eq!(picture.grass_clump_reach(), None);
+        assert_eq!(picture.grass_reach_fade(), picture.effective_grass_fade());
+    }
+
+    #[test]
+    fn a_wrong_tree_distance_names_the_real_limit() {
+        let error = parse_error(&["--distant-tree-radius", "21"]).to_string();
+        assert!(error.contains("0 to 20"), "{error}");
     }
 
     #[test]

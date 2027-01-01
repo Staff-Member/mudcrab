@@ -16,6 +16,7 @@ use super::{
     large_references::{self, LargeReferences},
     lod::{lod_data_worldspace, lod_worldspace},
     lod_objects::LodObjectCell,
+    lod_trees::DrawableReplacementReady,
 };
 use crate::{
     config::EngineConfig,
@@ -67,6 +68,8 @@ pub(super) struct FarMountains {
 /// The mesh of a rough copy, with the cell it stands in.
 #[derive(Component)]
 pub(super) struct RoughMountain(IVec2);
+
+type Ready<'w, 's> = Query<'w, 's, (), With<DrawableReplacementReady>>;
 
 type Unfinished<'w, 's> = Query<
     'w,
@@ -146,7 +149,7 @@ pub(super) fn update(
     origin: Res<RenderOrigin>,
     camera: Query<&Transform, With<StreamingCamera>>,
     children: Query<&Children>,
-    unfinished: Unfinished,
+    (unfinished, ready): (Unfinished, Ready),
     mut rough: Query<(&RoughMountain, &mut Visibility)>,
     large: Res<LargeReferences>,
     mut streaming: ResMut<StreamingWorld>,
@@ -224,7 +227,11 @@ pub(super) fn update(
             commands.entity(placed.root).try_insert(Leaving::default());
             return false;
         }
-        placed.done |= finished(placed.root);
+        // The rough copy stays where a model could not be loaded.
+        placed.done |= finished(placed.root)
+            && children
+                .get(placed.root)
+                .is_ok_and(|parts| parts.iter().all(|part| ready.contains(part)));
         true
     });
     for (piece, mut visibility) in &mut rough {

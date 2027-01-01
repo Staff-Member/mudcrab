@@ -50,6 +50,8 @@ enum Block {
 #[derive(Resource, Default)]
 pub(super) struct FarClumps {
     worldspace: Option<u32>,
+    /// Where the grass nearby ends, and the fade. Blocks made for other values have gaps.
+    made_for: Option<(i32, (f32, f32))>,
     blocks: HashMap<IVec2, Block>,
 }
 
@@ -179,7 +181,8 @@ pub(super) fn stream_clumps(
     };
     let radius = config.grass_clump_reach();
     let worldspace = worldspace.filter(|_| radius.is_some());
-    if far.worldspace != worldspace {
+    let made_for = Some((config.grass_reach(), config.grass_reach_fade()));
+    if far.worldspace != worldspace || far.made_for != made_for {
         debug!(?worldspace, ?radius, "grass clumps start over");
         for (_, block) in far.blocks.drain() {
             if let Block::Placed(root) = block {
@@ -187,6 +190,7 @@ pub(super) fn stream_clumps(
             }
         }
         far.worldspace = worldspace;
+        far.made_for = made_for;
     }
     let (Some(worldspace), Some(radius)) = (worldspace, radius) else {
         return;

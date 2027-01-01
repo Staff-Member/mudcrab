@@ -134,10 +134,11 @@ pub(super) fn large_references(
     };
     let city = reader.large_references(square.inside, 0)?;
     if city.references.is_empty()
+        // Without a stand-in or a wall there is nothing that the city could take away.
         && !own
             .references
             .iter()
-            .any(|row| is_stand_in(row, square.folder))
+            .any(|row| is_stand_in(row, square.folder) || is_wall(row, square.folder))
     {
         return Ok(own);
     }
@@ -531,6 +532,32 @@ mod tests {
             )
             .unwrap();
         path
+    }
+
+    #[test]
+    fn a_wall_that_the_city_replaces_is_no_large_reference() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = database(folder.path());
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "UPDATE statics SET model_path='Architecture\\Whiterun\\WRCityWalls\\WRWall01.nif' WHERE id=3;
+                 UPDATE \"references\" SET pos_z=-125 WHERE id=31;
+                 DELETE FROM large_references WHERE reference_id<>31;",
+            )
+            .unwrap();
+        let mut reader = Cells::open(&path, Default::default()).unwrap();
+        let tables = world_data::tables::open(&path).unwrap();
+        let cities = read_or_none(Ok(&tables));
+        let key = CellKey::Exterior {
+            worldspace_id: 60,
+            grid_x: 2,
+            grid_y: -3,
+        };
+        let own = reader.large_references(key, 0).unwrap();
+        assert_eq!(own.references.len(), 1);
+        let shown = large_references(key, 0, &cities, &mut reader).unwrap();
+        assert!(shown.references.is_empty());
     }
 
     #[test]

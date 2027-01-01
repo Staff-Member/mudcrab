@@ -361,7 +361,9 @@ pub(crate) fn sun_shadow_cascades_for(
     );
     // Beyond Skyrim's own range lies one more cascade. The near ones keep their bounds, and with
     // them their sharpness.
-    let far = config.far_view().sun_shadow_radius as f32 * crate::world::components::CELL_SIZE;
+    let far = config.far_view().sun_shadow_radius as f32
+        * crate::world::components::CELL_SIZE
+        * distance_scale;
     if far > scaled_range && config.stream_radius() >= 0 && !config.is_acceptance_picture() {
         bounds.truncate(MAX_SUN_SHADOW_CASCADES - 1);
         bounds.push(far);
@@ -964,6 +966,9 @@ mod tests {
         let with_far = |config: &EngineConfig| super::sun_shadow_cascades(config).bounds;
         config.far_view.sun_shadow_radius = 8;
         assert_eq!(with_far(&config), [near[0], near[1], 32_768.0]);
+        let cascades = config.sun_shadow_cascades;
+        let half = sun_shadow_cascades_for(&config, cascades, 0.5).bounds;
+        assert_eq!(half.last(), Some(&16_384.0));
         config.far_view.sun_shadow_radius = 1;
         assert_eq!(with_far(&config), near, "nearer than Skyrim's own range");
         config.far_view.sun_shadow_radius = 8;

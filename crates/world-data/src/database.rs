@@ -567,12 +567,10 @@ pub fn load_placed_models(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut references = Vec::with_capacity(rows.len());
     for (mut reference, inputs) in rows {
-        if let Some(enabled) =
-            resolve_reference_enable(connection, query, reference.form_id, inputs)?
-        {
-            reference.initially_enabled = enabled;
-            references.push(reference);
-        }
+        let enabled = resolve_reference_enable(connection, query, reference.form_id, inputs)?;
+        reference.initially_enabled = enabled == Some(true);
+        reference.enable_state_unresolved = enabled.is_none();
+        references.push(reference);
     }
     Ok(references)
 }

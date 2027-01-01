@@ -10,7 +10,10 @@
 //! waits or fades, so a finished object costs nothing extra.
 
 use crate::{
+    nif_depth::NifDepthMaterial,
+    nif_material::{EffectPaletteDepthMaterial, EffectPaletteMaterial},
     render::WaterMaterial,
+    skin_material::{SkyrimSkinDepthMaterial, SkyrimSkinMaterial},
     streaming::{
         LoadingPhase, PendingAssetProfile, TerrainSurfaceReady, far_ground::FarGroundPart,
         lod_object_material::ObjectMaterial,
@@ -203,6 +206,15 @@ fn finish_arrivals(
     }
 }
 
+/// The materials that the model loader puts in place of the standard one.
+type NifMaterials = (
+    Option<&'static MeshMaterial3d<NifDepthMaterial>>,
+    Option<&'static MeshMaterial3d<EffectPaletteMaterial>>,
+    Option<&'static MeshMaterial3d<EffectPaletteDepthMaterial>>,
+    Option<&'static MeshMaterial3d<SkyrimSkinMaterial>>,
+    Option<&'static MeshMaterial3d<SkyrimSkinDepthMaterial>>,
+);
+
 type HeldMesh = (
     Entity,
     &'static mut Fading,
@@ -211,6 +223,7 @@ type HeldMesh = (
     Option<&'static MeshMaterial3d<StandardMaterial>>,
     Option<&'static MeshMaterial3d<ObjectMaterial>>,
     Option<&'static MeshMaterial3d<WaterMaterial>>,
+    NifMaterials,
     Has<SwapDrawn>,
 );
 
@@ -224,11 +237,17 @@ fn advance_fades(
 ) {
     // Behind a loading screen there is nothing to blend into.
     let at_once = loading.is_some_and(|loading| loading.is_active());
-    for (mesh, mut fade, visible, seen, standard, distant, water, drawn) in &mut meshes {
+    for (mesh, mut fade, visible, seen, standard, distant, water, nif, drawn) in &mut meshes {
+        let (depth, palette, palette_depth, skin, skin_depth) = nif;
         let material = standard
             .map(|material| material.id().untyped())
             .or_else(|| distant.map(|material| material.id().untyped()))
-            .or_else(|| water.map(|material| material.id().untyped()));
+            .or_else(|| water.map(|material| material.id().untyped()))
+            .or_else(|| depth.map(|material| material.id().untyped()))
+            .or_else(|| palette.map(|material| material.id().untyped()))
+            .or_else(|| palette_depth.map(|material| material.id().untyped()))
+            .or_else(|| skin.map(|material| material.id().untyped()))
+            .or_else(|| skin_depth.map(|material| material.id().untyped()));
         if loading_models.contains(fade.reference) || !(visible.get() || at_once) {
             continue;
         }

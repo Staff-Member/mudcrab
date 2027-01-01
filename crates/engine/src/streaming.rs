@@ -2745,7 +2745,9 @@ impl ReferenceSpawner<'_> {
                 // instead of inserted here; see `render::add_placed_object_layer_propagation`.
                 Propagate(PLACED_OBJECT_RENDER_LAYERS),
             ));
-            if for_looks.is_some_and(|copies| copies.contains(&reference.form_id)) {
+            let only_seen = for_looks.is_some_and(|copies| copies.contains(&reference.form_id));
+            let solid = terrain_physics && !only_seen;
+            if only_seen {
                 entity.insert(crate::world::components::for_looks_only());
             }
             if matches!(key, CellKey::Exterior { .. })
@@ -2957,7 +2959,7 @@ impl ReferenceSpawner<'_> {
                         sequence,
                         center,
                         radius,
-                        collision_candidate: terrain_physics
+                        collision_candidate: solid
                             && fixed_collision_record_eligible(
                                 reference.base_record_type.as_deref(),
                                 &path,
@@ -2983,7 +2985,7 @@ impl ReferenceSpawner<'_> {
                         form_id: reference.form_id,
                         base_form_id: reference.base_form_id,
                         base_record_type: reference.base_record_type,
-                        static_physics: terrain_physics,
+                        static_physics: solid,
                         cell_id: reference.cell_id,
                         actor_scene: actor_plan.is_some(),
                     },

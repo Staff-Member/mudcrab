@@ -78,7 +78,7 @@ impl Cells {
 }
 
 /// The references in any world whose base record has a model in `folder`.
-fn placed_from(tables: &WorldTables, folder: &str) -> TableResult<Vec<u32>> {
+pub fn placed_from(tables: &WorldTables, folder: &str) -> TableResult<Vec<u32>> {
     let statics = tables.table("statics")?;
     let [id, model] = statics.columns(["id", "model_path"])?;
     let mut bases = HashSet::new();
