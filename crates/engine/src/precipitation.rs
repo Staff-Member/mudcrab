@@ -215,6 +215,11 @@ impl PrecipitationMaterial {
         mut keep: impl FnMut(&mut Option<Handle<Image>>, TextureSlotExpectation) -> bool,
     ) -> usize {
         let picture = keep(&mut self.texture, TextureSlotExpectation::FLAT_2D_LINEAR);
+        if !picture {
+            // This comes after `draw`, which hides it only in the next frame. Until then it would be
+            // white squares, so it has no particles.
+            self.fall.look.x = 0.0;
+        }
         let roofs = keep(
             &mut self.roofs,
             TextureSlotExpectation::FLAT_2D_UNFILTERABLE_FLOAT,
@@ -567,6 +572,29 @@ fn uniform(fall: &Fall, state: &Drawn, camera: &GlobalTransform, light: Vec3) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_falls_in_the_frame_that_takes_its_picture() {
+        let mut material = PrecipitationMaterial {
+            fall: FallUniform {
+                look: Vec4::splat(2.0),
+                ..default()
+            },
+            texture: Some(Handle::default()),
+            roofs: Some(Handle::default()),
+        };
+        assert_eq!(material.sanitize_textures(|_, _| true), 0);
+        assert!(material.fall.look.x > 0.0);
+        let dropped = material.sanitize_textures(|texture, wanted| {
+            let fits = wanted != TextureSlotExpectation::FLAT_2D_LINEAR;
+            if !fits {
+                *texture = None;
+            }
+            fits
+        });
+        assert_eq!(dropped, 1);
+        assert!(material.fall.look.x <= 0.0);
+    }
 
     /// A square of the map for every place: the map repeats itself like the box.
     fn entry(square: IVec2) -> usize {
