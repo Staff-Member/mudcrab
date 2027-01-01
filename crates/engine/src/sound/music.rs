@@ -1,7 +1,7 @@
-//! Music: the pieces of the place where the player is, one after another.
+//! Music: the pieces of a fight, or of the place where the player is, one after another.
 //!
 //! STAND-IN(#891): a cell's own music comes before that of its region, and that before the world's;
-//! the music of locations, and that of fights, discoveries and scripts, is not played. What a
+//! the music of locations, and that of bosses, discoveries and scripts, is not played. What a
 //! palette does with its short pieces is not known either: here they follow one another.
 
 use super::{
@@ -11,6 +11,7 @@ use super::{
 use crate::{
     capture_frame::absolute_creation_position,
     config::EngineConfig,
+    fight::Foe,
     streaming::{ActiveSpace, RenderOrigin},
     sun::GameClock,
     weather::Airing,
@@ -28,6 +29,11 @@ use std::sync::Arc;
 const LOOK: f32 = 1.0;
 /// Seconds that a place has to last before its music starts. Who only passes a border keeps theirs.
 const SETTLE: f32 = 3.0;
+/// The list of fights, which the default objects of the game name as `BTMS`.
+const FIGHT: u32 = 0x0003_418E;
+/// The question of the pieces of fights, whether the foe has the keyword of dragons.
+/// STAND-IN(#1321): no dragon fights yet.
+const FIGHTS_A_DRAGON: u16 = 707;
 /// The fade of a list that names none.
 const FADE: f32 = 2.0;
 
@@ -152,6 +158,7 @@ type Surroundings<'w> = (
     Option<Res<'w, ActiveSpace>>,
     Option<Res<'w, RenderOrigin>>,
     Res<'w, EngineConfig>,
+    Option<Res<'w, Foe>>,
 );
 
 /// Plays the music of the place.
@@ -162,7 +169,7 @@ pub(super) fn play(
     mut sources: ResMut<Assets<AudioSource>>,
     library: Res<Library>,
     time: Res<Time<Real>>,
-    (clock, airing, space, origin, config): Surroundings,
+    (clock, airing, space, origin, config, foe): Surroundings,
     ears: Query<&GlobalTransform, With<StreamingCamera>>,
     mut playing: Query<(Entity, &mut Playing, Option<&mut AudioSink>)>,
 ) {
@@ -184,9 +191,13 @@ pub(super) fn play(
         player.look = 0.0;
         let here = absolute_creation_position(ears.translation(), origin.0);
         let world = space.exterior_worldspace(config.worldspace_id());
-        let music = library.music_at(space.interior_cell(), world, here);
+        let (music, seconds) = match foe.is_some_and(|foe| foe.is_there()) {
+            // A fight does not wait.
+            true => (Some(FIGHT), SETTLE),
+            false => (library.music_at(space.interior_cell(), world, here), 0.0),
+        };
         if music != player.place.0 {
-            player.place = (music, 0.0);
+            player.place = (music, seconds);
         }
     }
     player.place.1 += seconds;
@@ -257,7 +268,10 @@ pub(super) fn play(
     };
     let hour = clock.as_ref().map(|clock| clock.hour());
     let outside = space.is_some_and(|space| space.interior_cell().is_none());
-    let value = |function| value_of(function, hour, airing.as_deref(), outside);
+    let value = |function| match function {
+        FIGHTS_A_DRAGON => Some(0.0),
+        _ => value_of(function, hour, airing.as_deref(), outside),
+    };
     player.palette = player.palette.take().filter(|(_, left)| *left > 0.0);
     let (pieces, in_order) = match &player.palette {
         Some((pieces, _)) => (library.music.playable(pieces, value), false),
