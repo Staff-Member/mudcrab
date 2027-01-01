@@ -44,7 +44,7 @@ pub(super) struct Cast {
     since: f32,
     is_ready: bool,
     /// Seconds since it was let go.
-    released: Option<f32>,
+    pub(super) released: Option<f32>,
     /// Seconds until a lasting one works again.
     beat: f32,
 }
