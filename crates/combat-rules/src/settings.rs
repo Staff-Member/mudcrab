@@ -105,6 +105,19 @@ settings! {
     notice_base = "fSneakBaseValue", -15.0;
     player_sneak_mult = "fPlayerDetectionSneakMult", 0.4;
     player_sneak_base = "fPlayerDetectionSneakBase", 10.0;
+    /// How likely somebody strikes in one turn.
+    strike_min = "fCombatAttackChanceMin", 0.05;
+    strike_max = "fCombatAttackChanceMax", 1.0;
+    strike_guarding_swing = "fCombatAttackChanceBlockingSwingMult", 0.0;
+    strike_guarding_min = "fCombatAttackChanceBlockingMultMin", 0.2;
+    strike_guarding_max = "fCombatAttackChanceBlockingMultMax", 0.67;
+    strike_waited = "fCombatAttackChanceLastAttackBonus", 1.5;
+    strike_waited_time = "fCombatAttackChanceLastAttackBonusTime", 5.0;
+    parry_min = "fCombatBlockAttackChanceMin", 0.0;
+    parry_max = "fCombatBlockAttackChanceMax", 1.0;
+    guard_min = "fCombatBlockChanceMin", 0.0;
+    guard_max = "fCombatBlockChanceMax", 1.0;
+    guard_weapon = "fCombatBlockChanceWeaponMult", 0.25;
     /// Seconds after which whoever is not noticed any more is given up.
     lost_time = "fCombatDetectionLostRemoveTime", 30.0;
     /// Seconds without a blow after which nobody flees any more.

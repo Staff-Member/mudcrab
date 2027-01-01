@@ -10,6 +10,7 @@ pub mod notice;
 pub mod pool;
 pub mod settings;
 pub mod side;
+pub mod style;
 pub mod weapon;
 
 pub use settings::Settings;

@@ -39,6 +39,7 @@ use combat_rules::{
     flight::{Ammo, Flight},
     hit::{Guard, Striker},
     side::{self, Faction, Stance, Temper},
+    style::Style,
     weapon::{Attack, Hold, Weapon},
 };
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
@@ -183,6 +184,8 @@ pub struct Things {
     people_lists: HashMap<u32, LeveledList>,
     outfits: HashMap<u32, Vec<u32>>,
     races: HashMap<u32, Race>,
+    /// How people fight.
+    styles: HashMap<u32, Style>,
     classes: HashMap<u32, Class>,
     /// By the races.
     attacks: HashMap<u32, Vec<Attack>>,
@@ -468,6 +471,12 @@ impl Things {
             let class = data.and_then(|(_, data)| Class::read(data));
             things.classes.extend(class.map(|class| (id, class)));
         })?;
+        each("CSTY", &mut |id, record| {
+            let field = |wanted| fields(record).find(|(tag, _)| *tag == wanted);
+            let both = field(&b"CSGD"[..]).zip(field(&b"CSME"[..]));
+            let style = both.and_then(|((_, general), (_, melee))| Style::read(general, melee));
+            things.styles.extend(style.map(|style| (id, style)));
+        })?;
         each("NPC_", &mut |id, record| {
             things.people.insert(id, Person::read(fields(record)));
         })?;
@@ -746,27 +755,78 @@ impl Things {
         self.best_weapon(&holds).map(|(form, _)| form)
     }
 
-    /// One of the blows of a race. `dice` is from 0 to 1.
-    pub fn attack(&self, race: u32, is_bare: bool, dice: f32) -> Option<&Attack> {
+    /// One of the blows of a race with this in the hand. `weight` is how likely each one is beside the
+    /// others, and `dice` from 0 to 1.
+    pub fn attack(
+        &self,
+        race: u32,
+        hold: Option<Hold>,
+        weight: impl Fn(&Attack) -> f32,
+        dice: f32,
+    ) -> Option<&Attack> {
         let all = self.attacks.get(&race)?;
-        let is_plain = |attack: &&Attack| {
+        let has_fists = all.iter().any(|attack| attack.event.contains("h2h"));
+        let fits = |attack: &&Attack| {
             // The blows with `_mc` are those on horseback.
-            let other = ["left", "sprint", "dual", "bow", "_mc"];
-            // A hand with a weapon knows nothing of the blows with the fist.
-            let other = other.iter().chain((!is_bare).then_some(&"h2h"));
-            let is_other = { other }.any(|it| attack.event.contains(it));
-            !attack.is_bash && !attack.is_power && !is_other
+            let other = ["sprint", "dual", "bow", "_mc"];
+            let is_other = other.iter().any(|it| attack.event.contains(it));
+            // Some races have other blows for each kind of weapon.
+            let kinds = [
+                (
+                    "start1hm",
+                    hold.is_some_and(|it| !it.is_big() && !it.shoots()),
+                ),
+                ("start2hm", hold == Some(Hold::GreatAxe)),
+                ("startgs", hold == Some(Hold::GreatSword)),
+            ];
+            let is_wrong = kinds
+                .iter()
+                .any(|(it, fits)| attack.event.contains(it) && !fits);
+            // A hand with a weapon knows nothing of the blows with the fist, and the other way round.
+            let is_fist = attack.event.contains("h2h");
+            let is_hand = if hold.is_none() {
+                is_fist || !has_fists
+            } else {
+                !is_fist
+            };
+            !attack.is_bash && !attack.is_left && !is_other && !is_wrong && is_hand
         };
-        let plain: Vec<_> = all.iter().filter(is_plain).collect();
-        let whole: f32 = plain.iter().map(|attack| attack.chance).sum();
+        let likely: Vec<_> = all.iter().filter(fits).map(|it| (it, weight(it))).collect();
+        let whole: f32 = likely.iter().map(|(_, weight)| weight).sum();
         let mut left = dice * whole;
-        for attack in &plain {
-            left -= attack.chance;
-            if left <= 0.0 {
+        for (attack, weight) in &likely {
+            left -= weight;
+            if left < 0.0 {
                 return Some(attack);
             }
         }
-        plain.last().copied()
+        likely
+            .iter()
+            .rfind(|(_, weight)| *weight > 0.0)
+            .map(|(attack, _)| *attack)
+    }
+
+    /// How somebody fights. Whoever has no style of their own has the default one of the game.
+    pub fn style(&self, base: u32) -> Option<&Style> {
+        const USUAL: u32 = 0x3D;
+        let own = person::style(self, base).and_then(|style| self.styles.get(&style));
+        own.or_else(|| self.styles.get(&USUAL))
+    }
+
+    /// What somebody can block with while they hold this weapon. `None` for bare hands and bows.
+    pub fn own_guard(&self, base: u32, weapon: Option<u32>) -> Option<Guard> {
+        let holds = person::belongings(self, base);
+        let weapon = weapon.and_then(|form| self.weapon(form));
+        let is_free = weapon.is_none_or(|weapon| !weapon.hold.is_big() && !weapon.hold.shoots());
+        let shield = holds.stacks().iter().filter(|_| is_free).find_map(|stack| {
+            let item = self.item(stack.form).filter(|item| item.places.left)?;
+            match item.strength {
+                Some(Strength::Armor(armor)) => Some(Guard::Shield(armor)),
+                _ => None,
+            }
+        });
+        let weapon = weapon.filter(|weapon| !weapon.hold.shoots());
+        shield.or_else(|| weapon.map(|weapon| Guard::Weapon(weapon.damage)))
     }
 
     /// The attack of somebody that the animations call this, whatever the letters' size.

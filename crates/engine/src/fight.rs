@@ -27,7 +27,11 @@ use crate::{
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 use combat_rules::{
-    hit::{Blow, Difficulty, Harm, Striker, Target, block_cost, fall, power_cost, stagger, strike},
+    hit::{
+        Blow, Difficulty, Guard, Harm, Striker, Target, block_cost, fall, power_cost, stagger,
+        strike,
+    },
+    style::{self, TURN},
     weapon::{Attack, Hold, Weapon},
 };
 use std::f32::consts::{PI, TAU};
@@ -40,8 +44,12 @@ const WIDTH: f32 = 20.0;
 const USUAL_WIDTH: f32 = 35.0;
 /// The place of blocking among the skills.
 const BLOCK: usize = 3;
-/// Seconds between two blows of somebody.
-const PAUSE: [f32; 2] = [0.4, 1.6];
+/// Seconds after which a blow is over that the animation never ends.
+const STRIKES: f32 = 3.0;
+/// Seconds that somebody blocks who raised the guard before any blow came.
+///
+/// STAND-IN(#1321): the game takes the length from the style. How is unverified.
+const GUARDS: [f32; 2] = [4.0, 8.0];
 /// Seconds from the end of reeling to the next blow.
 ///
 /// STAND-IN(#1321): that people draw again after a hit is unverified. Nothing else that is known
@@ -67,6 +75,8 @@ pub struct Hands {
     power: Option<Attack>,
     /// The stamina that the blow costs as soon as the weapon swings.
     owes: f32,
+    /// A blow has begun, and has not landed yet.
+    swings: bool,
     blocks: bool,
     /// Seconds since the bow is being drawn.
     draws: Option<f32>,
@@ -114,8 +124,16 @@ pub struct Fighter {
     foe: Entity,
     weapon: Option<u32>,
     attack: Option<Attack>,
-    /// Seconds until the next blow.
+    /// What they can block with.
+    guard: Option<Guard>,
+    /// Seconds for which they still block.
+    guards: f32,
+    /// Seconds until the next decision.
     waits: f32,
+    /// Seconds since their last blow began.
+    since: f32,
+    /// They let the guard down for a blow.
+    strikes: bool,
     /// Seconds since somebody struck them.
     calm: f32,
     flees: bool,
@@ -229,6 +247,7 @@ fn use_hands(
     if turns || changes {
         (hands.holds, hands.waits, hands.blocks) = (form, None, false);
         (hands.draws, hands.nocked) = (None, false);
+        (hands.owes, hands.swings) = (0.0, false);
         arms.set("iRightHandType", hand_type(weapon.map(|it| it.hold)));
         arms.set("iRightHandEquipped", 1.0);
         debug!(
@@ -281,7 +300,7 @@ fn use_hands(
         let event = power_event(view.inverse() * input.wish(), weapon.is_none());
         things.attack_called(PLAYER_BASE, event).cloned()
     });
-    (hands.power, hands.owes) = (attack.flatten(), 0.0);
+    (hands.power, hands.owes, hands.swings) = (attack.flatten(), 0.0, true);
     let Some(attack) = &hands.power else {
         arms.send("attackStart");
         return;
@@ -299,9 +318,15 @@ fn pay(
     mut vitals: ResMut<Vitals>,
     mut hands: ResMut<Hands>,
 ) {
-    let swings = |arms: &Behaving| arms.has("weaponSwing") || arms.has("HitFrame");
-    if hands.owes > 0.0 && arms.iter().any(swings) {
+    if !hands.swings && hands.owes <= 0.0 {
+        return;
+    }
+    let has = |words: [&str; 2]| (arms.iter()).any(|arms| words.iter().any(|word| arms.has(word)));
+    if hands.owes > 0.0 && has(["weaponSwing", "HitFrame"]) {
         vitals.pay(&things, std::mem::take(&mut hands.owes));
+    }
+    if has(["HitFrame", "attackStop"]) {
+        hands.swings = false;
     }
 }
 
@@ -372,7 +397,7 @@ fn player_strikes(
     arms: Query<&Behaving, With<OwnArms>>,
     (camera, hands): (View, Res<Hands>),
     (player, physics): (Query<Entity, With<PlayerBody>>, ReadRapierContext),
-    others: Query<(Entity, &GlobalTransform, &Actor), Standing>,
+    others: Query<(Entity, &GlobalTransform, &Actor, Option<&Fighter>), Standing>,
     (things, holders, mut ambush): (Res<Things>, Res<Holders>, sneak::Ambush),
     mut struck: MessageWriter<Struck>,
     mut seed: Local<u32>,
@@ -393,14 +418,18 @@ fn player_strikes(
         None => unarmed.reach,
     };
     let solid = physics.single().ok(); // silent-ok: without solid things nothing is between.
-    let near = others.iter().filter_map(|(entity, place, actor)| {
+    let near = others.iter().filter_map(|(entity, place, actor, fighter)| {
         let to = place.translation() - from;
         // From the knees to over the head.
         let is_level = (-250.0..120.0).contains(&to.y);
-        (is_level && reaches(to, ahead, reach, USUAL_WIDTH)).then_some((entity, to, (actor, place)))
+        (is_level && reaches(to, ahead, reach, USUAL_WIDTH)).then_some((
+            entity,
+            to,
+            (actor, place, fighter),
+        ))
     });
     let faced = near.min_by(|a, b| aside(a.1, ahead).total_cmp(&aside(b.1, ahead)));
-    let Some((who, to, (actor, place))) = faced else {
+    let Some((who, to, (actor, place, fighter))) = faced else {
         return;
     };
     let middle = to + Vec3::Y * 70.0;
@@ -414,7 +443,12 @@ fn player_strikes(
     let base = actor.base_form_id;
     let is_sneak = ambush.surprises(&things, (who, place, base));
     let luck = (dice(&mut seed), is_sneak);
-    let Some(harm) = strike_other(&things, base, weapon, hands.power.as_ref(), luck) else {
+    // STAND-IN(#1321): from how far to the side a blow can be blocked is unverified.
+    let sees = place.forward().dot(to) < 0.0;
+    let guard = fighter.filter(|fighter| sees && fighter.guards > 0.0);
+    let guard = guard.and_then(|fighter| fighter.guard);
+    let Some(harm) = strike_other(&things, (base, guard), weapon, hands.power.as_ref(), luck)
+    else {
         return;
     };
     ambush.tell(&things, &harm);
@@ -440,7 +474,7 @@ fn reeling(things: &Things, weapon: Option<&Weapon>, offset: f32, base: u32) -> 
 /// What a blow or a shot of the player does to somebody. `None` if nobody knows how strong they are.
 fn strike_other(
     things: &Things,
-    base: u32,
+    (base, guard): (u32, Option<Guard>),
     weapon: Option<Weapon>,
     power: Option<&Attack>,
     (dice, is_sneak): (f32, bool),
@@ -468,12 +502,15 @@ fn strike_other(
     let other = things.fight_skills(base);
     // silent-ok: animals have no armour.
     let (armor, pieces) = other.map_or((0.0, 0), |(skills, _)| things.own_armor(base, &skills));
+    // silent-ok: as for the armour.
+    let practice = other.map_or(0.0, |(skills, _)| skills[BLOCK]);
     Some(strike(
         &striker,
         &blow,
         &Target {
             armor,
             pieces,
+            guard: guard.map(|guard| (guard, practice)),
             ..default()
         },
         Difficulty::default(),
@@ -520,7 +557,7 @@ fn others_strike(
         let blow = Blow {
             weapon,
             mult: attack.map_or(1.0, |attack| attack.damage_mult),
-            is_power: false,
+            is_power: attack.is_some_and(|attack| attack.is_power),
             is_sneak: false,
             dice: dice(&mut seed),
         };
@@ -630,7 +667,11 @@ fn take_up(things: &Things, base: u32, foe: Entity) -> (Fighter, Hunts) {
         foe,
         weapon,
         attack: None,
+        guard: things.own_guard(base, weapon),
+        guards: 0.0,
         waits: -1.0,
+        since: 0.0,
+        strikes: false,
         // Nobody has struck them yet.
         calm: f32::INFINITY,
         flees: false,
@@ -670,7 +711,7 @@ fn suffer(
             debug!("the player loses {:.1} and has {left:?}", blow.health);
             continue;
         }
-        let Ok((actor, id, behaving, fights, reels)) = sufferers.get_mut(blow.who) else {
+        let Ok((actor, id, behaving, mut fights, reels)) = sufferers.get_mut(blow.who) else {
             continue;
         };
         let who = (id.0, actor.base_form_id);
@@ -701,11 +742,21 @@ fn suffer(
             if let (Some(mut behaving), Ok([at, by])) =
                 (behaving, places.get_many([blow.who, blow.by]))
             {
+                behaving.send("blockStop");
                 behaving.set("staggerDirection", side(at, by.translation()));
                 behaving.set("staggerMagnitude", blow.stagger);
                 behaving.send("staggerStart");
             }
             sufferer.insert(Reels(REELS));
+            if let Some(fighter) = &mut fights {
+                fighter.guards = 0.0;
+            }
+        } else if let Some(blocked) = blow.blocked {
+            let cost = block_cost(blocked, things.fight_settings());
+            vitals.take(&things, who, Vital::Stamina, cost);
+            if let Some(mut behaving) = behaving {
+                behaving.send("blockHitStart");
+            }
         }
         if let Some(mut fighter) = fights {
             fighter.calm = 0.0;
@@ -743,10 +794,11 @@ fn fight(
     time: Res<Time>,
     mut fighters: Fighting,
     places: Query<(&GlobalTransform, Has<PlayerBody>)>,
-    things: Res<Things>,
-    vitals: Res<Vitals>,
+    (things, hands): (Res<Things>, Res<Hands>),
+    mut vitals: ResMut<Vitals>,
     mut seed: Local<u32>,
 ) {
+    let seconds = time.delta_secs();
     for (entity, actor, id, mut fighter, mut hunts, mut behaving, at) in &mut fighters {
         // The player is given up when nobody notices them any more.
         let gone = places.get(fighter.foe).map_or(true, |(foe, is_player)| {
@@ -756,6 +808,15 @@ fn fight(
             behaving.send("Unequip");
             commands.entity(entity).remove::<(Fighter, Hunts)>();
             continue;
+        }
+        fighter.since += seconds;
+        let guarded = fighter.guards > 0.0;
+        fighter.guards -= seconds;
+        if fighter.flees || hunts.goes.is_some() {
+            fighter.guards = 0.0;
+        }
+        if guarded && fighter.guards <= 0.0 {
+            behaving.send("blockStop");
         }
         if fighter.flees {
             continue;
@@ -776,32 +837,86 @@ fn fight(
             behaving.send("WeapEquip");
             fighter.waits = fighter.waits.max(AFTER_REELING);
         }
-        if behaving.has("attackStop") {
+        if hunts.stays && (behaving.has("attackStop") || fighter.since > STRIKES) {
             hunts.stays = false;
+            fighter.waits = TURN;
         }
-        fighter.waits = (fighter.waits - time.delta_secs()).max(0.0);
+        fighter.waits = (fighter.waits - seconds).max(0.0);
         // Nobody strikes at a place where somebody was.
         if hunts.goes.is_some() {
             continue;
         }
-        let Ok((foe, _)) = places.get(fighter.foe) else {
+        let Ok((foe, is_player)) = places.get(fighter.foe) else {
             continue;
         };
         let to = foe.translation() - at.translation();
         let is_near = reaches(to, at.forward().as_vec3(), hunts.near, USUAL_WIDTH);
-        if fighter.waits > 0.0 || !is_near {
+        if fighter.waits > 0.0 || hunts.stays || !is_near {
             continue;
         }
+        fighter.waits = TURN;
+        let Some(style) = things.style(actor.base_form_id) else {
+            continue;
+        };
+        let settings = things.fight_settings();
+        let sees = style::Foe {
+            swings: is_player && hands.swings,
+            blocks: is_player && hands.blocks,
+            reels: false,
+        };
         *seed ^= id.0;
-        let attack = things.attack(actor.race_id, fighter.weapon.is_none(), dice(&mut seed));
+        let is_up = fighter.guards > 0.0;
+        let strikes = style.strikes(fighter.since, is_up, sees, settings);
+        if !fighter.strikes && dice(&mut seed) >= strikes {
+            let has_shield = match fighter.guard {
+                Some(Guard::Shield(_)) => true,
+                Some(Guard::Weapon(_)) => false,
+                None => continue,
+            };
+            let blocks = match sees.swings {
+                true => style.parries(settings),
+                false => style.guards(has_shield, settings),
+            };
+            if !is_up && dice(&mut seed) < blocks {
+                let more = dice(&mut seed);
+                fighter.guards = match sees.swings {
+                    true => 1.0 + more,
+                    false => GUARDS[0] + (GUARDS[1] - GUARDS[0]) * more,
+                };
+                debug!("{:08X} blocks for {:.1} s", id.0, fighter.guards);
+                behaving.send("blockStart");
+            }
+            continue;
+        }
+        // The guard goes down first, and the blow comes with the next decision.
+        if is_up {
+            (fighter.guards, fighter.strikes) = (0.0, true);
+            behaving.send("blockStop");
+            continue;
+        }
+        let hold = fighter.weapon.and_then(|form| things.weapon(form)).copied();
+        let who = (id.0, actor.base_form_id);
+        let stamina = vitals.of(id.0, Vital::Stamina);
+        let is_tired = stamina.is_some_and(|stamina| stamina.is_empty());
+        let weight = |attack: &Attack| match attack.is_power && is_tired {
+            true => 0.0,
+            false => style.weight(attack, sees),
+        };
+        let kind = hold.map(|weapon| weapon.hold);
+        let attack = things.attack(actor.race_id, kind, weight, dice(&mut seed));
         let attack = attack.cloned();
         let event = attack
             .as_ref()
             .map_or("attackStart", |attack| &attack.event);
         debug!("{:08X} strikes: {event}", id.0);
         behaving.send(event);
-        fighter.attack = attack;
-        fighter.waits = 1.2 + PAUSE[0] + (PAUSE[1] - PAUSE[0]) * dice(&mut seed);
+        if let Some(attack) = attack.as_ref().filter(|attack| attack.is_power) {
+            // silent-ok: bare hands count as the weight 1.
+            let weight = hold.map_or(1.0, |weapon| weapon.weight);
+            let cost = power_cost(weight, attack.stamina_mult, settings);
+            vitals.take(&things, who, Vital::Stamina, cost);
+        }
+        (fighter.attack, fighter.since, fighter.strikes) = (attack, 0.0, false);
         hunts.stays = true;
     }
 }

@@ -102,6 +102,8 @@ pub struct Attack {
     pub chance: f32,
     pub is_power: bool,
     pub is_bash: bool,
+    /// Strikes with the left hand.
+    pub is_left: bool,
     /// Where it goes, and how far to each side it still hits, in degrees.
     pub angle: f32,
     pub width: f32,
@@ -114,6 +116,7 @@ impl Attack {
     pub fn read(data: &[u8], event: &[u8]) -> Option<Self> {
         const BASH: u32 = 0x2;
         const POWER: u32 = 0x4;
+        const LEFT: u32 = 0x8;
         let flags = u32::from_le_bytes(bytes(data, 12)?);
         let event = event.split(|byte| *byte == 0).next()?;
         Some(Self {
@@ -122,6 +125,7 @@ impl Attack {
             chance: float(data, 4)?,
             is_power: flags & POWER != 0,
             is_bash: flags & BASH != 0,
+            is_left: flags & LEFT != 0,
             angle: float(data, 16)?,
             width: float(data, 20)?,
             stagger: float(data, 24)?,

@@ -219,7 +219,7 @@ pub(super) fn fly(
             let base = actor.base_form_id;
             let is_sneak = ambush.surprises(&things, (who, at, base));
             let luck = (dice(&mut seed), is_sneak);
-            if let Some(harm) = strike_other(&things, base, weapon, None, luck) {
+            if let Some(harm) = strike_other(&things, (base, None), weapon, None, luck) {
                 ambush.tell(&things, &harm);
                 struck.write(Struck {
                     who,

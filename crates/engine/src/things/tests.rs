@@ -475,22 +475,34 @@ fn a_blow_fits_the_hand_and_the_ground() {
         "AttackStartH2HRight",
         "attackStartLeftHand",
         "attackStart",
+        "attackPowerStartForward",
+        "attackStartGSChop",
     ];
     let attacks = events.map(|event| {
         let mut data = [0; 44];
         // The damage and the chance.
         data[..4].copy_from_slice(&1.0f32.to_le_bytes());
         data[4..8].copy_from_slice(&1.0f32.to_le_bytes());
+        // The left hand, and power.
+        data[12] = match event {
+            "attackStartLeftHand" => 8,
+            "attackPowerStartForward" => 4,
+            _ => 0,
+        };
         Attack::read(&data, event.as_bytes()).unwrap()
     });
     things.attacks.insert(1, attacks.into());
-    let blow = |is_bare: bool, dice: f32| {
-        let attack = things.attack(1, is_bare, dice);
+    let blow = |hold, power: f32, dice: f32| {
+        let weight = |attack: &Attack| if attack.is_power { power } else { 1.0 };
+        let attack = things.attack(1, hold, weight, dice);
         attack.map(|attack| attack.event.as_str())
     };
+    let (sword, big) = (Some(Hold::Sword), Some(Hold::GreatSword));
     for dice in [0.0, 0.3, 0.6, 1.0] {
-        assert_eq!(blow(false, dice), Some("attackstart"));
+        assert_eq!(blow(sword, 0.0, dice), Some("attackstart"));
+        assert_eq!(blow(None, 1.0, dice), Some("attackstarth2hright"));
     }
-    assert_eq!(blow(true, 0.2), Some("attackstarth2hright"));
-    assert_eq!(blow(true, 0.8), Some("attackstart"));
+    assert_eq!(blow(sword, 1.0, 0.2), Some("attackstart"));
+    assert_eq!(blow(sword, 1.0, 0.8), Some("attackpowerstartforward"));
+    assert_eq!(blow(big, 0.0, 0.8), Some("attackstartgschop"));
 }

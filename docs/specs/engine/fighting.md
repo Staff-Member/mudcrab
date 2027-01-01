@@ -31,6 +31,10 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
 - Whoever was struck in the last two minutes flees if their side is too weak for their confidence.
   The threat of somebody is their damage times the health that is left, and more with armour. They
   run away from the player, and fight again when the sides are more even.
+- Others decide four times a second, by the combat style of their record. They strike the sooner the
+  more offensive it is and the longer their last blow is over. They raise the guard the more often the
+  more defensive it is, above all while the player draws back for a blow, and less often without a
+  shield. Each attack has the chance that the race gives it, and those with power cost stamina.
 - At no health somebody falls, lies as they fell and can be searched. They still lie there when
   their cell comes back, and in a saved game.
 - Nobody kills an essential one. Only the player kills a protected one. Both are whole again and
@@ -65,5 +69,5 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
 ## What is missing
 
 Each has a stand-in comment in the code: the player always has the bare arms of a man of the north,
-the player does not reel, others do not shoot, block or strike with power, and only the player is attacked by
+the player does not reel, others do not shoot, and nobody strikes with the shield. Also, only the player is attacked by
 somebody who was not struck. Magic is missing too.

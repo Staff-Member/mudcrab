@@ -32,6 +32,8 @@ pub struct Person {
     skin: Option<[f32; 3]>,
     /// The field that says how ready for a fight somebody is.
     temper: Vec<u8>,
+    /// The record of how they fight.
+    style: Option<u32>,
     template: NpcTemplate,
     /// Flags, level and its bounds.
     level: (u32, [u16; 3]),
@@ -96,6 +98,7 @@ impl Person {
                     }
                 }
                 b"AIDT" => person.temper = data.to_vec(),
+                b"ZNAM" => person.style = long(data, 0).filter(|id| *id != 0),
                 b"INAM" => person.death_list = long(data, 0).filter(|id| *id != 0),
                 b"ACBS" => {
                     let offsets = three(data, [20, 4, 6]);
@@ -184,6 +187,12 @@ pub fn temper(world: &impl World, id: u32) -> &[u8] {
     let giver = giver(world, id, USE_TEMPER, pick(world, id));
     // silent-ok: as above.
     world.person(giver).map_or(&[], |person| &person.temper[..])
+}
+
+/// The record of how somebody fights. It comes with their temper.
+pub fn style(world: &impl World, id: u32) -> Option<u32> {
+    let giver = giver(world, id, USE_TEMPER, pick(world, id));
+    world.person(giver)?.style
 }
 
 /// The name that somebody has. Empty for those without one.
