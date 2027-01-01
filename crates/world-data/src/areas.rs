@@ -272,10 +272,12 @@ pub fn exterior_cell_id_at(
     let rows: Vec<Row<'_>> = match cells.find(&columns, &key) {
         Ok(rows) => rows.collect(),
         // A small table without that order.
-        Err(_) => cells
-            .rows()
-            .filter(|row| matches!(is_here(row), Ok(true)))
-            .collect(),
+        Err(_) => {
+            cells.columns(columns)?;
+            let here = cells.rows().map(|row| Ok(is_here(&row)?.then_some(row)));
+            let here = here.collect::<TableResult<Vec<_>>>()?;
+            here.into_iter().flatten().collect()
+        }
     };
     let mut best = None;
     for row in rows {
@@ -287,4 +289,30 @@ pub fn exterior_cell_id_at(
         best = best.max(Some((has_land, id)));
     }
     Ok(best.map(|(_, id)| id))
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_without_their_square_are_an_error_and_not_an_empty_answer() {
+        let tables = |sql: &str| {
+            let connection = rusqlite::Connection::open_in_memory().unwrap();
+            connection.execute_batch(sql).unwrap();
+            world_tables::export::in_memory(&connection).unwrap()
+        };
+        let whole = tables(
+            "CREATE TABLE cells (id INTEGER PRIMARY KEY, worldspace_id INTEGER, grid_x INTEGER,
+                grid_y INTEGER);
+             INSERT INTO cells VALUES (5, 60, 1, 2), (6, 60, NULL, NULL)",
+        );
+        assert_eq!(exterior_cell_id_at(&whole, 60, 1, 2).unwrap(), Some(5));
+        assert_eq!(exterior_cell_id_at(&whole, 60, 2, 2).unwrap(), None);
+        let cut = tables(
+            "CREATE TABLE cells (id INTEGER PRIMARY KEY, worldspace_id INTEGER, grid_x INTEGER);
+             INSERT INTO cells VALUES (5, 60, 1)",
+        );
+        assert!(exterior_cell_id_at(&cut, 60, 1, 2).is_err());
+    }
 }

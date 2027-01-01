@@ -129,19 +129,31 @@ impl WorldTables {
         source
     }
 
+    /// Whether they come from a file, and not from memory.
+    pub fn is_mapped(&self) -> bool {
+        matches!(self.bytes, Bytes::Mapped(_))
+    }
+
+    /// SQLite takes `DOOR_LINKS` and `door_links` for the same table, and so do older data.
+    fn entry(&self, name: &str) -> Option<&TableEntry> {
+        self.tables.get(name).or_else(|| {
+            let mut entries = self.tables.values();
+            entries.find(|entry| entry.name.eq_ignore_ascii_case(name))
+        })
+    }
+
     pub fn has_table(&self, name: &str) -> bool {
-        self.tables.contains_key(name)
+        self.entry(name).is_some()
     }
 
     pub fn has_column(&self, table: &str, column: &str) -> bool {
-        self.tables
-            .get(table)
+        self.entry(table)
             .is_some_and(|table| table.columns.iter().any(|entry| entry.name == column))
     }
 
     /// A table that older data may lack.
     pub fn optional(&self, name: &str) -> Option<Table<'_>> {
-        self.tables.get(name).map(|entry| Table {
+        self.entry(name).map(|entry| Table {
             bytes: &self.bytes,
             entry,
         })

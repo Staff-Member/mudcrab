@@ -1054,6 +1054,17 @@ pub fn repair_failed_with_provenance(
             report.record_data_complete = false;
         }
         changed.insert("grass_cache.rkyv".into());
+        // The database is final here.
+        if crate::pipeline::write_packed_world(&staged)?.is_some() {
+            changed.extend(
+                [
+                    world_data::packed::FILE_NAME,
+                    world_data::records::FILE_NAME,
+                    world_data::tables::FILE_NAME,
+                ]
+                .map(String::from),
+            );
+        }
         for entry in manifest
             .entries
             .values_mut()
