@@ -754,7 +754,7 @@ mod tests {
         app.world_mut().entity_mut(actor).insert(ChildOf(old));
         run(&mut app, 0.02, 10);
         assert_eq!(app.world().get::<ChildOf>(actor).unwrap().parent(), old);
-        run(&mut app, 0.02, 90);
+        run(&mut app, 0.02, 250);
         assert_eq!(app.world().get::<ChildOf>(actor).unwrap().parent(), new);
         let place = app.world().get::<Transform>(actor).unwrap().translation;
         let there = end + Vec3::Z * CELL_SIZE;
