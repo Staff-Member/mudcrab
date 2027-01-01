@@ -97,6 +97,23 @@ impl Temper {
         }
     }
 
+    /// Whether they flee if their side has this part of the threat of the other side. Whoever attacks
+    /// everybody never does.
+    ///
+    /// STAND-IN(#1321): the limits are unverified. The game describes the confidence in words: with 0
+    /// they always flee, with 1 unless they are stronger, with 2 if outmatched, with 3 only if
+    /// severely outmatched, and with 4 never.
+    pub fn flees(&self, ratio: f32) -> bool {
+        self.aggression < 3
+            && match self.confidence {
+                0 => true,
+                1 => ratio < 1.0,
+                2 => ratio < 0.5,
+                3 => ratio < 0.25,
+                _ => false,
+            }
+    }
+
     /// Whether they join the fight of somebody with whom they stand so.
     pub fn helps(&self, stance: Stance) -> bool {
         match stance {
@@ -113,21 +130,6 @@ pub fn threat(damage: f32, health: f32, (armor, pieces): (f32, u8), settings: &S
     // silent-ok: a setting of 100 lets nothing through, and then the health alone counts.
     let open = 1.0 - protection(armor, pieces, settings);
     damage * health / if open > 0.0 { open } else { 1.0 }
-}
-
-/// Whether somebody flees whose side has this part of the threat of the other side.
-///
-/// STAND-IN(#1321): the limits are unverified. The game describes them in words: those with 0 always
-/// flee, with 1 unless they are stronger, with 2 if outmatched, with 3 only if severely outmatched,
-/// and with 4 never.
-pub fn flees(confidence: u8, ratio: f32) -> bool {
-    match confidence {
-        0 => true,
-        1 => ratio < 1.0,
-        2 => ratio < 0.5,
-        3 => ratio < 0.25,
-        _ => false,
-    }
 }
 
 #[cfg(test)]
@@ -164,7 +166,13 @@ mod tests {
         let bare = threat(10.0, 50.0, (0.0, 0), &settings);
         assert_eq!(bare, 500.0);
         assert!(threat(10.0, 50.0, (100.0, 4), &settings) > bare);
-        let who = |ratio| [0, 1, 2, 3, 4].map(|confidence| flees(confidence, ratio));
+        let temper = |aggression, confidence| Temper {
+            aggression,
+            confidence,
+            ..Temper::default()
+        };
+        let who = |ratio| [0, 1, 2, 3, 4].map(|confidence| temper(1, confidence).flees(ratio));
+        assert!(!temper(3, 0).flees(0.1), "the frenzied know no fear");
         assert_eq!(who(2.0), [true, false, false, false, false]);
         assert_eq!(who(0.7), [true, true, false, false, false]);
         assert_eq!(who(0.1), [true, true, true, true, false]);

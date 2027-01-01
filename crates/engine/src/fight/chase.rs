@@ -162,8 +162,8 @@ pub(super) fn chase(
         let ratio = theirs
             .filter(|_| fighter.calm < settings.flee_calm)
             .map(|theirs| ours / theirs);
-        let confidence = things.temper(actor.base_form_id).confidence;
-        let flees = ratio.is_some_and(|ratio| side::flees(confidence, ratio));
+        let temper = things.temper(actor.base_form_id);
+        let flees = ratio.is_some_and(|ratio| temper.flees(ratio));
         if flees != fighter.flees {
             debug!("{:08X} flees: {flees}, by {ratio:.2?}", id.0);
             (fighter.flees, fighter.until) = (flees, 0.0);
