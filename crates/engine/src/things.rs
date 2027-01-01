@@ -1117,9 +1117,7 @@ impl Things {
             return Some(cost);
         };
         let (skills, _) = self.fight_skills(base)?;
-        let at = skill
-            .checked_sub(6)
-            .and_then(|at| usize::try_from(at).ok())?;
+        let at = skill.checked_sub(6)? as usize;
         Some(rules.with_skill(cost, *skills.get(at)?, base == PLAYER))
     }
 
