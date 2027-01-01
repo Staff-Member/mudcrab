@@ -2,7 +2,7 @@
 //! slowly into the next. Everything that shows weather reads the record of the moment from
 //! [`EnvironmentCatalog::shown_weather`] and [`SceneGradeSource::weather`].
 //!
-//! Not done yet: lightning, and weather that scripts ask for.
+//! Not done yet: the sounds of weather, thunder included, and weather that scripts ask for.
 
 mod choice;
 
@@ -31,6 +31,7 @@ use game_files::{
 use std::{
     collections::HashMap,
     hash::{BuildHasher, Hasher, RandomState},
+    mem,
     path::{Path, PathBuf},
 };
 
@@ -39,6 +40,13 @@ use std::{
 const CHANGE: (f64, f64) = (0.01, 0.25);
 /// Hours of the game between two questions whether the weather goes on.
 const ASK: f64 = 0.25;
+/// Seconds that lightning lights the sky (`fWeatherFlashDuration`).
+const FLASH: f32 = 0.25;
+/// Seconds between two questions whether it strikes.
+const STRIKE: f32 = 0.03;
+/// STAND-IN(#891): a thunder does not start while its sound still plays. Until there is sound, this
+/// many seconds stand for it.
+const THUNDER: f32 = 6.0;
 
 pub struct WeatherPlugin;
 
@@ -69,8 +77,10 @@ impl Plugin for WeatherPlugin {
             place: None,
             turn: None,
             wish: None,
+            struck: f32::MAX,
+            sway: (0, 0.0),
         })
-        .add_systems(Update, (choose, turn, fall).chain());
+        .add_systems(Update, (choose, strike, turn, fall).chain());
     }
 }
 
@@ -82,6 +92,8 @@ struct Lists {
     globals: HashMap<u32, f32>,
     /// What can fall, by its record.
     particles: HashMap<u32, Particles>,
+    /// How many sounds of thunder a weather has.
+    thunders: HashMap<u32, u16>,
 }
 
 impl Lists {
@@ -93,7 +105,7 @@ impl Lists {
         let plugins = Plugins::open(&data, &names)?;
         let mut lists = Self::default();
         let mut records: Vec<_> = plugins
-            .records(&[*b"REGN", *b"CLMT", *b"GLOB", *b"SPGD"])?
+            .records(&[*b"REGN", *b"CLMT", *b"GLOB", *b"SPGD", *b"WTHR"])?
             .into_iter()
             .collect();
         records.sort_unstable_by_key(|(id, _)| *id);
@@ -126,7 +138,13 @@ impl Lists {
                     (kind, data) if kind == *b"TNAM" && record.kind == *b"CLMT" => {
                         lists.volatility.extend(data.get(4).map(|byte| (id, *byte)));
                     }
-                    (kind, data) if kind == *b"FLTV" => {
+                    (kind, data) if kind == *b"SNAM" && record.kind == *b"WTHR" => {
+                        // A sound and its type.
+                        if data.get(4) == Some(&3) {
+                            *lists.thunders.entry(id).or_default() += 1;
+                        }
+                    }
+                    (kind, data) if kind == *b"FLTV" && record.kind == *b"GLOB" => {
                         let value = data.first_chunk().map(|value| f32::from_le_bytes(*value));
                         lists.globals.extend(value.map(|value| (id, value)));
                     }
@@ -172,6 +190,20 @@ struct Sky {
     turn: Option<Turn>,
     /// The next weather, and whether it comes at once.
     wish: Option<(u32, bool)>,
+    /// Seconds since lightning struck last.
+    struck: f32,
+    /// The wind's turn away from the angle of its weather, in degrees, and of which weather.
+    sway: (u32, f32),
+}
+
+impl Sky {
+    /// How strongly lightning lights the sky now.
+    fn flash(&self) -> f32 {
+        if self.turn.is_some() {
+            return 0.0;
+        }
+        (1.0 - self.struck / FLASH).max(0.0)
+    }
 }
 
 /// Hours of the game since the start.
@@ -269,6 +301,38 @@ fn choose(
     }
 }
 
+/// Lets lightning strike in a storm (SPEC-4 section 8.9).
+fn strike(mut sky: ResMut<Sky>, time: Res<Time>, catalog: Option<Res<EnvironmentCatalog>>) {
+    let Some(catalog) = catalog else {
+        return;
+    };
+    let seconds = time.delta_secs();
+    sky.struck = (sky.struck + seconds).min(f32::MAX);
+    let id = catalog.shown_weather_id();
+    let thunders = sky.lists.thunders.get(&id).copied().unwrap_or(0);
+    let Some((_, rarity)) = catalog.weather(id).and_then(Weather::thunder) else {
+        return;
+    };
+    // While the weather changes, only the sound comes. There is none yet.
+    if thunders == 0 || sky.turn.is_some() || sky.struck < THUNDER {
+        return;
+    }
+    let chance = 1.0 / (f32::from(rarity) * f32::from(thunders));
+    if roll() < 1.0 - (1.0 - chance).powf(seconds / STRIKE) {
+        debug!("lightning strikes");
+        sky.struck = 0.0;
+    }
+}
+
+/// How far the wind turns from the angle of its weather: the smallest of four tries.
+fn sway(range: f32) -> f32 {
+    let tries = [(); 4].map(|()| (2.0 * roll() - 1.0) * range);
+    tries
+        .into_iter()
+        .min_by(|a, b| a.abs().total_cmp(&b.abs()))
+        .unwrap_or(0.0)
+}
+
 /// Shows the weather of the moment.
 fn turn(
     mut sky: ResMut<Sky>,
@@ -278,11 +342,16 @@ fn turn(
     image_space: Option<ResMut<RetailImageSpaceInputs>>,
     space: Option<Res<ActiveSpace>>,
     config: Res<EngineConfig>,
+    mut lit: Local<bool>,
 ) {
     let (Some(clock), Some(mut source), Some(space)) = (clock, source, space) else {
         return;
     };
-    if sky.wish.is_none() && sky.turn.is_none() {
+    // One more look after a flash takes its light away.
+    let flash = sky.flash();
+    let was_lit = flash > 0.0 || mem::take(&mut *lit);
+    *lit = flash > 0.0;
+    if sky.wish.is_none() && sky.turn.is_none() && !was_lit {
         return;
     }
     let now = hours(&clock);
@@ -330,7 +399,11 @@ fn turn(
     };
     let share = sky.turn.as_ref().map_or(1.0, |turn| turn.share(now));
     let from = sky.turn.as_ref().filter(|_| share < 1.0);
-    let mixed = from.map(|turn| turn.from.1.turning_to(&next, share));
+    let mixed = match from {
+        Some(turn) => Some(turn.from.1.turning_to(&next, share)),
+        None if flash > 0.0 => Some(next.lit_by_lightning(flash)),
+        None => None,
+    };
     match WeatherSky::from_weather(id, mixed.as_ref().unwrap_or(&next), timing) {
         Ok(look) => source.weather = Some(look),
         Err(error) => warn!("the sky keeps its look: {error}"),
@@ -351,7 +424,7 @@ fn turn(
 
 /// Lets rain and snow fall as the weather says (SPEC-4 section 8.7).
 fn fall(
-    sky: Res<Sky>,
+    mut sky: ResMut<Sky>,
     clock: Option<Res<GameClock>>,
     catalog: Option<Res<EnvironmentCatalog>>,
     mut falling: ResMut<Falling>,
@@ -359,6 +432,11 @@ fn fall(
     let (Some(clock), Some(catalog)) = (clock, catalog) else {
         return;
     };
+    let shown = catalog.shown_weather_id();
+    if sky.sway.0 != shown {
+        let range = catalog.weather(shown).and_then(Weather::wind_range);
+        sky.sway = (shown, sway(range.unwrap_or(0.0)));
+    }
     let turn = sky.turn.as_ref();
     let share = turn.map_or(1.0, |turn| turn.share(hours(&clock)));
     let mut falls: Vec<Fall> = Vec::new();
@@ -381,7 +459,7 @@ fn fall(
                 amount,
                 wind: (
                     weather.wind_speed().unwrap_or(0.0),
-                    weather.wind_angle().unwrap_or(0.0),
+                    weather.wind_angle().unwrap_or(0.0) + sky.sway.1,
                 ),
             });
         }
@@ -419,4 +497,38 @@ fn command(name: &'static str, short: &'static str, at_once: bool) -> ConsoleCom
         Ok(format!("the weather becomes {id:08X}"))
     };
     ConsoleCommand::new(name, "<weather: form ID or editor ID>", help, run).with_short(short)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::environment::{TimeOfDay, WeatherData};
+
+    #[test]
+    fn lightning_lights_the_sky_up_to_its_own_colour() {
+        let key = |kind: &str| (kind.to_owned(), TimeOfDay::Night);
+        let mut storm = Weather {
+            data: WeatherData {
+                lightning_color: Some([200, 255, 255]),
+                ..WeatherData::default()
+            },
+            ..Weather::default()
+        };
+        storm.colors.insert(key("sky_upper"), [10, 20, 30]);
+        storm.colors.insert(key("ambient"), [10, 20, 30]);
+        assert_eq!(storm.lit_by_lightning(0.0), storm);
+        let lit = storm.lit_by_lightning(0.5);
+        assert_eq!(lit.colors[&key("sky_upper")], [138, 148, 158]);
+        assert_eq!(lit.colors[&key("ambient")], [48, 58, 68]);
+        let full = storm.lit_by_lightning(1.0);
+        assert_eq!(full.colors[&key("sky_upper")], [200, 255, 255]);
+    }
+
+    #[test]
+    fn the_wind_stays_in_its_range() {
+        for _ in 0..100 {
+            assert!(sway(30.0).abs() <= 30.0);
+        }
+        assert_eq!(sway(0.0).abs(), 0.0);
+    }
 }

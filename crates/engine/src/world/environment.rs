@@ -252,6 +252,40 @@ impl WeatherFog {
 }
 
 impl Weather {
+    /// The weather while lightning lights it with a strength from 0 to 1 (SPEC-4 section 6.5).
+    /// A weather that names no colour for its lightning stays as it is.
+    pub fn lit_by_lightning(&self, strength: f32) -> Self {
+        let mut lit = self.clone();
+        let Some(most) = self.data.lightning_color.filter(|_| strength > 0.0) else {
+            return lit;
+        };
+        for ((kind, _), colour) in &mut lit.colors {
+            // `fWeatherFlashAmbient` and `fWeatherFlashDirectional`.
+            let factor = if kind == "ambient" { 0.3 } else { 1.0 };
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a share of a byte is a byte"
+            )]
+            let more = (strength.min(1.0) * factor * 255.0).round() as u8;
+            for (channel, most) in colour.iter_mut().zip(most) {
+                *channel = channel.saturating_add(more).min(most);
+            }
+        }
+        lit
+    }
+
+    /// At which share of a change thunder begins, and how rare it is. `None` without thunder.
+    pub fn thunder(&self) -> Option<(f32, u8)> {
+        let rarity = self.data.lightning_frequency.filter(|rarity| *rarity > 0)?;
+        Some((f32::from(self.data.lightning_begin?) / 255.0, rarity))
+    }
+
+    /// How far the wind may turn from its angle to each side, in degrees.
+    pub fn wind_range(&self) -> Option<f32> {
+        Some(f32::from(self.data.wind_direction_range?) * 90.0 / 255.0)
+    }
+
     /// The weather on the way to the next one: `share` of its colours and fog are the next one's.
     /// The rest, such as clouds and image spaces, is the next one's alone.
     pub fn turning_to(&self, next: &Self, share: f32) -> Self {

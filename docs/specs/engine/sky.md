@@ -153,7 +153,7 @@ that finding: verified, inferred or unverified.
   hidden: it is drawn with the sky and cut by the land (STAND-IN #891).
 - The climate's own star model, and the sizes and speeds of the moons and stars from the loaded
   plugins: `sky_bodies.rs` has the values of `Skyrim.esm`.
-- Aurora, lightning, splashes on water, and weather that scripts ask for.
+- Aurora, the sound of thunder, splashes on water, and weather that scripts ask for.
 - The pixels of the game's own rain and snow, which nobody has observed (STAND-IN #891).
 - A calibrated sky brightness against lit surfaces; the scale is 1.0 until it is measured on
   reference screenshots.
