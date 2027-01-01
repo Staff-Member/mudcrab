@@ -342,7 +342,7 @@ fn hold(
                 // Most locks are in the dark.
                 (
                     PointLight {
-                        intensity: crate::lights::retail_intensity(1.0),
+                        intensity: 400_000.0,
                         range: 4.0 * AWAY,
                         ..default()
                     },
