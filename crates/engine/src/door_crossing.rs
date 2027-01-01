@@ -463,6 +463,7 @@ impl DoorCrossing {
         let target = landing_for(&door, &space, 0);
         Self {
             suppressed: HashSet::new(),
+            is_lifted: false,
             active: Some(Crossing {
                 door,
                 target,
