@@ -8,6 +8,8 @@
 //! the records leave open has no answer, and the evaluator reports it. The place of a reference is
 //! the one that was authored, and the player is where the caller says. See `docs/specs/engine/conditions.md`.
 
+mod event_context;
+pub use event_context::{ActorContext, EventContext, PerkEvent};
 mod activity;
 mod story;
 pub use activity::{ActivityContext, ReferenceActivity, StoryMember};
@@ -16,7 +18,10 @@ mod scheduler;
 pub use scheduler::{StoryEvent, StoryHistory, StorySchedule};
 mod inputs;
 mod scenario;
-pub use scenario::{ActorObservation, ActorPair, CameraObservation, ConditionScenario, Relation};
+pub use scenario::{
+    ActorObservation, ActorPair, CameraObservation, ConditionScenario, InteractionObservations,
+    Relation,
+};
 mod providers;
 
 pub use inputs::{
@@ -2180,7 +2185,7 @@ pub fn single(number: f64) -> f32 {
 impl EngineFacts<'_> {
     // A scenario supplies individual bindings. An explicitly empty binding masks a live
     // one, but a measurement for a different key must not hide an entire resource.
-    fn binding<T>(&self, read: impl Fn(&ActivityContext) -> Option<T>) -> Option<T> {
+    fn binding<'a, T>(&'a self, read: impl Fn(&'a ActivityContext) -> Option<T>) -> Option<T> {
         self.scenario
             .as_ref()
             .and_then(|s| s.inputs.activity())
@@ -2298,6 +2303,8 @@ impl GameState for EngineFacts<'_> {
         {
             match scenario.answer(self, query) {
                 Err(UnknownReason::Function) => {}
+                Err(UnknownReason::Fact("the requested interaction observation"))
+                    if self.providers.and_then(|p| p.inputs.activity()).is_some() => {}
                 answer => return answer,
             }
         }
@@ -2307,8 +2314,19 @@ impl GameState for EngineFacts<'_> {
         match query.function {
             261 => self.parent_query(query),
             465 | 497 => self.inventory_query(query),
-            447 | 571 | 572 | 645 | 675 => RuntimeInputs::default().answer(query),
-            _ => self.activity_answer(query),
+            143 | 447 | 571 | 572 | 645 | 675 | 734 => RuntimeInputs::default().answer(query),
+            _ => {
+                static EMPTY: std::sync::LazyLock<InteractionObservations> =
+                    std::sync::LazyLock::new(InteractionObservations::default);
+                let readings = self
+                    .providers
+                    .and_then(|p| p.inputs.activity())
+                    .map_or(&*EMPTY, |c| &c.interactions);
+                match readings.answer(self, query) {
+                    Err(UnknownReason::Function) => self.activity_answer(query),
+                    result => result,
+                }
+            }
         }
     }
 
@@ -2836,7 +2854,14 @@ impl GameState for EngineFacts<'_> {
     // Creation Kit wiki, `EPTemperingItemIsEnchanted` (revision 23512): 0 outside of tempering, and
     // the engine has no tempering yet.
     fn is_tempering_enchanted_item(&self) -> Option<bool> {
-        Some(false)
+        // Outside a tempering entry point the condition is false.
+        Some(matches!(
+            self.binding(|c| c.events_context.perk.as_ref()),
+            Some(PerkEvent::Tempering {
+                enchanted: true,
+                ..
+            })
+        ))
     }
 
     fn is_guard(&self, reference: FormId) -> Option<bool> {
@@ -6199,6 +6224,96 @@ mod tests {
         }
     }
 
+    /// Exercise dispatch independently of list selection, including perk effect tabs
+    /// and Story Manager rows. The actor, calendar and perk inputs here are synthetic.
+    /// This cannot measure actual quest outcomes or the number of missing live facts.
+    #[test]
+    #[ignore = "needs a converted pack"]
+    fn probe_packed_runtime_dispatch() {
+        use condition_rules::Facts;
+        let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
+        let records = open_records(std::path::Path::new(&path)).unwrap();
+        let subject = FormId(PLAYER_REFERENCE);
+        let scope = Scope {
+            subject: Some(subject),
+            target: Some(subject),
+            ..Scope::default()
+        };
+        let mut providers = RuntimeConditions::default();
+        providers.inputs_mut().set_calendar(Weekday::Sunday, 0.0);
+        let mut missing = std::collections::BTreeMap::<u16, usize>::new();
+        let mut total = 0_u64;
+        let mut runtime = 0_u64;
+        let mut perk_examples = 0;
+        let facts = EngineFacts::new(&records, None, None).with_providers(&providers);
+        for owner in records.ids(Table::Items) {
+            for row in records.conditions(owner).unwrap() {
+                total += 1;
+                let test = item(&row);
+                if ConditionFunction::from_number(test.function).is_some() {
+                    continue;
+                }
+                runtime += 1;
+                let call = Call { item: &test, scope };
+                if Functions(&facts).function(call) == Err(UnknownReason::Function) {
+                    *missing.entry(test.function).or_default() += 1;
+                }
+                // Check both sides of each predicate with the actual decoded parameters.
+                if !matches!(test.function, 494 | 500 | 501 | 681) {
+                    continue;
+                }
+                for enabled in [false, true] {
+                    let mut example = RuntimeConditions::default();
+                    let ctx = &mut example.inputs_mut().activity_mut().events_context;
+                    let param = &test.parameters[0];
+                    match test.function {
+                        494 => {
+                            ctx.actors
+                                .entry(subject)
+                                .or_default()
+                                .permanent_values
+                                .insert(
+                                    param.raw.unwrap().cast_signed(),
+                                    f32::from(u8::from(enabled)),
+                                );
+                        }
+                        500 => {
+                            ctx.perk = Some(PerkEvent::Alchemy {
+                                poison: enabled,
+                                effect_keywords: HashSet::new(),
+                            })
+                        }
+                        501 => {
+                            let keyword = param.form.unwrap();
+                            ctx.perk = Some(PerkEvent::Alchemy {
+                                poison: false,
+                                effect_keywords: enabled.then_some(keyword).into_iter().collect(),
+                            });
+                        }
+                        _ => {
+                            ctx.perk = Some(PerkEvent::MagicSkill(
+                                param.raw.unwrap() ^ u32::from(!enabled),
+                            ))
+                        }
+                    }
+                    let example_facts =
+                        EngineFacts::new(&records, None, None).with_providers(&example);
+                    assert_eq!(
+                        Functions(&example_facts).function(Call { item: &test, scope }),
+                        Ok(f32::from(u8::from(enabled)))
+                    );
+                }
+                perk_examples += 1;
+            }
+        }
+        let inventory = coverage(&records).unwrap();
+        assert_eq!(total, inventory.conditions);
+        assert_eq!(runtime, total - inventory.covered);
+        println!(
+            "dispatch probe: {total} rows, {runtime} runtime calls, {perk_examples} perk examples, missing handlers {missing:?}"
+        );
+    }
+
     /// Asks every list of a real pack about one reference and prints how many have an answer.
     /// `MUDCRAB_CONDITION_PACK` names the `skyrim_world.db`, `MUDCRAB_CONDITION_SUBJECT` the
     /// reference in hexadecimal and `MUDCRAB_CONDITION_SCRIPTS`, if set, the converted scripts.
@@ -6207,9 +6322,8 @@ mod tests {
     fn measure_a_real_pack() {
         let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
         let subject = std::env::var("MUDCRAB_CONDITION_SUBJECT").unwrap();
-        let connection = std::rc::Rc::new(
-            world_data::records::Records::open(std::path::Path::new(&path)).unwrap(),
-        );
+        // Use the same read-only, in-memory fallback as the console for stale packs.
+        let connection = open_records(std::path::Path::new(&path)).unwrap();
         let owners = connection.ids(Table::Lists);
         // `SkyrimClear` in the first morning, with the player where the engine starts by default.
         let start = EngineConfig::default();
@@ -6316,6 +6430,12 @@ mod tests {
         }
         let ranked = report.ranked();
         let gaps: u64 = ranked.iter().map(|(_, count)| count).sum();
+        let unsupported: u64 = ranked
+            .iter()
+            .filter(|(key, _)| key.reason == UnknownReason::Function)
+            .map(|(_, count)| count)
+            .sum();
+        println!("unimplemented handler calls: {unsupported}");
         println!("lists: {yes} true, {no} false, {unknown} unknown");
         println!("conditions: {conditions}, without an answer: {gaps}");
         println!("not asked, of story nodes: {story_lists} lists, {story_conditions} conditions");
@@ -6341,6 +6461,11 @@ mod tests {
             }
         }
         println!("{} errors", facts.take_faults().len());
-        println!("{:?}", coverage(&connection).unwrap().covered);
+        let inventory = coverage(&connection).unwrap();
+        println!(
+            "static coverage: {} of {}",
+            inventory.covered, inventory.conditions
+        );
+        println!("outside static coverage: {:?}", inventory.missing);
     }
 }
