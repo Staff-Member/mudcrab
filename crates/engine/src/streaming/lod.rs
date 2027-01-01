@@ -3470,11 +3470,9 @@ pub(super) fn shrink_terrain_lod_overlap(
     mut lod: ResMut<LodStreaming>,
     upload: LodOverlapUpload,
 ) {
-    let allowed = inputs.with_far_ground(
-        &inputs
-            .survey(&lod.overlap_admitted, CulledPatches::Wait)
-            .lowered(&lod.land_fades, &inputs.config.lod_fade),
-    );
+    let survey = inputs.survey(&lod.overlap_admitted, CulledPatches::Wait);
+    let near = survey.lowered(&lod.land_fades, &inputs.config.lod_fade);
+    let allowed = inputs.with_far_ground(&near, &survey, &lod.land_fades);
     let cells = allowed.intersection(&lod.lowered_cells).copied().collect();
     publish_lowered_cells(&mut lod, cells, inputs.origin.0, upload);
 }
@@ -3495,7 +3493,7 @@ pub(super) fn update_terrain_lod_overlap(
         .advance(worldspace_id, &survey.drawn_land, fade, time.delta_secs());
     metrics.pending_land_fades = lod.land_fades.pending(fade);
     let near = survey.lowered(&lod.land_fades, fade);
-    let cells = inputs.with_far_ground(&near);
+    let cells = inputs.with_far_ground(&near, &survey, &lod.land_fades);
     lod.near_solid = near;
     lod.arriving_land = survey.arriving;
     if let Some(far) = &inputs.far_ground {
@@ -3558,6 +3556,20 @@ impl OverlapSurvey {
         let inside = |cell: &&IVec2| cell.cmpge(min).all() && cell.cmple(max).all();
         self.streamed.iter().filter(inside).copied().collect()
     }
+
+    /// The cells just outside the loaded grid whose own ground still stands, fully faded in.
+    fn left_behind<'a>(
+        &'a self,
+        fades: &'a LandFades,
+        settings: &'a LodFadeSettings,
+    ) -> impl Iterator<Item = IVec2> + 'a {
+        self.grid.into_iter().flat_map(move |grid| {
+            self.drawn_land.iter().copied().filter(move |&cell| {
+                super::far_ground::distance(cell, grid.centre) > grid.radius
+                    && !fades.is_fading(cell, settings)
+            })
+        })
+    }
 }
 
 /// How a prepared patch that still waits for its swap counts when the camera culls it.
@@ -3588,12 +3600,22 @@ fn publish_lowered_cells(
 }
 
 impl TerrainOverlapInputs<'_, '_> {
-    /// Adds the cells beyond the loaded ones that draw their real ground.
-    fn with_far_ground(&self, near: &HashSet<IVec2>) -> HashSet<IVec2> {
-        match &self.far_ground {
-            Some(far) => near.union(far.solid()).copied().collect(),
-            None => near.clone(),
+    /// Adds the cells beyond the loaded ones that draw their real ground. When the camera crosses
+    /// into the next cell, a row of cells leaves the grid at once, and their far ground is built
+    /// one by one. Their own ground stands until they unload. Without them the distant land would
+    /// rise through it in the meantime and cover flat rocks, grass and the edges of water.
+    fn with_far_ground(
+        &self,
+        near: &HashSet<IVec2>,
+        survey: &OverlapSurvey,
+        fades: &LandFades,
+    ) -> HashSet<IVec2> {
+        let mut cells = near.clone();
+        if let Some(far) = self.far_ground.as_deref().filter(|far| far.is_on()) {
+            cells.extend(far.solid());
+            cells.extend(survey.left_behind(fades, &self.config.lod_fade));
         }
+        cells
     }
 
     /// The loaded grid as it may be lowered now. `latched` are patches that an earlier pass
@@ -8495,6 +8517,44 @@ mod tests {
             one_second_frame(&mut app);
         }
         assert_eq!(one_second_frame(&mut app), full);
+    }
+
+    /// The row of cells that the camera leaves behind keeps the distant land down while its own
+    /// ground stands, but only with far ground. Skyrim's own distance raises it at once.
+    #[test]
+    fn distant_land_stays_down_under_ground_that_the_camera_leaves_behind() {
+        for far_ground in [false, true] {
+            let mut app = fading_grid_app();
+            if far_ground {
+                app.insert_resource(super::super::far_ground::FarGround::on_for_test());
+            }
+            let patches: HashMap<IVec2, Vec<Entity>> = grid_cells()
+                .map(|cell| (cell, ready_cell(&mut app, cell)))
+                .collect();
+            for _ in 0..12 {
+                one_second_frame(&mut app);
+            }
+            let lowered = |app: &App, cell| {
+                let lod = app.world().resource::<LodStreaming>();
+                lod.lowered_cells.contains(&cell)
+            };
+            let north = IVec2::new(0, 1);
+            assert!(lowered(&app, north));
+
+            // One cell south: the northern row is outside the grid of one cell around the camera.
+            let mut cameras = app
+                .world_mut()
+                .query_filtered::<&mut Transform, With<StreamingCamera>>();
+            cameras.single_mut(app.world_mut()).unwrap().translation.z += CELL_SIZE;
+            one_second_frame(&mut app);
+            assert_eq!(lowered(&app, north), far_ground);
+
+            for &patch in &patches[&north] {
+                app.world_mut().despawn(patch);
+            }
+            one_second_frame(&mut app);
+            assert!(!lowered(&app, north));
+        }
     }
 
     /// The first case on #1193, and the land-free probe cell: neither has a qualifying land

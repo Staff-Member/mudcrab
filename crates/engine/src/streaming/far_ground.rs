@@ -120,6 +120,19 @@ impl FarGround {
         &self.solid
     }
 
+    /// Whether cells beyond the loaded ones draw their real ground in this world.
+    pub(super) fn is_on(&self) -> bool {
+        self.worldspace.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn on_for_test() -> Self {
+        Self {
+            worldspace: Some(60),
+            ..Self::default()
+        }
+    }
+
     /// The cells whose ground is drawn, but still blends in.
     pub(super) fn arriving(&self) -> impl Iterator<Item = IVec2> {
         self.cells

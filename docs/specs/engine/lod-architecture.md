@@ -328,7 +328,8 @@ Mudcrab adds this; retail draws nothing there.
 and grass grows on it out to `--distant-grass-radius` cells (4), with fewer but wider tufts the further
 out it stands. `grass/clumps.rs` carries the same tufts on over distant land out to
 `--grass-clump-radius` cells (12), in blocks of 4 by 4 cells. 0 puts any of them back to Skyrim's own distance. Where near ground arrives below distant land, the
-distant land steps back in depth, so the near ground fills in instead of switching on.
+distant land steps back in depth, so the near ground fills in instead of switching on. Cells that the camera
+leaves behind keep the distant land lowered while their own ground still stands.
 
 ### Real trees, plants and mountains further out
 
