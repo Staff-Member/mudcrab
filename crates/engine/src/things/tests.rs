@@ -33,7 +33,7 @@ fn things() -> Things {
             "CREATE TABLE records(form_id INTEGER PRIMARY KEY, record_type TEXT, data BLOB);
              CREATE TABLE cells(id INTEGER PRIMARY KEY, data BLOB);
              CREATE TABLE \"references\"(id INTEGER PRIMARY KEY, base_form_id INTEGER,
-                cell_id INTEGER, data BLOB);
+                cell_id INTEGER, data BLOB, header_flags INTEGER);
              CREATE TABLE reference_details(reference_id INTEGER PRIMARY KEY, owner_id INTEGER,
                 lock_level INTEGER, lock_key_id INTEGER);
              INSERT INTO reference_details VALUES(3, NULL, 25, 0x60);",
@@ -63,6 +63,16 @@ fn things() -> Things {
         ),
         (LIST, "LVLI", blob(&[(b"LVLO", bytes(&[1, SWORD, 1]))])),
         (0x50, "WEAP", blob(&[])),
+        (
+            0x80,
+            "NPC_",
+            blob(&[
+                name("Unlucky"),
+                (b"DOFT", bytes(&[0x81])),
+                (b"CNTO", bytes(&[0xF, 3])),
+            ]),
+        ),
+        (0x81, "OTFT", blob(&[(b"INAM", bytes(&[LIST]))])),
         (0x60, "KEYM", blob(&[name("Small Key")])),
         (
             0x70,
@@ -92,14 +102,22 @@ fn things() -> Things {
         (3, CHEST, 2, None),
         (4, 0x50, 2, None),
         (5, 0x999, 2, None),
+        (6, 0x80, 2, None),
     ] {
         database
             .execute(
-                "INSERT INTO \"references\" VALUES(?1, ?2, ?3, ?4)",
+                "INSERT INTO \"references\" VALUES(?1, ?2, ?3, ?4, 0)",
                 params![id, base, cell, data],
             )
             .unwrap();
     }
+    // Somebody who lies there dead, and the same one alive.
+    database
+        .execute_batch(
+            "UPDATE \"references\" SET header_flags=512 WHERE id=6;
+             INSERT INTO \"references\" VALUES(7, 128, 2, NULL, 0);",
+        )
+        .unwrap();
     Things::read(&crate::test_tables(&database)).unwrap()
 }
 
@@ -116,6 +134,10 @@ fn placed_things_have_names_counts_and_owners() {
     assert_eq!(words(3).as_deref(), Some("Unlock Chest\nApprentice"));
     assert_eq!(words(4), None, "a thing without a name");
     assert_eq!(words(5), None);
+    assert_eq!(words(6).as_deref(), Some("Search Unlucky"));
+    assert_eq!(words(7), None, "the living are not searched");
+    let body = things.fill(6);
+    assert_eq!((body.count(SWORD), body.count(0xF)), (1, 3));
     let chest = things.fill(2);
     assert_eq!((chest.count(0xF), chest.count(SWORD)), (20, 1));
 }

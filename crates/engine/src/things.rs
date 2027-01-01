@@ -3,8 +3,8 @@
 //! E takes a thing that the player looks at, and opens a container. What was taken stays away, and
 //! what a container holds stays as it was left, until the game ends: saving comes later.
 //!
-//! STAND-IN(#563): a taken book cannot be read yet, a lock opens with its key only, the bodies of the
-//! dead cannot be searched, and nobody minds a theft. Plants are not picked.
+//! STAND-IN(#563): a taken book cannot be read yet, a lock opens with its key only, and
+//! nobody minds a theft. The dead keep the looks of clothes that were taken from them. Plants are not picked.
 
 mod bag;
 
@@ -20,7 +20,10 @@ use crate::{
     physics::{GROUP_WORLD, PlayerInput},
     sound::Hear,
     swing_doors::SwingTarget,
-    world::components::{ExpectedModelBounds, FormId, StreamingCamera},
+    world::{
+        components::{ExpectedModelBounds, FormId, StreamingCamera},
+        database::ACTOR_STARTS_DEAD,
+    },
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_rapier3d::prelude::{
@@ -28,7 +31,12 @@ use bevy_rapier3d::prelude::{
 };
 use color_eyre::eyre::{Result, eyre};
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
-use inventory_rules::{container::Container, inventory::Inventory, item::Item};
+use inventory_rules::{
+    container::Container,
+    inventory::Inventory,
+    item::Item,
+    person::{self, Person},
+};
 use shared::{leveled::LeveledList, records::ArchivedRecordData};
 use std::{
     collections::{HashMap, HashSet},
@@ -107,6 +115,9 @@ pub struct Things {
     items: HashMap<u32, Item>,
     containers: HashMap<u32, Container>,
     lists: HashMap<u32, LeveledList>,
+    people: HashMap<u32, Person>,
+    people_lists: HashMap<u32, LeveledList>,
+    outfits: HashMap<u32, Vec<u32>>,
     /// By their references.
     placed: HashMap<u32, Lies>,
     /// Also those of doors.
@@ -261,6 +272,22 @@ impl Things {
             let list = LeveledList::read(fields(record), |id| globals.get(&id).copied());
             things.lists.insert(id, list);
         })?;
+        each("LVLN", &mut |id, record| {
+            let list = LeveledList::read(fields(record), |id| globals.get(&id).copied());
+            things.people_lists.insert(id, list);
+        })?;
+        each("OTFT", &mut |id, record| {
+            let list = fields(record).filter(|(tag, _)| *tag == b"INAM");
+            let (ids, _) = list
+                .map(|(_, data)| data.as_chunks())
+                .next()
+                .unwrap_or_default();
+            let ids = ids.iter().map(|id| u32::from_le_bytes(*id));
+            things.outfits.insert(id, ids.collect());
+        })?;
+        each("NPC_", &mut |id, record| {
+            things.people.insert(id, Person::read(fields(record)));
+        })?;
         // silent-ok: a world without the record of the player gives nothing.
         if let Some(row) = records.first("form_id", PLAYER)? {
             let player = Container::read(fields(&decode(row.get("data")?)?));
@@ -300,16 +327,22 @@ impl Things {
         }
         let details = tables.table("reference_details")?;
         let placed = tables.table("references")?;
-        for (id, base, cell, data) in placed.read("id, base_form_id, cell_id, data", |row| {
-            Ok((
-                row.get::<u32>(0)?,
-                row.get::<Option<u32>>(1)?,
-                row.get::<Option<u32>>(2)?,
-                row.get::<Option<&[u8]>>(3)?,
-            ))
-        })? {
-            let known =
-                |base: &u32| self.items.contains_key(base) || self.containers.contains_key(base);
+        for (id, base, cell, data, flags) in
+            placed.read("id, base_form_id, cell_id, data, header_flags", |row| {
+                Ok((
+                    row.get::<u32>(0)?,
+                    row.get::<Option<u32>>(1)?,
+                    row.get::<Option<u32>>(2)?,
+                    row.get::<Option<&[u8]>>(3)?,
+                    row.get::<u32>(4)?,
+                ))
+            })?
+        {
+            let known = |base: &u32| {
+                self.items.contains_key(base)
+                    || self.containers.contains_key(base)
+                    || (flags & ACTOR_STARTS_DEAD != 0 && self.people.contains_key(base))
+            };
             let Some(base) = base.filter(known) else {
                 continue;
             };
@@ -342,6 +375,11 @@ impl Things {
         Ok(())
     }
 
+    /// Whether a placed form is a container or somebody dead.
+    fn holds(&self, base: u32) -> bool {
+        self.containers.contains_key(&base) || self.people.contains_key(&base)
+    }
+
     fn item(&self, form: u32) -> Option<&Item> {
         self.items.get(&form)
     }
@@ -352,7 +390,7 @@ impl Things {
             return Inventory::default();
         };
         let Some(container) = self.containers.get(&lies.base) else {
-            return Inventory::default();
+            return person::belongings(self, lies.base);
         };
         let lists = |id| self.lists.get(&id).cloned();
         container.fill(reference, PLAYER_LEVEL, lies.owner, lists)
@@ -386,6 +424,10 @@ impl Things {
             };
             return Some((self.word(action).to_owned(), container.name.clone()));
         }
+        if self.people.contains_key(&lies.base) {
+            let name = person::name(self, lies.base).to_owned();
+            return Some((self.word("sSearch").to_owned(), name));
+        }
         let item = self.items.get(&lies.base)?;
         let action = if lies.owner.is_some() {
             "sSteal"
@@ -399,6 +441,24 @@ impl Things {
         };
         // A thing without a name is none that the player should see.
         (!item.name.is_empty()).then_some((action, name))
+    }
+}
+
+impl person::World for Things {
+    fn person(&self, id: u32) -> Option<&Person> {
+        self.people.get(&id)
+    }
+
+    fn outfit(&self, id: u32) -> Option<&[u32]> {
+        self.outfits.get(&id).map(Vec::as_slice)
+    }
+
+    fn things(&self, id: u32) -> Option<LeveledList> {
+        self.lists.get(&id).cloned()
+    }
+
+    fn people(&self, id: u32) -> Option<LeveledList> {
+        self.people_lists.get(&id).cloned()
     }
 }
 
@@ -495,7 +555,9 @@ impl Holders {
             return Some(&mut self.player);
         }
         let lies = things.placed.get(&holder)?;
-        things.containers.get(&lies.base)?;
+        if !things.holds(lies.base) {
+            return None;
+        }
         let held = self.containers.entry(holder);
         Some(held.or_insert_with(|| things.fill(holder)))
     }
@@ -568,9 +630,14 @@ type UsableFields = (
     Entity,
     &'static FormId,
     &'static GlobalTransform,
-    &'static ExpectedModelBounds,
+    Option<&'static ExpectedModelBounds>,
 );
 type StillThere = (With<Usable>, Without<Taken>, Without<ScriptDisabled>);
+
+/// STAND-IN(#563): a box around the dead, whose bodies say nothing of their size.
+fn lying() -> Option<ExpectedModelBounds> {
+    ExpectedModelBounds::new(Vec3::new(-60.0, -20.0, -60.0), Vec3::new(60.0, 40.0, 60.0))
+}
 
 /// Finds what the player looks at.
 fn look(
@@ -597,7 +664,8 @@ fn look(
             .iter()
             .filter(|(_, _, place, _)| near(place))
             .filter_map(|(entity, id, place, bounds)| {
-                let distance = ray_hits_door(from, way, place, bounds, REACH)?;
+                let bounds = bounds.copied().or_else(lying)?;
+                let distance = ray_hits_door(from, way, place, &bounds, REACH)?;
                 Some((entity, id.0, distance))
             });
         let (entity, reference, distance) = hits.min_by(|a, b| a.2.total_cmp(&b.2))?;
@@ -648,14 +716,17 @@ fn use_thing(
     let Some(lies) = things.placed.get(&looked.reference) else {
         return;
     };
-    if let Some(container) = things.containers.get(&lies.base) {
+    if things.holds(lies.base) {
         if !may_open {
             return;
         }
         holders.of(things, looked.reference);
-        bag.open(looked.reference, container);
+        let container = things.containers.get(&lies.base);
+        let closes = container.and_then(|container| container.closes);
+        bag.open(looked.reference, looked.name.clone(), closes);
         input.take();
-        hear.write_batch(container.opens.map(Hear::near));
+        let opens = container.and_then(|container| container.opens);
+        hear.write_batch(opens.map(Hear::near));
         return;
     }
     holders.player.add(lies.base, lies.count, lies.owner);

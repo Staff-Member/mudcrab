@@ -5,3 +5,4 @@
 pub mod container;
 pub mod inventory;
 pub mod item;
+pub mod person;

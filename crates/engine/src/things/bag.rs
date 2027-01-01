@@ -11,10 +11,7 @@ use crate::{
     sound::Hear,
 };
 use bevy::{input::InputSystems, prelude::*};
-use inventory_rules::{
-    container::Container,
-    inventory::{Inventory, Stack},
-};
+use inventory_rules::inventory::{Inventory, Stack};
 
 const PANEL: Color = Color::srgba(0.03, 0.035, 0.045, 0.9);
 const CHOSEN: Color = Color::srgba(0.45, 0.7, 1.0, 0.25);
@@ -40,9 +37,9 @@ struct Shows {
 }
 
 impl Bag {
-    pub fn open(&mut self, reference: u32, container: &Container) {
+    pub fn open(&mut self, reference: u32, name: String, closes: Option<u32>) {
         self.shows = Some(Shows {
-            container: Some((reference, container.name.clone(), container.closes)),
+            container: Some((reference, name, closes)),
             own: false,
             marked: 0,
         });
