@@ -70,6 +70,18 @@ impl Default for StartupCover {
     }
 }
 
+/// Something else decides when the world appears.
+#[derive(Message, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum HoldStart {
+    /// It stays black.
+    Black,
+    /// Something else hides the world.
+    Hidden,
+    /// It appears as soon as it is ready.
+    #[default]
+    Over,
+}
+
 impl StartupCover {
     /// Whether nothing but black is on the screen.
     pub(crate) fn is_black(&self) -> bool {
@@ -137,6 +149,7 @@ pub struct StartupCoverPlugin;
 impl Plugin for StartupCoverPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<StartupCover>()
+            .add_message::<HoldStart>()
             .add_systems(Startup, spawn_overlay)
             // After the streaming chain in `Update`, so the pending counts are this frame's.
             .add_systems(
@@ -226,7 +239,11 @@ fn drive_startup_cover(
     assets: LandingAssets,
     pending: PendingUnder,
     mut upload_budget: Option<ResMut<RenderAssetBytesPerFrame>>,
-    mut cover: ResMut<StartupCover>,
+    (mut cover, mut holds, mut held): (
+        ResMut<StartupCover>,
+        MessageReader<HoldStart>,
+        Local<HoldStart>,
+    ),
     mut overlay: Query<(Entity, &mut BackgroundColor), With<StartupOverlay>>,
     mut commands: Commands,
 ) {
@@ -253,6 +270,23 @@ fn drive_startup_cover(
     } else {
         None
     };
+    if let Some(last) = holds.read().last() {
+        *held = *last;
+    }
+    if *held != HoldStart::Over {
+        // The world loads on behind it, and the wait for it begins anew afterwards.
+        *cover = StartupCover::default();
+        if let Some(budget) = &mut upload_budget {
+            budget.max_bytes = None;
+        }
+        for (_, mut colour) in &mut overlay {
+            colour.0 = match *held {
+                HoldStart::Hidden => Color::NONE,
+                HoldStart::Black | HoldStart::Over => Color::BLACK,
+            };
+        }
+        return;
+    }
     let next = cover.advance(time.delta_secs(), blocker.as_ref());
     // Nobody sees a slow frame behind the black picture, so everything uploads at once until then.
     if cover.is_black()

@@ -332,6 +332,12 @@ fn save_after_travel(
     }
 }
 
+/// Whether there is a game that can be loaded.
+pub fn has_any(world: &World) -> bool {
+    let folder = world.get_resource::<Folder>();
+    folder.is_some_and(|folder| folder.newest().is_some())
+}
+
 /// Loads the game that was saved last. Answers `false` if there is none.
 pub fn load_newest(world: &mut World) -> bool {
     let newest = world.get_resource_mut::<Folder>().and_then(|mut folder| {

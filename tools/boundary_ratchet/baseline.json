@@ -55,7 +55,6 @@
     "app|config|non_pub_reach|MAX_IO_THREADS": 1,
     "app|console|non_pub_reach|console_selection::ConsoleSelectionPlugin": 1,
     "app|console|non_pub_reach|live_console::StdinConsolePlugin": 1,
-    "app|doors|non_pub_reach|startup_cover::StartupCoverPlugin": 1,
     "app|hud|non_pub_reach|coordinates::CoordinatesPlugin": 1,
     "app|materials_terrain|foreign_field_reach|RawTexelPlugin.profile": 1,
     "app|materials_terrain|non_pub_reach|nif_material::MissingNifAlphaData": 1,
@@ -921,5 +920,5 @@
     "world|streaming|non_pub_reach|converted_model_path": 1,
     "world|streaming|non_pub_reach|streaming::lod::verify_payload_hash": 2
   },
-  "revision": 22
+  "revision": 23
 }
