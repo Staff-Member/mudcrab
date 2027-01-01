@@ -201,6 +201,7 @@ impl<F: Fn(u32) -> Option<LeveledList>> Draw<F> {
         let (rolls, each) = if found.flags & EACH_IN_COUNT != 0 {
             (count.min(MOST_ROLLS), 1)
         } else {
+            // retail-enum: #1321 a number of things, not a coded value: nothing is rolled for none
             (count.min(1), count)
         };
         for _ in 0..rolls {
