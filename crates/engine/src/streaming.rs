@@ -3,6 +3,7 @@ use crate::nif_material::{
 };
 use crate::physics::{DebugTankard, PlayerBody, PlayerControlsSystems};
 use crate::{
+    actor_behavior::Lives,
     config::EngineConfig,
     profiling::ProfilingState,
     render::{
@@ -160,15 +161,21 @@ struct PendingMergedTerrain;
 #[derive(Component)]
 pub(crate) struct MergedTerrainCell;
 
+/// Cells that were read are put into the world.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CellsArrive;
+
 /// The resources `collect_cells` fills a cell's entities from. Grouped because the system would
 /// otherwise pass Bevy's limit of sixteen parameters.
 #[derive(SystemParam)]
-struct CellAssets<'w> {
+struct CellAssets<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
     terrain_materials: ResMut<'w, Assets<TerrainMaterial>>,
     water_materials: ResMut<'w, Assets<WaterMaterial>>,
     /// Present when the run installed the merged terrain plugin.
     merge: Option<ResMut<'w, TerrainMerge>>,
+    routines: Option<Res<'w, crate::routines::Routines>>,
+    people: Query<'w, 's, &'static FormId, With<Lives>>,
 }
 
 /// The merged data a cell is drawn from, once it has passed every check and been welded.
@@ -267,7 +274,7 @@ impl Plugin for StreamingPlugin {
                         plan_cells,
                         despawn_cells,
                         lod::plan_lod_chunks,
-                        (collect_cells, large_references::update).chain(),
+                        (collect_cells.in_set(CellsArrive), large_references::update).chain(),
                         lod::collect_lod_chunks,
                         requests::dispatch_scene_requests,
                         arm_pending_models,
@@ -1595,6 +1602,10 @@ fn collect_cells(
         .is_some_and(TerrainMerge::holds_cells);
     let frame_commit_started = Instant::now();
     commit_budget.frame_started = frame_commit_started;
+    // Nobody can be put into a cell before it is known who is there.
+    if (assets.routines.as_ref()).is_some_and(|routines| !routines.is_ready()) {
+        return;
+    }
     release_stale_held_responses(&mut streaming, &mut metrics, &mut profiler);
     let loading_phase = loading_phase
         .as_deref()
@@ -1730,7 +1741,11 @@ fn collect_cells(
         commit_budget.commits = commit_budget.commits.saturating_add(1);
         let commit_started = std::time::Instant::now();
         match response.result {
-            Ok(payload) => {
+            Ok(mut payload) => {
+                if let Some(routines) = &assets.routines {
+                    let present = assets.people.iter().map(|id| id.0).collect();
+                    routines.settle(&mut payload, &present);
+                }
                 let mut terrain = cache.terrain(payload.cell_id);
                 if let Some(terrain) = &mut terrain {
                     terrain.land_hide_flags = payload.land_hide_flags;
@@ -5640,13 +5655,13 @@ fn cell_translation(key: CellKey, origin: IVec2) -> Vec3 {
     }
 }
 
-pub(crate) fn creation_to_bevy(position: Vec3) -> Vec3 {
+pub fn creation_to_bevy(position: Vec3) -> Vec3 {
     Vec3::from_array(shared::coordinates::creation_to_runtime_vector(
         position.to_array(),
     ))
 }
 
-pub(crate) fn creation_rotation_to_bevy(rotation: [f32; 3]) -> Quat {
+pub fn creation_rotation_to_bevy(rotation: [f32; 3]) -> Quat {
     Quat::from_array(shared::coordinates::creation_euler_to_runtime_quaternion(
         rotation,
     ))

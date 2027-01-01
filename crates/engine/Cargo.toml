@@ -12,6 +12,7 @@ tracy = ["bevy/trace_tracy", "dep:tracy-client"]
 [dependencies]
 shared = { path = "../shared" }
 world-data = { path = "../world-data" }
+ai-rules = { path = "../ai-rules" }
 animation-rules = { path = "../animation-rules" }
 game-files = { path = "../game-files" }
 retail-rules = { path = "../retail-rules" }

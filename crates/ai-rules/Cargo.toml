@@ -1,0 +1,17 @@
+[package]
+name = "ai-rules"
+description = "What people and animals do all day: Skyrim's AI packages and the ways they walk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Keep this crate free of Bevy, so that it builds quickly and can be tested without the game.
+[dependencies]
+color-eyre.workspace = true
+
+[dev-dependencies]
+game-files = { path = "../game-files" }
+
+[lints]
+workspace = true

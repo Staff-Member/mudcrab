@@ -202,7 +202,7 @@ pub struct GameClock {
 }
 
 /// An automated capture or benchmark: nothing that animates may move while it settles.
-pub(crate) fn is_frozen_run(config: &EngineConfig) -> bool {
+pub fn is_frozen_run(config: &EngineConfig) -> bool {
     config.shots.is_some()
         || config.acceptance_screenshot.is_some()
         || config.is_benchmark_run()

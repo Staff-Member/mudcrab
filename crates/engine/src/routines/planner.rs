@@ -1,0 +1,719 @@
+//! Works out on a thread of its own where everybody should be, and the ways there.
+
+use super::seats::{Folk, Furniture, Reading, Taken, Use, folk};
+use crate::conditions::{FactSources, Moment, load_lists};
+use ai_rules::{
+    choice::{Now, Person, choose, packages_of},
+    package::{At, Input, Package, Procedure, What},
+    walk_map::{Place as Ground, WalkMap},
+    way::{Maps, Spot, find, nearest},
+};
+use bevy::log::{debug, warn};
+use color_eyre::eyre::{Result, WrapErr, eyre};
+use condition_rules::{FormId, Scope, Verdict};
+use game_files::plugin::{Plugins, Record, fields};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
+use world_data::{
+    areas::{CellKey, ReferenceRow},
+    database::ACTOR_STARTS_DEAD,
+    packed::Areas,
+};
+
+const CELL: f32 = 4096.0;
+/// Nobody looks further than this for a chair or a bed.
+const LOOK_AROUND: f32 = 2_048.0;
+/// Minutes of the game that somebody who passes the time stays at one place.
+const STAY: u32 = 40;
+/// Nobody is spread out further than this from the middle of a place.
+const SPREAD: f32 = 700.0;
+/// The flag of a reference that is deleted.
+const DELETED: u32 = 0x20;
+/// How far a marker may be from the ground that people walk on.
+const TO_GROUND: f32 = 300.0;
+/// How far people keep from walls.
+const BODY: f32 = 20.0;
+/// Walk maps to keep unpacked. A town has about a hundred.
+const KEPT_MAPS: usize = 1_500;
+const DAYS_OF_MONTHS: [u32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+/// The game begins on Sundas, the 17th of Last Seed.
+const FIRST_MONTH: usize = 7;
+const FIRST_DATE: u32 = 17;
+
+/// A point in an interior cell or a worldspace.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stand {
+    pub space: Space,
+    pub at: [f32; 3],
+    /// The turn around the vertical axis. `None` leaves it to the actor.
+    pub heading: Option<f32>,
+    /// The marker or the furniture that the place belongs to, or 0.
+    pub reference: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Space {
+    Interior(u32),
+    World(u32),
+}
+
+impl Stand {
+    pub fn cell(&self) -> CellKey {
+        match self.space {
+            Space::Interior(cell) => CellKey::Interior(cell),
+            Space::World(worldspace_id) => {
+                let [x, y, _] = self.at.map(|along| (along / CELL).floor() as i32);
+                CellKey::Exterior {
+                    worldspace_id,
+                    grid_x: x,
+                    grid_y: y,
+                }
+            }
+        }
+    }
+}
+
+/// Where somebody should be now, and why.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Errand {
+    pub package: u32,
+    pub stand: Stand,
+    pub runs: bool,
+    pub seat: Option<Use>,
+}
+
+/// Where everybody should be.
+#[derive(Debug, Default)]
+pub struct Table {
+    pub people: HashMap<u32, Errand>,
+    /// Who is in a cell without having been placed there.
+    pub visitors: HashMap<CellKey, Vec<ReferenceRow>>,
+}
+
+struct Resident {
+    id: u32,
+    base: u32,
+    home: Stand,
+    folk: Folk,
+}
+
+pub struct Planner {
+    facts: FactSources,
+    areas: Areas,
+    packages: HashMap<u32, Package>,
+    /// What each kind of person may do, by the base record.
+    choices: HashMap<u32, Vec<u32>>,
+    residents: Vec<Resident>,
+    ground: WalkMaps,
+    furniture: Furniture,
+    /// The placed data of those who were away from their cell before.
+    rows: HashMap<u32, ReferenceRow>,
+}
+
+struct WalkMaps {
+    records: HashMap<u32, Record<'static>>,
+    places: HashMap<Ground, Vec<u32>>,
+    unpacked: RefCell<HashMap<u32, Option<Arc<WalkMap>>>>,
+}
+
+impl Maps for WalkMaps {
+    fn map(&self, id: u32) -> Option<Arc<WalkMap>> {
+        if let Some(map) = self.unpacked.borrow().get(&id) {
+            return map.clone();
+        }
+        let map = self.records.get(&id).and_then(|record| {
+            read_map(record)
+                .inspect_err(|error| warn!("nobody walks on the map {id:08X}: {error:#}"))
+                .ok()
+        });
+        let mut unpacked = self.unpacked.borrow_mut();
+        if unpacked.len() >= KEPT_MAPS {
+            unpacked.clear();
+        }
+        let map = map.map(Arc::new);
+        unpacked.insert(id, map.clone());
+        map
+    }
+}
+
+fn read_map(record: &Record) -> Result<WalkMap> {
+    let body = record.body()?;
+    for field in fields(&body) {
+        let (kind, value) = field?;
+        if &kind == b"NVNM" {
+            return WalkMap::read(value, &|id| record.form(id));
+        }
+    }
+    Err(eyre!("it is empty"))
+}
+
+impl WalkMaps {
+    fn open(records: HashMap<u32, Record<'static>>) -> Self {
+        let mut places: HashMap<Ground, Vec<u32>> = HashMap::new();
+        for (id, record) in &records {
+            match ground_of(record) {
+                Ok(ground) => places.entry(ground).or_default().push(*id),
+                Err(error) => debug!("the map {id:08X} has no place: {error:#}"),
+            }
+        }
+        places.values_mut().for_each(|maps| maps.sort_unstable());
+        Self {
+            records,
+            places,
+            unpacked: RefCell::default(),
+        }
+    }
+
+    /// The maps around a point.
+    fn near(&self, stand: &Stand) -> Vec<(u32, Arc<WalkMap>)> {
+        let ids: Vec<u32> = match stand.space {
+            Space::Interior(cell) => self.places.get(&Ground::Interior(cell)).cloned(),
+            Space::World(world) => {
+                let [x, y, _] = stand.at.map(|along| (along / CELL).floor() as i16);
+                let beside = (-1..=1).flat_map(|east| (-1..=1).map(move |north| (east, north)));
+                let places = beside.filter_map(|(east, north)| {
+                    let (x, y) = (x.checked_add(east)?, y.checked_add(north)?);
+                    self.places.get(&Ground::Exterior { world, x, y })
+                });
+                Some(places.flatten().copied().collect())
+            }
+        }
+        // silent-ok: many small cells have no walk map, and nobody walks in them.
+        .unwrap_or_default();
+        ids.into_iter()
+            .filter_map(|id| Some((id, self.map(id)?)))
+            .collect()
+    }
+
+    fn spot(&self, stand: &Stand, reach: f32) -> Option<Spot> {
+        let near = self.near(stand);
+        nearest(near.iter().map(|(id, map)| (*id, &**map)), stand.at, reach)
+    }
+
+    /// A place near a point for one of many, always the same one for the same number.
+    fn spread(&self, stand: &Stand, radius: f32, number: u32) -> Option<[f32; 3]> {
+        let middle = self.spot(stand, TO_GROUND)?;
+        let radius = radius.min(SPREAD);
+        let mut free = Vec::new();
+        for (_, map) in self.near(stand) {
+            for triangle in &map.triangles {
+                let corners = triangle.points.map(|point| map.points[usize::from(point)]);
+                let at =
+                    [0, 1, 2].map(|axis| corners.iter().map(|corner| corner[axis] / 3.0).sum());
+                let at: [f32; 3] = at;
+                let flat = (at[0] - middle.at[0]).hypot(at[1] - middle.at[1]);
+                // The same floor.
+                if flat <= radius && (at[2] - middle.at[2]).abs() < 100.0 && !triangle.water {
+                    free.push(at);
+                }
+            }
+        }
+        if free.is_empty() {
+            return Some(middle.at);
+        }
+        Some(free[mix(number) as usize % free.len()])
+    }
+}
+
+/// The start of the record is enough, and saves unpacking all of them.
+fn ground_of(record: &Record) -> Result<Ground> {
+    let start = record.start(64)?;
+    let field = match start.get(..4) {
+        Some(b"NVNM") => start.get(6..),
+        Some(b"XXXX") => start.get(16..),
+        _ => None,
+    };
+    match field {
+        Some(field) => WalkMap::place(field, &|id| record.form(id)),
+        None => Ok(read_map(record)?.place),
+    }
+}
+
+fn mix(number: u32) -> u32 {
+    let mut number = number.wrapping_mul(0x9e37_79b1);
+    number ^= number >> 15;
+    number.wrapping_mul(0x85eb_ca77) >> 4
+}
+
+impl Planner {
+    /// `names` is the load order of the converted data.
+    pub fn open(data: &Path, pack: &Path, names: &[String]) -> Result<Self> {
+        // The records of the game stay in use until it ends.
+        let plugins: &'static Plugins = Box::leak(Box::new(Plugins::open(data, names)?));
+        let facts = FactSources::open(pack).map_err(|error| eyre!(error))?;
+        let (mut packages, mut people) = (HashMap::new(), HashMap::new());
+        let (mut lists, mut maps) = (HashMap::new(), HashMap::new());
+        let (mut races, mut race_of) = (HashMap::new(), HashMap::new());
+        let mut reading = Reading::default();
+        let mut kinds = vec![*b"PACK", *b"NPC_", *b"FLST", *b"NAVM", *b"RACE"];
+        kinds.extend(Reading::KINDS);
+        for (id, record) in plugins.records(&kinds)? {
+            if record.kind == *b"NAVM" {
+                maps.insert(id, record);
+                continue;
+            }
+            if Reading::KINDS.contains(&record.kind) {
+                if let Err(error) = reading.read(id, &record) {
+                    warn!("furniture or its use is not read: {id:08X}: {error:#}");
+                }
+                continue;
+            }
+            let body = record.body()?;
+            let form = |id| record.form(id);
+            let read = match &record.kind {
+                b"PACK" => Package::read(fields(&body), &form).map(|package| {
+                    packages.insert(id, package);
+                }),
+                b"NPC_" => Person::read(fields(&body), &form).map(|person| {
+                    people.insert(id, person);
+                    race_of.insert(id, race(&body, &form));
+                }),
+                b"RACE" => folk(&record).map(|folk| {
+                    races.insert(id, folk);
+                }),
+                _ => members(&body, &form).map(|members| {
+                    lists.insert(id, members);
+                }),
+            };
+            if let Err(error) = read {
+                warn!("a record about daily routines is not used: {id:08X}: {error:#}");
+            }
+        }
+        // silent-ok: most lists of other things and no list at all are both empty here.
+        let list = |id| lists.get(&id).cloned().unwrap_or_default();
+        let choices = people
+            .keys()
+            .map(|npc| (*npc, packages_of(*npc, &people, list, |_| None)))
+            .filter(|(_, packages)| !packages.is_empty())
+            .collect();
+        let areas = Areas::open(&pack.join("skyrim_world.db"))?;
+        let records = facts.records();
+        let start = Moment::default();
+        let at_start = facts.facts(&start);
+        // Nobody uses what is not drawn, and who is not there takes no seat from others.
+        let is_there = |id: u32, flags: Option<u32>, gone: u32| {
+            flags.is_some_and(|flags| flags & gone == 0) && at_start.starts_enabled(id)
+        };
+        let mut furniture = reading.finish(data);
+        for id in records.of_type(*b"REFR").map_err(|error| eyre!(error))? {
+            let placed = records.placed(id).map_err(|error| eyre!(error))?;
+            let Some(placed) = placed else { continue };
+            if let Some(base) = placed.base.filter(|base| furniture.is_base(*base))
+                && is_there(id, placed.header_flags, DELETED)
+                && let Some(stand) = stand(&placed)
+            {
+                furniture.place(id, base, stand);
+            }
+        }
+        let mut residents = Vec::new();
+        for id in records.of_type(*b"ACHR").map_err(|error| eyre!(error))? {
+            let placed = records.placed(id).map_err(|error| eyre!(error))?;
+            let Some((base, home, flags)) = placed
+                .and_then(|placed| Some((placed.base?, stand(&placed)?, placed.header_flags)))
+            else {
+                continue;
+            };
+            if !is_there(id, flags, DELETED | ACTOR_STARTS_DEAD) {
+                continue;
+            }
+            // silent-ok: an actor of a race that was not read uses no furniture.
+            let folk = race_of.get(&base).and_then(|race| races.get(race)).copied();
+            let folk = folk.unwrap_or_default();
+            residents.push(Resident {
+                id,
+                base,
+                home,
+                folk,
+            });
+        }
+        drop(at_start);
+        Ok(Self {
+            facts,
+            areas,
+            packages,
+            choices,
+            residents,
+            ground: WalkMaps::open(maps),
+            furniture,
+            rows: HashMap::new(),
+        })
+    }
+
+    /// Where everybody should be at this moment.
+    pub fn table(&mut self, moment: &Moment, hour: f64, days: f64) -> Table {
+        let now = calendar(hour, days);
+        let facts = self.facts.facts(moment);
+        let mut table = Table::default();
+        let mut away = Vec::new();
+        let mut taken = HashSet::new();
+        let minutes = days.max(0.0) as u32 * 1_440 + now.minute;
+        for resident in &self.residents {
+            let Some(choices) = self.choices.get(&resident.base) else {
+                continue;
+            };
+            let holds = |id: u32| {
+                let lists = match load_lists(self.facts.records(), id) {
+                    Ok(lists) => lists,
+                    Err(error) => {
+                        debug!("{error}");
+                        return false;
+                    }
+                };
+                let own = |tag: &str| matches!(tag, "PSDT" | "PKDT");
+                let own = lists
+                    .iter()
+                    .find(|list| list.after.as_ref().is_some_and(|(tag, _)| own(tag)));
+                let quest = self.packages[&id].owner_quest;
+                let scope = Scope {
+                    quest: (quest != 0).then_some(FormId(quest)),
+                    subject: Some(FormId(resident.id)),
+                    target: None,
+                    package: Some(FormId(id)),
+                };
+                // A question without an answer does not send anybody away.
+                own.is_some_and(|list| list.verdict(scope, &facts) == Verdict::True)
+            };
+            let Some(package) = choose(choices, &self.packages, now, holds) else {
+                continue;
+            };
+            let Some(errand) = self.errand(resident, package, minutes, &mut taken) else {
+                continue;
+            };
+            if errand.stand.cell() != resident.home.cell() {
+                away.push((resident.id, errand.stand));
+            }
+            table.people.insert(resident.id, errand);
+        }
+        for fault in facts.take_faults() {
+            debug!("daily routines: {fault}");
+        }
+        for (id, stand) in away {
+            let row = match self.rows.get(&id) {
+                Some(row) => Some(row.clone()),
+                None => match self.areas.reference(id) {
+                    Ok(row) => row.inspect(|row| {
+                        self.rows.insert(id, row.clone());
+                    }),
+                    Err(error) => {
+                        warn!("{id:08X} cannot leave home: {error:#}");
+                        None
+                    }
+                },
+            };
+            if let Some(mut row) = row {
+                put(&mut row, &stand);
+                table.visitors.entry(stand.cell()).or_default().push(row);
+            }
+        }
+        table
+    }
+
+    fn errand(
+        &self,
+        resident: &Resident,
+        id: u32,
+        minutes: u32,
+        taken: &mut HashSet<(u32, u8)>,
+    ) -> Option<Errand> {
+        let package = self.packages.get(&id)?;
+        let template = self.packages.get(&package.template);
+        let steps = package.steps.as_ref();
+        let steps = steps.or_else(|| template?.steps.as_ref())?;
+        let input = |number: &u8| {
+            let given = package.inputs.get(number);
+            given.or_else(|| template.and_then(|template| template.inputs.get(number)))
+        };
+        let procedures = steps.procedures();
+        let goal = procedures
+            .iter()
+            .find_map(|procedure| self.goal(resident, procedure, input));
+        // silent-ok: a package without a place of its own keeps people where they were placed.
+        let (mut stand, radius) = goal.unwrap_or((resident.home, 0.0));
+        let runs = package.speed == Some(ai_rules::package::Speed::Run);
+        let named = |name: &str| procedures.iter().find(|procedure| procedure.name == name);
+        // The switches of somebody who passes the time come in the same order everywhere.
+        let allows = |number: usize| {
+            let sandbox = named("Sandbox");
+            let given = sandbox.and_then(|sandbox| input(sandbox.inputs.get(number)?));
+            matches!(given, Some(Input::Bool(true)))
+        };
+        let (sits, wanders) = (allows(5), allows(6));
+        // Each one changes places at another minute.
+        let since = (minutes + mix(resident.id) % STAY) / STAY;
+        let chance = mix(resident.id ^ since.wrapping_mul(0x01f1_23bb)) % 100;
+        let seat = if let Some(furniture) = self.furniture.find(stand.reference, stand.cell()) {
+            self.sit(&[furniture], 0, resident.folk, taken)
+        } else {
+            let sleeps = named("Sleep").is_some();
+            let seeks = sleeps || named("Find").is_some() || (sits && chance < 50);
+            let reach = radius.clamp(if seeks && !sits { TO_GROUND } else { 0.0 }, LOOK_AROUND);
+            let near = match seeks && reach > 0.0 {
+                true => self.furniture.near(&stand, reach, sleeps),
+                false => Vec::new(),
+            };
+            // Who sleeps or eats has the same place every day.
+            let first = if sleeps {
+                mix(resident.id)
+            } else {
+                mix(resident.id ^ since)
+            };
+            self.sit(&near, first, resident.folk, taken)
+        };
+        if let Some(seat) = seat {
+            return Some(Errand {
+                package: id,
+                stand: seat.stand,
+                runs,
+                seat: Some(seat.how),
+            });
+        }
+        let to_home = (stand.at[0] - resident.home.at[0]).hypot(stand.at[1] - resident.home.at[1]);
+        let at_home = stand.space == resident.home.space && to_home <= radius.max(1.0);
+        if at_home && !(wanders && chance >= 75) {
+            // The people who made the game placed them where they look right.
+            stand = resident.home;
+        } else if radius > 0.0 {
+            let number = if wanders { since } else { 0 };
+            stand.at = self
+                .ground
+                .spread(&stand, radius, resident.id ^ id ^ mix(number))?;
+            stand.heading = None;
+        }
+        Some(Errand {
+            package: id,
+            stand,
+            runs,
+            seat: None,
+        })
+    }
+
+    /// Takes the first free seat, beginning at the one with this number.
+    fn sit(
+        &self,
+        near: &[(u32, u32, Stand)],
+        first: u32,
+        folk: Folk,
+        taken: &mut HashSet<(u32, u8)>,
+    ) -> Option<Taken> {
+        let first = first as usize % near.len().max(1);
+        let (before, after) = near.split_at(first.min(near.len()));
+        let free = |furniture, seat| !taken.contains(&(furniture, seat));
+        let mut seats = after.iter().chain(before);
+        let found = seats.find_map(|furniture| self.furniture.seat(*furniture, folk, free))?;
+        taken.insert(found.how.place);
+        Some(found)
+    }
+
+    /// The place of a step and how far around it somebody may be.
+    fn goal<'a>(
+        &self,
+        resident: &Resident,
+        procedure: &Procedure,
+        input: impl Fn(&u8) -> Option<&'a Input>,
+    ) -> Option<(Stand, f32)> {
+        let records = self.facts.records();
+        let reference = |id: u32| {
+            let placed = known(records.placed(id))?;
+            Some(Stand {
+                reference: id,
+                ..stand(&placed)?
+            })
+        };
+        let linked = |keyword: u32| {
+            let keyword = (keyword != 0).then_some(keyword);
+            let link = known(records.link(resident.id, keyword))?;
+            reference(link.linked?)
+        };
+        procedure
+            .inputs
+            .iter()
+            .filter_map(input)
+            .find_map(|input| match input {
+                Input::Place(place) => {
+                    let at = match place.at {
+                        At::Reference(id) => reference(id)?,
+                        At::Linked(keyword) => linked(keyword)?,
+                        At::Cell(cell) => self.middle_of(resident, cell)?,
+                        _ => resident.home,
+                    };
+                    Some((at, place.radius as f32))
+                }
+                Input::Target(target) => match target.what {
+                    What::Reference(id) => Some((reference(id)?, 0.0)),
+                    What::Linked(keyword) => Some((linked(keyword)?, 0.0)),
+                    _ => None,
+                },
+                _ => None,
+            })
+    }
+
+    /// Anywhere in an interior will do; whoever lives there stays where they were placed.
+    fn middle_of(&self, resident: &Resident, cell: u32) -> Option<Stand> {
+        let space = Space::Interior(cell);
+        if resident.home.space == space {
+            return Some(resident.home);
+        }
+        let maps = self.ground.places.get(&Ground::Interior(cell))?;
+        let maps = maps.iter().filter_map(|id| self.ground.map(*id));
+        let map = maps.max_by_key(|map| map.triangles.len())?;
+        let triangle = map
+            .triangles
+            .get(mix(resident.id) as usize % map.triangles.len().max(1))?;
+        let corners = triangle.points.map(|point| map.points[usize::from(point)]);
+        let at = [0, 1, 2].map(|axis| corners.iter().map(|corner| corner[axis] / 3.0).sum());
+        Some(Stand {
+            space,
+            at,
+            heading: None,
+            reference: 0,
+        })
+    }
+
+    /// The way in one space, along the ground. `None` if there is none.
+    pub fn way(&self, from: &Stand, to: &Stand) -> Option<Vec<[f32; 3]>> {
+        if from.space != to.space {
+            return None;
+        }
+        let start = self.ground.spot(from, TO_GROUND)?;
+        let goal = self.ground.spot(to, TO_GROUND)?;
+        find(&self.ground, start, goal, BODY)
+    }
+}
+
+/// What a record says. One that cannot be read says nothing, and the log tells of it.
+fn known<T>(answer: Result<Option<T>, String>) -> Option<T> {
+    answer.unwrap_or_else(|error| {
+        warn!("a place of the daily routines is not known: {error}");
+        None
+    })
+}
+
+/// The race of a person, or 0.
+fn race(body: &[u8], form: &dyn Fn(u32) -> u32) -> u32 {
+    // silent-ok: `Person::read` has gone through the same fields and reports a bad one.
+    let mut fields = fields(body).filter_map(Result::ok);
+    let race = fields.find(|(kind, _)| kind == b"RNAM");
+    race.and_then(|(_, value)| value.first_chunk().copied())
+        .map_or(0, |id| form(u32::from_le_bytes(id)))
+}
+
+fn members(body: &[u8], form: &dyn Fn(u32) -> u32) -> Result<Vec<u32>> {
+    let mut members = Vec::new();
+    for field in fields(body) {
+        let (kind, value) = field?;
+        if &kind == b"LNAM" {
+            let id = value.try_into().wrap_err("a member of a list is cut")?;
+            members.push(form(u32::from_le_bytes(id)));
+        }
+    }
+    Ok(members)
+}
+
+fn stand(placed: &world_data::records::Placed) -> Option<Stand> {
+    let space = match placed.is_exterior? {
+        true => Space::World(placed.worldspace?),
+        false => Space::Interior(placed.cell?),
+    };
+    let [x, y, z] = placed.position;
+    Some(Stand {
+        space,
+        at: [x?, y?, z?],
+        heading: placed.rotation[2],
+        reference: 0,
+    })
+}
+
+/// Puts a person somewhere else than where they were placed.
+pub fn put(row: &mut ReferenceRow, stand: &Stand) {
+    row.position = stand.at;
+    if let Some(heading) = stand.heading {
+        row.rotation = [0.0, 0.0, heading];
+    }
+}
+
+fn calendar(hour: f64, days: f64) -> Now {
+    let whole = days.max(0.0) as u32;
+    let (mut month, mut date) = (FIRST_MONTH, FIRST_DATE + whole % 365);
+    while date > DAYS_OF_MONTHS[month] {
+        date -= DAYS_OF_MONTHS[month];
+        month = (month + 1) % 12;
+    }
+    Now {
+        month: month as u8,
+        date: date as u8,
+        weekday: (whole % 7) as u8,
+        minute: (hour.clamp(0.0, 23.999) * 60.0) as u32,
+        last_month: DAYS_OF_MONTHS[(month + 11) % 12] as u8,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn the_calendar_goes_on_from_the_first_day() {
+        let day = |days| {
+            let now = calendar(6.5, days);
+            (now.month, now.date, now.weekday, now.minute)
+        };
+        assert_eq!(day(0.0), (7, 17, 0, 390));
+        assert_eq!(day(14.0), (7, 31, 0, 390));
+        assert_eq!(day(15.0), (8, 1, 1, 390));
+        assert_eq!(day(365.0), (7, 17, 1, 390));
+    }
+
+    #[test]
+    #[ignore = "needs an installed Skyrim and converted data"]
+    fn the_people_of_skyrim_are_where_they_belong() {
+        let pack = std::env::var_os("MUDCRAB_TEST_PACK").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modern_assets"),
+            std::path::PathBuf::from,
+        );
+        let start = Instant::now();
+        let names = crate::routines::load_order(&pack.join("skyrim_world.db")).unwrap();
+        let data = game_files::detection::find_skyrim_data_dir().unwrap();
+        let mut planner = Planner::open(&data, &pack, &names).unwrap();
+        println!(
+            "read in {:?}: {} people",
+            start.elapsed(),
+            planner.residents.len()
+        );
+        let moment = Moment::default();
+        for hour in [3.0, 12.0, 21.0] {
+            let start = Instant::now();
+            let table = planner.table(&moment, hour, 0.0);
+            let visitors: usize = table.visitors.values().map(Vec::len).sum();
+            println!(
+                "{hour}: {} have something to do, {visitors} of them away from home, in {:?}",
+                table.people.len(),
+                start.elapsed()
+            );
+            // Ysolda, Belethor, Adrianne, Nazeem and Hulda of Whiterun.
+            for base in [0x1_3bab, 0x1_3ba1, 0x1_3bb9, 0x1_3bbf, 0x1_3ba3] {
+                let mut of_base = planner.residents.iter().filter(|who| who.base == base);
+                let who = of_base.next().unwrap();
+                println!(
+                    "  {base:x} lives at {:?}, now {:x?}",
+                    who.home,
+                    table.people.get(&who.id)
+                );
+            }
+            let mut uses = HashMap::<&str, u32>::new();
+            for errand in table.people.values() {
+                if let Some(how) = &errand.seat {
+                    *uses.entry(&*how.enter).or_default() += 1;
+                }
+            }
+            let mut uses: Vec<_> = uses.into_iter().collect();
+            uses.sort_unstable_by_key(|(_, count)| std::cmp::Reverse(*count));
+            println!("  seats: {:?}", &uses[..uses.len().min(14)]);
+            assert!(table.people.len() > 3_000);
+        }
+    }
+}

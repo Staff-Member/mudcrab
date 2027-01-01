@@ -456,6 +456,12 @@ impl MovementTuning {
         (self.capsule_standing_height * 0.5 - self.capsule_radius).max(1.0)
     }
 
+    /// The radius of the player's body, and half of its whole height.
+    pub fn body_size(&self) -> (f32, f32) {
+        let radius = self.capsule_radius;
+        (radius, self.capsule_half_height() + radius)
+    }
+
     /// Legacy packages lack `movement_types`. A package with the table must contain valid
     /// profiles for the Player race's walk and run slots; otherwise it cannot claim record
     /// speeds. A slot that the race leaves unset takes its default object's movement type.
@@ -1151,6 +1157,10 @@ pub fn debug_tankard_collider() -> Collider {
     ])
 }
 
+/// The view takes the place that the body has reached in this tick.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ViewFollowsBody;
+
 /// Rapier setup shared by the fixture and (later) streamed collision (V17).
 pub struct PhysicsCorePlugin;
 
@@ -1300,7 +1310,9 @@ impl Plugin for PlayerControlsPlugin {
                 walk_view_begin_tick
                     .after(release_walk_spawn_hold)
                     .before(walk_movement_system),
-                walk_view_end_tick.after(PhysicsSet::Writeback),
+                walk_view_end_tick
+                    .in_set(ViewFollowsBody)
+                    .after(PhysicsSet::Writeback),
             ),
         )
         // `--walk-camera-trace`: off unless the option names a file.

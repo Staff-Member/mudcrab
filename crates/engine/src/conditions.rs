@@ -1486,6 +1486,12 @@ impl<'a> EngineFacts<'a> {
         (!self.may_be_given(reference, Gift::Item(item.0))).then_some(total)
     }
 
+    /// Whether a reference is there at the start of the game. One whose state is not known is not
+    /// drawn either.
+    pub fn starts_enabled(&self, reference: u32) -> bool {
+        self.authored_disabled(reference) == Some(false)
+    }
+
     /// Whether a reference starts disabled. `None` with an enable parent, because the state depends
     /// on that one then, and the chain is not followed here.
     fn authored_disabled(&self, reference: u32) -> Option<bool> {
@@ -4010,6 +4016,11 @@ impl FactSources {
             script_defaults,
             cache: Rc::default(),
         })
+    }
+
+    /// The records of the pack.
+    pub fn records(&self) -> &Rc<Records> {
+        &self.records
     }
 
     /// Answer questions about one moment.
