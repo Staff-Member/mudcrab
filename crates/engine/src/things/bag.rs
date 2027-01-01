@@ -7,6 +7,7 @@ mod shelves;
 
 use super::{
     Holders, Learns, PlayerMoved, Things,
+    craft::Made,
     pages::{Pages, PagesPlugin},
     shop::{Deal, SPEECH},
 };
@@ -45,6 +46,8 @@ struct Shows {
     container: Option<(u32, String, Option<u32>)>,
     /// The container is a shop.
     deal: Option<Deal>,
+    /// It is a bench with this record, and its things are those that can be made.
+    craft: Option<u32>,
     shelf: Shelf,
     /// Whether the keys move through the shelves, and not through the things.
     on_shelves: bool,
@@ -56,6 +59,7 @@ impl Bag {
         self.shows = Some(Shows {
             container: Some((reference, name, closes)),
             deal: None,
+            craft: None,
             shelf: Shelf::all(false),
             on_shelves: false,
             marked: 0,
@@ -66,6 +70,13 @@ impl Bag {
         self.open(chest, name, None);
         if let Some(shows) = &mut self.shows {
             shows.deal = Some(deal);
+        }
+    }
+
+    pub(super) fn craft(&mut self, reference: u32, name: String, base: u32) {
+        self.open(reference, name, None);
+        if let Some(shows) = &mut self.shows {
+            shows.craft = Some(base);
         }
     }
 
@@ -256,6 +267,7 @@ fn keys(
             bag.shows = Some(Shows {
                 container: None,
                 deal: None,
+                craft: None,
                 shelf,
                 on_shelves: true,
                 marked: 0,
@@ -282,11 +294,14 @@ fn keys(
         Wish::Close => {
             let closes = shows.container.as_ref().and_then(|(.., sound)| *sound);
             hear.write_batch(closes.map(Hear::near));
+            if let (Some(_), Some((bench, ..))) = (shows.craft, &shows.container) {
+                holders.containers.remove(bench);
+            }
             bag.shows = None;
             bag.closing = true;
             return;
         }
-        Wish::TakeAll if shows.deal.is_some() => return,
+        Wish::TakeAll if shows.deal.is_some() || shows.craft.is_some() => return,
         Wish::TakeAll if !own => {
             let list = shows.list(false, &holders);
             // silent-ok: a container that has gone is empty.
@@ -368,6 +383,25 @@ fn keys(
                     let sound = if off { item.put } else { item.taken };
                     hear.write_batch(sound.map(Hear::near));
                 }
+            } else if let (Some(base), Some((bench, ..))) = (shows.craft, &shows.container) {
+                match things.make(&mut holders, base, stack.form) {
+                    Made::Nothing => return,
+                    Made::Lacks => {
+                        let words = things.word("sLackRequiredToCreate").to_owned();
+                        notices.write(ObjectiveNotice::words(words));
+                        return;
+                    }
+                    Made::Thing(words, went, lesson) => {
+                        notices.write(ObjectiveNotice::words(words));
+                        moved.write_batch(went);
+                        learns.write_batch(lesson);
+                        let taken = things.item(stack.form).and_then(|item| item.taken);
+                        hear.write_batch(taken.map(Hear::near));
+                    }
+                }
+                // The materials may have been the last ones.
+                let list = things.makeable(base, &holders.player);
+                holders.containers.insert(*bench, list);
             } else {
                 // Gold never moves piece by piece.
                 let all = all || stack.form == GOLD;

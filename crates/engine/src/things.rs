@@ -9,6 +9,7 @@
 
 mod bag;
 mod commands;
+mod craft;
 mod drops;
 mod levels;
 mod pages;
@@ -63,6 +64,7 @@ use inventory_rules::{
     item::{Item, Kind, Strength},
     person::{self, Person},
     plant::Plant,
+    recipe::Recipe,
     spell::{self, Spell},
     trade::Shop,
     worn::Worn,
@@ -128,7 +130,11 @@ fn level_name(level: u8) -> &'static str {
 
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 59] = [
+const WORDS: [(&str, &str); 60] = [
+    (
+        "sLackRequiredToCreate",
+        "You lack the required components to create this item",
+    ),
     ("sHealth", "Health"),
     ("sMagicka", "Magicka"),
     ("sStamina", "Stamina"),
@@ -225,6 +231,8 @@ pub struct Things {
     skill_names: HashMap<usize, String>,
     /// What the player has learned so far.
     growth: Growth,
+    recipes: Vec<Recipe>,
+    benches: HashMap<u32, craft::Bench>,
     /// The factions of merchants.
     shops: HashMap<u32, Shop>,
     /// Those of the things.
@@ -595,6 +603,20 @@ impl Things {
             let forms = forms.flat_map(|(_, data)| forms_in(data)).collect();
             things.form_lists.insert(id, forms);
         })?;
+        each("COBJ", &mut |_, record| {
+            things.recipes.extend(Recipe::read(fields(record)));
+        })?;
+        each("FURN", &mut |id, record| {
+            let words = fields(record).filter(|(tag, _)| *tag == b"KWDA");
+            let keywords = words.flat_map(|(_, data)| forms_in(data)).collect();
+            let name = fields(record).find(|(tag, _)| *tag == b"FULL");
+            // Who has no name cannot be used.
+            if let Some((_, name)) = name {
+                let name = String::from_utf8_lossy(name);
+                let name = name.trim_end_matches('\0').to_owned();
+                things.add_bench(id, craft::Bench { name, keywords });
+            }
+        })?;
         each("CLAS", &mut |id, record| {
             let data = fields(record).find(|(tag, _)| *tag == b"DATA");
             let class = data.and_then(|(_, data)| Class::read(data));
@@ -683,6 +705,7 @@ impl Things {
                 self.items.contains_key(base)
                     || self.containers.contains_key(base)
                     || self.plants.contains_key(base)
+                    || self.benches.contains_key(base)
                     || (flags & ACTOR_STARTS_DEAD != 0 && self.people.contains_key(base))
             };
             let Some(base) = base.filter(known) else {
@@ -1332,6 +1355,9 @@ impl Things {
             let name = person::name(self, lies.base).to_owned();
             return Some((self.word("sSearch").to_owned(), name));
         }
+        if let Some(bench) = self.benches.get(&lies.base) {
+            return Some((self.word("sActivate").to_owned(), bench.name.clone()));
+        }
         if let Some(plant) = self.plants.get(&lies.base) {
             let action = plant.action.as_deref().unwrap_or(self.word("sHarvest"));
             let prompt = (action.to_owned(), plant.name.clone());
@@ -1676,6 +1702,13 @@ fn use_thing(
         input.take();
         let opens = container.and_then(|container| container.opens);
         hear.write_batch(opens.map(Hear::near));
+        return;
+    }
+    if things.benches.contains_key(&lies.base) {
+        let list = things.makeable(lies.base, &holders.player);
+        holders.containers.insert(looked.reference, list);
+        bag.craft(looked.reference, looked.name.clone(), lies.base);
+        input.take();
         return;
     }
     if from_page.is_none() {

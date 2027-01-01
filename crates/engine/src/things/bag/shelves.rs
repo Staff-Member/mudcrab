@@ -117,6 +117,7 @@ impl View {
             return Self::of_spells(shows, things, holders);
         }
         let owners: &[bool] = match shows.container {
+            Some(_) if shows.craft.is_some() => &[false],
             Some(_) => &[false, true],
             None => &[true],
         };

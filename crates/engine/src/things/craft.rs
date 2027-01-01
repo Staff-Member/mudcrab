@@ -1,0 +1,129 @@
+//! Benches: forges, smelters, tanning racks and cooking pots, and what the player makes there.
+//!
+//! STAND-IN(#1321): nobody has perks, so only what needs none can be made. Weapons and armour are
+//! not improved, and there is no alchemy and no enchanting. The player does not go to the bench.
+
+use super::{Holders, Learns, PlayerMoved, Things};
+use crate::papyrus_host::{ItemsMoved, PLAYER_REFERENCE};
+use inventory_rules::{
+    inventory::Inventory,
+    recipe::{Recipe, practice},
+};
+
+/// The place of smithing among the skills.
+const SMITHING: usize = 4;
+/// The keywords of the forges, whose work teaches smithing.
+const FORGES: [u32; 2] = [0x0008_8105, SKYFORGE];
+const SKYFORGE: u32 = 0x000F_46CE;
+/// The keywords of the sharpening wheel and of the workbench for armour.
+const IMPROVES: [u32; 2] = [0x0008_8108, 0x000A_DB78];
+/// The functions of conditions that are answered.
+const ITEM_COUNT: u16 = 47;
+const HAS_PERK: u16 = 448;
+
+#[derive(Debug, Clone)]
+pub(super) struct Bench {
+    pub name: String,
+    pub keywords: Vec<u32>,
+}
+
+/// What came of the work.
+pub(super) enum Made {
+    Nothing,
+    Lacks,
+    /// The sentence for the corner of the screen, and what moved and was learned.
+    Thing(String, Vec<PlayerMoved>, Option<Learns>),
+}
+
+impl Things {
+    /// Keeps a bench where something can be made.
+    pub(super) fn add_bench(&mut self, base: u32, bench: Bench) {
+        let makes = |keyword: &u32| {
+            let here = |recipe: &Recipe| recipe.bench == *keyword;
+            !IMPROVES.contains(keyword) && self.recipes.iter().any(here)
+        };
+        if bench.keywords.iter().any(makes) {
+            self.benches.insert(base, bench);
+        }
+    }
+
+    /// What can be made at a bench now.
+    fn open_recipes<'a>(
+        &'a self,
+        base: u32,
+        player: &'a Inventory,
+    ) -> impl Iterator<Item = &'a Recipe> {
+        let keywords = self.benches.get(&base).map(|bench| &bench.keywords);
+        let value = |function, form| match function {
+            ITEM_COUNT => {
+                #[allow(clippy::cast_precision_loss, reason = "nobody has that many")]
+                let count = player.count(form) as f32;
+                Some(count)
+            }
+            HAS_PERK => Some(0.0),
+            _ => None,
+        };
+        self.recipes.iter().filter(move |recipe| {
+            keywords.is_some_and(|keywords| keywords.contains(&recipe.bench))
+                && recipe.is_open(value)
+        })
+    }
+
+    /// The recipe for a thing, one whose materials are there if there are several.
+    pub(super) fn recipe(&self, base: u32, makes: u32, player: &Inventory) -> Option<&Recipe> {
+        let all = || {
+            let open = self.open_recipes(base, player);
+            open.filter(|recipe| recipe.makes == makes)
+        };
+        let enough = |recipe: &&Recipe| recipe.is_enough(|form| player.count(form));
+        all().find(enough).or_else(|| all().next())
+    }
+
+    /// Everything that the list of a bench shows.
+    pub(super) fn makeable(&self, base: u32, player: &Inventory) -> Inventory {
+        let mut list = Inventory::default();
+        for recipe in self.open_recipes(base, player) {
+            if list.count(recipe.makes) == 0 {
+                list.add(recipe.makes, recipe.count, None);
+            }
+        }
+        list
+    }
+
+    /// The materials of a thing in words, with how many the player has.
+    pub(super) fn materials(&self, recipe: &Recipe, player: &Inventory) -> String {
+        let needs = recipe.needs.iter().map(|(form, count)| {
+            let name = self.item(*form).map_or("?", |item| &item.name);
+            format!("{count} {name} ({})", player.count(*form))
+        });
+        needs.collect::<Vec<_>>().join(", ")
+    }
+
+    pub(super) fn make(&self, holders: &mut Holders, base: u32, makes: u32) -> Made {
+        let Some(recipe) = self.recipe(base, makes, &holders.player) else {
+            return Made::Nothing;
+        };
+        if !recipe.is_enough(|form| holders.player.count(form)) {
+            return Made::Lacks;
+        }
+        let mut moved = Vec::new();
+        for (form, count) in &recipe.needs {
+            holders.player.remove(*form, *count);
+            let gone = ItemsMoved::between(Some(PLAYER_REFERENCE), None, *form, *count);
+            moved.push(PlayerMoved(gone));
+        }
+        let Holders { player, worn, .. } = holders;
+        worn.keep(player);
+        player.add(makes, recipe.count, None);
+        let came = ItemsMoved::between(None, Some(PLAYER_REFERENCE), makes, recipe.count);
+        moved.push(PlayerMoved(came));
+        let item = self.item(makes);
+        #[allow(clippy::cast_precision_loss, reason = "it is only practice")]
+        let value = item.map_or(0.0, |item| item.value as f32);
+        let learns = FORGES.contains(&recipe.bench);
+        let learns = learns.then(|| Learns::Use(SMITHING, practice(value)));
+        let name = item.map_or("", |item| &item.name);
+        let words = format!("{name} {}", self.word("sAddItemtoInventory"));
+        Made::Thing(words, moved, learns)
+    }
+}

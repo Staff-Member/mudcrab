@@ -118,6 +118,11 @@ pub(super) fn draw(
     }
     mark_worn(layer, &things, &holders, &view);
     let chosen = view.stack().filter(|_| !view.on_shelves);
+    if let Some((base, stack)) = shows.craft.zip(chosen)
+        && let Some(recipe) = things.recipe(base, stack.form, &holders.player)
+    {
+        layer.say(TITLE, &things.materials(recipe, &holders.player));
+    }
     fill_card(layer, &things, chosen);
     if let Some((deal, stack)) = shows.deal.as_ref().zip(chosen) {
         let price = deal.price(&things, stack.form, view.shelf().own);

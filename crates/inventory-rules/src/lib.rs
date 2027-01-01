@@ -11,6 +11,7 @@ pub mod item;
 pub mod lock;
 pub mod person;
 pub mod plant;
+pub mod recipe;
 pub mod spell;
 pub mod trade;
 pub mod worn;
