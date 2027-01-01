@@ -9,14 +9,13 @@ use super::{
     watch::Around,
 };
 use crate::{
-    actor_behavior::Behaving,
     actors::Actor,
     papyrus_host::PLAYER_REFERENCE,
     physics::{PlayerBody, WalkState},
-    routines::{Hunts, to_game, to_render},
+    routines::{to_game, to_render},
     streaming::RenderOrigin,
     things::{Holders, Things},
-    vitals::{PLAYER_BASE, Vital, Vitals},
+    vitals::{Vital, Vitals},
     world::components::FormId,
 };
 use bevy::prelude::*;
@@ -71,8 +70,7 @@ fn strength(things: &Things, base: u32, weapon: Option<u32>) -> (f32, f32, u8) {
 /// The threat that the player is for others.
 fn players_threat(things: &Things, holders: &Holders, vitals: &Vitals) -> Option<f32> {
     let weapon = things.held_weapon(holders).map(|(_, weapon)| weapon);
-    let (skills, _) = things.fight_skills(PLAYER_BASE)?;
-    let (armor, pieces) = things.armor(holders.worn.forms(), &skills, true);
+    let (armor, pieces) = things.players_protection(holders)?;
     let health = vitals.of(PLAYER_REFERENCE, Vital::Health)?.left();
     let damage = things.own_damage(weapon.as_ref())?;
     let settings = things.fight_settings();
@@ -83,20 +81,16 @@ type Chasers<'w, 's> = Query<
     'w,
     's,
     (
-        Entity,
         &'static Actor,
         &'static FormId,
         &'static GlobalTransform,
         &'static mut Fighter,
-        &'static mut Hunts,
-        Option<&'static mut Behaving>,
     ),
     Standing,
 >;
 
 /// Decides for everybody who fights the player whether they go on, search, flee or give up.
 pub(super) fn chase(
-    mut commands: Commands,
     (time, origin): (Res<Time>, Res<RenderOrigin>),
     (things, holders, vitals): (Res<Things>, Res<Holders>, Res<Vitals>),
     (around, sneaking): (Around, Res<Sneaking>),
@@ -120,7 +114,7 @@ pub(super) fn chase(
     let (at, inside) = (at.translation(), !around.is_outside());
     let shows = what_shows(&around, (&things, &holders), walk, sneaking.is_on);
     // What one of them notices, all of them know.
-    let is_seen = (chasers.iter()).any(|(_, actor, _, place, fighter, ..)| {
+    let is_seen = (chasers.iter()).any(|(actor, _, place, fighter)| {
         let who = (place, actor.base_form_id, true);
         fighter.foe == player && notices(&around, &things, who, (player, at), &shows) > 0.0
     });
@@ -131,7 +125,7 @@ pub(super) fn chase(
     }
     let settings = things.fight_settings();
     let mut ours = 0.0;
-    for (_, actor, id, _, fighter, ..) in &chasers {
+    for (actor, id, _, fighter) in &chasers {
         if fighter.foe != player || fighter.flees {
             continue;
         }
@@ -146,7 +140,7 @@ pub(super) fn chase(
     }
     let theirs = players_threat(&things, &holders, &vitals).filter(|threat| *threat > 0.0);
     let seen = to_render(trail.seen, inside, &origin);
-    for (entity, actor, id, place, mut fighter, mut hunts, behaving) in &mut chasers {
+    for (actor, id, place, mut fighter) in &mut chasers {
         if fighter.foe != player {
             continue;
         }
@@ -154,10 +148,7 @@ pub(super) fn chase(
         fighter.until -= LOOK;
         if trail.lost >= settings.lost_time {
             debug!("{:08X} gives up, the player is gone", id.0);
-            if let Some(mut behaving) = behaving {
-                behaving.send("Unequip");
-            }
-            commands.entity(entity).remove::<(Fighter, Hunts)>();
+            fighter.gives_up = true;
             continue;
         }
         let ratio = theirs
@@ -168,14 +159,14 @@ pub(super) fn chase(
         if flees != fighter.flees {
             debug!("{:08X} flees: {flees}, by {ratio:.2?}", id.0);
             (fighter.flees, fighter.until) = (flees, 0.0);
-            hunts.goes = None;
+            fighter.goes = None;
         }
         if !flees && trail.lost <= 0.0 {
-            hunts.goes = None;
+            fighter.goes = None;
             continue;
         }
         let from = place.translation();
-        let goes = hunts.goes.map(|goes| to_render(goes, inside, &origin));
+        let goes = fighter.goes.map(|goes| to_render(goes, inside, &origin));
         let is_there = goes.is_some_and(|goes| (goes - from).with_y(0.0).length() < ARRIVED);
         if is_there {
             fighter.until = fighter.until.min(if flees { 0.0 } else { LOOKS_AROUND });
@@ -203,7 +194,6 @@ pub(super) fn chase(
             // First to where the player was.
             if goes.is_none() { seen } else { seen + to }
         };
-        hunts.goes = Some(to_game(goal, inside, &origin));
-        hunts.stays = false;
+        fighter.goes = Some(to_game(goal, inside, &origin));
     }
 }

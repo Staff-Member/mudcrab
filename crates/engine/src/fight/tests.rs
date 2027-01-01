@@ -279,7 +279,7 @@ fn look(app: &mut App) {
 
 #[test]
 fn whoever_loses_the_player_searches_and_gives_up() {
-    let goes = |app: &App, one| app.world().get::<Hunts>(one).map(|hunts| hunts.goes);
+    let goes = |app: &App, one| app.world().get::<Fighter>(one).map(|fighter| fighter.goes);
     let (mut app, player, one) = chased(-300.0);
     look(&mut app);
     assert_eq!(goes(&app, one), Some(None), "the player is seen");
@@ -291,12 +291,11 @@ fn whoever_loses_the_player_searches_and_gives_up() {
     for _ in 0..115 {
         look(&mut app);
     }
-    assert!(app.world().get::<Fighter>(one).is_some());
+    assert!(!app.world().get::<Fighter>(one).unwrap().gives_up);
     for _ in 0..10 {
         look(&mut app);
     }
-    assert!(app.world().get::<Fighter>(one).is_none());
-    assert!(app.world().get::<Hunts>(one).is_none());
+    assert!(app.world().get::<Fighter>(one).unwrap().gives_up);
 }
 
 #[test]
@@ -308,7 +307,7 @@ fn the_weaker_one_flees_once_struck() {
     blow(&mut app, one, player, 40.0);
     look(&mut app);
     assert!(app.world().get::<Fighter>(one).unwrap().flees);
-    let goes = app.world().get::<Hunts>(one).unwrap().goes.unwrap();
+    let goes = app.world().get::<Fighter>(one).unwrap().goes.unwrap();
     assert!(goes[1] < -100.0, "away from the player: {goes:?}");
     // Nobody is afraid for ever.
     for _ in 0..=480 {

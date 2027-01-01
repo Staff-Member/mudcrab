@@ -65,7 +65,7 @@ fn under_a_bone() -> Transform {
     Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2))
 }
 
-pub(crate) fn scene(server: &AssetServer, model: &str) -> Handle<WorldAsset> {
+pub fn scene(server: &AssetServer, model: &str) -> Handle<WorldAsset> {
     server.load(GltfAssetLabel::Scene(0).from_asset(model.to_owned()))
 }
 

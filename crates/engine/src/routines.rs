@@ -448,7 +448,7 @@ impl Sliding {
 }
 
 /// A point of the game in the space that is drawn. Interiors do not move with the player.
-pub(crate) fn to_render(at: [f32; 3], inside: bool, origin: &RenderOrigin) -> Vec3 {
+pub fn to_render(at: [f32; 3], inside: bool, origin: &RenderOrigin) -> Vec3 {
     let grid = if inside { IVec2::ZERO } else { origin.0 };
     let moved = Vec3::new(grid.x as f32 * CELL_SIZE, 0.0, -(grid.y as f32 * CELL_SIZE));
     creation_to_bevy(Vec3::from_array(at)) - moved
@@ -461,7 +461,8 @@ impl Stand {
     }
 }
 
-pub(crate) fn to_game(at: Vec3, inside: bool, origin: &RenderOrigin) -> [f32; 3] {
+/// A place in the world of the game, from one that is drawn.
+pub fn to_game(at: Vec3, inside: bool, origin: &RenderOrigin) -> [f32; 3] {
     let grid = if inside { IVec2::ZERO } else { origin.0 };
     let moved = Vec3::new(grid.x as f32 * CELL_SIZE, 0.0, -(grid.y as f32 * CELL_SIZE));
     shared::coordinates::runtime_to_creation_vector((at + moved).to_array())
