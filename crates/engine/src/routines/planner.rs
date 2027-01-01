@@ -1,5 +1,6 @@
 //! Works out on a thread of its own where everybody should be, and the ways there.
 
+use super::doors::{Door, Doors};
 use super::seats::{Folk, Furniture, Reading, Taken, Use, folk};
 use crate::conditions::{FactSources, Moment, load_lists};
 use ai_rules::{
@@ -90,8 +91,10 @@ pub struct Errand {
 #[derive(Debug, Default)]
 pub struct Table {
     pub people: HashMap<u32, Errand>,
-    /// Who is in a cell without having been placed there.
+    /// Who is in a cell without having been placed there, or comes back to it.
     pub visitors: HashMap<CellKey, Vec<ReferenceRow>>,
+    /// Who has gone to another place since the last list, and where they come out.
+    pub arrivals: HashMap<u32, Option<Stand>>,
 }
 
 struct Resident {
@@ -110,6 +113,9 @@ pub struct Planner {
     residents: Vec<Resident>,
     ground: WalkMaps,
     furniture: Furniture,
+    doors: Doors,
+    /// Where everybody was in the last list.
+    before: HashMap<u32, Stand>,
     /// The placed data of those who were away from their cell before.
     rows: HashMap<u32, ReferenceRow>,
 }
@@ -128,6 +134,7 @@ impl Maps for WalkMaps {
         let map = self.records.get(&id).and_then(|record| {
             read_map(record)
                 .inspect_err(|error| warn!("nobody walks on the map {id:08X}: {error:#}"))
+                // silent-ok: it is logged above.
                 .ok()
         });
         let mut unpacked = self.unpacked.borrow_mut();
@@ -299,9 +306,22 @@ impl Planner {
             flags.is_some_and(|flags| flags & gone == 0) && at_start.starts_enabled(id)
         };
         let mut furniture = reading.finish(data);
+        let mut doors = Doors::default();
+        let of_door = records.of_type(*b"DOOR").map_err(|error| eyre!(error))?;
+        let of_door: HashSet<u32> = of_door.into_iter().collect();
         for id in records.of_type(*b"REFR").map_err(|error| eyre!(error))? {
             let placed = records.placed(id).map_err(|error| eyre!(error))?;
             let Some(placed) = placed else { continue };
+            if placed.base.is_some_and(|base| of_door.contains(&base))
+                && is_there(id, placed.header_flags, DELETED)
+                && let Some(at) = stand(&placed)
+                && let Some(row) = areas.reference(id)?
+                && let Some(link) = row.door
+                && let Some(leads_to) = comes_out(&link)
+            {
+                doors.add(Door { at, leads_to });
+                continue;
+            }
             if let Some(base) = placed.base.filter(|base| furniture.is_base(*base))
                 && is_there(id, placed.header_flags, DELETED)
                 && let Some(stand) = stand(&placed)
@@ -339,6 +359,8 @@ impl Planner {
             residents,
             ground: WalkMaps::open(maps),
             furniture,
+            doors,
+            before: HashMap::new(),
             rows: HashMap::new(),
         })
     }
@@ -383,7 +405,18 @@ impl Planner {
             let Some(errand) = self.errand(resident, package, minutes, &mut taken) else {
                 continue;
             };
-            if errand.stand.cell() != resident.home.cell() {
+            if let Some(before) = self.before.insert(resident.id, errand.stand)
+                && before.cell() != errand.stand.cell()
+            {
+                let door = (before.space != errand.stand.space)
+                    .then(|| self.doors.last(&before, errand.stand.space))
+                    .flatten();
+                table
+                    .arrivals
+                    .insert(resident.id, door.map(|door| door.leads_to));
+            }
+            // Who was away once has a row, and may come back while the cell is loaded.
+            if errand.stand.cell() != resident.home.cell() || self.rows.contains_key(&resident.id) {
                 away.push((resident.id, errand.stand));
             }
             table.people.insert(resident.id, errand);
@@ -573,14 +606,16 @@ impl Planner {
         })
     }
 
-    /// The way in one space, along the ground. `None` if there is none.
-    pub fn way(&self, from: &Stand, to: &Stand) -> Option<Vec<[f32; 3]>> {
+    /// The way along the ground, and whether it ends at a door that leads on to another place.
+    /// `None` if there is none.
+    pub fn way(&self, from: &Stand, to: &Stand) -> Option<(Vec<[f32; 3]>, bool)> {
         if from.space != to.space {
-            return None;
+            let door = self.doors.first(from, to.space)?;
+            return Some((self.way(from, &door.at)?.0, true));
         }
         let start = self.ground.spot(from, TO_GROUND)?;
         let goal = self.ground.spot(to, TO_GROUND)?;
-        find(&self.ground, start, goal, BODY)
+        Some((find(&self.ground, start, goal, BODY)?, false))
     }
 }
 
@@ -627,6 +662,22 @@ fn stand(placed: &world_data::records::Placed) -> Option<Stand> {
     })
 }
 
+/// Where somebody stands who has come through a door.
+fn comes_out(link: &world_data::areas::DoorLinkRow) -> Option<Stand> {
+    // The data has a zero for what a door does not lead to.
+    let is_set = |id: &u32| *id != 0;
+    let space = match link.destination_worldspace_id.filter(is_set) {
+        Some(world) => Space::World(world),
+        None => Space::Interior(link.destination_cell_id.filter(is_set)?),
+    };
+    Some(Stand {
+        space,
+        at: link.arrival_position,
+        heading: Some(link.arrival_rotation[2]),
+        reference: link.destination_ref_id,
+    })
+}
+
 /// Puts a person somewhere else than where they were placed.
 pub fn put(row: &mut ReferenceRow, stand: &Stand) {
     row.position = stand.at;
@@ -657,6 +708,26 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn a_door_leads_where_its_data_has_no_zero() {
+        let leads = |cell, world| {
+            let link = world_data::areas::DoorLinkRow {
+                destination_ref_id: 7,
+                destination_cell_id: cell,
+                destination_worldspace_id: world,
+                arrival_position: [1.0, 2.0, 3.0],
+                arrival_rotation: [0.0; 3],
+                reference_flags: None,
+                base_flags: None,
+                destination_name: None,
+            };
+            comes_out(&link).map(|stand| stand.space)
+        };
+        assert_eq!(leads(Some(99), Some(0)), Some(Space::Interior(99)));
+        assert_eq!(leads(Some(99), Some(60)), Some(Space::World(60)));
+        assert_eq!(leads(Some(0), None), None);
+    }
+
+    #[test]
     fn the_calendar_goes_on_from_the_first_day() {
         let day = |days| {
             let now = calendar(6.5, days);
@@ -685,6 +756,30 @@ mod tests {
             planner.residents.len()
         );
         let moment = Moment::default();
+        // From Ysolda's bed to the market of Whiterun, and on to the inn.
+        let stand = |space, at| Stand {
+            space,
+            at,
+            heading: None,
+            reference: 0,
+        };
+        let bed = stand(Space::Interior(0x1_65ac), [186.0, 12.0, 64.0]);
+        let market = stand(Space::World(0x1_a26f), [24_480.0, -7_898.0, -3_392.0]);
+        let inn = stand(Space::Interior(0x1_605e), [-353.0, -970.0, 68.0]);
+        for (from, to) in [(bed, market), (market, inn), (inn, bed)] {
+            let start = Instant::now();
+            let (way, door) = planner.way(&from, &to).unwrap();
+            let out = planner.doors.last(&from, to.space).unwrap().leads_to;
+            let (then, _) = planner.way(&out, &to).unwrap();
+            println!(
+                "{} points to the door, out at {:?}, then {} points, in {:?}",
+                way.len(),
+                out.at,
+                then.len(),
+                start.elapsed()
+            );
+            assert!(door);
+        }
         for hour in [3.0, 12.0, 21.0] {
             let start = Instant::now();
             let table = planner.table(&moment, hour, 0.0);

@@ -4,9 +4,10 @@
 //! be at this hour. A cell that loads gets its people from that list, so a trader stands at the
 //! market although she was placed in her home. Whoever is loaded when the hour comes walks there.
 //!
-//! Not done yet: doors, tools in the hands, patrols, routines that a quest gives to somebody, people
-//! who arrive in a place that is loaded already, and plugins that a mod manager keeps elsewhere.
+//! Not done yet: tools in the hands, patrols, routines that a quest gives to somebody, and plugins that
+//! a mod manager keeps elsewhere.
 
+mod doors;
 mod planner;
 mod seats;
 
@@ -27,7 +28,8 @@ use bevy::prelude::*;
 use color_eyre::eyre::{Result, eyre};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use game_files::detection;
-use planner::{Errand, Planner, Space, Stand, Table, put};
+pub use planner::Stand;
+use planner::{Errand, Planner, Space, Table, put};
 use rusqlite::{Connection, OpenFlags};
 use seats::Use;
 use std::{
@@ -35,7 +37,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use world_data::areas::CellPayload;
+use world_data::areas::{CellPayload, ReferenceRow};
 
 /// Real seconds between two looks at the clock. At the usual speed of time these are three minutes
 /// of the game.
@@ -67,7 +69,8 @@ enum Tell {
     Way {
         actor: Entity,
         to: Stand,
-        way: Option<Vec<[f32; 3]>>,
+        /// The points, and whether the last one is a door to another place.
+        way: Option<(Vec<[f32; 3]>, bool)>,
     },
 }
 
@@ -80,10 +83,14 @@ pub struct Routines {
     waits: bool,
     /// Real seconds until the next look at the clock.
     next_look: f32,
+    /// The player is in a building, whose places do not move with the player.
+    inside: bool,
     /// Nobody has looked at the list yet.
     is_new: bool,
     /// The thread has ended, and there will be no list.
     ended: bool,
+    /// The people move; in a run for pictures they do not.
+    walks: bool,
 }
 
 /// What somebody is about.
@@ -98,6 +105,21 @@ struct Walking {
     /// Where the actor ends up: in the seat, if there is one.
     end: Transform,
     turns: bool,
+    /// Goes through a door at the end, and is gone.
+    leaves: bool,
+}
+
+/// Has no way to where they should be, and vanishes once nobody sees it.
+#[derive(Component)]
+struct Vanishes;
+
+/// Somebody comes in.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct Arrival {
+    pub id: u32,
+    /// Where they come out of a door, if they do.
+    pub door: Option<Stand>,
+    pub goal: Stand,
 }
 
 /// Gets into a seat or out of it, while the body plays its part of it.
@@ -149,8 +171,10 @@ impl Plugin for RoutinesPlugin {
             table: None,
             waits: false,
             next_look: 0.0,
+            inside: false,
             is_new: false,
             ended: false,
+            walks,
         })
         .add_systems(
             Update,
@@ -158,7 +182,9 @@ impl Plugin for RoutinesPlugin {
                 look_at_the_clock,
                 hear,
                 set_out,
-                (change_cells, walk, slide).chain().run_if(move || walks),
+                (change_cells, walk, slide, vanish)
+                    .chain()
+                    .run_if(move || walks),
                 tell,
             )
                 .chain()
@@ -232,9 +258,48 @@ impl Routines {
             put(row, &errand.stand);
             errand.stand.cell() == key
         });
+        let known: HashSet<_> = cell.references.iter().map(|row| row.form_id).collect();
         let visitors = table.visitors.get(&key).into_iter().flatten();
-        let here = visitors.filter(|row| !row.starts_dead && !present.contains(&row.form_id));
+        let here = visitors.filter(|row| {
+            !row.starts_dead && !present.contains(&row.form_id) && !known.contains(&row.form_id)
+        });
         cell.references.extend(here.cloned());
+    }
+
+    /// Who has gone to another place since the last list. They may still be in the world.
+    fn arrivals(&self) -> Vec<Arrival> {
+        let Some(table) = self.table.as_ref().filter(|_| self.walks) else {
+            return Vec::new();
+        };
+        let arrivals = table.arrivals.iter().filter_map(|(id, door)| {
+            let goal = table.people.get(id)?.stand;
+            Some(Arrival {
+                id: *id,
+                door: *door,
+                goal,
+            })
+        });
+        arrivals.collect()
+    }
+
+    /// Whether somebody still wants to go there.
+    pub fn goes_to(&self, id: u32, goal: &Stand) -> bool {
+        let errand = self.table.as_ref().and_then(|table| table.people.get(&id));
+        errand.is_some_and(|errand| errand.stand == *goal)
+    }
+
+    /// The data of somebody who comes in at this place.
+    pub fn row(&self, id: u32, stand: &Stand) -> Option<ReferenceRow> {
+        let table = self.table.as_ref()?;
+        let goal = table.people.get(&id)?.stand.cell();
+        let mut row = table
+            .visitors
+            .get(&goal)?
+            .iter()
+            .find(|row| row.form_id == id)?
+            .clone();
+        put(&mut row, stand);
+        (!row.starts_dead).then_some(row)
     }
 }
 
@@ -281,6 +346,7 @@ type Told<'w, 's> = Query<
 fn hear(
     mut commands: Commands,
     mut routines: ResMut<Routines>,
+    mut arrivals: MessageWriter<Arrival>,
     origin: Res<RenderOrigin>,
     mut people: Told,
     roots: Query<&GlobalTransform, With<StreamedCellRoot>>,
@@ -291,6 +357,7 @@ fn hear(
                 debug!("{} people have something to do", table.people.len());
                 routines.table = Some(Arc::new(table));
                 routines.is_new = true;
+                arrivals.write_batch(routines.arrivals());
                 routines.waits = false;
                 routines.next_look = LOOK;
             }
@@ -303,11 +370,12 @@ fn hear(
                     continue;
                 }
                 drive.speed = 0.0;
-                let (Some(way), Ok(root)) = (way, roots.get(parent.parent())) else {
+                let (Some((way, leaves)), Ok(root)) = (way, roots.get(parent.parent())) else {
+                    commands.entity(actor).insert(Vanishes);
                     continue;
                 };
-                let inside = matches!(to.space, Space::Interior(_));
-                let local = |at: [f32; 3]| to_render(at, inside, &origin) - root.translation();
+                let local =
+                    |at: [f32; 3]| to_render(at, routines.inside, &origin) - root.translation();
                 let way: Vec<_> = way.into_iter().map(local).collect();
                 let mut actor = commands.entity(actor);
                 if let Some(Seated(how)) = seated {
@@ -329,11 +397,13 @@ fn hear(
                     scale: place.scale,
                 };
                 let turns = to.heading.is_some();
+                actor.remove::<Vanishes>();
                 actor.insert(Walking {
                     way,
                     next: 1,
                     end,
                     turns,
+                    leaves,
                 });
             }
             Err(TryRecvError::Empty) => break,
@@ -375,6 +445,13 @@ fn to_render(at: [f32; 3], inside: bool, origin: &RenderOrigin) -> Vec3 {
     creation_to_bevy(Vec3::from_array(at)) - moved
 }
 
+impl Stand {
+    /// Where that is drawn.
+    pub fn in_render_space(&self, origin: &RenderOrigin) -> Vec3 {
+        to_render(self.at, matches!(self.space, Space::Interior(_)), origin)
+    }
+}
+
 fn to_game(at: Vec3, inside: bool, origin: &RenderOrigin) -> [f32; 3] {
     let grid = if inside { IVec2::ZERO } else { origin.0 };
     let moved = Vec3::new(grid.x as f32 * CELL_SIZE, 0.0, -(grid.y as f32 * CELL_SIZE));
@@ -410,7 +487,6 @@ fn set_out(
     origin: Res<RenderOrigin>,
     space: Res<ActiveSpace>,
     config: Res<EngineConfig>,
-    camera: Query<&GlobalTransform, With<StreamingCamera>>,
     roots: Query<&Transform, With<StreamedCellRoot>>,
     mut people: People,
 ) {
@@ -423,6 +499,7 @@ fn set_out(
         None => Space::World(space.exterior_worldspace(config.worldspace_id())),
     };
     let inside = matches!(here, Space::Interior(_));
+    routines.bypass_change_detection().inside = inside;
     for (entity, id, mut place, global, doing, drive, sits, parent) in &mut people {
         // Who was there before the list only looks at it once it is new.
         if !is_new && doing.is_some() {
@@ -434,26 +511,26 @@ fn set_out(
         if doing.is_some_and(|doing| doing.0 == *errand) {
             continue;
         }
-        if errand.stand.space != here {
-            let far = camera
-                .iter()
-                .all(|camera| camera.translation().distance(global.translation()) > OUT_OF_SIGHT);
-            if far && doing.is_some() {
-                commands.entity(entity).try_despawn();
-            }
-            continue;
-        }
         let mut actor = commands.entity(entity);
         actor.insert(Doing(errand.clone()));
-        // The cell was loaded with everybody in their places. The list can have changed while the
-        // model was checked, and then the way begins where the actor was put.
+        // The list can have changed while the model was checked, and then the way begins where the
+        // actor was put.
         // An actor that came in this picture has no place in the world yet, but its cell has.
         // silent-ok: without a cell its place is that in the world.
         let root = parent.and_then(|parent| roots.get(parent.parent()).ok());
-        let at = root.map(|root| root.translation + place.translation);
+        let at = root.map_or(global.translation(), |root| {
+            root.translation + place.translation
+        });
+        let from = Stand {
+            space: here,
+            at: to_game(at, inside, &origin),
+            heading: None,
+            reference: 0,
+        };
         let to = to_render(errand.stand.at, inside, &origin);
-        let stays = doing.is_none() && at.is_none_or(|at| (at - to).xz().length() <= THERE);
-        if stays {
+        let there = errand.stand.space == here && (at - to).xz().length() <= THERE;
+        // A cell is loaded with everybody in their places. Only who comes in by a door is not.
+        if doing.is_none() && (there || !routines.walks) {
             if let Some(how) = &errand.seat {
                 actor.insert((Seated(how.clone()), Tells(how.at_once.clone())));
             }
@@ -462,19 +539,12 @@ fn set_out(
             }
             continue;
         }
-        // The old way ends here.
-        actor.remove::<Walking>();
+        // The old way ends here, and so does leaving because there was none.
+        actor.remove::<(Walking, Vanishes)>();
         if let Some(mut drive) = drive {
             drive.speed = 0.0;
         }
-        let from = Stand {
-            space: here,
-            at: to_game(at.unwrap_or(global.translation()), inside, &origin),
-            heading: None,
-            reference: 0,
-        };
-        let away = Vec3::from_array(from.at).distance(Vec3::from_array(errand.stand.at));
-        if away > THERE || errand.seat.is_some() || sits {
+        if !there || errand.seat.is_some() || sits {
             let to = errand.stand;
             let way = Ask::Way {
                 actor: entity,
@@ -573,6 +643,10 @@ fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers, seats: Se
         let Some(corner) = walking.way.get(walking.next).copied() else {
             drive.speed = 0.0;
             let mut actor = commands.entity(entity);
+            if walking.leaves {
+                actor.try_despawn();
+                continue;
+            }
             if let Some(how) = &doing.0.seat {
                 // Whoever still sits there gets up first.
                 if !taken.insert(how.place) {
@@ -618,6 +692,21 @@ fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers, seats: Se
     }
 }
 
+fn vanish(
+    mut commands: Commands,
+    camera: Query<&GlobalTransform, With<StreamingCamera>>,
+    leaving: Query<(Entity, &GlobalTransform), With<Vanishes>>,
+) {
+    for (entity, place) in &leaving {
+        let far = |camera: &GlobalTransform| {
+            camera.translation().distance(place.translation()) > OUT_OF_SIGHT
+        };
+        if camera.iter().all(far) {
+            commands.entity(entity).try_despawn();
+        }
+    }
+}
+
 fn slide(
     mut commands: Commands,
     time: Res<Time>,
@@ -646,14 +735,186 @@ fn tell(mut commands: Commands, mut actors: Query<(Entity, &Tells, &mut Behaving
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        actor_drive::advance_actor,
-        movement_speeds::SpeedMultiplier,
-        world::database::{CellKey, ReferenceRow},
-    };
-    use std::collections::HashMap;
+    use crate::{actor_drive::advance_actor, movement_speeds::SpeedMultiplier};
+    use std::{collections::HashMap, time::Duration};
+    use world_data::areas::CellKey;
 
-    const HERE: Space = Space::World(0x3c);
+    const PERSON: u32 = 7;
+    const HERE: Space = Space::Interior(1);
+
+    fn errand(space: Space, x: f32, seat: Option<Use>) -> Errand {
+        let stand = Stand {
+            space,
+            at: [x, 0.0, 0.0],
+            heading: Some(0.0),
+            reference: 0,
+        };
+        Errand {
+            package: 1,
+            stand,
+            runs: false,
+            seat,
+        }
+    }
+
+    fn chair() -> Use {
+        Use {
+            place: (0x50, 1),
+            at_once: "AtOnce".into(),
+            enter: "Enter".into(),
+            leave: "FrontExit".into(),
+        }
+    }
+
+    /// A room with one person at 0 and a planner that the test plays itself.
+    fn room() -> (App, Entity, Receiver<Ask>, Sender<Tell>) {
+        let mut app = App::new();
+        let (asks, asked) = unbounded();
+        let (tell, tells) = unbounded();
+        app.insert_resource(Routines {
+            asks,
+            tells,
+            table: None,
+            waits: false,
+            next_look: 0.0,
+            inside: true,
+            is_new: false,
+            ended: false,
+            walks: true,
+        })
+        .init_resource::<Time>()
+        .add_message::<Arrival>()
+        .insert_resource(RenderOrigin(IVec2::ZERO))
+        .insert_resource(ActiveSpace {
+            interior: Some(1),
+            ..default()
+        })
+        .insert_resource(EngineConfig::default())
+        .add_plugins(TransformPlugin)
+        .add_systems(Update, (hear, set_out, walk, slide, vanish).chain());
+        let root = (StreamedCellRoot, Transform::IDENTITY);
+        let root = app.world_mut().spawn(root).id();
+        let neutral = crate::movement_speeds::SpeedMultiplier::NEUTRAL;
+        let speeds = ActorMovementSpeeds::new(80.0, 370.0, neutral);
+        let person = (
+            FormId(PERSON),
+            Lives,
+            Transform::IDENTITY,
+            ActorDrive::default(),
+            speeds,
+            ChildOf(root),
+        );
+        let person = app.world_mut().spawn(person).id();
+        app.world_mut()
+            .spawn((StreamingCamera, Transform::from_xyz(0.0, 0.0, 900.0)));
+        app.update();
+        (app, person, asked, tell)
+    }
+
+    fn list(tell: &Sender<Tell>, errand: Errand) {
+        let people = HashMap::from([(PERSON, errand)]);
+        let table = Table {
+            people,
+            ..default()
+        };
+        tell.send(Tell::Table(table)).unwrap();
+    }
+
+    /// Lets time pass and moves the person on as `actor_drive` does.
+    fn pass(app: &mut App, person: Entity, seconds: f32) {
+        for _ in 0..(seconds * 30.0) as u32 {
+            let step = Duration::from_secs_f32(1.0 / 30.0);
+            app.world_mut().resource_mut::<Time>().advance_by(step);
+            app.update();
+            let Ok(mut person) = app.world_mut().get_entity_mut(person) else {
+                return;
+            };
+            let speed = person.get::<ActorDrive>().unwrap().speed;
+            let mut place = person.get_mut::<Transform>().unwrap();
+            let ahead = place.forward() * speed / 30.0;
+            place.translation += ahead;
+        }
+    }
+
+    #[test]
+    fn a_person_walks_to_a_chair_sits_down_and_gets_up() {
+        let (mut app, person, asked, tell) = room();
+        list(&tell, errand(HERE, 0.0, None));
+        app.update();
+        assert!(asked.try_recv().is_err(), "whoever is there stays");
+        list(&tell, errand(HERE, 300.0, Some(chair())));
+        app.update();
+        let Ok(Ask::Way { actor, from, to }) = asked.try_recv() else {
+            panic!("nobody asked for a way");
+        };
+        assert_eq!((from.at[0], to.at[0]), (0.0, 300.0));
+        let way = vec![[0.0; 3], [150.0, 0.0, 10.0], [270.0, 0.0, 0.0]];
+        let way = Some((way, false));
+        tell.send(Tell::Way { actor, to, way }).unwrap();
+        pass(&mut app, person, 2.0);
+        let x = |app: &App| app.world().get::<Transform>(person).unwrap().translation.x;
+        assert!((60.0..180.0).contains(&x(&app)), "on the way: {}", x(&app));
+        pass(&mut app, person, 6.0);
+        assert!((x(&app) - 300.0).abs() < 0.1, "in the chair: {}", x(&app));
+        assert!(app.world().get::<Seated>(person).is_some());
+        // The next errand leads back.
+        list(&tell, errand(HERE, 0.0, None));
+        app.update();
+        let Ok(Ask::Way { actor, to, .. }) = asked.try_recv() else {
+            panic!("nobody asked for the way back");
+        };
+        let way = Some((vec![[270.0, 0.0, 0.0], [0.0; 3]], false));
+        tell.send(Tell::Way { actor, to, way }).unwrap();
+        pass(&mut app, person, 1.0);
+        assert!(x(&app) > 265.0, "still getting up: {}", x(&app));
+        pass(&mut app, person, 7.0);
+        assert!(x(&app).abs() < AT_CORNER + 3.0, "back again: {}", x(&app));
+        assert!(app.world().get::<Seated>(person).is_none());
+    }
+
+    #[test]
+    fn whoever_goes_elsewhere_leaves_by_the_door() {
+        let (mut app, person, asked, tell) = room();
+        list(&tell, errand(HERE, 0.0, None));
+        app.update();
+        list(&tell, errand(Space::World(60), 9_000.0, None));
+        app.update();
+        let Ok(Ask::Way { actor, to, .. }) = asked.try_recv() else {
+            panic!("nobody asked for the door");
+        };
+        let way = Some((vec![[0.0; 3], [100.0, 0.0, 0.0]], true));
+        tell.send(Tell::Way { actor, to, way }).unwrap();
+        pass(&mut app, person, 0.5);
+        assert!(app.world().get_entity(person).is_ok());
+        pass(&mut app, person, 2.0);
+        assert!(app.world().get_entity(person).is_err(), "through the door");
+    }
+
+    #[test]
+    fn people_without_a_way_vanish_only_unseen() {
+        let (mut app, person, asked, tell) = room();
+        list(&tell, errand(HERE, 0.0, None));
+        app.update();
+        list(&tell, errand(Space::World(60), 9_000.0, None));
+        app.update();
+        let Ok(Ask::Way { actor, to, .. }) = asked.try_recv() else {
+            panic!("nobody asked for the door");
+        };
+        tell.send(Tell::Way {
+            actor,
+            to,
+            way: None,
+        })
+        .unwrap();
+        pass(&mut app, person, 1.0);
+        assert!(app.world().get_entity(person).is_ok(), "the player looks");
+        let mut cameras = app
+            .world_mut()
+            .query_filtered::<&mut Transform, With<StreamingCamera>>();
+        cameras.single_mut(app.world_mut()).unwrap().translation.z = 9_000.0;
+        pass(&mut app, person, 1.0);
+        assert!(app.world().get_entity(person).is_err());
+    }
 
     fn drive(time: Res<Time>, mut actors: Query<(&ActorDrive, &mut Transform)>) {
         for (drive, mut place) in &mut actors {
@@ -668,29 +929,6 @@ mod tests {
         app
     }
 
-    fn errand(at: [f32; 3], seat: Option<Use>) -> Errand {
-        Errand {
-            package: 1,
-            stand: Stand {
-                space: HERE,
-                at,
-                heading: None,
-                reference: 0,
-            },
-            runs: true,
-            seat,
-        }
-    }
-
-    fn bench() -> Use {
-        Use {
-            place: (0x50, 1),
-            at_once: "there".into(),
-            enter: "enter".into(),
-            leave: "leave".into(),
-        }
-    }
-
     fn walker(app: &mut App, way: Vec<Vec3>, seat: Option<Use>) -> Entity {
         let end = Transform::from_translation(way[way.len() - 1]);
         let from = Transform::from_translation(way[0]);
@@ -700,8 +938,9 @@ mod tests {
             next: 1,
             end,
             turns: false,
+            leaves: false,
         };
-        let doing = Doing(errand([0.0; 3], seat));
+        let doing = Doing(errand(HERE, 0.0, seat));
         let actor = (Lives, from, ActorDrive { speed: 0.0 }, speeds, doing);
         app.world_mut().spawn((actor, walking)).id()
     }
@@ -738,16 +977,16 @@ mod tests {
     #[test]
     fn nobody_sits_down_on_somebody_else() {
         let mut app = game();
-        let sitting = app.world_mut().spawn(Seated(bench())).id();
+        let sitting = app.world_mut().spawn(Seated(chair())).id();
         let way = vec![Vec3::ZERO, Vec3::X * 60.0];
-        let one = walker(&mut app, way.clone(), Some(bench()));
-        let other = walker(&mut app, way, Some(bench()));
+        let one = walker(&mut app, way.clone(), Some(chair()));
+        let other = walker(&mut app, way, Some(chair()));
         let sits = |app: &App| [one, other].map(|actor| app.world().get::<Seated>(actor).is_some());
         run(&mut app, 0.05, 40);
         assert_eq!(sits(&app), [false, false]);
         // The seat is free once the one before has got up, and then for a single person.
         let up = Sliding {
-            leaves: Some(bench().place),
+            leaves: Some(chair().place),
             ..Sliding::new(Transform::IDENTITY, Transform::IDENTITY, "leave")
         };
         let mut actor = app.world_mut().entity_mut(sitting);
@@ -803,16 +1042,19 @@ mod tests {
             table: Some(Arc::new(table)),
             waits: false,
             next_look: 0.0,
+            inside: false,
             is_new: true,
             ended: false,
+            walks: true,
         };
         (routines, asked)
     }
 
     #[test]
     fn who_was_placed_before_the_list_changed_goes_to_the_new_place() {
+        let world = Space::World(EngineConfig::default().worldspace_id());
         for (at, goes) in [(5.0, false), (900.0, true)] {
-            let errand = errand([at, 0.0, 0.0], Some(bench()));
+            let errand = errand(world, at, Some(chair()));
             let (routines, asked) = routines([(7, errand)].into());
             let mut app = game();
             app.insert_resource(routines)
@@ -902,47 +1144,33 @@ mod tests {
 
     #[test]
     fn who_is_told_something_else_forgets_the_old_way() {
-        let (asks, asked) = unbounded();
-        let (answers, tells) = unbounded();
-        let mut app = game();
-        let root = (StreamedCellRoot, GlobalTransform::IDENTITY);
-        let root = app.world_mut().spawn(root).id();
-        let actor = walker(&mut app, vec![Vec3::ZERO, Vec3::X * 900.0], None);
-        let near = errand([5.0, 0.0, 0.0], None);
-        let id = (FormId(7), GlobalTransform::IDENTITY, ChildOf(root));
-        app.world_mut()
-            .entity_mut(actor)
-            .insert((id, Seated(bench())));
-        let table = Table {
-            people: [(7, near.clone())].into(),
-            ..Default::default()
-        };
-        app.insert_resource(Routines {
-            asks,
-            tells,
-            table: Some(Arc::new(table)),
-            waits: false,
-            next_look: 0.0,
-            is_new: true,
-            ended: false,
-        })
-        .insert_resource(RenderOrigin(IVec2::ZERO))
-        .insert_resource(ActiveSpace::default())
-        .insert_resource(EngineConfig::default())
-        .add_systems(Update, (hear, set_out).chain().before(change_cells));
+        let (mut app, person, asked, tell) = room();
+        list(&tell, errand(HERE, 0.0, None));
         app.update();
-        assert!(!app.world().entity(actor).contains::<Walking>());
+        let walking = Walking {
+            way: vec![Vec3::ZERO, Vec3::X * 900.0],
+            next: 1,
+            end: Transform::IDENTITY,
+            turns: false,
+            leaves: false,
+        };
+        let sits = (walking, Seated(chair()));
+        app.world_mut().entity_mut(person).insert(sits);
         // The place is near, but whoever sits has to get up for it.
-        let Ok(Ask::Way { to, .. }) = asked.try_recv() else {
-            panic!("no way was asked for");
+        let near = errand(HERE, 5.0, None);
+        list(&tell, near.clone());
+        app.update();
+        assert!(!app.world().entity(person).contains::<Walking>());
+        let Ok(Ask::Way { actor, to, .. }) = asked.try_recv() else {
+            panic!("nobody asked for a way");
         };
         assert_eq!(to, near.stand);
         // An answer to an older question is not followed.
-        for (to, follows) in [(errand([9.0; 3], None).stand, false), (near.stand, true)] {
-            let way = Some(vec![[0.0; 3], [5.0, 0.0, 0.0]]);
-            answers.send(Tell::Way { actor, to, way }).unwrap();
+        for (to, follows) in [(errand(HERE, 9.0, None).stand, false), (to, true)] {
+            let way = Some((vec![[0.0; 3], [5.0, 0.0, 0.0]], false));
+            tell.send(Tell::Way { actor, to, way }).unwrap();
             app.update();
-            assert_eq!(app.world().get::<Seated>(actor).is_none(), follows);
+            assert_eq!(app.world().get::<Seated>(person).is_none(), follows);
         }
     }
 }

@@ -111,6 +111,10 @@ fn visibility_range_dither(frag_coord: vec4<f32>, dither: i32) {
 
 fn alpha_discard(material: pbr_types::StandardMaterial, output_color: vec4<f32>) -> vec4<f32> {
     var color = output_color;
+#ifdef MASK_TO_COVERAGE
+    // mudcrab: taken here because a branch may not ask for it.
+    let alpha_change = fwidth(output_color.a);
+#endif
     let alpha_mode = material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
     if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_OPAQUE {
 #ifndef SKYRIM_SORTED_ALPHA
@@ -128,14 +132,16 @@ fn alpha_discard(material: pbr_types::StandardMaterial, output_color: vec4<f32>)
     // alpha mask.
     else if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MASK ||
             alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ALPHA_TO_COVERAGE {
-#ifdef CUTOUT_ALPHA_TO_COVERAGE
-        // mudcrab: full coverage at the cutoff, where the prepass stops, fading out over the pixel
-        // below it.
-        color.a = saturate((color.a - material.alpha_cutoff) / max(fwidth(color.a), 0.0001) + 1.0);
-        if color.a <= 0.0 {
+#ifdef MASK_TO_COVERAGE
+        // mudcrab: with MSAA the edge of a mask covers a share of the samples. It is whole at the
+        // cutoff, where the prepass and the shadows stop, and fades over the pixel below it.
+        let covered =
+            (color.a - material.alpha_cutoff) / max(alpha_change, 0.0001) + 1.0;
+        if covered <= 0.0 {
             discard;
         }
-#else   // CUTOUT_ALPHA_TO_COVERAGE
+        color.a = min(covered, 1.0);
+#else
         if color.a >= material.alpha_cutoff {
 #ifndef SKYRIM_SORTED_ALPHA
 #ifndef SKYRIM_FIRST_STAGE
@@ -147,7 +153,7 @@ fn alpha_discard(material: pbr_types::StandardMaterial, output_color: vec4<f32>)
             // NOTE: output_color.a < in.material.alpha_cutoff should not be rendered
             discard;
         }
-#endif  // CUTOUT_ALPHA_TO_COVERAGE
+#endif
     }
 #endif
 

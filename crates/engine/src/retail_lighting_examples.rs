@@ -487,3 +487,14 @@ fn example_d_sky_pixel_and_byte_decode() {
         );
     }
 }
+
+#[test]
+fn soft_light_reaches_around_an_edge_and_no_further() {
+    // Full light gains nothing, and neither does a surface that faces away from a narrow light.
+    assert_eq!(soft_light(1.0, 5.0), 0.0);
+    assert_eq!(soft_light(-1.0, 0.3), 0.0);
+    // At the edge: 0.3 / 1.3, eased.
+    assert!((soft_light(0.0, 0.3) - 0.13518).abs() < 1e-3);
+    // A leaf of width 5 is lit from behind: 4 / 6, eased.
+    assert!((soft_light(-1.0, 5.0) - 0.74074).abs() < 1e-3);
+}

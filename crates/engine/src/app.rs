@@ -3023,7 +3023,7 @@ fn setup_world(
     config: Res<EngineConfig>,
     ground_height: Option<Res<InitialCameraGroundHeight>>,
     tuning: Option<Res<MovementTuning>>,
-    start_camera: Option<Res<InitialWorldCameraPose>>,
+    (start_camera, shots): (Option<Res<InitialWorldCameraPose>>, Option<Res<ShotsRun>>),
     environment: Option<Res<crate::world::environment::EnvironmentCatalog>>,
 ) {
     let ground_height = ground_height.as_deref().map_or(0.0, |height| height.0);
@@ -3052,7 +3052,7 @@ fn setup_world(
         near: config.near_distance,
         ..default()
     };
-    if let Some(pose) = start_camera {
+    if let Some(pose) = &start_camera {
         camera_transform.translation = crate::shots::shot_camera_translation(
             pose.shot.position,
             IVec2::new(config.start_grid.0, config.start_grid.1),
@@ -3062,10 +3062,16 @@ fn setup_world(
         perspective.fov =
             crate::shots::vertical_fov_degrees(pose.shot.hfov, pose.aspect).to_radians();
     }
-    // In play the settings take over. A flight reads no settings and should look like play. A shot
-    // stays without, because its exact colors are compared.
+    // In play the settings take over. A flight reads no settings and should look like play. A run of
+    // shots compares exact colors, so its first picture decides: the samples are fixed at the start.
     let msaa = if config.takes_shots() {
-        Msaa::Off
+        let first = shots.as_deref().and_then(|run| run.file.shots.first());
+        let first = first.or(start_camera.as_deref().map(|pose| &pose.shot));
+        if first.is_some_and(|shot| shot.has_smooth_edges()) {
+            Msaa::Sample4
+        } else {
+            Msaa::Off
+        }
     } else {
         crate::settings::MSAA_MODES[crate::settings::DEFAULT_MSAA]
     };
@@ -6340,6 +6346,7 @@ mod tests {
             note: None,
             probes: Vec::new(),
             sequence: 0,
+            smooth_edges: false,
         };
 
         assert_eq!(

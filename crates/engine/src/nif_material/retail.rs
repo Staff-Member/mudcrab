@@ -52,6 +52,11 @@ const SLSF1_SPECULAR: u32 = 1;
 const SLSF1_MODEL_SPACE: u32 = 1 << 12;
 /// Property flag bit 41 is bit 9 of the second flag word. It also turns the specular term on.
 const SLSF2_SPECULAR_BIT_41: u32 = 1 << 9;
+/// Light reaches around the surface, as the map in the glow slot says.
+const SLSF2_SOFT_LIGHTING: u32 = 1 << 25;
+const GLOW_SLOT: u64 = 2;
+/// The width of a new material, for a model that the game's files do not have.
+const SOFT_WIDTH: f32 = 0.3;
 /// Property flag bits 2 and 15: the two refraction flags.
 const SLSF1_REFRACTION_BITS: u32 = (1 << 2) | (1 << 15);
 /// Property flag bit 20 forces a black base map.
@@ -285,6 +290,12 @@ pub(super) fn apply(
         .as_ref()
         .and_then(|_| texture("environment_mask"));
 
+    // STAND-IN(#362): the soft light replaces nothing on a model-space surface, which skin is.
+    let soft = flags_2 & SLSF2_SOFT_LIGHTING != 0 && flags_1 & SLSF1_MODEL_SPACE == 0;
+    material.retail_soft_map = soft
+        .then(|| slot_texture(source, GLOW_SLOT, textures))
+        .flatten();
+
     material.retail_surface = Some(RetailSurface {
         specular_color: if snow { Vec3::ZERO } else { colour },
         glossiness,
@@ -293,7 +304,34 @@ pub(super) fn apply(
         alpha_reference: blended_reference,
         // retail-default: SPEC-1 section 9.2, a surface without the technique reflects nothing.
         environment_scale: environment.unwrap_or(0.0),
+        // Without soft light there is no width, whether the model has a map for it or not.
+        soft_width: if soft { SOFT_WIDTH } else { 0.0 },
     });
+}
+
+/// The number of the shader block that a material comes from.
+pub(super) fn shader_block(source: &Material<'_>) -> Option<u32> {
+    // silent-ok: a material without extras names no block.
+    let extras: serde_json::Value = serde_json::from_str(source.extras().as_ref()?.get()).ok()?;
+    let block = extras.pointer("/openSkyrim/shaderBlock")?.as_u64()?;
+    // silent-ok: a number past `u32` names no block of a model.
+    u32::try_from(block).ok()
+}
+
+/// The image in a texture slot of the NIF, whatever the converter calls its use.
+fn slot_texture(
+    source: &Material<'_>,
+    slot: u64,
+    textures: &[Handle<Image>],
+) -> Option<Handle<Image>> {
+    let extension = source.extension_value("OPEN_SKYRIM_material")?;
+    let mut slots = extension.get("textureSlots")?.as_array()?.iter();
+    let named =
+        slots.find(|known| known.get("slot").and_then(|known| known.as_u64()) == Some(slot))?;
+    // silent-ok: an index past `usize` names no image, as an absent one.
+    let texture = usize::try_from(named.get("texture")?.as_u64()?).ok()?;
+    let image = textures.get(texture)?;
+    (*image != Handle::default()).then(|| image.clone())
 }
 
 /// The object snow rule (section 9.4, `bEnableImprovedSnow` at its compiled 1): none of flags

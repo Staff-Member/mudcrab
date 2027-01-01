@@ -22,7 +22,7 @@ use crate::{deferred::DEFAULT_PBR_DEFERRED_LIGHTING_PASS_ID, *};
 #[bind_group_data(StandardMaterialKey)]
 #[data(0, StandardMaterialUniform, binding_array(10))]
 // mudcrab: 31 and 32 are the retail environment cube and mask.
-#[bindless(index_table(range(0..33)))]
+#[bindless(index_table(range(0..34)))]
 #[reflect(Default, Debug, Clone)]
 pub struct StandardMaterial {
     /// The color of the surface of the material before lighting.
@@ -118,6 +118,12 @@ pub struct StandardMaterial {
     #[texture(32)]
     #[dependency]
     pub retail_environment_mask: Option<Handle<Image>>,
+
+    /// mudcrab: what a soft surface does to the light that reaches around it, as stored. It is
+    /// sampled with the base colour sampler.
+    #[texture(33)]
+    #[dependency]
+    pub retail_soft_map: Option<Handle<Image>>,
 
     /// mudcrab: the cube a loader asks for, before it is checked and bound. Not bound.
     #[dependency]
@@ -891,6 +897,7 @@ impl Default for StandardMaterial {
             retail_surface: None,
             retail_environment_cube: None,
             retail_environment_mask: None,
+            retail_soft_map: None,
             retail_environment_cube_source: None,
             retail_environment_mask_source: None,
             emissive_channel: UvChannel::Uv0,
@@ -1032,6 +1039,8 @@ bitflags::bitflags! {
         // mudcrab: a retail surface with a bound environment cube, and with a bound mask.
         const RETAIL_ENVIRONMENT         = 1 << 23;
         const RETAIL_ENVIRONMENT_MASK    = 1 << 24;
+        // mudcrab: a retail surface with a bound soft map.
+        const RETAIL_SOFT                = 1 << 25;
         const ALPHA_MODE_RESERVED_BITS   = Self::ALPHA_MODE_MASK_BITS << Self::ALPHA_MODE_SHIFT_BITS; // ← Bitmask reserving bits for the `AlphaMode`
         const ALPHA_MODE_OPAQUE          = 0 << Self::ALPHA_MODE_SHIFT_BITS;                          // ← Values are just sequential values bitshifted into
         const ALPHA_MODE_MASK            = 1 << Self::ALPHA_MODE_SHIFT_BITS;                          //   the bitmask, and can range from 0 to 7.
@@ -1236,6 +1245,10 @@ impl AsBindGroupShaderType<StandardMaterialUniform> for StandardMaterial {
                 }
                 retail_environment.x = surface.environment_scale;
             }
+            if self.retail_soft_map.is_some() {
+                flags |= StandardMaterialFlags::RETAIL_SOFT;
+                retail_environment.y = surface.soft_width;
+            }
             if surface.specular {
                 flags |= StandardMaterialFlags::RETAIL_SPECULAR;
             }
@@ -1315,8 +1328,6 @@ bitflags! {
         const CLEARCOAT_NORMAL_UV      = 0x100000;
         const SPECULAR_UV              = 0x200000;
         const SPECULAR_TINT_UV         = 0x400000;
-        // mudcrab: an alpha mask with a cutoff above zero, so an edge that MSAA can smooth.
-        const CUTOUT                   = 0x800000;
         const DEPTH_BIAS               = 0xffffffff_00000000;
     }
 }
@@ -1333,10 +1344,6 @@ impl From<&StandardMaterial> for StandardMaterialKey {
         key.set(
             StandardMaterialKey::CULL_BACK,
             material.cull_mode == Some(Face::Back),
-        );
-        key.set(
-            StandardMaterialKey::CUTOUT,
-            matches!(material.alpha_mode, AlphaMode::Mask(cutoff) if cutoff > 0.0),
         );
         key.set(
             StandardMaterialKey::NORMAL_MAP,
@@ -1522,17 +1529,6 @@ impl Material for StandardMaterial {
     ) -> Result<(), SpecializedMeshPipelineError> {
         if let Some(fragment) = descriptor.fragment.as_mut() {
             let shader_defs = &mut fragment.shader_defs;
-
-            // mudcrab: smooth the edge of a cutout with MSAA. The prepass and the shadow maps keep
-            // the plain alpha test.
-            if key.bind_group_data.contains(StandardMaterialKey::CUTOUT)
-                && key.mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
-                && descriptor.multisample.count > 1
-                && !shader_defs.contains(&"PREPASS_PIPELINE".into())
-            {
-                shader_defs.push("CUTOUT_ALPHA_TO_COVERAGE".into());
-                descriptor.multisample.alpha_to_coverage_enabled = true;
-            }
 
             for (flags, shader_def) in [
                 (

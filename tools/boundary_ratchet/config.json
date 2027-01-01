@@ -257,6 +257,7 @@
         "crates/engine/src/actor_behavior.rs",
         "crates/engine/src/actor_bodies.rs",
         "crates/engine/src/routines.rs",
+        "crates/engine/src/routines/doors.rs",
         "crates/engine/src/routines/planner.rs",
         "crates/engine/src/routines/seats.rs",
         "crates/engine/src/actor_body_weight.rs",
