@@ -292,6 +292,18 @@ pub fn object_atlas_path(worldspace_id: u32) -> String {
 pub const OBJECT_ATLAS_RED: &str = "_OBJECT_ATLAS_RED";
 pub const OBJECT_ATLAS_GREEN: &str = "_OBJECT_ATLAS_GREEN";
 
+/// Name in a chunk material's glTF extras: the pack path of the normal map of a texture that shapes
+/// use instead of the atlas.
+pub const OBJECT_NORMAL_EXTRA: &str = "objectNormalTexture";
+
+/// Whether `path` can stand under [`OBJECT_NORMAL_EXTRA`]: a texture inside the pack.
+pub fn is_object_normal_path(path: &str) -> bool {
+    path.starts_with("textures/")
+        && path.ends_with(".ktx2")
+        && !path.contains([':', '\\'])
+        && !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+}
+
 /// File name of the optional linear object LOD normal atlas.
 pub const OBJECT_NORMAL_ATLAS_FILE: &str = "objects_normal_atlas.opensky-linear.ktx2";
 

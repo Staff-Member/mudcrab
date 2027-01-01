@@ -22,7 +22,7 @@
 //! vertex colors are kept as stored. Retail use of vertex alpha in the cutout is unverified.
 
 use super::{
-    retail::bto::{ObjectLodFile, ObjectLodShape},
+    retail::bto::{ObjectLodFile, ObjectLodShape, ObjectLodTexture},
     terrain::{assemble_glb, f32_slice_bytes, pad_to_4},
 };
 use color_eyre::{
@@ -39,7 +39,7 @@ use std::{borrow::Cow, path::Path};
 /// Explicit producer revision of the object chunk compiler. Terrain chunk reuse is unaffected.
 /// Version 6 kept the authored basis for sampling the object normal atlas; version 7 compacts
 /// tier-4 segment vertex ranges so each `object_cell_*` mesh uploads only its referenced vertices.
-pub const OBJECT_COMPILER_VERSION: u32 = 7;
+pub const OBJECT_COMPILER_VERSION: u32 = 8;
 
 /// Alpha-test reference of the retail object LOD material: 128 of 255, discard strictly below.
 pub const ALPHA_CUTOFF: f64 = 128.0 / 255.0;
@@ -653,6 +653,45 @@ fn emit_object_glb(
         }),
     };
 
+    // Material 0 is the atlas. Each texture that shapes use of their own gets one more.
+    let mut own_textures: Vec<&ObjectLodTexture> = Vec::new();
+    let mut piece_materials = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        piece_materials.push(match &block.shapes[piece.shape].own_texture {
+            None => 0,
+            Some(texture) => {
+                1 + own_textures
+                    .iter()
+                    .position(|known| *known == texture)
+                    .unwrap_or_else(|| {
+                        own_textures.push(texture);
+                        own_textures.len() - 1
+                    })
+            }
+        });
+    }
+    let mut images_json = vec![image_json];
+    let mut textures_json = vec![serde_json::json!({
+        "source": 0, "sampler": 0, "extensions": { "KHR_texture_basisu": { "source": 0 } }
+    })];
+    // STAND-IN(#911): back-face culling for unavailable runtime grouped-draw flags.
+    // skyrim_decomp#675 B3 uses those flags. BTO stores node flags.
+    let mut materials_json = vec![object_material("lod_objects", 0, false)];
+    for texture in &own_textures {
+        let index = images_json.len();
+        images_json.push(serde_json::json!({ "uri": own_texture_uri(&texture.diffuse) }));
+        textures_json.push(serde_json::json!({ "source": index, "sampler": 1 }));
+        let mut material = object_material(&format!("{OWN_TEXTURE_MATERIAL}{index}"), index, false);
+        if let Some(normal) = &texture.normal {
+            // Not a glTF normal texture: a loader would build tangents for it, and the atlas basis
+            // streams already hold them.
+            material["extras"] = serde_json::json!({
+                shared::lod::OBJECT_NORMAL_EXTRA: format!("{}.ktx2", without_dds(normal)),
+            });
+        }
+        materials_json.push(material);
+    }
+
     let chunk_name = format!(
         "objects_chunk_{}_{}_{}",
         key.tier.side_cells(),
@@ -755,7 +794,7 @@ fn emit_object_glb(
             "primitives": [{
                 "attributes": attributes,
                 "indices": indices,
-                "material": 0,
+                "material": piece_materials[index],
             }],
         }));
     }
@@ -769,21 +808,41 @@ fn emit_object_glb(
         "accessors": accessors_json,
         "bufferViews": buffer_views,
         "buffers": [{ "byteLength": binary.len() }],
-        "images": [image_json],
-        "samplers": [{ "magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071 }],
-        "textures": [{ "source": 0, "sampler": 0, "extensions": { "KHR_texture_basisu": { "source": 0 } } }],
-        // STAND-IN(#911): back-face culling for unavailable runtime grouped-draw flags.
-        // skyrim_decomp#675 B3 uses those flags. BTO stores node flags.
-        "materials": [object_material("lod_objects", false)],
+        "images": images_json,
+        // The atlas clamps, a shape's own texture repeats.
+        "samplers": [
+            { "magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071 },
+            { "magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497 },
+        ],
+        "textures": textures_json,
+        "materials": materials_json,
     });
     assemble_glb(&json, &binary)
 }
 
+/// Start of the name of a material with a shape's own texture; its texture index follows.
+const OWN_TEXTURE_MATERIAL: &str = "lod_objects_own_texture_";
+
+/// From a chunk file, `lod/<world-hex>/<tier>/objects_<x>_<y>.glb`, to the pack root.
+const PACK_ROOT_FROM_CHUNK: &str = "../../../";
+
+fn without_dds(path: &str) -> &str {
+    path.strip_suffix(".dds").unwrap_or(path)
+}
+
+/// The image URI of a colour texture from the game data, as full models write it.
+fn own_texture_uri(path: &str) -> String {
+    format!(
+        "{PACK_ROOT_FROM_CHUNK}{}.opensky-srgb.ktx2",
+        without_dds(path)
+    )
+}
+
 /// The retail object LOD material: alpha test at [`ALPHA_CUTOFF`], no blending.
-fn object_material(name: &str, double_sided: bool) -> serde_json::Value {
+fn object_material(name: &str, texture: usize, double_sided: bool) -> serde_json::Value {
     serde_json::json!({
         "name": name,
-        "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0], "baseColorTexture": { "index": 0 }, "metallicFactor": 0.0, "roughnessFactor": 1.0 },
+        "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0], "baseColorTexture": { "index": texture }, "metallicFactor": 0.0, "roughnessFactor": 1.0 },
         "alphaMode": "MASK",
         "alphaCutoff": ALPHA_CUTOFF,
         "doubleSided": double_sided,
@@ -1126,27 +1185,70 @@ pub fn validate_object_glb(bytes: &[u8]) -> Result<()> {
         }
     }
 
-    let materials = document["materials"].as_array();
-    ensure!(
-        materials.is_some_and(|materials| (1..=2).contains(&materials.len())
-            && [("lod_objects", false), ("lod_objects_double_sided", true)]
-                .iter()
-                .zip(materials)
-                .all(|((name, double_sided), material)| {
-                    material["name"] == *name
-                        && material["alphaMode"] == "MASK"
-                        && material["alphaCutoff"].as_f64() == Some(ALPHA_CUTOFF)
-                        && material["doubleSided"] == *double_sided
-                        && material["pbrMetallicRoughness"]["baseColorTexture"]["index"] == 0
-                })),
-        "an object chunk has the alpha-mask `lod_objects` materials with the atlas as base colour"
-    );
+    let materials = document["materials"]
+        .as_array()
+        .ok_or_else(|| color_eyre::eyre::eyre!("no materials"))?;
+    let mut own_textures = 0;
+    for (index, material) in materials.iter().enumerate() {
+        // The atlas material is first, and older chunks have its double-sided twin behind it.
+        let (name, double_sided, texture) = match (index, material["name"].as_str()) {
+            (0, _) => ("lod_objects".to_owned(), false, 0),
+            (1, Some("lod_objects_double_sided")) => {
+                ("lod_objects_double_sided".to_owned(), true, 0)
+            }
+            _ => {
+                own_textures += 1;
+                (
+                    format!("{OWN_TEXTURE_MATERIAL}{own_textures}"),
+                    false,
+                    own_textures,
+                )
+            }
+        };
+        ensure!(
+            material["name"] == name
+                && material["alphaMode"] == "MASK"
+                && material["alphaCutoff"].as_f64() == Some(ALPHA_CUTOFF)
+                && material["doubleSided"] == double_sided
+                && material["pbrMetallicRoughness"]["baseColorTexture"]["index"] == texture,
+            "an object chunk has the alpha-mask `lod_objects` materials with the atlas as base colour, then the materials with a texture of their own: material {index} is {material}"
+        );
+        let normal = &material["extras"][shared::lod::OBJECT_NORMAL_EXTRA];
+        ensure!(
+            normal.is_null()
+                || normal.as_str().is_some_and(|path| {
+                    texture > 0 && shared::lod::is_object_normal_path(path)
+                }),
+            "material {index} names the unusable normal map {normal}"
+        );
+    }
     let images = document["images"]
         .as_array()
-        .filter(|images| images.len() == 1)
+        .filter(|images| !materials.is_empty() && images.len() == 1 + own_textures)
         .ok_or_else(|| {
-            color_eyre::eyre::eyre!("an object chunk carries exactly one atlas image")
+            color_eyre::eyre::eyre!(
+                "an object chunk carries one atlas image and one for each material with its own texture"
+            )
         })?;
+    for (index, image) in images.iter().enumerate().skip(1) {
+        let texture = &document["textures"][index];
+        ensure!(
+            image.get("bufferView").is_none()
+                && image["uri"].as_str().is_some_and(|uri| {
+                    uri.strip_prefix(PACK_ROOT_FROM_CHUNK).is_some_and(|path| {
+                        path.starts_with("textures/")
+                            && path.ends_with(".opensky-srgb.ktx2")
+                            && !path.contains("..")
+                    })
+                })
+                && texture["source"] == index
+                && json_index(&texture["sampler"]).is_some_and(|sampler| {
+                    let sampler = &document["samplers"][sampler];
+                    sampler["wrapS"] == 10497 && sampler["wrapT"] == 10497
+                }),
+            "image {index} of an object chunk is not a repeating game texture: {image}"
+        );
+    }
     ensure!(
         images[0]["mimeType"] == "image/ktx2",
         "the atlas image is not KTX2"
@@ -1828,6 +1930,7 @@ mod tests {
             rotation_columns: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             scale: 4.0,
             shader_property: u32::MAX,
+            own_texture: None,
             vertices: vec![
                 vertex([0.0, 0.0, 0.0]),
                 vertex([10.0, 0.0, 0.0]),
@@ -2373,7 +2476,7 @@ mod tests {
 
     #[test]
     fn compiler_version_includes_the_object_atlas_basis() {
-        assert_eq!(OBJECT_COMPILER_VERSION, 7);
+        assert_eq!(OBJECT_COMPILER_VERSION, 8);
         let mut shape = shape(1, [0.0; 3]);
         for vertex in &mut shape.vertices {
             vertex.atlas_basis = Some([[0.75, 0.0, 0.0], [0.0, 0.25, 0.0]]);
@@ -2570,6 +2673,55 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_shape_with_its_own_texture_repeats_it_and_keeps_its_normal_map() {
+        let rock = ObjectLodTexture {
+            diffuse: "textures/landscape/mountains/mountainslab02.dds".to_owned(),
+            normal: Some("textures/landscape/mountains/mountainslab02_n.dds".to_owned()),
+        };
+        let mountain = |index| ObjectLodShape {
+            own_texture: Some(rock.clone()),
+            ..shape(index, [0.0; 3])
+        };
+        let block = block(vec![mountain(1), shape(2, [0.0; 3]), mountain(3)]);
+        let glb = compile_object_chunk_shared_atlas(key(), ORIGIN, &block)
+            .unwrap()
+            .glb;
+        validate_object_glb(&glb).unwrap();
+        let embedded = compile_object_chunk(key(), ORIGIN, &block, &atlas()).unwrap();
+        validate_object_glb(&embedded.glb).unwrap();
+        let document = json_of(&glb);
+        let materials: Vec<_> = (0..3)
+            .map(|mesh| document["meshes"][mesh]["primitives"][0]["material"].clone())
+            .collect();
+        assert_eq!(materials, [1, 0, 1]);
+        let uri = "../../../textures/landscape/mountains/mountainslab02.opensky-srgb.ktx2";
+        assert_eq!(document["images"][1], serde_json::json!({ "uri": uri }));
+        let texture = &document["textures"][1];
+        assert_eq!(texture["source"], 1);
+        let sampler = texture["sampler"].as_u64().unwrap() as usize;
+        assert_eq!(document["samplers"][sampler]["wrapS"], 10497);
+        assert_eq!(document["samplers"][0]["wrapS"], 33071);
+        assert_eq!(
+            document["materials"][1]["extras"][shared::lod::OBJECT_NORMAL_EXTRA],
+            "textures/landscape/mountains/mountainslab02_n.ktx2"
+        );
+        for (from, to) in [
+            (
+                uri,
+                "../../../textures/landscape/mountains/mountainslab02.opensky-srgb.webp",
+            ),
+            ("mountainslab02_n.ktx2", "mountainslab02_n.webp"),
+            ("\"wrapS\":10497", "\"wrapS\":33071"),
+            ("own_texture_1", "own_texture_2"),
+        ] {
+            assert!(
+                validate_object_glb(&patch(&glb, from, to)).is_err(),
+                "{from}"
+            );
+        }
     }
 
     /// A pack root with a shared atlas, one chunk that references it, and a manifest that lists both.
