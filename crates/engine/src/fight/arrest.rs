@@ -96,7 +96,7 @@ pub(super) fn come(
     (around, sneaking, mut resisted): (Around, Res<Sneaking>, ResMut<Resisted>),
     players: Query<(Entity, &GlobalTransform, &WalkState), With<PlayerBody>>,
     guards: Guards,
-    (conversation, mut input): (Option<ResMut<Conversation>>, PlayerInput),
+    mut input: PlayerInput,
     mut conditions: ResMut<RuntimeConditions>,
     (mut waits, mut patience): (Local<f32>, Local<f32>),
 ) {
@@ -113,7 +113,7 @@ pub(super) fn come(
     let is_free = crimes.all().next().is_none() || crimes.sentence.is_some();
     if is_free || around.is_peaceful() {
         // Whoever speaks stays where they are, and faces the player.
-        let talks = conversation.is_some_and(|talk| talk.speaker().is_some());
+        let talks = around.somebody_talks();
         for (entity, _, id, _, comes) in &guards {
             if comes && !talks {
                 commands.entity(entity).remove::<(Arrests, Hunts)>();
@@ -176,15 +176,17 @@ pub(super) fn come(
         }
         return;
     };
-    let Some(mut conversation) = conversation else {
-        return;
-    };
     if distance > SPEAKS || *patience > 0.0 || !input.moves_player() {
         return;
     }
     *patience = ASKS_AGAIN;
     alarm(&mut conditions, id, true);
-    conversation.accost(guard, id, TOPIC);
+    // The conversation is read above, so it changes only after this.
+    commands.queue(move |world: &mut World| {
+        if let Some(mut conversation) = world.get_resource_mut::<Conversation>() {
+            conversation.accost(guard, id, TOPIC);
+        }
+    });
     input.take();
 }
 
