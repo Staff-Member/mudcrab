@@ -2600,8 +2600,11 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
             if let Some(receiver) = receiver {
                 *world.items.entry((receiver, item)).or_insert(0) += removed;
             }
-            // silent-ok: nothing was there to remove.
-            if let Some(count) = u32::try_from(removed).ok().filter(|count| *count > 0) {
+            // silent-ok: nothing was there to remove, or it stays where it is.
+            if let Some(count) = u32::try_from(removed)
+                .ok()
+                .filter(|count| *count > 0 && receiver != Some(container))
+            {
                 world.effects.push(Effect::Items(ItemsMoved {
                     from: Some(container),
                     to: receiver,
@@ -2643,6 +2646,8 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
             }
             let known = [start.map(i64::from), added];
             let count: i64 = known.into_iter().flatten().sum();
+            // What was taken out of an unknown start must not count as less than nothing.
+            let count = if start.is_none() { count.max(0) } else { count };
             Ok(Value::Number(count as f64))
         },
     )?;

@@ -48,6 +48,11 @@ impl Bag {
         });
     }
 
+    /// Whether Escape is for the lists, and not for the settings.
+    pub fn has_escape(&self) -> bool {
+        self.is_open() || self.closing
+    }
+
     pub fn is_open(&self) -> bool {
         self.shows.is_some()
     }
