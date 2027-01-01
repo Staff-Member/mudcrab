@@ -638,17 +638,8 @@
     "room_culling|config|foreign_field_reach|EngineConfig.assets_dir": 1,
     "room_culling|config|foreign_field_reach|EngineConfig.shots_no_room_culling": 1,
     "room_culling|settings|foreign_field_reach|RenderingSettings.room_culling": 1,
-    "route|shots|foreign_field_reach|Shot.grass": 1,
     "route|shots|foreign_field_reach|Shot.hfov": 1,
-    "route|shots|foreign_field_reach|Shot.interior_cell_id": 1,
-    "route|shots|foreign_field_reach|Shot.name": 1,
-    "route|shots|foreign_field_reach|Shot.note": 1,
     "route|shots|foreign_field_reach|Shot.pitch": 1,
-    "route|shots|foreign_field_reach|Shot.position": 1,
-    "route|shots|foreign_field_reach|Shot.probes": 1,
-    "route|shots|foreign_field_reach|Shot.reference": 1,
-    "route|shots|foreign_field_reach|Shot.sequence": 1,
-    "route|shots|foreign_field_reach|Shot.worldspace_id": 1,
     "route|shots|foreign_field_reach|Shot.yaw": 1,
     "route|shots|foreign_field_reach|ShotsFile.height": 1,
     "route|shots|foreign_field_reach|ShotsFile.shots": 1,
@@ -924,5 +915,5 @@
     "world|streaming|non_pub_reach|converted_model_path": 1,
     "world|streaming|non_pub_reach|streaming::lod::verify_payload_hash": 2
   },
-  "revision": 18
+  "revision": 19
 }
