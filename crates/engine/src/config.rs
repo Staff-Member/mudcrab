@@ -1,6 +1,6 @@
 pub use far_view::{
-    FAR_VIEW_FLAGS, FarView, MAX_DISTANT_OBJECT_SCALE, MAX_FULL_DETAIL_RADIUS,
-    MAX_GRASS_CLUMP_RADIUS, MAX_MOUNTAIN_RADIUS, MAX_SUN_SHADOW_RADIUS,
+    FAR_VIEW_FLAGS, FarView, MAX_DISTANT_OBJECT_SCALE, MAX_DISTANT_TREE_RADIUS,
+    MAX_FULL_DETAIL_RADIUS, MAX_GRASS_CLUMP_RADIUS, MAX_MOUNTAIN_RADIUS, MAX_SUN_SHADOW_RADIUS,
 };
 
 use crate::{
@@ -1144,7 +1144,9 @@ Grass (enabled by default with a valid cache):
                                        cell (default: 12, maximum: 24); 0 draws none, as Skyrim does
   --grass-colour                       give the distant land the colour of its grass (the default)
   --no-grass-colour                    leave the distant land as Skyrim colours it
-  --distant-flora-radius <cells>       draw real trees, bushes and plants out to this cell
+  --distant-tree-radius <cells>        draw real trees instead of flat pictures out to this cell
+                                       (default: 8, maximum: 20); 0 is Skyrim's own distance
+  --distant-flora-radius <cells>       draw real bushes and plants out to this cell
                                        (default: 4, maximum: 8); 0 is Skyrim's own distance
   --full-detail-radius <cells>         keep the real models of rocks, houses and other big objects out
                                        to this cell (default: 8, maximum: 16); 0 is Skyrim's own
@@ -2030,6 +2032,13 @@ impl EngineConfig {
                 "--detailed-ground-radius" => {
                     config.far_view.detailed_ground_radius =
                         detail_radius("--detailed-ground-radius", args.next())?;
+                }
+                "--distant-tree-radius" => {
+                    config.far_view.distant_tree_radius = cell_count(
+                        "--distant-tree-radius",
+                        MAX_DISTANT_TREE_RADIUS,
+                        args.next(),
+                    )?;
                 }
                 "--distant-flora-radius" => {
                     config.far_view.distant_flora_radius =

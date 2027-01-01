@@ -390,7 +390,8 @@ pub static SETTING_SPECS: &[SettingSpec] = &[
     // Larger deliberate launch radii remain available through the CLI.
     number!(Graphics, "Grass (applies on next start)", "Grass radius", grass_radius; 1.0, 2.0, 1.0),
     number!(Graphics, "Distance (applies on next start)", "Distant grass (cells, 0 is Skyrim's)", far_view.distant_grass_radius; 0.0, 8.0, 1.0),
-    number!(Graphics, "Distance (applies on next start)", "Distant trees and plants (cells, 0 is Skyrim's)", far_view.distant_flora_radius; 0.0, 8.0, 1.0),
+    number!(Graphics, "Distance (applies on next start)", "Distant bushes and plants (cells, 0 is Skyrim's)", far_view.distant_flora_radius; 0.0, 8.0, 1.0),
+    number!(Graphics, "Distance (applies on next start)", "Real trees instead of flat ones (cells, 0 is Skyrim's)", far_view.distant_tree_radius; 0.0, 20.0, 1.0),
     number!(Graphics, "Distance (applies on next start)", "Mountains in full detail (cells, 0 is Skyrim's)", far_view.mountain_radius; 0.0, 60.0, 5.0),
     number!(Graphics, "Distance (applies on next start)", "Rocks and houses in full detail (cells, 0 is Skyrim's)", far_view.full_detail_radius; 0.0, 16.0, 1.0),
     number!(Graphics, "Distance (applies on next start)", "Detailed ground (cells, 0 is Skyrim's)", far_view.detailed_ground_radius; 0.0, 8.0, 1.0),

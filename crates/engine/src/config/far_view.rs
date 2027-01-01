@@ -11,17 +11,20 @@ pub const MAX_SUN_SHADOW_RADIUS: i32 = 32;
 /// The distant land ends before this.
 pub const MAX_MOUNTAIN_RADIUS: i32 = 60;
 
+/// All trees around the player are tens of millions of triangles beyond this.
+pub const MAX_DISTANT_TREE_RADIUS: i32 = 20;
 /// Grass is less than a pixel high beyond this.
 pub const MAX_GRASS_CLUMP_RADIUS: i32 = 24;
 
 /// The launch flags that set a part of [`FarView`].
-pub const FAR_VIEW_FLAGS: [&str; 13] = [
+pub const FAR_VIEW_FLAGS: [&str; 14] = [
     "--detailed-ground-radius",
     "--distant-grass-radius",
     "--grass-clump-radius",
     "--grass-colour",
     "--no-grass-colour",
     "--distant-flora-radius",
+    "--distant-tree-radius",
     "--full-detail-radius",
     "--mountain-radius",
     "--sun-shadow-radius",
@@ -46,9 +49,12 @@ pub struct FarView {
     /// Give the distant land the colour of the grass that grows there. An extra. Applies on the
     /// next start.
     pub grass_colour: bool,
-    /// Cells around the camera with real trees, bushes and plants. 0 restores Skyrim's own distance:
-    /// the loaded cells only, with flat pictures of trees beyond. Applies on the next start.
+    /// Cells around the camera with real bushes and plants. 0 restores Skyrim's own distance:
+    /// the loaded cells only. Applies on the next start.
     pub distant_flora_radius: i32,
+    /// Cells around the camera with real trees, and flat pictures of them beyond. 0 restores Skyrim's
+    /// own distance: the loaded cells only. Applies on the next start.
+    pub distant_tree_radius: i32,
     /// Cells around the camera in which rocks, houses and other big objects keep their real models.
     /// 0 restores Skyrim's own distance. Applies on the next start.
     pub full_detail_radius: i32,
@@ -76,6 +82,7 @@ impl Default for FarView {
             grass_clump_radius: 12,
             grass_colour: true,
             distant_flora_radius: 4,
+            distant_tree_radius: 8,
             full_detail_radius: 8,
             mountain_radius: 30,
             sun_shadow_radius: 8,
@@ -94,6 +101,7 @@ impl FarView {
         grass_clump_radius: 0,
         grass_colour: false,
         distant_flora_radius: 0,
+        distant_tree_radius: 0,
         full_detail_radius: 0,
         mountain_radius: 0,
         sun_shadow_radius: 0,
@@ -118,6 +126,7 @@ impl FarView {
             grass_clump_radius: self.grass_clump_radius.clamp(0, MAX_GRASS_CLUMP_RADIUS),
             grass_colour: self.grass_colour,
             distant_flora_radius: cells(self.distant_flora_radius),
+            distant_tree_radius: self.distant_tree_radius.clamp(0, MAX_DISTANT_TREE_RADIUS),
             full_detail_radius: self.full_detail_radius.clamp(0, MAX_FULL_DETAIL_RADIUS),
             mountain_radius: self.mountain_radius.clamp(0, MAX_MOUNTAIN_RADIUS),
             sun_shadow_radius: self.sun_shadow_radius.clamp(0, MAX_SUN_SHADOW_RADIUS),
@@ -142,6 +151,7 @@ impl FarView {
             "--grass-clump-radius" => self.grass_clump_radius = source.grass_clump_radius,
             "--grass-colour" | "--no-grass-colour" => self.grass_colour = source.grass_colour,
             "--distant-flora-radius" => self.distant_flora_radius = source.distant_flora_radius,
+            "--distant-tree-radius" => self.distant_tree_radius = source.distant_tree_radius,
             "--full-detail-radius" => self.full_detail_radius = source.full_detail_radius,
             "--mountain-radius" => self.mountain_radius = source.mountain_radius,
             "--sun-shadow-radius" => self.sun_shadow_radius = source.sun_shadow_radius,
@@ -165,6 +175,7 @@ mod tests {
             grass_clump_radius: 10,
             grass_colour: false,
             distant_flora_radius: 5,
+            distant_tree_radius: 11,
             full_detail_radius: 9,
             mountain_radius: 20,
             sun_shadow_radius: 12,
@@ -186,6 +197,7 @@ mod tests {
             grass_clump_radius: 99,
             grass_colour: true,
             distant_flora_radius: 9,
+            distant_tree_radius: 99,
             full_detail_radius: 99,
             mountain_radius: 99,
             sun_shadow_radius: -1,
@@ -199,6 +211,7 @@ mod tests {
             grass_clump_radius: 24,
             grass_colour: true,
             distant_flora_radius: 8,
+            distant_tree_radius: 20,
             full_detail_radius: 16,
             mountain_radius: 60,
             sun_shadow_radius: 0,

@@ -333,7 +333,8 @@ distant land steps back in depth, so the near ground fills in instead of switchi
 ### Real trees, plants and mountains further out
 
 Skyrim draws plants only in the loaded cells and shows trees beyond as flat pictures.
-`streaming/far_flora.rs` places the real models out to `--distant-flora-radius` cells (4). The picture of
+`streaming/far_flora.rs` places the real models, trees out to `--distant-tree-radius` cells (8), the rest out to
+`--distant-flora-radius` (4). The picture of
 a tree leaves by itself when the tree with its FormID stands. `--full-detail-radius` (8) widens the grid
 of `uLargeRefLODGridSize`, so rocks, houses and other big objects keep their real models that many cells
 out. Peaks, cliffs and ridges keep theirs out to `--mountain-radius` cells (30), or as far as the finest

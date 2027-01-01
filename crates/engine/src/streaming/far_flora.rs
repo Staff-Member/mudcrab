@@ -1,8 +1,8 @@
 //! Real trees, bushes and plants beyond the loaded cells.
 //!
 //! Skyrim draws plants only in the loaded cells, two away from the camera, and trees further out as
-//! flat pictures. This places the real models for [`crate::config::FarView::distant_flora_radius`]
-//! cells. They are for looks only. The picture of a tree leaves by itself when a tree with its
+//! flat pictures. This places the real models, trees for [`crate::config::FarView::distant_tree_radius`]
+//! cells and the rest for [`crate::config::FarView::distant_flora_radius`]. They are for looks only. The picture of a tree leaves by itself when a tree with its
 //! FormID stands (`lod_trees.rs`), and a copy here goes when its loaded cell has blended in.
 
 use super::{
@@ -37,8 +37,9 @@ enum Cell {
     Without,
 }
 
+/// The cells with trees, or with all other plants.
 #[derive(Resource, Default)]
-pub(super) struct FarFlora {
+pub(super) struct FarFlora<const TREES: bool> {
     worldspace: Option<u32>,
     cells: HashMap<IVec2, Cell>,
 }
@@ -55,7 +56,7 @@ type Unfinished<'w, 's> = Query<
 >;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn update(
+pub(super) fn update<const TREES: bool>(
     mut commands: Commands,
     config: Res<EngineConfig>,
     (database, catalog): (Res<WorldDatabase>, Res<AssetCatalog>),
@@ -67,14 +68,18 @@ pub(super) fn update(
     children: Query<&Children>,
     unfinished: Unfinished,
     mut streaming: ResMut<StreamingWorld>,
-    mut flora: ResMut<FarFlora>,
+    mut flora: ResMut<FarFlora<TREES>>,
 ) {
     // silent-ok: without a camera nothing is drawn.
     let Ok(camera) = camera.single() else {
         return;
     };
     let loaded = config.stream_radius();
-    let radius = config.far_view().distant_flora_radius;
+    let radius = if TREES {
+        config.far_view().distant_tree_radius
+    } else {
+        config.far_view().distant_flora_radius
+    };
     let worldspace = lod_worldspace(loaded, space.as_deref(), config.worldspace_id())
         .filter(|_| radius > loaded && !config.is_acceptance_picture());
     if flora.worldspace != worldspace {
@@ -136,7 +141,12 @@ pub(super) fn update(
         };
         let rows = match reply.try_recv() {
             Err(TryRecvError::Empty) => continue,
-            Ok(Ok(rows)) => rows,
+            Ok(Ok(mut rows)) => {
+                rows.retain(|row| {
+                    is_tree(row.base_record_type.as_deref(), row.model_path.as_deref()) == TREES
+                });
+                rows
+            }
             Ok(Err(reason)) => {
                 debug!(%cell, %reason, "no distant plants");
                 Vec::new()
@@ -198,6 +208,18 @@ pub(super) fn update(
     }
 }
 
+/// Whether this is a tree that Skyrim draws as a flat picture from afar. Stumps and driftwood have none.
+fn is_tree(record: Option<&str>, model: Option<&str>) -> bool {
+    record == Some("TREE")
+        && model.is_some_and(|path| {
+            let path = path.to_ascii_lowercase().replace('/', "\\");
+            path.contains("landscape\\trees\\")
+                && !["driftwood", "stump"]
+                    .iter()
+                    .any(|dead| path.contains(dead))
+        })
+}
+
 /// The models to place. The big trees among the large references are drawn by
 /// `large_references.rs`.
 fn drawn_here(
@@ -212,4 +234,24 @@ fn drawn_here(
             Some((row, path))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_trees_with_a_flat_picture_count_as_trees() {
+        let tree = |record, model| is_tree(Some(record), Some(model));
+        assert!(tree("TREE", "Landscape\\Trees\\TreePineForest05.nif"));
+        assert!(tree(
+            "TREE",
+            "DLC02/Landscape/Trees/TreePineForestAsh01.nif"
+        ));
+        assert!(!tree("TREE", "Landscape\\Trees\\TundraDriftwood01.nif"));
+        assert!(!tree("TREE", "Landscape\\Trees\\ReachTreeStump01.nif"));
+        assert!(!tree("TREE", "Landscape\\Plants\\TundraShrub01.nif"));
+        assert!(!tree("STAT", "Landscape\\Trees\\ReachBranchPile01.nif"));
+        assert!(!is_tree(None, None));
+    }
 }
