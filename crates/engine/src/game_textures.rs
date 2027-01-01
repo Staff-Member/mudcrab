@@ -69,35 +69,10 @@ pub struct Textures {
 /// the installed game. The pack's list adds the mods kept in other folders and the order of the
 /// archives. A pack that still holds converted textures runs without the game.
 pub fn open(config: &crate::config::EngineConfig) -> Result<Option<Textures>> {
-    let (pack, data) = config.texture_folders();
-    if let Some(data) = data
-        && !detection::is_skyrim_data_dir(data)
-    {
-        bail!("--data {} does not hold Skyrim.esm", data.display());
-    }
-    let recorded = TextureSources::read_from_pack(pack)?;
-    let before = recorded.as_ref().and_then(|sources| sources.data.clone());
-    // A list that names no game folder holds everything there is to read.
-    let complete = recorded.is_some() && before.is_none() && data.is_none();
-    let folder = data
-        .map(Path::to_owned)
-        .or_else(|| before.filter(|data| detection::is_skyrim_data_dir(data)))
-        .or_else(|| (!complete).then(detection::find_skyrim_data_dir).flatten());
-    let sources = if let Some(folder) = folder {
-        match recorded.filter(|sources| sources.data.is_some()) {
-            Some(sources) => sources.now_in(&folder)?,
-            None => TextureSources::from_data_dir(&folder, &plugins(pack)?)?,
-        }
-    } else if let Some(sources) = recorded.filter(|_| complete) {
-        sources
-    } else if pack.join("textures").is_dir() {
+    let Some(sources) = sources(config)? else {
         return Ok(None);
-    } else {
-        bail!(
-            "cannot find Skyrim's textures: pass the game's Data folder with --data, for example \
-             --data \"C:/Program Files (x86)/Steam/steamapps/common/Skyrim Special Edition/Data\""
-        );
     };
+    let (pack, _) = config.texture_folders();
     let index: Index = Arc::new(LazyLock::new(Box::new(move || {
         let textures = GameTextures::open(&sources).map_err(|error| format!("{error:#}"))?;
         for problem in textures.unreadable() {
@@ -116,6 +91,39 @@ pub fn open(config: &crate::config::EngineConfig) -> Result<Option<Textures>> {
         index,
         pack: pack.to_owned(),
     }))
+}
+
+/// Where the game's files are, as [`open`] finds them. `None` for a pack that holds its own.
+pub fn sources(config: &crate::config::EngineConfig) -> Result<Option<TextureSources>> {
+    let (pack, data) = config.texture_folders();
+    if let Some(data) = data
+        && !detection::is_skyrim_data_dir(data)
+    {
+        bail!("--data {} does not hold Skyrim.esm", data.display());
+    }
+    let recorded = TextureSources::read_from_pack(pack)?;
+    let before = recorded.as_ref().and_then(|sources| sources.data.clone());
+    // A list that names no game folder holds everything there is to read.
+    let complete = recorded.is_some() && before.is_none() && data.is_none();
+    let folder = data
+        .map(Path::to_owned)
+        .or_else(|| before.filter(|data| detection::is_skyrim_data_dir(data)))
+        .or_else(|| (!complete).then(detection::find_skyrim_data_dir).flatten());
+    if let Some(folder) = folder {
+        match recorded.filter(|sources| sources.data.is_some()) {
+            Some(sources) => sources.now_in(&folder).map(Some),
+            None => TextureSources::from_data_dir(&folder, &plugins(pack)?).map(Some),
+        }
+    } else if let Some(sources) = recorded.filter(|_| complete) {
+        Ok(Some(sources))
+    } else if pack.join("textures").is_dir() {
+        Ok(None)
+    } else {
+        bail!(
+            "cannot find Skyrim's textures: pass the game's Data folder with --data, for example \
+             --data \"C:/Program Files (x86)/Steam/steamapps/common/Skyrim Special Edition/Data\""
+        );
+    }
 }
 
 /// The plugins the pack was converted from, in load order.

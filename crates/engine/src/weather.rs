@@ -2,7 +2,7 @@
 //! slowly into the next. Everything that shows weather reads the record of the moment from
 //! [`EnvironmentCatalog::shown_weather`] and [`SceneGradeSource::weather`].
 //!
-//! Not done yet: the sounds of weather, thunder included, and weather that scripts ask for.
+//! Not done yet: weather that scripts ask for.
 
 mod choice;
 
@@ -44,8 +44,8 @@ const ASK: f64 = 0.25;
 const FLASH: f32 = 0.25;
 /// Seconds between two questions whether it strikes.
 const STRIKE: f32 = 0.03;
-/// STAND-IN(#891): a thunder does not start while its sound still plays. Until there is sound, this
-/// many seconds stand for it.
+/// STAND-IN(#891): a thunder does not start while its sound still plays. This many seconds stand
+/// for the sound.
 const THUNDER: f32 = 6.0;
 
 pub struct WeatherPlugin;
@@ -80,6 +80,7 @@ impl Plugin for WeatherPlugin {
             struck: f32::MAX,
             sway: (0, 0.0),
         })
+        .init_resource::<Airing>()
         .add_systems(Update, (choose, strike, turn, fall).chain());
     }
 }
@@ -206,6 +207,23 @@ impl Sky {
     }
 }
 
+/// A weather that is in the air.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Air {
+    pub id: u32,
+    /// How much of it there is, and how densely its rain or snow falls, each from 0 to 1.
+    pub share: f32,
+    pub falling: f32,
+}
+
+/// What the weather lets be heard: the weather of now first, then the one that goes.
+#[derive(Resource, Debug, Default, PartialEq)]
+pub struct Airing {
+    pub weathers: Vec<Air>,
+    /// Lightning strikes in this frame.
+    pub struck: bool,
+}
+
 /// Hours of the game since the start.
 fn hours(clock: &GameClock) -> f64 {
     clock.days() * 24.0 + clock.hour()
@@ -302,19 +320,25 @@ fn choose(
 }
 
 /// Lets lightning strike in a storm (SPEC-4 section 8.9).
-fn strike(mut sky: ResMut<Sky>, time: Res<Time>, catalog: Option<Res<EnvironmentCatalog>>) {
-    let Some(catalog) = catalog else {
+fn strike(
+    mut sky: ResMut<Sky>,
+    time: Res<Time>,
+    clock: Option<Res<GameClock>>,
+    catalog: Option<Res<EnvironmentCatalog>>,
+) {
+    let (Some(clock), Some(catalog)) = (clock, catalog) else {
         return;
     };
     let seconds = time.delta_secs();
     sky.struck = (sky.struck + seconds).min(f32::MAX);
     let id = catalog.shown_weather_id();
     let thunders = sky.lists.thunders.get(&id).copied().unwrap_or(0);
-    let Some((_, rarity)) = catalog.weather(id).and_then(Weather::thunder) else {
+    let Some((begin, rarity)) = catalog.weather(id).and_then(Weather::thunder) else {
         return;
     };
-    // While the weather changes, only the sound comes. There is none yet.
-    if thunders == 0 || sky.turn.is_some() || sky.struck < THUNDER {
+    // While the weather changes, thunder is heard and no lightning is seen.
+    let share = (sky.turn.as_ref()).map_or(1.0, |turn| turn.share(hours(&clock)));
+    if thunders == 0 || coming(share, begin) <= 0.0 || sky.struck < THUNDER {
         return;
     }
     let chance = 1.0 / (f32::from(rarity) * f32::from(thunders));
@@ -428,6 +452,7 @@ fn fall(
     clock: Option<Res<GameClock>>,
     catalog: Option<Res<EnvironmentCatalog>>,
     mut falling: ResMut<Falling>,
+    mut airing: ResMut<Airing>,
 ) {
     let (Some(clock), Some(catalog)) = (clock, catalog) else {
         return;
@@ -472,6 +497,22 @@ fn fall(
         going(share, end)
     });
     falling.set_if_neq(Falling(falls));
+    let dense = |weather: Option<&Weather>, amount: fn(f32, f32) -> f32, side: usize| {
+        let falls = weather.and_then(Weather::precipitation);
+        falls.map_or(0.0, |(_, shares)| amount(share, shares[side]))
+    };
+    let mut weathers = vec![Air {
+        id: shown,
+        share,
+        falling: dense(catalog.weather(shown), coming, 0),
+    }];
+    weathers.extend(turn.map(|turn| Air {
+        id: turn.from.0,
+        share: 1.0 - share,
+        falling: dense(Some(&turn.from.1), going, 1),
+    }));
+    let struck = sky.struck == 0.0;
+    airing.set_if_neq(Airing { weathers, struck });
 }
 
 /// `fw` and `sw`: a weather by its number or its name.

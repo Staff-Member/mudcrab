@@ -275,6 +275,11 @@ impl Weather {
         lit
     }
 
+    /// What the weather is: `0x1` pleasant, `0x2` cloudy, `0x4` rainy, `0x8` snow.
+    pub fn kinds(&self) -> Option<u8> {
+        self.data.classification_flags
+    }
+
     /// At which share of a change thunder begins, and how rare it is. `None` without thunder.
     pub fn thunder(&self) -> Option<(f32, u8)> {
         let rarity = self.data.lightning_frequency.filter(|rarity| *rarity > 0)?;

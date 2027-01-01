@@ -464,6 +464,18 @@
       "enforce_api": false,
       "allowed_deps": ["*"]
     },
+    "sound": {
+      "layer": 3,
+      "owner": "engine",
+      "modules": ["sound", "sound::ambience"],
+      "paths": [
+        "crates/engine/src/sound.rs",
+        "crates/engine/src/sound"
+      ],
+      "api": [],
+      "enforce_api": false,
+      "allowed_deps": ["*"]
+    },
     "hud": {
       "layer": 3,
       "owner": "engine",

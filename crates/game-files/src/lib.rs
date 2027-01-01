@@ -12,6 +12,7 @@ pub mod load_order;
 mod nif;
 pub mod plugin;
 pub mod skeleton;
+pub mod sounds;
 pub mod source;
 pub mod source_names;
 pub mod textures;

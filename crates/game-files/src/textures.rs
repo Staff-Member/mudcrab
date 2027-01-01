@@ -294,12 +294,21 @@ impl GameTextures {
     /// archive that cannot be read is left out and listed by [`Self::unreadable`], so one damaged
     /// mod does not take every other texture with it.
     pub fn open(sources: &TextureSources) -> Result<Self> {
+        Self::open_named(sources, texture_key)
+    }
+
+    /// The same for the files that `key` gives a name: textures are not all that archives hold.
+    /// Of the loose files only the listed textures are known.
+    pub(crate) fn open_named(
+        sources: &TextureSources,
+        named: fn(&str) -> Option<String>,
+    ) -> Result<Self> {
         let read = |path: &PathBuf| -> Result<(Archive, Vec<(String, BsaEntry)>)> {
             let open = || -> Result<_> {
                 let file = File::open(path)?;
                 let entries = bsa::read_entries(&ArchiveSource::from_file(file.try_clone()?)?)?
                     .into_iter()
-                    .filter_map(|entry| texture_key(&entry.name).map(|key| (key, entry)))
+                    .filter_map(|entry| named(&entry.name).map(|key| (key, entry)))
                     .collect();
                 Ok((
                     Archive {
