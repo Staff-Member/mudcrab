@@ -6,11 +6,30 @@ use bevy_rapier3d::prelude::{
     Collider, CollisionGroups, Group, QueryFilter, RapierContext, ShapeCastOptions,
 };
 
+/// So often somebody looks for a way around before they walk on as planned.
+const TRIES: u8 = 4;
+
 #[derive(Default)]
 pub(super) struct Bypass {
     /// Index of the point where the detour rejoins the planned segment.
     pub(super) until: usize,
     retry: f32,
+    /// Looks without a way around, and the corner they were for.
+    tries: u8,
+    gave_up: Option<Vec3>,
+}
+
+impl Bypass {
+    /// Nobody may stand before a door for ever. After some looks they go on, through the leaf if it
+    /// must be.
+    fn blocked(&mut self, corner: Vec3) {
+        self.tries += 1;
+        if self.tries < TRIES {
+            self.retry = 0.35;
+        } else {
+            (self.tries, self.gave_up) = (0, Some(corner));
+        }
+    }
 }
 
 /// Look on both sides, testing the approach, passage and return to the route.
@@ -50,6 +69,12 @@ pub(super) fn wait(
     walking.bypass.retry = (walking.bypass.retry - seconds).max(0.0);
     if walking.bypass.retry > 0.0 {
         return true;
+    }
+    if let Some(corner) = walking.bypass.gave_up {
+        if walking.way.get(walking.next) == Some(&corner) {
+            return false;
+        }
+        walking.bypass.gave_up = None;
     }
     let world = QueryFilter::default()
         .groups(CollisionGroups::new(Group::ALL, GROUP_WORLD))
@@ -95,9 +120,12 @@ pub(super) fn wait(
         let points = points.map(|point| local + point);
         walking.way.splice(next..next, points);
         walking.bypass.until = next + 2;
+        walking.bypass.tries = 0;
     } else {
         // A second obstacle cannot recursively grow the route.
-        walking.bypass.retry = 0.35;
+        let corner = walking.way[next];
+        walking.bypass.blocked(corner);
+        return walking.bypass.gave_up.is_none();
     }
     true
 }
@@ -125,6 +153,18 @@ mod tests {
         assert_eq!(path[0].x.abs(), 96.0);
         assert_eq!(path[1].x, path[0].x);
         assert_eq!(path[2].x, 0.0);
+    }
+
+    #[test]
+    fn nobody_waits_for_ever() {
+        let mut bypass = Bypass::default();
+        for _ in 1..TRIES {
+            bypass.blocked(Vec3::X);
+            assert!(bypass.retry > 0.0 && bypass.gave_up.is_none());
+            bypass.retry = 0.0;
+        }
+        bypass.blocked(Vec3::X);
+        assert_eq!((bypass.retry, bypass.gave_up), (0.0, Some(Vec3::X)));
     }
 
     #[test]
