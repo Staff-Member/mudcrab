@@ -162,7 +162,10 @@ fn converted_parameter_shapes_reach_the_provider_for_each_extension_number() {
                 gap.reason == UnknownReason::Fact("the requested animation variable and type"),
             571 | 572 => gap.reason == UnknownReason::Fact("the spell at this casting source"),
             497 => gap.reason == UnknownReason::ParameterMissing(0),
-            _ => gap.reason == UnknownReason::Function,
+            36 | 407 | 664 | 678 => matches!(gap.reason, UnknownReason::Unsettled(_)),
+            143 => gap.reason == UnknownReason::Fact("the actor's current AI process"),
+            170 => gap.reason == UnknownReason::Function,
+            _ => gap.reason == UnknownReason::Fact("the requested interaction observation"),
         }));
     }
     let functions = sources.facts(&captured);
@@ -734,15 +737,22 @@ fn a_scenario_keeps_directed_facts_distinct_and_preserves_missing_data() {
     ])
     .unwrap()
     .unwrap();
-    let actor = state.actors.get_mut(&a).unwrap();
+    let actor = state.interactions.actors.get_mut(&a).unwrap();
     actor.disease_sources = Some(vec![false, true]);
     actor.crime_faction = Some(FormId(81));
     actor.clothing = Some(25.5);
-    state.actors.entry(b).or_default().crime_faction = Some(FormId(81));
     state
+        .interactions
+        .actors
+        .entry(b)
+        .or_default()
+        .crime_faction = Some(FormId(81));
+    state
+        .interactions
         .clearance
         .insert(b, [Some(0.0), Some(4.0), Some(5.0), Some(6.0)]);
     state
+        .interactions
         .legacy
         .insert(b, HashMap::from([("Old".to_owned(), 1.5)]));
     let mut providers = RuntimeConditions::default();
@@ -811,9 +821,9 @@ fn attack_desire_preserves_direction_and_rejects_bad_inputs() {
         .unwrap();
     let a = FormId(1);
     let b = FormId(2);
-    assert_eq!(state.pairs[&(a, b)].attack_desire, Some(0.0));
-    assert_eq!(state.pairs[&(b, a)].attack_desire, Some(-1.0));
-    assert_eq!(state.pairs[&(a, b)].hostile, None);
+    assert_eq!(state.interactions.pairs[&(a, b)].attack_desire, Some(0.0));
+    assert_eq!(state.interactions.pairs[&(b, a)].attack_desire, Some(-1.0));
+    assert_eq!(state.interactions.pairs[&(a, b)].hostile, None);
 }
 
 #[test]
@@ -1188,6 +1198,7 @@ fn observed_actor_fields_are_local_and_missing_values_can_fall_back() {
     .unwrap();
     let mut conflicting = observed.clone();
     conflicting
+        .interactions
         .actors
         .get_mut(&FormId(INSIDE))
         .unwrap()
@@ -1739,7 +1750,7 @@ fn explicit_loaded_flags_and_relation_codes_are_scoped() {
         (player, a, Relation::Ally),
         (a, player, Relation::Friend),
     ] {
-        let pair = &state.pairs[&(from, to)];
+        let pair = &state.interactions.pairs[&(from, to)];
         assert_eq!(pair.relation, Some(expected));
         assert_eq!(pair.hostile, None);
     }
@@ -3912,7 +3923,7 @@ mod additional_context {
             param.raw = Some(arg);
             param.form = (arg != 0).then_some(FormId(arg));
         }
-        if id == 53 {
+        if matches!(id, 53 | 79) {
             test.parameters[1].text = Some("State".into());
         }
         Functions(facts).function(Call {
@@ -3990,6 +4001,89 @@ mod additional_context {
         live.inputs_mut().remove_reference(id);
         let facts = EngineFacts::new(&db, None, None).with_providers(&live);
         assert!(ask(&facts, 735, INSIDE, 0, 0).is_err());
+    }
+
+    #[test]
+    fn live_interactions_are_directed_and_leave_old_snapshots_intact() {
+        let db = pack();
+        let mut live = RuntimeConditions::default();
+        let a = FormId(INSIDE);
+        let b = FormId(OUTSIDE);
+        let ctx = &mut live.inputs_mut().activity_mut().interactions;
+        ctx.pairs.insert(
+            (a, b),
+            ActorPair {
+                detected: Some(false),
+                hostile: Some(true),
+                attack_desire: Some(2.5),
+                relation: Some(Relation::Friend),
+                threat_ratio: Some(0.5),
+            },
+        );
+        let actor = ctx.actors.entry(a).or_default();
+        actor.diseased = Some(false);
+        actor.clothing = Some(25.0);
+        actor.procedure = Some(7);
+        actor.load = Some((15.0, 14.0));
+        actor.injured = Some(false);
+        actor.speaking = Some(true);
+        actor.intimidatable = Some(false);
+        actor.reaction = Some(4);
+        actor.previous_hands[1] = Some(6);
+        actor.crime_faction = Some(FormId(7));
+        ctx.actors.entry(b).or_default().crime_faction = Some(FormId(7));
+        ctx.camera.target = Some(b);
+        ctx.camera.distance = Some(12.0);
+        ctx.clearance
+            .insert(b, [Some(0.0), Some(1.0), Some(2.0), Some(3.0)]);
+        ctx.effect = Some((a, true));
+        ctx.player_greeter = Some(a);
+        ctx.last_hostile = Some(b);
+        ctx.physical_hit = Some((b, false));
+        ctx.legacy
+            .insert(b, HashMap::from([("State".to_string(), 7.5)]));
+        let snapshot = live.clone();
+        live.inputs_mut().remove_reference(b);
+        let facts = EngineFacts::new(&db, None, None).with_providers(&snapshot);
+        for (f, n, v) in [
+            (45, OUTSIDE, 0.0),
+            (66, OUTSIDE, 2.5),
+            (719, OUTSIDE, 1.0),
+            (449, OUTSIDE, 3.0),
+            (39, 0, 0.0),
+            (41, 0, 25.0),
+            (143, 0, 7.0),
+            (734, 0, 1.0),
+            (645, 0, 0.0),
+            (141, 0, 1.0),
+            (655, 0, 0.0),
+            (305, 0, 4.0),
+            (664, 1, 6.0),
+            (652, OUTSIDE, 1.0),
+            (407, 4, 12.0),
+            (515, 0, 0.0),
+            (516, 0, 1.0),
+            (517, 0, 2.0),
+            (518, 0, 3.0),
+            (724, 0, 1.0),
+            (123, 0, 1.0),
+            (674, 0, 0.0),
+            (79, OUTSIDE, 7.5),
+        ] {
+            assert_eq!(ask(&facts, f, INSIDE, n, 0), Ok(v), "{f}");
+        }
+        assert_eq!(ask(&facts, 678, PLAYER_REFERENCE, OUTSIDE, 0), Ok(1.0));
+        assert!(ask(&facts, 66, OUTSIDE, INSIDE, 0).is_err());
+        let after = EngineFacts::new(&db, None, None).with_providers(&live);
+        for (f, n) in [(66, OUTSIDE), (407, 4), (515, 0), (674, 0), (652, OUTSIDE)] {
+            assert!(ask(&after, f, INSIDE, n, 0).is_err(), "{f}");
+        }
+        let overlay = scenario::console_scenario(&["speaking.200=0"])
+            .unwrap()
+            .unwrap();
+        let observed = facts.with_scenario(overlay);
+        assert_eq!(ask(&observed, 141, INSIDE, 0, 0), Ok(0.0));
+        assert_eq!(ask(&observed, 66, INSIDE, OUTSIDE, 0), Ok(2.5));
     }
 
     #[test]
@@ -4074,6 +4168,29 @@ mod additional_context {
         assert!(ask(&facts, 552, OUTSIDE, 0x888, 0).is_err());
         assert!(ask(&facts, 552, INSIDE, 0x889, 0).is_err());
         assert!(ask(&facts, 454, INSIDE, 0, 0).is_err());
+    }
+
+    #[test]
+    fn absent_packed_selectors_do_not_imply_a_console_default() {
+        let db = pack();
+        let mut live = RuntimeConditions::default();
+        let query = |live: &RuntimeConditions| {
+            let facts = EngineFacts::new(&db, None, None).with_providers(live);
+            Functions(&facts).function(Call {
+                item: &item(98),
+                scope: Scope::default(),
+            })
+        };
+        live.inputs_mut()
+            .activity_mut()
+            .events_context
+            .disabled_controls = Some([true; 7]);
+        assert!(matches!(query(&live), Err(UnknownReason::Unsettled(_))));
+        live.inputs_mut()
+            .activity_mut()
+            .events_context
+            .disabled_controls = Some([false; 7]);
+        assert_eq!(query(&live), Ok(0.0));
     }
 
     #[test]

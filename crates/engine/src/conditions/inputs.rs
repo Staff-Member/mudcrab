@@ -303,22 +303,29 @@ impl RuntimeInputs {
 
     pub(super) fn answer(&self, query: RuntimeQuery<'_>) -> Result<f32, UnknownReason> {
         let subject = || query.scope.subject.ok_or(UnknownReason::NoSubject);
+        let observed = |id| self.activity()?.interactions.actors.get(&id);
         match query.function {
             // IsOverEncumbered (26370), IsOverEncumbered - Actor (25487).
-            734 if !self.loads.is_empty() => {
+            734 => {
+                let id = subject()?;
                 let pair = self
                     .loads
-                    .get(&subject()?)
+                    .get(&id)
+                    .or_else(|| observed(id)?.load.as_ref())
                     .filter(|(weight, limit)| weight.is_finite() && limit.is_finite())
                     .ok_or(UnknownReason::Fact("inventory weight and carry weight"))?;
                 Ok(f32::from(u8::from(pair.0 > pair.1)))
             }
             // GetCurrentAIProcedure (26313). Never interpret an internal package ID as a code.
-            143 if !self.procedures.is_empty() => {
-                let state = self
-                    .procedures
-                    .get(&subject()?)
-                    .ok_or(UnknownReason::Fact("the actor's current AI process"))?;
+            143 => {
+                let id = subject()?;
+                let Some(state) = self.procedures.get(&id) else {
+                    return observed(id)
+                        .and_then(|a| a.procedure)
+                        .filter(|code| (-1..=54).contains(code))
+                        .map(f32::from)
+                        .ok_or(UnknownReason::Fact("the actor's current AI process"));
+                };
                 let selected = match *state {
                     ProcedureState::NoProcess => None,
                     ProcedureState::Running { temporary, current } => temporary.or(current),
@@ -362,6 +369,12 @@ impl RuntimeInputs {
                         .ok_or(UnknownReason::ParameterMissing(0))?
                 };
                 match (query.function, self.variable(id, name)) {
+                    (645, None) => observed(id)
+                        .and_then(|a| a.injured)
+                        .map(|v| f32::from(u8::from(v)))
+                        .ok_or(UnknownReason::Fact(
+                            "the requested animation variable and type",
+                        )),
                     (447, Some(AnimationValue::Float(value))) => Ok(value),
                     (675, Some(AnimationValue::Int(value))) => Ok(single(f64::from(value))),
                     (675 | 645, Some(AnimationValue::Bool(value))) => {

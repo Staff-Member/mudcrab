@@ -133,11 +133,10 @@ impl EngineFacts<'_> {
                 }
                 if !controls.iter().any(|v| *v) {
                     Some(0.0)
-                } else if selectors == [None, None]
-                    || selectors
-                        .into_iter()
-                        .zip(controls)
-                        .any(|(selected, disabled)| selected == Some(1) && disabled)
+                } else if selectors
+                    .into_iter()
+                    .zip(controls)
+                    .any(|(selected, disabled)| selected == Some(1) && disabled)
                 {
                     Some(1.0)
                 } else {

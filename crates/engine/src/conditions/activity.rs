@@ -272,6 +272,8 @@ pub struct ActivityContext {
     pub equipped_spells: HashMap<(FormId, super::SpellSlot), Option<FormId>>,
     /// Additional event, actor and extension inputs for this moment.
     pub events_context: super::EventContext,
+    /// Actor pairs, camera readings and transient interaction events.
+    pub interactions: super::InteractionObservations,
     /// Directed combat target observations (513).
     pub combat_matches: HashMap<(FormId, FormId), bool>,
     /// Combat target keyword observations (707), keyed by actor and keyword.
@@ -380,12 +382,20 @@ impl EngineFacts<'_> {
     }
 
     /// The target of the camera: from the scenario in either of its forms, then the live one.
-    fn camera_target(&self) -> Option<FormId> {
+    pub(super) fn camera_target(&self) -> Option<FormId> {
         let given = self.scenario.as_ref();
         given
             .and_then(|s| s.inputs.activity()?.camera_target)
-            .or_else(|| given?.camera.target)
+            .or_else(|| given?.interactions.camera.target)
             .or_else(|| self.providers?.inputs.activity()?.camera_target)
+            .or_else(|| {
+                self.providers?
+                    .inputs
+                    .activity()?
+                    .interactions
+                    .camera
+                    .target
+            })
     }
 
     pub(super) fn protected_actor(&self, id: FormId) -> Option<bool> {
@@ -522,6 +532,7 @@ impl ActivityContext {
         self.crime_awareness
             .retain(|(victim, actor, _), _| *victim != id && *actor != id);
         self.equipped_spells.retain(|(actor, _), _| *actor != id);
+        self.interactions.remove_reference(id);
         self.events_context.actors.remove(&id);
         self.events_context
             .assistance

@@ -18,7 +18,10 @@ mod scheduler;
 pub use scheduler::{StoryEvent, StoryHistory, StorySchedule};
 mod inputs;
 mod scenario;
-pub use scenario::{ActorObservation, ActorPair, CameraObservation, ConditionScenario, Relation};
+pub use scenario::{
+    ActorObservation, ActorPair, CameraObservation, ConditionScenario, InteractionObservations,
+    Relation,
+};
 mod providers;
 
 pub use inputs::{
@@ -2300,6 +2303,8 @@ impl GameState for EngineFacts<'_> {
         {
             match scenario.answer(self, query) {
                 Err(UnknownReason::Function) => {}
+                Err(UnknownReason::Fact("the requested interaction observation"))
+                    if self.providers.and_then(|p| p.inputs.activity()).is_some() => {}
                 answer => return answer,
             }
         }
@@ -2309,8 +2314,19 @@ impl GameState for EngineFacts<'_> {
         match query.function {
             261 => self.parent_query(query),
             465 | 497 => self.inventory_query(query),
-            447 | 571 | 572 | 645 | 675 => RuntimeInputs::default().answer(query),
-            _ => self.activity_answer(query),
+            143 | 447 | 571 | 572 | 645 | 675 | 734 => RuntimeInputs::default().answer(query),
+            _ => {
+                static EMPTY: std::sync::LazyLock<InteractionObservations> =
+                    std::sync::LazyLock::new(InteractionObservations::default);
+                let readings = self
+                    .providers
+                    .and_then(|p| p.inputs.activity())
+                    .map_or(&*EMPTY, |c| &c.interactions);
+                match readings.answer(self, query) {
+                    Err(UnknownReason::Function) => self.activity_answer(query),
+                    result => result,
+                }
+            }
         }
     }
 
