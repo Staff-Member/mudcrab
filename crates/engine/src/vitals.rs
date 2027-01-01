@@ -16,7 +16,7 @@ use combat_rules::{
 };
 use inventory_rules::effect::Change;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 
 /// The record of the player.
 pub const PLAYER_BASE: u32 = 7;
@@ -69,20 +69,18 @@ impl Vitals {
     }
 
     fn body(&mut self, things: &Things, reference: u32, base: u32) -> Option<&mut Body> {
-        if !self.0.contains_key(&reference) {
-            let (most, _) = things.strength(base)?;
-            let heals = things.heals(base)?;
-            let pools = most.map(Pool::full);
-            self.0.insert(
-                reference,
-                Body {
-                    pools,
-                    heals,
+        let body = match self.0.entry(reference) {
+            Entry::Occupied(body) => body.into_mut(),
+            Entry::Vacant(place) => {
+                let (most, _) = things.strength(base)?;
+                place.insert(Body {
+                    pools: most.map(Pool::full),
+                    heals: things.heals(base)?,
                     lasting: Vec::new(),
-                },
-            );
-        }
-        self.0.get_mut(&reference)
+                })
+            }
+        };
+        Some(body)
     }
 
     /// Takes something away from somebody. Answers what is left, or `None` for somebody unknown.

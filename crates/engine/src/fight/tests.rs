@@ -167,7 +167,7 @@ fn a_guard_takes_stamina() {
     app.add_systems(Update, hold_off);
     let stamina = |app: &App| {
         let pool = app.world().resource::<Vitals>().of(0x14, Vital::Stamina);
-        pool.map(|pool| (1.0 - pool.part()) * 50.0)
+        pool.map(|pool| ((1.0 - pool.part()) * 50.0).round())
     };
     let blow = |blocked| Struck {
         who,

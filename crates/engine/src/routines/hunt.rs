@@ -79,8 +79,7 @@ type Hunters<'w, 's> = Query<
 /// Looks for the way, and faces the other one once they are near.
 pub(super) fn hunt(
     mut commands: Commands,
-    time: Res<Time>,
-    routines: Res<Routines>,
+    (time, routines): (Res<Time>, Res<Routines>),
     origin: Res<RenderOrigin>,
     space: Res<ActiveSpace>,
     config: Res<EngineConfig>,

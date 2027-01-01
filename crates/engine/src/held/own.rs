@@ -23,7 +23,7 @@ use bevy::{
     transform::TransformSystems,
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstanceReady},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const ARMS: &str = "meshes/actors/character/character assets/1stpersonmalebody_1.glb";
 const HANDS: &str = "meshes/actors/character/character assets/1stpersonmalehands_1.glb";
@@ -117,16 +117,8 @@ fn bind_arms(
         warn!("the player's arms are not shown: their model has no skeleton");
         return;
     };
-    // The model does not have the bone of the camera, only the animations do.
-    let above = rules.bone_above(CAMERA_BONE);
-    let above = above.and_then(|above| bones.get(&above.to_lowercase()));
-    let above = above.or_else(|| bones.get(&ANIMATION_ROOT_NODE.to_lowercase()));
-    if let Some(above) = above {
-        let camera = (Name::new("Camera1st [Cam1]"), Transform::default());
-        let camera = commands.spawn((camera, ChildOf(*above))).id();
-        bones.insert(CAMERA_BONE.to_owned(), camera);
-        arms.camera = Some(camera);
-    }
+    add_bones(&mut commands, &mut bones, rules.bones_of_rules());
+    arms.camera = bones.get(CAMERA_BONE).copied();
     debug!("the player's arms have {} bones", bones.len());
     rules.take_bones(&bones);
     arms.bones = bones;
@@ -136,6 +128,35 @@ fn bind_arms(
             commands
                 .entity(mesh)
                 .insert((NotShadowCaster, NoFrustumCulling));
+        }
+    }
+}
+
+/// Adds the bones that only the animations have: the one of the camera, and those between the feet
+/// and the hips that lift the hips to their height. What belongs to them is hung below them.
+fn add_bones<'a>(
+    commands: &mut Commands,
+    bones: &mut HashMap<String, Entity>,
+    of_rules: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+) {
+    let root = bones.get(&ANIMATION_ROOT_NODE.to_lowercase()).copied();
+    let mut added = HashSet::new();
+    for (name, above) in of_rules {
+        let above = above.and_then(|above| bones.get(&above.to_lowercase()));
+        let Some(above) = above.copied().or(root) else {
+            continue;
+        };
+        match bones.get(&name.to_lowercase()) {
+            Some(bone) if added.contains(&above) => {
+                commands.entity(*bone).insert(ChildOf(above));
+            }
+            Some(_) => {}
+            None => {
+                let bone = (Name::new(name.to_owned()), Transform::default());
+                let bone = commands.spawn((bone, ChildOf(above))).id();
+                added.insert(bone);
+                bones.insert(name.to_lowercase(), bone);
+            }
         }
     }
 }
@@ -251,6 +272,35 @@ fn follow_camera(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hips_hang_on_the_bones_that_only_the_animations_have() {
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        let hips = world.spawn(ChildOf(root)).id();
+        let back = world.spawn(ChildOf(hips)).id();
+        let mut bones = HashMap::from([
+            (ANIMATION_ROOT_NODE.to_lowercase(), root),
+            ("hips".to_owned(), hips),
+            ("back".to_owned(), back),
+        ]);
+        let of_rules = [
+            (ANIMATION_ROOT_NODE, None),
+            ("Look", Some(ANIMATION_ROOT_NODE)),
+            ("Turn", Some("Look")),
+            ("Hips", Some("Turn")),
+            ("Back", Some("Hips")),
+            ("Camera1st [Cam1]", Some(ANIMATION_ROOT_NODE)),
+        ];
+        add_bones(&mut world.commands(), &mut bones, of_rules.into_iter());
+        world.flush();
+        let above = |bone: &str| world.get::<ChildOf>(bones[bone]).unwrap().parent();
+        assert_eq!(above("hips"), bones["turn"]);
+        assert_eq!(above("turn"), bones["look"]);
+        assert_eq!(above("look"), root);
+        assert_eq!(above("back"), hips);
+        assert_eq!(above(CAMERA_BONE), root);
+    }
 
     #[test]
     fn the_bone_of_the_camera_comes_to_the_camera() {

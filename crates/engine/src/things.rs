@@ -615,7 +615,7 @@ impl Things {
             (b"RNAM", &RACE.to_le_bytes()),
             (b"AIDT", &temper),
         ];
-        let people = [PLAYER, other].map(|id| (id, Person::read(fields.into_iter())));
+        let people = [PLAYER, other].map(|id| (id, Person::read(fields)));
         Self {
             races: Race::read(&race)
                 .map(|race| (RACE, race))

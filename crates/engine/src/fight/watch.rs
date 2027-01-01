@@ -89,14 +89,16 @@ impl Around<'_, '_> {
     }
 }
 
+/// Those who have nothing to fight.
+type Idle = (Standing, Without<Fighter>, Without<OwnArms>);
+
 /// Looks around for everybody who has nothing to fight, and lets them begin.
 pub(super) fn watch(
     mut commands: Commands,
-    time: Res<Time>,
-    (things, holders): (Res<Things>, Res<Holders>),
+    (time, things, holders): (Res<Time>, Res<Things>, Res<Holders>),
     around: Around,
     players: Query<(Entity, &GlobalTransform, &WalkState), With<PlayerBody>>,
-    idle: Query<(Entity, &Actor, &GlobalTransform), (Standing, Without<Fighter>, Without<OwnArms>)>,
+    idle: Query<(Entity, &Actor, &GlobalTransform), Idle>,
     fighters: Query<(&Actor, &Fighter, &GlobalTransform)>,
     (mut sides, mut waits): (Local<HashMap<u32, Side>>, Local<f32>),
 ) {

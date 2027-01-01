@@ -157,8 +157,10 @@ fn hand_type(hold: Option<Hold>) -> f32 {
 
 /// R draws and puts away, and the left button strikes.
 fn use_hands(
-    keys: Res<ButtonInput<KeyCode>>,
-    buttons: Option<Res<ButtonInput<MouseButton>>>,
+    (keys, buttons): (
+        Res<ButtonInput<KeyCode>>,
+        Option<Res<ButtonInput<MouseButton>>>,
+    ),
     (time, input): (Res<Time<Virtual>>, PlayerInput),
     (things, holders): (Res<Things>, Res<Holders>),
     view: View,

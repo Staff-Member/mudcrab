@@ -537,14 +537,17 @@ impl Behaving {
         self.bones = bones.collect();
     }
 
-    /// The name of the bone to which another one belongs.
-    pub(crate) fn bone_above(&self, bone: &str) -> Option<&str> {
+    /// The names of all bones that the animations move, each with the one to which it belongs. That
+    /// one comes before it.
+    pub(crate) fn bones_of_rules(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
         let skeleton = &self.kind.skeleton;
-        let mut names = skeleton.bone_names.iter();
-        let at = names.position(|name| name.eq_ignore_ascii_case(bone))?;
-        // silent-ok: the first bone belongs to none.
-        let above = usize::try_from(*skeleton.parent_indices.get(at)?).ok()?;
-        skeleton.bone_names.get(above).map(String::as_str)
+        let names = skeleton.bone_names.iter().zip(&skeleton.parent_indices);
+        names.map(|(name, above)| {
+            // silent-ok: the first bone belongs to none.
+            let above = usize::try_from(*above).ok();
+            let above = above.and_then(|above| skeleton.bone_names.get(above));
+            (name.as_str(), above.map(String::as_str))
+        })
     }
 
     /// Whether the rules or a clip said this in this frame.
