@@ -24,5 +24,9 @@ tempfile = "3"
 name = "round_trip"
 required-features = ["sqlite"]
 
+[[example]]
+name = "trial"
+required-features = ["sqlite"]
+
 [lints]
 workspace = true
