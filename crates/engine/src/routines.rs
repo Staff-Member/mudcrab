@@ -8,6 +8,7 @@
 //! a mod manager keeps elsewhere.
 
 mod doors;
+mod hunt;
 mod planner;
 mod seats;
 
@@ -28,6 +29,7 @@ use bevy::prelude::*;
 use color_eyre::eyre::{Result, eyre};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use game_files::detection;
+pub use hunt::Hunts;
 pub use planner::Stand;
 use planner::{Errand, Planner, Space, Table, put};
 use seats::Use;
@@ -142,6 +144,10 @@ struct Seated(Use);
 #[derive(Component)]
 struct Tells(Arc<str>);
 
+/// Where everybody finds out where to go next.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RoutineSet;
+
 pub struct RoutinesPlugin;
 
 impl Plugin for RoutinesPlugin {
@@ -182,7 +188,9 @@ impl Plugin for RoutinesPlugin {
             Update,
             (
                 look_at_the_clock,
+                hunt::begin,
                 hear,
+                hunt::hunt,
                 set_out,
                 (change_cells, walk, slide, vanish)
                     .chain()
@@ -190,6 +198,7 @@ impl Plugin for RoutinesPlugin {
                 tell,
             )
                 .chain()
+                .in_set(RoutineSet)
                 // A cell that loads asks who is alive, so whoever leaves has to be gone by then.
                 .before(CellsArrive),
         );
@@ -332,7 +341,8 @@ type Told<'w, 's> = Query<
         &'static ChildOf,
         &'static mut ActorDrive,
         Option<&'static Seated>,
-        &'static Doing,
+        Option<&'static Doing>,
+        Has<Hunts>,
     ),
     With<Lives>,
 >;
@@ -356,16 +366,19 @@ fn hear(
                 routines.next_look = LOOK;
             }
             Ok(Tell::Way { actor, to, way }) => {
-                let Ok((place, parent, mut drive, seated, doing)) = people.get_mut(actor) else {
+                let Ok((place, parent, mut drive, seated, doing, hunts)) = people.get_mut(actor)
+                else {
                     continue;
                 };
                 // They have been told something else since.
-                if doing.0.stand != to {
+                if !hunts && doing.is_none_or(|doing| doing.0.stand != to) {
                     continue;
                 }
                 drive.speed = 0.0;
                 let (Some((way, leaves)), Ok(root)) = (way, roots.get(parent.parent())) else {
-                    commands.entity(actor).insert(Vanishes);
+                    if !hunts {
+                        commands.entity(actor).insert(Vanishes);
+                    }
                     continue;
                 };
                 let local =
@@ -468,10 +481,18 @@ type People<'w, 's> = Query<
     // Nothing may move a body whose model is still being checked.
     (
         With<Lives>,
+        Without<Hunts>,
         Without<PendingAssetProfile>,
         Without<StreamedCellRoot>,
     ),
 >;
+
+fn place_of(space: &ActiveSpace, config: &EngineConfig) -> Space {
+    match space.interior_cell() {
+        Some(cell) => Space::Interior(cell),
+        None => Space::World(space.exterior_worldspace(config.worldspace_id())),
+    }
+}
 
 /// Sends off everybody whose place has changed.
 #[allow(clippy::too_many_arguments)]
@@ -488,10 +509,7 @@ fn set_out(
         return;
     };
     let is_new = std::mem::take(&mut routines.bypass_change_detection().is_new);
-    let here = match space.interior_cell() {
-        Some(cell) => Space::Interior(cell),
-        None => Space::World(space.exterior_worldspace(config.worldspace_id())),
-    };
+    let here = place_of(&space, &config);
     let inside = matches!(here, Space::Interior(_));
     routines.bypass_change_detection().inside = inside;
     for (entity, id, mut place, global, doing, drive, sits, parent) in &mut people {
@@ -561,7 +579,7 @@ type Walkers<'w, 's> = Query<
         &'static mut Transform,
         &'static mut ActorDrive,
         Option<&'static ActorMovementSpeeds>,
-        &'static Doing,
+        Option<&'static Doing>,
     ),
     (With<Lives>, Without<Sliding>, Without<PendingAssetProfile>),
 >;
@@ -641,7 +659,7 @@ fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers, seats: Se
                 actor.try_despawn();
                 continue;
             }
-            if let Some(how) = &doing.0.seat {
+            if let Some(how) = doing.and_then(|doing| doing.0.seat.as_ref()) {
                 // Whoever still sits there gets up first.
                 if !taken.insert(how.place) {
                     continue;
@@ -669,7 +687,8 @@ fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers, seats: Se
         let ahead = place.rotation.angle_between(wanted) < 1.0;
         // silent-ok: a race without speeds cannot walk, and stays.
         let speed = speeds.map_or(0.0, |speeds| {
-            if doing.0.runs {
+            // Whoever is about nothing goes after somebody.
+            if doing.is_none_or(|doing| doing.0.runs) {
                 speeds.run
             } else {
                 speeds.walk

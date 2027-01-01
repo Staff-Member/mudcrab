@@ -86,6 +86,13 @@ impl Vitals {
         Some(pool.left())
     }
 
+    /// Makes somebody whole again.
+    pub fn heal(&mut self, reference: u32) {
+        for vital in Vital::ALL {
+            self.give(reference, vital, f32::MAX);
+        }
+    }
+
     fn give(&mut self, reference: u32, vital: Vital, amount: f32) -> Option<f32> {
         let pool = self.0.get_mut(&reference)?.pools.get_mut(vital as usize)?;
         pool.give(amount);

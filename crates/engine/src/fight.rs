@@ -1,0 +1,468 @@
+//! Blows: the player draws a weapon and strikes, and whoever is struck strikes back.
+//!
+//! The game's own animation graphs decide when a blow lands: they send `HitFrame` in the middle of
+//! it. The player has the graph of the first person, whose arms are not drawn yet.
+//!
+//! STAND-IN(#1321): everybody who is struck fights back, until one of both is dead or far away.
+//! Nobody starts a fight, calls for help, flees, blocks or shoots. What is worn does not protect
+//! yet, the player strikes with the best weapon that they carry, and all hits count as those of an
+//! attack without power.
+
+use crate::{
+    actor_behavior::{Behaving, Lives, OwnArms},
+    actor_drive::ActorDrive,
+    actors::Actor,
+    objectives::ObjectiveNotice,
+    papyrus_host::PLAYER_REFERENCE,
+    physics::{PlayerBody, PlayerInput},
+    routines::{Hunts, RoutineSet},
+    streaming::PendingAssetProfile,
+    things::{Holders, Things},
+    vitals::{PLAYER_BASE, Vital, Vitals},
+    world::components::{FormId, StreamingCamera},
+};
+use bevy::prelude::*;
+use bevy_rapier3d::prelude::*;
+use combat_rules::{
+    hit::{Blow, Difficulty, Striker, Target, strike},
+    weapon::{Attack, Hold, Weapon},
+};
+use std::f32::consts::PI;
+
+/// Whoever is further away than this is no longer fought.
+const LOST: f32 = 4096.0;
+/// How wide somebody is, in units from the middle, where nothing says it.
+const WIDTH: f32 = 20.0;
+/// How far to each side a blow goes that has no data, in degrees.
+const USUAL_WIDTH: f32 = 35.0;
+/// Seconds between two blows of somebody.
+const PAUSE: [f32; 2] = [0.4, 1.6];
+/// Seconds that somebody takes to fall.
+const FALLS: f32 = 1.3;
+
+/// What the player has in the hands.
+#[derive(Resource, Debug, Default)]
+pub struct Hands {
+    pub drawn: bool,
+}
+
+/// Somebody who fights.
+#[derive(Component, Debug)]
+pub struct Fighter {
+    foe: Entity,
+    weapon: Option<u32>,
+    attack: Option<Attack>,
+    /// Seconds until the next blow.
+    waits: f32,
+}
+
+/// Somebody who falls, with the seconds until they lie.
+#[derive(Component)]
+struct Falls(f32);
+
+/// Lies dead. The body stays as it fell.
+#[derive(Component)]
+pub struct Dead;
+
+/// A blow that reached somebody.
+#[derive(Message, Debug, Clone, Copy)]
+struct Struck {
+    who: Entity,
+    by: Entity,
+    health: f32,
+}
+
+pub struct FightPlugin;
+
+impl Plugin for FightPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Hands>()
+            .add_message::<Struck>()
+            .add_message::<ObjectiveNotice>()
+            .add_systems(
+                Update,
+                (
+                    use_hands,
+                    (player_strikes, others_strike),
+                    suffer,
+                    fight,
+                    fall,
+                    lie,
+                )
+                    .chain()
+                    .before(RoutineSet)
+                    .run_if(resource_exists::<Things>),
+            );
+    }
+}
+
+/// Numbers that look thrown, the same in each run.
+fn dice(seed: &mut u32) -> f32 {
+    *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    (*seed >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// The number that the animations have for the thing in a hand.
+fn hand_type(hold: Option<Hold>) -> f32 {
+    f32::from(hold.map_or(0, |hold| hold as u8))
+}
+
+/// R draws and puts away, and the left button strikes.
+fn use_hands(
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Option<Res<ButtonInput<MouseButton>>>,
+    (time, input): (Res<Time<Virtual>>, PlayerInput),
+    (things, holders): (Res<Things>, Res<Holders>),
+    mut hands: ResMut<Hands>,
+    mut arms: ResMut<OwnArms>,
+) {
+    let Some(arms) = arms.0.as_mut() else { return };
+    if time.is_paused() || !input.moves_player() {
+        return;
+    }
+    let strikes = buttons.is_some_and(|buttons| buttons.just_pressed(MouseButton::Left));
+    if keys.just_pressed(KeyCode::KeyR) || (strikes && !hands.drawn) {
+        hands.drawn = !hands.drawn;
+        let weapon = things.best_weapon(&holders.player);
+        arms.set(
+            "iRightHandType",
+            hand_type(weapon.map(|(_, weapon)| weapon.hold)),
+        );
+        arms.set("iRightHandEquipped", 1.0);
+        arms.send(if hands.drawn { "WeapEquip" } else { "Unequip" });
+    } else if strikes {
+        arms.send("attackStart");
+    }
+}
+
+/// Whether a blow reaches somebody: `to` is the flat way, and `ahead` where the blow goes.
+fn reaches(to: Vec3, ahead: Vec3, reach: f32, width: f32) -> bool {
+    let (to, ahead) = (to.with_y(0.0), ahead.with_y(0.0));
+    to.length() - WIDTH <= reach && to.angle_between(ahead) <= width * PI / 180.0
+}
+
+type Standing = (With<Lives>, Without<Falls>, Without<PendingAssetProfile>);
+
+fn player_strikes(
+    arms: Res<OwnArms>,
+    camera: Query<&GlobalTransform, With<StreamingCamera>>,
+    (player, physics): (Query<Entity, With<PlayerBody>>, ReadRapierContext),
+    others: Query<(Entity, &GlobalTransform), Standing>,
+    (things, holders): (Res<Things>, Res<Holders>),
+    mut struck: MessageWriter<Struck>,
+    mut seed: Local<u32>,
+) {
+    let hits = arms.0.as_ref().is_some_and(|arms| arms.has("HitFrame"));
+    let (true, Ok(view), Ok(player)) = (hits, camera.single(), player.single()) else {
+        return;
+    };
+    let settings = things.fight_settings();
+    let weapon = things
+        .best_weapon(&holders.player)
+        .map(|(_, weapon)| weapon);
+    let (skills, unarmed) = things.fight_skills(PLAYER_BASE).unwrap_or_default();
+    let (from, ahead) = (view.translation(), view.forward().as_vec3());
+    let reach = match &weapon {
+        Some(weapon) => weapon.reach * settings.reach,
+        None => unarmed.reach,
+    };
+    let solid = physics.single().ok(); // silent-ok: without solid things nothing is between.
+    let near = others.iter().filter_map(|(entity, place)| {
+        let to = place.translation() - from;
+        // From the knees to over the head.
+        let is_level = (-250.0..120.0).contains(&to.y);
+        (is_level && reaches(to, ahead, reach, USUAL_WIDTH)).then_some((entity, to))
+    });
+    let nearest = near.min_by(|a, b| a.1.length().total_cmp(&b.1.length()));
+    let Some((who, to)) = nearest else { return };
+    let middle = to + Vec3::Y * 70.0;
+    if let (Some(solid), Ok(way)) = (solid, Dir3::new(middle)) {
+        let filter = QueryFilter::default().exclude_rigid_body(player);
+        let hit = solid.cast_ray(from, *way, middle.length() - WIDTH, true, filter);
+        if hit.is_some() {
+            return;
+        }
+    }
+    let skill =
+        |number: Option<usize>| number.and_then(|number| skills.get(number.checked_sub(6)?));
+    let striker = Striker {
+        is_player: true,
+        // silent-ok: bare hands have no skill.
+        skill: skill(weapon.and_then(|weapon| weapon.skill))
+            .copied()
+            .unwrap_or(0.0),
+        unarmed: unarmed.damage,
+        critical: 0.0,
+    };
+    let blow = Blow {
+        weapon,
+        mult: 1.0,
+        is_power: false,
+        is_sneak: false,
+        dice: dice(&mut seed),
+    };
+    let harm = strike(
+        &striker,
+        &blow,
+        &Target::default(),
+        Difficulty::default(),
+        settings,
+    );
+    struck.write(Struck {
+        who,
+        by: player,
+        health: harm.health,
+    });
+}
+
+fn others_strike(
+    fighters: Query<(Entity, &Actor, &Fighter, &Behaving, &GlobalTransform), Standing>,
+    places: Query<(&GlobalTransform, Has<PlayerBody>)>,
+    things: Res<Things>,
+    mut struck: MessageWriter<Struck>,
+    mut seed: Local<u32>,
+) {
+    for (by, actor, fighter, behaving, at) in &fighters {
+        let (true, Ok((to, is_player))) = (behaving.has("HitFrame"), places.get(fighter.foe))
+        else {
+            continue;
+        };
+        let settings = things.fight_settings();
+        let (skills, unarmed) = things.fight_skills(actor.base_form_id).unwrap_or_default();
+        let weapon = fighter.weapon.and_then(|form| things.weapon(form)).copied();
+        let reach = weapon.map_or(unarmed.reach, |weapon| weapon.reach * settings.reach);
+        let attack = fighter.attack.as_ref();
+        let width = attack.map_or(USUAL_WIDTH, |attack| attack.width.max(1.0));
+        let to = to.translation() - at.translation();
+        if !reaches(to, at.forward().as_vec3(), reach + WIDTH, width) {
+            continue;
+        }
+        let skill = weapon.and_then(|weapon| skills.get(weapon.skill?.checked_sub(6)?));
+        let striker = Striker {
+            is_player: false,
+            skill: skill.copied().unwrap_or(0.0), // silent-ok: bare hands have no skill.
+            unarmed: unarmed.damage,
+            critical: 0.0,
+        };
+        let blow = Blow {
+            weapon,
+            mult: attack.map_or(1.0, |attack| attack.damage_mult),
+            is_power: false,
+            is_sneak: false,
+            dice: dice(&mut seed),
+        };
+        let target = Target {
+            is_player,
+            ..Target::default()
+        };
+        let harm = strike(&striker, &blow, &target, Difficulty::default(), settings);
+        struck.write(Struck {
+            who: fighter.foe,
+            by,
+            health: harm.health,
+        });
+    }
+}
+
+type Sufferers<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Actor,
+        &'static FormId,
+        Option<&'static mut Behaving>,
+        Has<Fighter>,
+    ),
+    Without<Dead>,
+>;
+
+/// Takes the health away, and lets whoever is struck answer.
+fn suffer(
+    mut commands: Commands,
+    mut blows: MessageReader<Struck>,
+    mut sufferers: Sufferers,
+    players: Query<(), With<PlayerBody>>,
+    things: Res<Things>,
+    mut vitals: ResMut<Vitals>,
+) {
+    for blow in blows.read() {
+        if players.contains(blow.who) {
+            let player = (PLAYER_REFERENCE, PLAYER_BASE);
+            let left = vitals.take(&things, player, Vital::Health, blow.health);
+            debug!("the player loses {:.1} and has {left:?}", blow.health);
+            continue;
+        }
+        let Ok((actor, id, behaving, fights)) = sufferers.get_mut(blow.who) else {
+            continue;
+        };
+        let who = (id.0, actor.base_form_id);
+        let Some(left) = vitals.take(&things, who, Vital::Health, blow.health) else {
+            debug!("{:08X} cannot be hurt: its strength is not known", id.0);
+            continue;
+        };
+        debug!("{:08X} loses {:.1} and has {left:.1}", id.0, blow.health);
+        let mut sufferer = commands.entity(blow.who);
+        let (may_die, is_essential) = things.may_die(actor.base_form_id);
+        let by_player = players.contains(blow.by);
+        if left <= 0.0 && (may_die || by_player) && !is_essential {
+            sufferer.insert(Falls(FALLS)).remove::<(Fighter, Hunts)>();
+            if let Some(mut behaving) = behaving {
+                for event in ["DeathAnim", "deathStart"] {
+                    behaving.send(event);
+                }
+            }
+            continue;
+        }
+        if left <= 0.0 {
+            // STAND-IN(#1321): they should kneel for a while. Here they only give up.
+            vitals.heal(id.0);
+            sufferer.remove::<(Fighter, Hunts)>();
+            continue;
+        }
+        if let Some(mut behaving) = behaving {
+            behaving.set("staggerMagnitude", 0.1);
+            behaving.send("staggerStart");
+        }
+        if !fights {
+            let weapon = things.own_weapon(actor.base_form_id);
+            let reach = weapon
+                .and_then(|form| things.weapon(form))
+                .map(|it| it.reach);
+            let reach = reach.map_or(100.0, |reach| reach * things.fight_settings().reach);
+            sufferer.insert((
+                Fighter {
+                    foe: blow.by,
+                    weapon,
+                    attack: None,
+                    waits: -1.0,
+                },
+                Hunts::new(blow.by, reach * 0.8 + WIDTH),
+            ));
+        }
+    }
+}
+
+type Fighting<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Actor,
+        &'static FormId,
+        &'static mut Fighter,
+        &'static mut Hunts,
+        &'static mut Behaving,
+        &'static GlobalTransform,
+    ),
+    Standing,
+>;
+
+/// Everybody who fights draws, comes near and strikes.
+fn fight(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut fighters: Fighting,
+    places: Query<&GlobalTransform>,
+    things: Res<Things>,
+    vitals: Res<Vitals>,
+    mut seed: Local<u32>,
+) {
+    for (entity, actor, id, mut fighter, mut hunts, mut behaving, at) in &mut fighters {
+        let gone = places.get(fighter.foe).map_or(true, |foe| {
+            foe.translation().distance(at.translation()) > LOST
+        });
+        let beaten = vitals
+            .of(PLAYER_REFERENCE, Vital::Health)
+            .is_some_and(|health| health.is_empty());
+        if gone || beaten {
+            behaving.send("Unequip");
+            commands.entity(entity).remove::<(Fighter, Hunts)>();
+            continue;
+        }
+        // The first time: the weapon comes out.
+        if fighter.waits < 0.0 {
+            let hold = fighter.weapon.and_then(|form| things.weapon(form));
+            behaving.set("iRightHandType", hand_type(hold.map(|weapon| weapon.hold)));
+            behaving.set("iRightHandEquipped", 1.0);
+            behaving.send("WeapEquip");
+            fighter.waits = 1.5;
+            continue;
+        }
+        if behaving.has("attackStop") {
+            hunts.stays = false;
+        }
+        fighter.waits = (fighter.waits - time.delta_secs()).max(0.0);
+        let Ok(foe) = places.get(fighter.foe) else {
+            continue;
+        };
+        let to = foe.translation() - at.translation();
+        let is_near = reaches(to, at.forward().as_vec3(), hunts.near, USUAL_WIDTH);
+        if fighter.waits > 0.0 || !is_near {
+            continue;
+        }
+        *seed ^= id.0;
+        let attack = things.attack(actor.race_id, dice(&mut seed)).cloned();
+        let event = attack
+            .as_ref()
+            .map_or("attackStart", |attack| &attack.event);
+        behaving.send(event);
+        fighter.attack = attack;
+        fighter.waits = 1.2 + PAUSE[0] + (PAUSE[1] - PAUSE[0]) * dice(&mut seed);
+        hunts.stays = true;
+    }
+}
+
+/// The dead lie as they fell, and can be searched.
+fn fall(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut falling: Query<(Entity, &Actor, &FormId, &mut Falls, Option<&mut ActorDrive>)>,
+    mut things: ResMut<Things>,
+) {
+    for (entity, actor, id, mut falls, drive) in &mut falling {
+        if let Some(mut drive) = drive
+            && drive.speed != 0.0
+        {
+            drive.speed = 0.0;
+        }
+        falls.0 -= time.delta_secs();
+        if falls.0 <= 0.0 {
+            things
+                .bypass_change_detection()
+                .lay_down(id.0, actor.base_form_id);
+            commands
+                .entity(entity)
+                .remove::<(Falls, Lives)>()
+                .insert((Dead, crate::things::Usable));
+        }
+    }
+}
+
+/// Somebody who was killed before lies dead again when their cell comes back.
+fn lie(
+    mut commands: Commands,
+    fresh: Query<(Entity, &FormId), (Added<Behaving>, With<Lives>, Without<Falls>)>,
+    vitals: Res<Vitals>,
+    mut behaving: Query<&mut Behaving>,
+) {
+    for (entity, id) in &fresh {
+        let health = vitals.of(id.0, Vital::Health);
+        if !health.is_some_and(|health| health.is_empty()) {
+            continue;
+        }
+        if let Ok(mut behaving) = behaving.get_mut(entity) {
+            for event in ["DeathAnim", "deathStart"] {
+                behaving.send(event);
+            }
+        }
+        commands.entity(entity).insert(Falls(FALLS));
+    }
+}
+
+/// The weapon that somebody takes out of what they have.
+pub(crate) fn best(things: &Things, forms: impl Iterator<Item = u32>) -> Option<(u32, Weapon)> {
+    let weapons = forms.filter_map(|form| Some((form, *things.weapon(form)?)));
+    weapons
+        .filter(|(_, weapon)| !weapon.hold.shoots() && weapon.hold != Hold::Hands)
+        .max_by(|(_, a), (_, b)| a.damage.total_cmp(&b.damage))
+}

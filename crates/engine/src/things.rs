@@ -34,7 +34,10 @@ use bevy_rapier3d::prelude::{
     Collider, ColliderDisabled, CollisionGroups, Group, QueryFilter, ReadRapierContext,
 };
 use color_eyre::eyre::{Result, eyre};
-use combat_rules::actor::{Class, Race, SKILLS, Three};
+use combat_rules::{
+    actor::{Class, Race, SKILLS, Three},
+    weapon::{Attack, Weapon},
+};
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use inventory_rules::{
     book::Book,
@@ -164,6 +167,9 @@ pub struct Things {
     outfits: HashMap<u32, Vec<u32>>,
     races: HashMap<u32, Race>,
     classes: HashMap<u32, Class>,
+    /// By the races.
+    attacks: HashMap<u32, Vec<Attack>>,
+    weapons: HashMap<u32, Weapon>,
     fight: combat_rules::Settings,
     /// By their references.
     placed: HashMap<u32, Lies>,
@@ -173,6 +179,13 @@ pub struct Things {
     /// What the player has at the start, and how much they can carry and still run.
     start: Inventory,
     limit: Option<f32>,
+}
+
+/// How bare hands strike.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Unarmed {
+    pub reach: f32,
+    pub damage: f32,
 }
 
 #[derive(Resource)]
@@ -206,7 +219,7 @@ pub struct ScriptMoved(pub ItemsMoved);
 
 /// What the player can take or open.
 #[derive(Component, Debug)]
-struct Usable;
+pub(crate) struct Usable;
 
 /// Whether the player carries too much to run.
 #[derive(Resource, Debug, Default, PartialEq, Eq)]
@@ -324,6 +337,14 @@ impl Things {
                 }
             })?;
         }
+        each("WEAP", &mut |id, record| {
+            let of = |tag: &[u8; 4]| fields(record).find(|(found, _)| found == tag);
+            if let (Some((_, data)), Some((_, looks))) = (of(b"DATA"), of(b"DNAM")) {
+                let critical = of(b"CRDT").map(|(_, data)| data);
+                let weapon = Weapon::read(data, looks, critical);
+                things.weapons.extend(weapon.map(|weapon| (id, weapon)));
+            }
+        })?;
         each("CONT", &mut |id, record| {
             things
                 .containers
@@ -364,6 +385,16 @@ impl Things {
             let data = fields(record).find(|(tag, _)| *tag == b"DATA");
             let race = data.and_then(|(_, data)| Race::read(data));
             things.races.extend(race.map(|race| (id, race)));
+            let mut attacks = Vec::new();
+            let mut looks = None;
+            for (tag, data) in fields(record) {
+                match tag {
+                    b"ATKD" => looks = Some(data),
+                    b"ATKE" => attacks.extend(looks.take().and_then(|it| Attack::read(it, data))),
+                    _ => {}
+                }
+            }
+            things.attacks.insert(id, attacks);
         })?;
         each("CLAS", &mut |id, record| {
             let data = fields(record).find(|(tag, _)| *tag == b"DATA");
@@ -522,6 +553,67 @@ impl Things {
     pub fn heals(&self, base: u32) -> Option<Three> {
         let race = person::stats(self, base)?.race?;
         self.races.get(&race).map(|race| race.heals)
+    }
+
+    /// The skills of somebody, and how their bare hands strike.
+    pub fn fight_skills(&self, base: u32) -> Option<([f32; SKILLS], Unarmed)> {
+        let (_, skills) = self.strength(base)?;
+        let race = self.races.get(&person::stats(self, base)?.race?)?;
+        let hands = Unarmed {
+            reach: race.unarmed_reach,
+            damage: race.unarmed_damage,
+        };
+        Some((skills, hands))
+    }
+
+    /// Whether somebody can be killed by anybody, and whether nobody can kill them.
+    pub fn may_die(&self, base: u32) -> (bool, bool) {
+        let stats = person::stats(self, base);
+        stats.map_or((true, false), |it| (!it.is_protected, it.is_essential))
+    }
+
+    pub fn weapon(&self, form: u32) -> Option<&Weapon> {
+        self.weapons.get(&form)
+    }
+
+    /// The best weapon among some things.
+    pub fn best_weapon(&self, holds: &Inventory) -> Option<(u32, Weapon)> {
+        crate::fight::best(self, holds.stacks().iter().map(|stack| stack.form))
+    }
+
+    /// The weapon that somebody fights with.
+    pub fn own_weapon(&self, base: u32) -> Option<u32> {
+        let holds = person::belongings(self, base);
+        self.best_weapon(&holds).map(|(form, _)| form)
+    }
+
+    /// One of the blows of a race. `dice` is from 0 to 1.
+    pub fn attack(&self, race: u32, dice: f32) -> Option<&Attack> {
+        let all = self.attacks.get(&race)?;
+        let is_plain = |attack: &&Attack| {
+            let other = ["left", "sprint", "dual", "bow"];
+            !attack.is_bash && !attack.is_power && !other.iter().any(|it| attack.event.contains(it))
+        };
+        let plain: Vec<_> = all.iter().filter(is_plain).collect();
+        let whole: f32 = plain.iter().map(|attack| attack.chance).sum();
+        let mut left = dice * whole;
+        for attack in &plain {
+            left -= attack.chance;
+            if left <= 0.0 {
+                return Some(attack);
+            }
+        }
+        plain.last().copied()
+    }
+
+    /// Lets somebody who died just now be searched.
+    pub fn lay_down(&mut self, reference: u32, base: u32) {
+        let lies = Lies {
+            base,
+            count: 1,
+            owner: None,
+        };
+        self.placed.entry(reference).or_insert(lies);
     }
 
     pub fn fight_settings(&self) -> &combat_rules::Settings {

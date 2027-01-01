@@ -33,6 +33,7 @@ pub mod doors;
 pub mod emittance;
 pub mod exit_reason;
 pub mod extensions;
+pub mod fight;
 pub mod fingerprint;
 pub mod focus_pause;
 pub mod frame_budget;

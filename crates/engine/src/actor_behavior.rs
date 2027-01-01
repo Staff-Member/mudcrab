@@ -258,12 +258,16 @@ impl Kinds {
 
     /// The first call for a project starts reading it.
     fn of(&mut self, actor: &Actor) -> Option<Slot> {
-        let project = self.projects.get(&(actor.race_id, actor.sex))?;
+        let project = self.projects.get(&(actor.race_id, actor.sex))?.clone();
+        Some(self.project(&project))
+    }
+
+    fn project(&mut self, project: &str) -> Slot {
         if let Some(slot) = self.slots.get(project) {
-            return Some(slot.clone());
+            return slot.clone();
         }
         let slot = Slot::default();
-        self.slots.insert(project.clone(), slot.clone());
+        self.slots.insert(project.to_owned(), slot.clone());
         let folder = |project: &str| {
             project
                 .rsplit_once('\\')
@@ -275,7 +279,7 @@ impl Kinds {
             .collect();
         others.sort();
         others.dedup();
-        let (files, project, result) = (self.files.clone(), project.clone(), slot.clone());
+        let (files, project, result) = (self.files.clone(), project.to_owned(), slot.clone());
         let read = async move {
             let kind = match Kind::read(&files, &project, &others) {
                 Ok(kind) => Some(Arc::new(kind)),
@@ -288,7 +292,7 @@ impl Kinds {
             let _ = result.set(kind);
         };
         AsyncComputeTaskPool::get().spawn(read).detach();
-        Some(slot)
+        slot
     }
 }
 
@@ -315,6 +319,35 @@ pub struct Behaving {
     /// Where each clip was in the last frame.
     clocks: HashMap<NodeId, f32>,
     moments: Vec<String>,
+    /// The events that the rules sent in this frame.
+    sent: Vec<u32>,
+}
+
+/// What the player's own arms do. They have the rules of the first person.
+///
+/// STAND-IN(#1321): they are not drawn. They only say when a blow lands.
+#[derive(Resource, Default)]
+pub struct OwnArms(pub Option<Behaving>);
+
+const OWN_ARMS: &str = "meshes\\actors\\character\\_1stperson\\firstperson.hkx";
+
+fn raise_arms(
+    time: Res<Time>,
+    mut kinds: ResMut<Kinds>,
+    mut arms: ResMut<OwnArms>,
+    mut slot: Local<Option<Slot>>,
+) {
+    if let Some(arms) = &mut arms.0 {
+        arms.step(0.0, time.delta_secs());
+        return;
+    }
+    let slot = slot.get_or_insert_with(|| kinds.project(OWN_ARMS));
+    if let Some(Some(kind)) = slot.get() {
+        let mut behaving = Behaving::new(kind.clone(), Vec::new(), 0.0);
+        behaving.set("IsPlayer", 1.0);
+        behaving.set("IsNPC", 0.0);
+        arms.0 = Some(behaving);
+    }
 }
 
 #[derive(Resource)]
@@ -337,6 +370,7 @@ impl Plugin for ActorBehaviorPlugin {
                 .ok_or_else(|| eyre!("the game is not found"))?;
             Kinds::open(&data, &database)
         };
+        app.init_resource::<OwnArms>();
         app.insert_resource(ReadingKinds(Some(std::thread::spawn(read))))
             .add_systems(
                 Update,
@@ -344,6 +378,7 @@ impl Plugin for ActorBehaviorPlugin {
                     receive_kinds.run_if(resource_exists::<ReadingKinds>),
                     (
                         take_over,
+                        raise_arms,
                         animate_actors,
                         leave_converted_clips,
                         place_bones,
@@ -447,17 +482,12 @@ fn take_over(
         }
         commands.entity(entity).insert((
             StillConverted,
-            Behaving {
-                player: kind.player(),
+            Behaving::new(
                 kind,
                 bones,
-                placed: Vec::new(),
-                moves: false,
-                clocks: HashMap::new(),
-                moments: Vec::new(),
                 // Longer than the longest idle that people start with.
-                ahead: reference.map_or(0.0, |reference| idle_start(reference.0, 10.0)),
-            },
+                reference.map_or(0.0, |reference| idle_start(reference.0, 10.0)),
+            ),
         ));
     }
 }
@@ -489,6 +519,37 @@ fn animate_actors(time: Res<Time>, mut actors: Query<(Option<&ActorDrive>, &mut 
 }
 
 impl Behaving {
+    fn new(kind: Arc<Kind>, bones: Vec<Option<Entity>>, ahead: f32) -> Self {
+        Self {
+            player: kind.player(),
+            kind,
+            bones,
+            placed: Vec::new(),
+            moves: false,
+            ahead,
+            clocks: HashMap::new(),
+            moments: Vec::new(),
+            sent: Vec::new(),
+        }
+    }
+
+    /// Whether the rules or a clip said this in this frame.
+    pub fn has(&self, word: &str) -> bool {
+        let event = self.kind.rules.graph.event(word);
+        event.is_some_and(|event| self.sent.contains(&event))
+            || self
+                .moments
+                .iter()
+                .any(|moment| moment.eq_ignore_ascii_case(word))
+    }
+
+    /// Sets a value of the game's data. Rules that do not have it do nothing.
+    pub(crate) fn set(&mut self, variable: &str, value: f32) {
+        if let Some(variable) = self.kind.rules.graph.variable(variable) {
+            self.player.set(variable, value);
+        }
+    }
+
     /// The words that the clips passed in this frame, such as `FootLeft`.
     pub fn moments(&self) -> &[String] {
         &self.moments
@@ -526,6 +587,8 @@ impl Behaving {
             .update(&kind.rules, seconds + self.ahead, |path| {
                 kind.clip(path).map(|clip| clip.duration_seconds)
             });
+        self.sent.clear();
+        self.sent.extend(update.sent.iter().map(|sent| sent.event));
         self.placed.clear();
         // Until the first clips are read, the body keeps its pose.
         if update.clips.is_empty() {
