@@ -4896,6 +4896,13 @@ mod tests {
             vitals::{Vital, Vitals},
         };
         let connection = pack_with_items();
+        let plain = || vec![(*b"ACBS", acbs(false, 0)), (*b"RNAM", link(NORD))];
+        let replace = |fields| {
+            let delete = "DELETE FROM records WHERE form_id = ?1";
+            connection.execute(delete, [MERCHANT]).unwrap();
+            insert(&connection, MERCHANT, "NPC_", fields);
+        };
+        replace(plain());
         let things = Things::two_people(MERCHANT, 0);
         let mut vitals = Vitals::default();
         let actor = FormId(ALIVE);
@@ -4922,6 +4929,22 @@ mod tests {
             assert_eq!(facts.actor_value_part(actor, 23), None);
             assert_eq!(facts.actor_value(actor, 26), Some(stamina));
         }
+        // An ability changes the stamina, and the pool does not know it.
+        const VIGOR: u32 = 0x1F0;
+        const STRENGTH: u32 = 0x1F1;
+        let mut effect = vec![0; 152];
+        effect[0x44..0x48].copy_from_slice(&26_i32.to_le_bytes());
+        effect[0x58..0x5C].copy_from_slice(&(-1_i32).to_le_bytes());
+        insert(&connection, VIGOR, "MGEF", vec![(*b"DATA", effect)]);
+        let mut ability = vec![0; 36];
+        ability[SPELL_TYPE] = 4;
+        let ability = vec![(*b"SPIT", ability), (*b"EFID", link(VIGOR))];
+        insert(&connection, STRENGTH, "SPEL", ability);
+        let mut strong = plain();
+        strong.push((*b"SPLO", link(STRENGTH)));
+        replace(strong);
+        let facts = EngineFacts::new(&connection, None, None).with_providers(&hurt);
+        assert_eq!(facts.actor_value(actor, 26), None);
     }
 
     #[test]
