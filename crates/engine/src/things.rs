@@ -923,6 +923,12 @@ impl Things {
         Some(self.armor(worn, &skills, true).0)
     }
 
+    /// The armour that the player wears, and how many things protect.
+    pub fn players_protection(&self, holders: &Holders) -> Option<(f32, u8)> {
+        let (skills, _) = self.fight_skills(PLAYER)?;
+        Some(self.armor(holders.worn.forms(), &skills, true))
+    }
+
     /// The armour of some things with these skills, and how many of them protect.
     pub fn armor(
         &self,

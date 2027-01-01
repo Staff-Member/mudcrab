@@ -137,8 +137,13 @@ pub struct Fighter {
     /// Seconds since somebody struck them.
     calm: f32,
     flees: bool,
-    /// Seconds until they choose another place to go to, while they flee or search.
+    /// Where they go instead of to the other one, in the coordinates of the game, while they flee or
+    /// search.
+    goes: Option<[f32; 3]>,
+    /// Seconds until they choose another place.
     until: f32,
+    /// The other one is lost.
+    gives_up: bool,
 }
 
 /// Somebody who falls, with the seconds until they lie.
@@ -675,6 +680,8 @@ fn take_up(things: &Things, base: u32, foe: Entity) -> (Fighter, Hunts) {
         // Nobody has struck them yet.
         calm: f32::INFINITY,
         flees: false,
+        goes: None,
+        gives_up: false,
         until: 0.0,
     };
     (fighter, Hunts::new(foe, reach * 0.8 + WIDTH))
@@ -804,10 +811,14 @@ fn fight(
         let gone = places.get(fighter.foe).map_or(true, |(foe, is_player)| {
             !is_player && foe.translation().distance(at.translation()) > LOST
         });
-        if gone || vitals.player_is_dead() {
+        if gone || fighter.gives_up || vitals.player_is_dead() {
             behaving.send("Unequip");
             commands.entity(entity).remove::<(Fighter, Hunts)>();
             continue;
+        }
+        if hunts.goes != fighter.goes {
+            hunts.goes = fighter.goes;
+            hunts.stays &= fighter.goes.is_none();
         }
         fighter.since += seconds;
         let guarded = fighter.guards > 0.0;
