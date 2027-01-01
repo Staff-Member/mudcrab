@@ -3942,7 +3942,7 @@ mod additional_context {
         a.last_idle = Some(Some(FormId(600)));
         a.known_shouts = Some(HashSet::from([FormId(601)]));
         a.permanent_values.insert(24, 110.0);
-        a.legacy_variables.insert("State".into(), -2.0);
+        a.script_variables.insert("State".into(), -2.0);
         a.animation_action = Some(4);
         a.warning_list = Some(Some(FormId(602)));
         a.killer_object = Some(None);

@@ -29,7 +29,7 @@ pub struct ActorContext {
     /// Complete readings per base effect, in active-effect iteration order.
     pub magnitudes: HashMap<FormId, Vec<f32>>,
     pub permanent_values: HashMap<i32, f32>,
-    pub legacy_variables: HashMap<String, f32>,
+    pub script_variables: HashMap<String, f32>,
     pub known_shouts: Option<HashSet<FormId>>,
     pub last_idle: Option<Option<FormId>>,
     /// Form list used by the current guard warning procedure (23450).
@@ -106,7 +106,7 @@ impl EngineFacts<'_> {
                     c.events_context
                         .actors
                         .get(&id)?
-                        .legacy_variables
+                        .script_variables
                         .get(name)
                         .copied()
                 })

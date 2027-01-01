@@ -1176,7 +1176,7 @@ impl ActivityContext {
                 .actors
                 .entry(id(actor)?)
                 .or_default()
-                .legacy_variables
+                .script_variables
                 .insert((*name).into(), number()?)
                 .is_some(),
             ["warmth", actor] => ctx
