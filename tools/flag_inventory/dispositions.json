@@ -19510,19 +19510,16 @@
       "reason": "SLSF2 bit 24 (Multi_Layer_Parallax, flag 56): the engine reads it only to rank the multilayer parallax technique, which is not implemented."
     },
     "NIF.SLSF2.bit25": {
-      "disposition": "system-not-implemented",
+      "disposition": "partial",
       "evidence": [
         {
-          "anchor": "output[\"extras\"][\"openSkyrim\"][\"shaderFlags2\"] = serde_json::json!(material.shader_flags_2);",
-          "path": "crates/converter/src/material.rs"
-        },
-        {
-          "anchor": "\"shaderFlags2\": material.shader_flags_2,",
-          "path": "crates/converter/src/material.rs"
+          "anchor": "let soft = flags_2 & SLSF2_SOFT_LIGHTING != 0 && flags_1 & SLSF1_MODEL_SPACE == 0;",
+          "path": "crates/engine/src/nif_material/retail.rs"
         }
       ],
+      "issue": "#362",
       "owner": "Mudcrab maintainers",
-      "reason": "SLSF2 bit 25 (Soft_Lighting) is preserved in shaderFlags2 metadata, but the corresponding shader/render feature is not implemented in engine."
+      "reason": "SLSF2 bit 25 (Soft_Lighting): the engine reads it and lets light reach around leaves. Surfaces with model-space normals, which skin has, do not take it yet."
     },
     "NIF.SLSF2.bit26": {
       "disposition": "system-not-implemented",

@@ -308,8 +308,8 @@ fn turn(
         Ok(look) => source.weather = Some(look),
         Err(error) => warn!("the sky keeps its look: {error}"),
     }
-    // silent-ok: a look that cannot be read was never shown, and nothing fades out.
     let before =
+        // silent-ok: a look that cannot be read was never shown, and nothing fades out.
         from.and_then(|turn| WeatherSky::from_weather(turn.from.0, &turn.from.1, timing).ok());
     let before = before.map(|before| (before, share));
     if let Some(mut image_space) = image_space {

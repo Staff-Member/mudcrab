@@ -135,6 +135,7 @@ impl Maps for WalkMaps {
         let map = self.records.get(&id).and_then(|record| {
             read_map(record)
                 .inspect_err(|error| warn!("nobody walks on the map {id:08X}: {error:#}"))
+                // silent-ok: it is logged above.
                 .ok()
         });
         let mut unpacked = self.unpacked.borrow_mut();
