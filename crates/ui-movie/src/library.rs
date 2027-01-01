@@ -38,7 +38,7 @@ pub struct Library {
     words: HashMap<String, String>,
 }
 
-/// The name of a file without its folders, in small letters.
+/// The name of a file without its folders, in small letters. No two movies share one.
 fn key(name: &str) -> String {
     let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
     name.to_ascii_lowercase()
@@ -53,7 +53,7 @@ impl Library {
     ) -> (Self, Vec<String>) {
         let mut library = Self::default();
         let mut problems = Vec::new();
-        let mut wanted: Vec<String> = names.iter().map(|name| key(name)).collect();
+        let mut wanted: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
         match read("fontconfig.txt") {
             Ok(config) => wanted.extend(library.read_fonts(&String::from_utf8_lossy(&config))),
             Err(problem) => problems.push(problem),
@@ -63,12 +63,14 @@ impl Library {
             Err(problem) => problems.push(problem),
         }
         let mut asked = HashSet::new();
-        while let Some(name) = wanted.pop() {
-            let name = key(&name);
+        while let Some(path) = wanted.pop() {
+            let name = key(&path);
             if !asked.insert(name.clone()) {
                 continue;
             }
-            let movie = read(&name)
+            // The movies of some parts are in a folder of their own.
+            let path = path.replace('\\', "/").to_ascii_lowercase();
+            let movie = read(&path)
                 .and_then(|bytes| Movie::read(&bytes).map_err(|error| format!("{name}: {error}")));
             match movie {
                 Ok(movie) => {
