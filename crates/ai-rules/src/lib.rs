@@ -3,3 +3,4 @@
 
 pub mod package;
 pub mod walk_map;
+pub mod way;
