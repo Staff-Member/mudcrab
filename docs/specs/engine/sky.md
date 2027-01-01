@@ -4,7 +4,8 @@ The engine draws Skyrim's daytime sky as a gradient dome around the world camera
 world to meet it (`crates/engine/src/sky.rs`, `crates/engine/src/shaders/sky.wgsl`). The
 weather's cloud layers are drawn over the dome (`crates/engine/src/clouds.rs`). The sun, its glare,
 the moons and the stars are drawn between the two (`crates/engine/src/sky_bodies.rs`). The weather
-changes by region and climate (`crates/engine/src/weather.rs`).
+changes by region and climate (`crates/engine/src/weather.rs`), and lets rain and snow fall around
+the camera (`crates/engine/src/precipitation.rs`).
 
 ## What vanilla does
 
@@ -152,6 +153,7 @@ that finding: verified, inferred or unverified.
   hidden: it is drawn with the sky and cut by the land (STAND-IN #891).
 - The climate's own star model, and the sizes and speeds of the moons and stars from the loaded
   plugins: `sky_bodies.rs` has the values of `Skyrim.esm`.
-- Aurora, lightning, rain and snow, and weather that scripts ask for.
+- Aurora, lightning, splashes on water, and weather that scripts ask for.
+- The pixels of the game's own rain and snow, which nobody has observed (STAND-IN #891).
 - A calibrated sky brightness against lit surfaces; the scale is 1.0 until it is measured on
   reference screenshots.

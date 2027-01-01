@@ -68,6 +68,7 @@ pub mod papyrus_runtime;
 pub mod physics;
 #[cfg(test)]
 mod post_process_order;
+pub mod precipitation;
 pub mod prepass_vertex_alpha;
 pub mod profiling;
 pub mod quests;

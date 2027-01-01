@@ -15,6 +15,7 @@ use crate::{
     clouds::CloudMaterial,
     nif_depth::NifDepthMaterial,
     nif_material::{EffectPaletteDepthMaterial, EffectPaletteMaterial},
+    precipitation::PrecipitationMaterial,
     render::{TerrainMaterial, WaterMaterial},
     skin_material::{
         SkyrimSkinDepthMaterial, SkyrimSkinExtension, SkyrimSkinFlags, SkyrimSkinMaterial,
@@ -713,6 +714,22 @@ fn sanitize_sky_body_material(
     })
 }
 
+fn sanitize_precipitation_material(
+    material: &mut PrecipitationMaterial,
+    images: &Assets<Image>,
+    model: &str,
+) -> usize {
+    material.sanitize_textures(|texture| {
+        check_optional_slot(
+            texture,
+            images,
+            model,
+            "precipitation.particle",
+            TextureSlotExpectation::FLAT_2D_LINEAR,
+        )
+    })
+}
+
 /// Helper used by material extensions that keep their texture fields private.
 pub(crate) fn sanitize_slot(
     slot_handle: &mut Option<Handle<Image>>,
@@ -838,6 +855,17 @@ impl Plugin for TextureBindingPlugin {
                     resource_exists::<Assets<Image>>
                         .and_then(resource_exists::<Assets<SkyBodyMaterial>>),
                 ),
+        )
+        .add_systems(
+            Last,
+            sanitize_store::<PrecipitationMaterial, _>(
+                "PrecipitationMaterial",
+                sanitize_precipitation_material,
+            )
+            .run_if(
+                resource_exists::<Assets<Image>>
+                    .and_then(resource_exists::<Assets<PrecipitationMaterial>>),
+            ),
         );
     }
 }

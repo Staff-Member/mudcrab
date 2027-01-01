@@ -194,6 +194,22 @@ impl Weather {
         self.data.wind_speed.map(|speed| f32::from(speed) / 255.0)
     }
 
+    /// Where the wind blows, in degrees.
+    pub fn wind_angle(&self) -> Option<f32> {
+        let byte = self.data.wind_direction?;
+        Some(f32::from(byte) * 360.0 / 255.0)
+    }
+
+    /// What falls, and at which shares of a change it begins and ends. `None` as well for a
+    /// record that is too short to say when.
+    pub fn precipitation(&self) -> Option<(u32, [f32; 2])> {
+        let bytes = [self.data.precipitation_begin?, self.data.precipitation_end?];
+        let shares = bytes.map(|byte| f32::from(byte) / 255.0);
+        // A record without a link may store an empty one.
+        let what = self.precipitation.filter(|id| *id != 0);
+        what.map(|what| (what, shares))
+    }
+
     /// How strong the glare of the sun is, from 0 to 1. A weather without the byte has none.
     pub fn sun_glare(&self) -> f32 {
         f32::from(self.data.sun_glare.unwrap_or(0)) / 255.0

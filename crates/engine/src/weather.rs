@@ -2,7 +2,7 @@
 //! slowly into the next. Everything that shows weather reads the record of the moment from
 //! [`EnvironmentCatalog::shown_weather`] and [`SceneGradeSource::weather`].
 //!
-//! Not done yet: rain and snow themselves, lightning, and weather that scripts ask for.
+//! Not done yet: lightning, and weather that scripts ask for.
 
 mod choice;
 
@@ -10,6 +10,7 @@ use crate::{
     color_pipeline::SceneGradeSource,
     config::EngineConfig,
     console::{AppConsoleExt, ConsoleCommand},
+    precipitation::{Fall, Falling, Particles, coming, going},
     retail_image_space::RetailImageSpaceInputs,
     streaming::{ActiveSpace, RenderOrigin},
     sun::{GameClock, is_frozen_run},
@@ -69,7 +70,7 @@ impl Plugin for WeatherPlugin {
             turn: None,
             wish: None,
         })
-        .add_systems(Update, (choose, turn).chain());
+        .add_systems(Update, (choose, turn, fall).chain());
     }
 }
 
@@ -79,6 +80,8 @@ struct Lists {
     regions: Vec<Region>,
     volatility: HashMap<u32, u8>,
     globals: HashMap<u32, f32>,
+    /// What can fall, by its record.
+    particles: HashMap<u32, Particles>,
 }
 
 impl Lists {
@@ -90,13 +93,32 @@ impl Lists {
         let plugins = Plugins::open(&data, &names)?;
         let mut lists = Self::default();
         let mut records: Vec<_> = plugins
-            .records(&[*b"REGN", *b"CLMT", *b"GLOB"])?
+            .records(&[*b"REGN", *b"CLMT", *b"GLOB", *b"SPGD"])?
             .into_iter()
             .collect();
         records.sort_unstable_by_key(|(id, _)| *id);
         for (id, record) in records {
             if record.kind == *b"REGN" {
                 lists.regions.extend(Region::read(&record)?);
+                continue;
+            }
+            if record.kind == *b"SPGD" {
+                let body = record.body()?;
+                let (mut data, mut texture) = (&[][..], &[][..]);
+                for field in fields(&body) {
+                    match field? {
+                        (kind, value) if kind == *b"DATA" => data = value,
+                        (kind, value) if kind == *b"ICON" => texture = value,
+                        _ => {}
+                    }
+                }
+                // One bad record of a mod must not stop all weather.
+                match Particles::read(data, texture) {
+                    Ok(particles) => {
+                        lists.particles.insert(id, particles);
+                    }
+                    Err(error) => warn!("nothing falls for {id:08X}: {error}"),
+                }
                 continue;
             }
             for field in fields(&record.body()?) {
@@ -129,6 +151,14 @@ struct Turn {
     /// Hours of the game since the start.
     began: f64,
     hours: f64,
+}
+
+impl Turn {
+    /// How far it is, from 0 to 1.
+    #[allow(clippy::cast_possible_truncation, reason = "a share is at most 1")]
+    fn share(&self, now: f64) -> f32 {
+        ((now - self.began) / self.hours).clamp(0.0, 1.0) as f32
+    }
 }
 
 /// The weather and its changes.
@@ -298,10 +328,7 @@ fn turn(
     let Some(timing) = timing else {
         return;
     };
-    #[allow(clippy::cast_possible_truncation, reason = "a share is at most 1")]
-    let share = sky.turn.as_ref().map_or(1.0, |turn| {
-        ((now - turn.began) / turn.hours).clamp(0.0, 1.0) as f32
-    });
+    let share = sky.turn.as_ref().map_or(1.0, |turn| turn.share(now));
     let from = sky.turn.as_ref().filter(|_| share < 1.0);
     let mixed = from.map(|turn| turn.from.1.turning_to(&next, share));
     match WeatherSky::from_weather(id, mixed.as_ref().unwrap_or(&next), timing) {
@@ -320,6 +347,53 @@ fn turn(
     if share >= 1.0 {
         sky.turn = None;
     }
+}
+
+/// Lets rain and snow fall as the weather says (SPEC-4 section 8.7).
+fn fall(
+    sky: Res<Sky>,
+    clock: Option<Res<GameClock>>,
+    catalog: Option<Res<EnvironmentCatalog>>,
+    mut falling: ResMut<Falling>,
+) {
+    let (Some(clock), Some(catalog)) = (clock, catalog) else {
+        return;
+    };
+    let turn = sky.turn.as_ref();
+    let share = turn.map_or(1.0, |turn| turn.share(hours(&clock)));
+    let mut falls: Vec<Fall> = Vec::new();
+    let mut add = |weather: Option<&Weather>, amount: fn(f32, [f32; 2]) -> f32| {
+        let Some((weather, (id, shares))) =
+            weather.and_then(|weather| Some((weather, weather.precipitation()?)))
+        else {
+            return;
+        };
+        let amount = amount(share, shares);
+        // The same rain before and after is drawn once.
+        let known = falls.iter().any(|fall| fall.id == id);
+        if let Some(particles) = sky.lists.particles.get(&id)
+            && amount > 0.0
+            && !known
+        {
+            falls.push(Fall {
+                id,
+                particles: particles.clone(),
+                amount,
+                wind: (
+                    weather.wind_speed().unwrap_or(0.0),
+                    weather.wind_angle().unwrap_or(0.0),
+                ),
+            });
+        }
+    };
+    add(
+        catalog.weather(catalog.shown_weather_id()),
+        |share, [begin, _]| coming(share, begin),
+    );
+    add(turn.map(|turn| &turn.from.1), |share, [_, end]| {
+        going(share, end)
+    });
+    falling.set_if_neq(Falling(falls));
 }
 
 /// `fw` and `sw`: a weather by its number or its name.
