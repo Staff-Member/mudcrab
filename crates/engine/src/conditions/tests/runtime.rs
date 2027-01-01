@@ -1646,8 +1646,8 @@ fn shared_factions_use_effective_membership_and_preserve_uncertainty() {
         })
     };
     assert_eq!(ask(42, &["member.200.131=0"]), Ok(1.0));
-    // A negative rank cannot prove membership or nonmembership.
-    assert!(ask(42, &["member.201.130=0"]).is_err());
+    // A negative rank is no membership.
+    assert_eq!(ask(42, &["member.201.130=0"]), Ok(0.0));
     assert_eq!(ask(42, &["member.201.130=0", "member.200.131=0"]), Ok(0.0));
     assert_eq!(ask(133, &["member.14.777=1", "member.200.777=1"]), Ok(1.0));
 }

@@ -133,6 +133,8 @@ pub struct QuestStart {
     /// The aliases that may stay empty.
     optional: BTreeSet<u16>,
     aliases: BTreeMap<u16, Fill>,
+    /// The reference that an alias with an unknown fill names. It holds that one or nothing.
+    named: BTreeMap<u16, u32>,
     /// Aliases whose fill accepts disabled references (named `ALFR` or `ALLOW_DISABLED`).
     allows_disabled: BTreeSet<u16>,
     /// The aliases for a location.
@@ -341,6 +343,7 @@ impl QuestStart {
         if alias.is_location {
             self.location_aliases.insert(id);
         }
+        let is_forced = self.aliases.contains_key(&id);
         let fill = match alias.fills.as_slice() {
             // Nothing fills it, unless an earlier alias was forced into it.
             [] => self.aliases.get(&id).copied().unwrap_or(Fill::Empty), // silent-ok: an alias that nothing filled is empty.
@@ -366,6 +369,15 @@ impl QuestStart {
         let kept = alias.fills.is_empty() && self.allows_disabled.contains(&id);
         let allows_disabled = named_ref || kept || alias.flags.allows_disabled();
         self.put(id, fill, allows_disabled);
+        if fill == Fill::Unknown && !is_forced {
+            let any_state = AliasFlags(AliasFlags::ALLOW_DEAD | AliasFlags::ALLOW_DISABLED);
+            let named = match alias.possible_holder() {
+                Some(Holder::Reference(reference)) => Some(reference),
+                Some(Holder::Actor(actor)) => find(Candidate::UniqueActor(actor), any_state),
+                _ => None,
+            };
+            self.named.extend(named.map(|named| (id, named)));
+        }
         if let Some(target) = alias.forces
             && fill != Fill::Empty
         {
@@ -376,6 +388,7 @@ impl QuestStart {
     /// Put something into an alias. It replaces an earlier fill together with what that one allowed.
     fn put(&mut self, alias: u16, fill: Fill, allows_disabled: bool) {
         self.aliases.insert(alias, fill);
+        self.named.remove(&alias);
         if allows_disabled && matches!(fill, Fill::Reference(_)) {
             self.allows_disabled.insert(alias);
         } else {
@@ -459,10 +472,11 @@ impl QuestStart {
         let may_repeat = matches!(candidate, Candidate::UniqueActor(_))
             || alias.flags.has(AliasFlags::ALLOW_REUSE);
         if !may_repeat
-            && self
-                .aliases
-                .values()
-                .any(|other| *other == fill || matches!(other, Fill::OneOfSeveral | Fill::Unknown))
+            && self.aliases.iter().any(|(id, other)| match other {
+                Fill::OneOfSeveral => true,
+                Fill::Unknown => self.named.get(id).is_none_or(|named| *named == reference),
+                other => *other == fill,
+            })
         {
             return Fill::Unknown;
         }
@@ -847,6 +861,23 @@ mod tests {
             fields.extend(alias(1, flags, &[(b"ALFR", PLACED)]));
             assert_eq!(read(&fields).alias(1), Some(expected));
         }
+    }
+
+    #[test]
+    fn an_open_alias_that_names_somebody_else_takes_nobody_away() {
+        // The first reference starts disabled, so it is not certain that it is in its alias.
+        for (other, is_certain) in [(0x999, true), (PLACED, false)] {
+            let mut fields = quest(1);
+            fields.extend(alias(0, 0x2, &[(b"ALFR", other), (b"CTDA", 0)]));
+            fields.extend(alias(1, 0, &[(b"ALFR", PLACED)]));
+            assert_eq!(read(&fields).new_game().is_some(), is_certain);
+        }
+        // Whoever was forced into it can be anybody.
+        let mut fields = quest(1);
+        fields.extend(alias(0, 0x2, &[(b"CTDA", 0), (b"ALFI", 1)]));
+        fields.extend(alias(1, 0x2, &[(b"ALFR", 0x999)]));
+        fields.extend(alias(2, 0, &[(b"ALFR", PLACED)]));
+        assert_eq!(read(&fields).new_game(), None);
     }
 
     #[test]
