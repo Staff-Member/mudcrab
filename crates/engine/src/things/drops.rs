@@ -107,13 +107,13 @@ pub(super) fn fall(
     let solid = physics.single().ok();
     let hit = |from: Vec3, way: Vec3, most: f32| {
         let mut filter = QueryFilter::only_fixed();
-        filter.exclude_rigid_body = players.single().ok();
+        filter.exclude_rigid_body = players.single().ok(); // silent-ok: nobody is in the way then.
         let (_, far) = solid.as_ref()?.cast_ray(from, way, most, true, filter)?;
         Some(far)
     };
     let free = hit(eyes, ahead, BEFORE).map_or(BEFORE, |wall| (wall - 10.0).max(0.0));
     let above = eyes + ahead * free;
-    let ground = hit(above, Vec3::NEG_Y, DEEPEST).unwrap_or(120.0);
+    let ground = hit(above, Vec3::NEG_Y, DEEPEST).unwrap_or(120.0); // silent-ok: about where the feet are.
     let turn = ahead.x.atan2(ahead.z);
     for stack in falling {
         // The box of a thing ends at its lowest point.
