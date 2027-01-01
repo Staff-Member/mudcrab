@@ -19,6 +19,8 @@ binary search over sorted keys, with no statement, no lock and no page cache in 
   made. The game refuses a file of another version.
 - Each file names the database it was made from (length, SQLite's change counter and a sum over 64 of its pages). After a change of
   the database, `converter pack <converted folder>` makes all three again.
+- `converter repair`, `apply-room-placements` and `room-model-bounds-refresh` change the database and make
+  the files again themselves.
 - A table that the database lacks is absent in the file, and a question about it is an error, not an
   empty answer.
 - `LAND` and `NAVM` records are listed without their data. The ground and the paths come from elsewhere.
@@ -27,7 +29,7 @@ binary search over sorted keys, with no statement, no lock and no page cache in 
   Without `world_records.pack` the systems that need records stay off: conditions, dialogue, quests
   and scripts. Each says so in the log.
 - Programs that contain the converter's side pack in memory instead. These are its own tools, the tests,
-  and an engine that was built together with the whole workspace. `cargo build -p engine` makes the one
+  and an engine that was built together with the converter. That is why a release builds the engine on its own. `cargo build -p engine` makes the one
   without SQLite.
 - A damaged list of areas makes the whole file unusable, so that no place seems to be missing. An area
   that is damaged inside a file is an error for that place. A damaged value among the
