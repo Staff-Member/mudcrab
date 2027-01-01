@@ -768,6 +768,19 @@ fn the_steep_fade_thins_the_tufts_as_the_cpu_does_and_widens_them() {
     assert_eq!(width(0.0), 1.0);
     assert_eq!(width(14_000.0), 2.0);
     assert_eq!(width(1e6), crate::grass::GRASS_WIDEST);
+    let size = |share: f32, rank: f32| {
+        tuning_helper("steep_size", &[vec![share], vec![rank], vec![1000.0]])[0]
+    };
+    for share in [0.05_f32, 0.2, 1.0] {
+        let kept = share * 1000.0;
+        assert!(size(share, kept * 0.99) > 0.999, "a kept tuft is whole");
+        let growing = size(share, kept * 1.125);
+        assert!((growing - 0.5).abs() < 1e-3, "{growing}");
+        // The CPU submits none beyond this rank.
+        let limit = crate::grass::drawn_slots(share, 1000);
+        assert!(share == 1.0 || size(share, limit) < 1e-3);
+    }
+    assert_eq!(size(0.0, 0.0), 0.0);
 }
 
 #[test]

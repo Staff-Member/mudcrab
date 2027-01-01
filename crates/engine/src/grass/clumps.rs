@@ -162,6 +162,7 @@ pub(super) fn stream_clumps(
                 .is_some_and(|catalog| catalog.worldspace_no_grass(world))
     });
     if far.worldspace != worldspace {
+        debug!(?worldspace, ?radius, "grass clumps start over");
         for (_, block) in far.blocks.drain() {
             if let Block::Placed(root) = block {
                 commands.entity(root).try_despawn();
@@ -203,6 +204,8 @@ pub(super) fn stream_clumps(
             growing += 1;
             continue;
         };
+        let tufts: usize = batches.iter().map(|batch| batch.instances.len()).sum();
+        debug!(%block, kinds = batches.len(), tufts, "grass clumps placed");
         let grid = block * SIDE;
         let from_origin = (grid - origin.0).as_vec2() * CELL_SIZE;
         let root = commands
