@@ -38,6 +38,8 @@ struct StandardMaterialBindings {
     // mudcrab: the retail environment cube and mask. They take the base colour sampler.
     retail_environment_cube_texture: u32, // 31
     retail_environment_mask_texture: u32, // 32
+    // mudcrab: the retail soft map, with the same sampler.
+    retail_soft_texture: u32,             // 33
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<storage> material_indices: array<StandardMaterialBindings>;
@@ -92,5 +94,6 @@ struct StandardMaterialBindings {
 // mudcrab: the retail environment cube and mask.
 @group(#{MATERIAL_BIND_GROUP}) @binding(31) var retail_environment_cube_texture: texture_cube<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(32) var retail_environment_mask_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(33) var retail_soft_texture: texture_2d<f32>;
 
 #endif  // BINDLESS

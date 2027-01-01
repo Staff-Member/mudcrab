@@ -3055,6 +3055,7 @@ fn setup_world(
         perspective.fov =
             crate::shots::vertical_fov_degrees(pose.shot.hfov, pose.aspect).to_radians();
     }
+    let smooth = start_camera.is_some_and(|pose| pose.shot.smooth_edges);
     let mut camera = commands.spawn((
         Camera3d::default(),
         crate::color_pipeline::SceneColorPipeline::default(),
@@ -3067,7 +3068,7 @@ fn setup_world(
         FogCamera,
         // The sky draws a dome around this camera and clears it to the weather's fog colour.
         SkyCamera,
-        Msaa::Off,
+        if smooth { Msaa::Sample4 } else { Msaa::Off },
         DepthPrepass,
         OcclusionCulling,
         RenderLayers::from_layers(MAIN_VIEW_LAYERS),
@@ -6326,6 +6327,7 @@ mod tests {
             note: None,
             probes: Vec::new(),
             sequence: 0,
+            smooth_edges: false,
         };
 
         assert_eq!(

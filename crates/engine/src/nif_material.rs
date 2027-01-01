@@ -35,6 +35,7 @@ use std::{
 /// The retail inputs of a lighting material under `skyrim`.
 mod retail;
 mod retail_environment;
+mod soft;
 pub(crate) mod technique;
 pub(crate) use retail::{EMPTY_BASE_TEXEL, EMPTY_HEIGHT_TEXEL, texel_image};
 use technique::{Technique, technique};
@@ -84,6 +85,8 @@ impl Plugin for NifMaterialPlugin {
             .get_resource::<crate::config::EngineConfig>()
             .filter(|_| raw_colour_texels)
             .and_then(|config| load_material_values(&config.assets_dir));
+        let config = app.world().get_resource::<crate::config::EngineConfig>();
+        let models = soft::Models::new(config.and_then(|config| config.texture_folders().1));
         if raw_colour_texels {
             retail_environment::build(app);
         }
@@ -96,6 +99,7 @@ impl Plugin for NifMaterialPlugin {
                 missing_alpha,
                 raw_colour_texels,
                 material_values,
+                models: Arc::new(models),
                 ..default()
             }));
     }
@@ -501,6 +505,10 @@ struct NativeMaterialHandler {
     raw_colour_texels: bool,
     /// The pack's material values sidecar, read once under `skyrim`.
     material_values: Option<Arc<MaterialValuesFile>>,
+    /// The game's models, which know how far light reaches around leaves.
+    models: Arc<soft::Models>,
+    /// What they say of the model that is loaded, once a surface has asked.
+    soft_widths: Option<HashMap<u32, f32>>,
     /// The images of empty texture slots, added to this load when a surface first needs one.
     empty_slots: HashMap<[u8; 4], Handle<Image>>,
     /// Whether this load has logged a surface that the material values file does not cover.
@@ -1110,6 +1118,16 @@ impl GltfExtensionHandler for NativeMaterialHandler {
                 }
             }
             retail::apply(source, &standard, values, &self.textures, &mut material);
+            if material.retail_soft_map.is_some()
+                && let Some(surface) = &mut material.retail_surface
+                && let Some(block) = retail::shader_block(source)
+            {
+                let model = context.path().path();
+                let widths = (self.soft_widths).get_or_insert_with(|| self.models.widths(model));
+                if let Some(width) = widths.get(&block) {
+                    surface.soft_width = *width;
+                }
+            }
             if retail::empty_base_slot(source, &material) {
                 material.base_color_texture =
                     Some(self.empty_slot(context, retail::EMPTY_BASE_TEXEL));

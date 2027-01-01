@@ -203,6 +203,7 @@ fn spawn_surface(app: &mut App, specular: bool, alpha_mode: AlphaMode) -> Entity
                 emissive_multiple: 0.0,
                 alpha_reference: None,
                 environment_scale: 0.0,
+                soft_width: 0.0,
             }),
             ..default()
         });

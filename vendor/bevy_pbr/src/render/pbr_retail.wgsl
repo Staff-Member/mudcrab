@@ -47,6 +47,14 @@ fn retail_specular_lobe(n: vec3<f32>, e: vec3<f32>, l: vec3<f32>, glossiness: f3
     return select(0.0, pow(base, glossiness), base > 0.0);
 }
 
+// The share of a light that reaches around the edge of a soft surface: what a light bent by `width`
+// adds to the plain one, both eased at their ends (docs/research/spud/wave2/materials-weather.md,
+// `mat-rimsoft`).
+fn retail_soft_light(n_dot_l: f32, width: f32) -> f32 {
+    let bent = smoothstep(0.0, 1.0, (n_dot_l + width) / (1.0 + width));
+    return clamp(bent - smoothstep(0.0, 1.0, n_dot_l), 0.0, 1.0);
+}
+
 // Section 3.3: the length of the retail clip position before the divide by W.
 fn retail_clip_length(
     view_position: vec3<f32>, scale_x: f32, scale_y: f32, near: f32, far: f32,
@@ -186,6 +194,8 @@ fn retail_lighting(in: pbr_types::PbrInput) -> vec4<f32> {
 
     var diffuse = vec3<f32>(0.0);
     var highlight = vec3<f32>(0.0);
+    var soft = vec3<f32>(0.0);
+    let soft_width = in.material.retail_environment.y;
 
     // The sun or the interior key light: `sat(N . L) x cb2[1] x mask` (section 2.3).
     let n_directional_lights = view_bindings::lights.n_directional_lights;
@@ -199,6 +209,9 @@ fn retail_lighting(in: pbr_types::PbrInput) -> vec4<f32> {
             );
         }
         let direction = (*light).direction_to_light;
+        // The soft light is not cut by shadows (`mat-rimsoft`).
+        soft += retail_soft_light(dot(in.N, direction), soft_width)
+            * (*light).color.rgb * RETAIL_LIGHT_UNIT;
         let colour = (*light).color.rgb * RETAIL_LIGHT_UNIT * mask;
         diffuse += clamp(dot(in.N, direction), 0.0, 1.0) * colour;
         highlight += retail_specular_lobe(in.N, in.V, direction, glossiness) * colour;
@@ -226,6 +239,9 @@ fn retail_lighting(in: pbr_types::PbrInput) -> vec4<f32> {
             );
         }
         let direction = normalize(to_light);
+        soft += retail_soft_light(dot(in.N, direction), soft_width)
+            * view_bindings::clustered_lights.data[light_id].color_inverse_square_range.rgb
+            * RETAIL_LIGHT_UNIT * attenuation;
         let colour = view_bindings::clustered_lights.data[light_id].color_inverse_square_range.rgb
             * RETAIL_LIGHT_UNIT * attenuation * mask;
         diffuse += clamp(dot(in.N, direction), 0.0, 1.0) * colour;
@@ -238,7 +254,8 @@ fn retail_lighting(in: pbr_types::PbrInput) -> vec4<f32> {
         ambient = directional_ambient_for_normal(in.N);
     }
 
-    let sum = diffuse + ambient + in.material.emissive.rgb;
+    // `retail_soft` is zero on every other surface.
+    let sum = diffuse + soft * in.retail_soft + ambient + in.material.emissive.rgb;
     // The environment colour takes the light sum without the diffuse texel and vertex colour
     // (section 9.2, technique 1).
     let lit = in.material.base_color.rgb * sum + in.retail_environment * sum;

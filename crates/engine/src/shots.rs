@@ -194,6 +194,10 @@ pub struct Shot {
     /// and fails on a solid or flashing frame ([`crate::frame_sequence`]).
     #[serde(default)]
     pub sequence: u32,
+    /// Smooth the edges as in play. The first shot decides for all. Pictures whose exact colours
+    /// are compared leave it out.
+    #[serde(default)]
+    pub smooth_edges: bool,
 }
 
 /// Preserve grass for existing shot files regardless of their names.

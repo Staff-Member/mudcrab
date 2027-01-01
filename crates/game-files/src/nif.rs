@@ -4,6 +4,8 @@ use color_eyre::eyre::{Result, bail, ensure, eyre};
 
 /// A block that begins with a name, as extra data does.
 pub(crate) struct Named<'a> {
+    /// Its place among all blocks of the file.
+    pub number: u32,
     pub name: &'a [u8],
     /// What follows the name.
     pub data: &'a [u8],
@@ -44,13 +46,14 @@ pub(crate) fn blocks<'a>(file: &'a [u8], kind: &str) -> Result<Vec<Named<'a>>> {
     let groups = at.count(4)?;
     at.take(groups * 4)?;
     let mut found = Vec::new();
-    for (kind, size) in of.into_iter().zip(sizes) {
+    for (number, (kind, size)) in (0..).zip(of.into_iter().zip(sizes)) {
         let mut block = Bytes(at.take(size as usize)?);
         if Some(usize::from(kind & 0x7fff)) == wanted {
             let name = names.get(block.u32()? as usize).copied();
             // silent-ok: a block without a name is one that nobody looks for by its name.
             let name = name.unwrap_or_default();
             found.push(Named {
+                number,
                 name,
                 data: block.0,
             });

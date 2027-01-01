@@ -917,6 +917,20 @@ pbr_input.material.uv_transform = uv_transform;
 #endif  // BINDLESS
             pbr_input.retail_environment = cube * environment_mask * environment_scale;
         }
+        // mudcrab: the soft map of a leaf (`retail_soft_light` in pbr_retail.wgsl).
+        if ((flags & pbr_types::STANDARD_MATERIAL_FLAGS_RETAIL_SOFT_BIT) != 0u) {
+            pbr_input.retail_soft = textureSampleBias(
+#ifdef BINDLESS
+                bindless_textures_2d[material_indices[slot].retail_soft_texture],
+                bindless_samplers_filtering[material_indices[slot].base_color_sampler],
+#else   // BINDLESS
+                pbr_bindings::retail_soft_texture,
+                pbr_bindings::base_color_sampler,
+#endif  // BINDLESS
+                uv,
+                bias.mip_bias,
+            ).rgb;
+        }
 #endif  // MESHLET_MESH_MATERIAL_PASS
 #endif  // VERTEX_UVS
 

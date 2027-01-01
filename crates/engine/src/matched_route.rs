@@ -112,6 +112,7 @@ impl MatchedRoute {
                 note: None,
                 probes: Vec::new(),
                 sequence: 0,
+                smooth_edges: false,
             })
             .collect();
         let file = ShotsFile {
