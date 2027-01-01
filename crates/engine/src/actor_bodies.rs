@@ -16,7 +16,7 @@ use crate::{
     actor_behavior::Lives,
     actors::{Actor, ActorSex},
     config::EngineConfig,
-    physics::{MovementTuning, PlayerBody, walk_movement_system, walk_view_end_tick},
+    physics::{MovementTuning, PlayerBody, ViewFollowsBody, walk_movement_system},
 };
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::{KinematicCharacterController, PhysicsSet};
@@ -170,7 +170,7 @@ fn stop_at_actors(app: &mut App) {
                 .before(PhysicsSet::SyncBackend),
             hold_after_walls
                 .after(PhysicsSet::Writeback)
-                .before(walk_view_end_tick),
+                .before(ViewFollowsBody),
         ),
     );
 }

@@ -294,7 +294,7 @@ impl Kinds {
 
 /// An actor that was not placed dead.
 #[derive(Component)]
-pub(crate) struct Lives;
+pub struct Lives;
 
 /// Lets the game's rules move an actor.
 pub fn let_live(actor: &mut EntityCommands) {
