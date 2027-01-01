@@ -3473,7 +3473,10 @@ impl GameState for EngineFacts<'_> {
             {
                 return None;
             }
-            return Some(pool.left());
+            // The pool does not know what abilities change.
+            let changed =
+                self.has_effect(reference, None, |effect| self.changes_value(effect, value))?;
+            return (!changed).then_some(pool.left());
         }
         let base = self.base_actor_value(reference, value)?;
         let changed =
