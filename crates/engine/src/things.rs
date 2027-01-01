@@ -162,7 +162,7 @@ const WORDS: [(&str, &str); 66] = [
     ("sMagicka", "Magicka"),
     ("sStamina", "Stamina"),
     ("sChooseLevel", "Choose an attribute to improve."),
-    ("sSkillIncreased", "increased to"),
+    ("sSkillIncreased", "%s increased to %i"),
     ("sLevelUpAvailable", "LEVEL UP"),
     ("sGold", "gold"),
     ("sNotEnoughGold", "You do not have enough gold."),
