@@ -83,6 +83,11 @@ impl Vitals {
         Some(body)
     }
 
+    /// Somebody has full strength again, as their record and skills have it now.
+    pub fn renew(&mut self, reference: u32) {
+        self.0.remove(&reference);
+    }
+
     /// Takes something away from somebody. Answers what is left, or `None` for somebody unknown.
     pub fn take(
         &mut self,

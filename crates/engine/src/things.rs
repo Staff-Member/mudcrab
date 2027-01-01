@@ -9,6 +9,7 @@
 
 mod bag;
 mod drops;
+mod levels;
 mod pages;
 mod picks;
 mod shop;
@@ -55,7 +56,7 @@ use inventory_rules::{
     book::{Book, Teaches},
     container::Container,
     effect::{Change, Effect, MagicEffect},
-    growth::{Course, GAINS, Growth},
+    growth::{CARRIES, Course, GAINS, Growth},
     inventory::Inventory,
     item::{Item, Kind, Strength},
     person::{self, Person},
@@ -125,7 +126,11 @@ fn level_name(level: u8) -> &'static str {
 
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 55] = [
+const WORDS: [(&str, &str); 59] = [
+    ("sHealth", "Health"),
+    ("sMagicka", "Magicka"),
+    ("sStamina", "Stamina"),
+    ("sChooseLevel", "Choose an attribute to improve."),
     ("sSkillIncreased", "increased to"),
     ("sLevelUpAvailable", "LEVEL UP"),
     ("sGold", "gold"),
@@ -350,7 +355,7 @@ impl Plugin for ThingsPlugin {
                 |world| world.resource::<Learned>().clone(),
                 |world, learned| *world.resource_mut::<Learned>() = learned,
             )
-            .add_plugins((BagPlugin, PicksPlugin))
+            .add_plugins((BagPlugin, PicksPlugin, levels::LevelsPlugin))
             .add_saved(
                 "things",
                 |world| world.resource::<Holders>().clone(),
@@ -570,6 +575,7 @@ impl Things {
             const ONE_HANDED: u32 = 0x44C;
             let skill = id
                 .checked_sub(ONE_HANDED)
+                // silent-ok: a place among the skills always fits.
                 .and_then(|at| usize::try_from(at).ok());
             let field = |tag: &[u8; 4]| fields(record).find(|(found, _)| found == tag);
             let Some(skill) = skill.filter(|skill| *skill < SKILLS) else {
@@ -719,6 +725,12 @@ impl Things {
         let item = self.items.get(&form);
         let item = item.filter(|item| item.kind != Kind::Ammo && form != LOCKPICK);
         item.map_or(0.0, |item| item.weight)
+    }
+
+    /// How much the player can carry and still run.
+    fn carries(&self) -> Option<f32> {
+        let more = f32::from(self.growth.chosen[2]) * CARRIES;
+        self.limit.map(|limit| limit + more)
     }
 
     fn item(&self, form: u32) -> Option<&Item> {
@@ -982,6 +994,7 @@ impl Things {
             return None;
         };
         let skill = value.checked_sub(inventory_rules::growth::FIRST_SKILL)?;
+        // silent-ok: a place among the skills always fits.
         let skill = usize::try_from(skill).ok()?;
         (!holders.read.contains(&book)).then_some(Learns::Rise(skill))
     }
@@ -1482,7 +1495,7 @@ fn weigh(
     mut notices: MessageWriter<ObjectiveNotice>,
 ) {
     let held = holders.player.weight(|form| things.weight(form));
-    let too_much = things.limit.is_some_and(|limit| held > limit);
+    let too_much = things.carries().is_some_and(|limit| held > limit);
     if overloaded.set_if_neq(Overloaded(too_much)) && too_much {
         notices.write(say(things.word("sOverEncumbered").to_owned()));
     }

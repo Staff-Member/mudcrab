@@ -353,7 +353,7 @@ fn fill_bar(layer: &mut Layer, library: &Library, things: &Things, holders: &Hol
     let card = format!("{BAR}.PlayerInfoCard_mc");
     let gold = holders.player.count(GOLD);
     let held = holders.player.weight(|form| things.weight(form));
-    let limit = things.limit.map(|limit| format!("/{limit:.0}"));
+    let limit = things.carries().map(|limit| format!("/{limit:.0}"));
     let limit = limit.unwrap_or_default(); // silent-ok: nobody knows how much the player can carry.
     layer.say(&format!("{card}.PlayerGoldValue"), &gold.to_string());
     layer.say(

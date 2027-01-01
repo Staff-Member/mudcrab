@@ -22,6 +22,7 @@ impl Learns {
     /// A use of the skill with this actor value.
     pub fn by(value: u32, amount: f32) -> Option<Self> {
         let skill = value.checked_sub(FIRST_SKILL)?;
+        // silent-ok: a place among the skills always fits.
         Some(Self::Use(usize::try_from(skill).ok()?, amount))
     }
 }
