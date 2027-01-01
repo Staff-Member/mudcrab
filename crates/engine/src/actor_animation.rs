@@ -584,7 +584,7 @@ fn clip_animation(gltf: Option<&Gltf>, gait: Gait) -> Option<Handle<AnimationCli
 /// Actors that load together would otherwise breathe and shift their weight in step. The point
 /// depends only on the reference, so a scene looks the same on every load. How the game spreads its
 /// idles is not observed; this is our own choice.
-fn idle_start(reference: u32, duration: f32) -> f32 {
+pub(crate) fn idle_start(reference: u32, duration: f32) -> f32 {
     // Multiplying by 2^32 over the golden ratio spreads neighbouring FormIDs over the whole clip.
     let spread = reference.wrapping_mul(0x9E37_79B9) >> 16;
     let [_, _, high, low] = spread.to_be_bytes();

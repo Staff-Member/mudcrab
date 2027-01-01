@@ -3,7 +3,6 @@
   "counts": {
     "actors|physics|foreign_field_reach|ActorMovementSpeeds.run": 3,
     "actors|physics|foreign_field_reach|ActorMovementSpeeds.walk": 1,
-    "actors|streaming|non_pub_reach|PendingAssetProfile": 1,
     "actors|streaming|non_pub_reach|converted_model_path": 3,
     "app|config|foreign_field_reach|EngineConfig.acceptance_screenshot": 4,
     "app|config|foreign_field_reach|EngineConfig.allow_incomplete_assets": 1,
@@ -781,7 +780,7 @@
     "streaming|actors|foreign_write|ActorDrive": 1,
     "streaming|actors|foreign_write|ActorIdleLibrary": 1,
     "streaming|config|foreign_field_reach|EngineConfig.acceptance_screenshot": 5,
-    "streaming|config|foreign_field_reach|EngineConfig.adaptive_streaming": 2,
+    "streaming|config|foreign_field_reach|EngineConfig.adaptive_streaming": 1,
     "streaming|config|foreign_field_reach|EngineConfig.assets_dir": 19,
     "streaming|config|foreign_field_reach|EngineConfig.diagnostic_asset_fallbacks": 3,
     "streaming|config|foreign_field_reach|EngineConfig.grass": 2,
@@ -797,7 +796,6 @@
     "streaming|config|foreign_field_reach|EngineConfig.prioritize_streaming": 5,
     "streaming|config|foreign_field_reach|EngineConfig.stream_radius": 13,
     "streaming|config|foreign_field_reach|EngineConfig.streaming_frame_ms": 1,
-    "streaming|config|foreign_field_reach|EngineConfig.streaming_memory_mib": 1,
     "streaming|config|foreign_field_reach|EngineConfig.sun_position": 1,
     "streaming|config|foreign_field_reach|EngineConfig.terrain_lod": 4,
     "streaming|config|foreign_field_reach|EngineConfig.unload_radius": 3,
@@ -933,5 +931,5 @@
     "world|streaming|non_pub_reach|creation_to_bevy": 2,
     "world|streaming|non_pub_reach|streaming::lod::verify_payload_hash": 2
   },
-  "revision": 16
+  "revision": 17
 }

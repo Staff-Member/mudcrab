@@ -39,7 +39,10 @@ rules has been compared with the running game.
 | Relationship and association | `RELA` record of the two actors. Without one the rank is 0 |
 | Linked reference, location reference type | The placed reference (`XLKR`, `XLRT`) |
 | Number stored for a keyword of a location | 0, as long as no script can store one |
-| Sneaking, combat, sleeping, sitting, riding, flying, casting, talking and similar | "No" for every actor, because nothing in the engine makes one act yet. Only a [conversation](dialogue.md) with the player counts |
+| Combat target | A selected opponent or a confirmed empty selection from the actor or scenario. Unobserved selections stay unknown |
+| Pathing speed | In WALK, the player’s requested velocity and current horizontal velocity supply separate speeds. A driven actor uses its requested speed for translation once active |
+| Pathing angles | Supplied per axis by the path controller or a scenario. Speed alone leaves the angles unknown |
+| Sneaking, sleeping, sitting, riding, flying, casting and talking | Actor readings where supplied, with [conversation](dialogue.md) memory for the player |
 | Scene, crime gold | "No" and 0, because the engine plays no scenes and has no crimes yet |
 | Distance and height | The authored places, within one interior cell or one worldspace |
 | Weather | The weather that the engine draws, without transitions |

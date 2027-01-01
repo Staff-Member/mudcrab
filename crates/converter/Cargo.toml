@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+animation-rules = { path = "../animation-rules" }
 shared = { path = "../shared" }
 world-data = { path = "../world-data" }
 game-files = { path = "../game-files" }

@@ -13,7 +13,7 @@ expression: manifest
         }
       ],
       "reader_version": 1,
-      "recipe": "runtime-english-v4",
+      "recipe": "runtime-english-v5",
       "selection": "runtime_english_v1",
       "source_hash": "[source_hash]"
     },
@@ -31,49 +31,13 @@ expression: manifest
         }
       ],
       "reader_version": 1,
-      "recipe": "runtime-english-v4",
+      "recipe": "runtime-english-v5",
       "selection": "runtime_english_v1",
       "source_hash": "[source_hash]"
     },
     "skyrim - textures.ba2": {
-      "files": [
-        {
-          "hash": "[hash]",
-          "path": "textures/generated_color.dds",
-          "size": 2892
-        },
-        {
-          "hash": "[hash]",
-          "path": "textures/generated_color_x8.dds",
-          "size": 5588
-        },
-        {
-          "hash": "[hash]",
-          "path": "textures/generated_cube.dds",
-          "size": 4324
-        },
-        {
-          "hash": "[hash]",
-          "path": "textures/generated_normal.dds",
-          "size": 5636
-        },
-        {
-          "hash": "[hash]",
-          "path": "textures/generated_volume.dds",
-          "size": 2876
-        },
-        {
-          "hash": "[hash]",
-          "path": "textures/landscape/dirt02.dds",
-          "size": 2892
-        },
-        {
-          "hash": "[hash]",
-          "path": "textures/landscape/dirt02_n.dds",
-          "size": 5636
-        }
-      ],
-      "recipe": "runtime-english-v4",
+      "files": [],
+      "recipe": "runtime-english-v5",
       "selection": "runtime_english_v1",
       "source_hash": "[source_hash]"
     }

@@ -2504,6 +2504,9 @@ fn spawn_cell(
                     });
                 }
                 entity.insert(plan.actor);
+                if !reference.starts_dead {
+                    crate::actor_behavior::let_live(&mut entity);
+                }
                 if !plan.parts.is_empty() {
                     entity.insert(plan.parts.clone());
                 }
@@ -3543,7 +3546,7 @@ struct PendingModel {
 }
 
 #[derive(Component)]
-pub(crate) struct PendingAssetProfile {
+pub struct PendingAssetProfile {
     started: Instant,
     scene_spawned: bool,
     path: String,

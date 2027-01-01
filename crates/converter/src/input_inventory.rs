@@ -12,6 +12,12 @@ pub(crate) fn record_ignored(counts: &mut BTreeMap<String, u64>, path: &Path) {
 }
 
 /// Count a discovered loose input unless a pipeline stage accepts its kind.
+/// The engine reads these where they are, so a conversion neither unpacks nor ignores them.
+pub(crate) fn is_texture(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("dds"))
+}
+
 /// Reuse the archive superset policy; stages that publish additional paths must also
 /// update the counter's supported set and its regression test.
 /// The optional PC control files under `interface/controls/pc` are published by
@@ -33,6 +39,7 @@ pub(crate) fn count_loose(counts: &mut BTreeMap<String, u64>, relative: &Path) {
     );
     if !metadata
         && !crate::controls::owns_input(path)
+        && !is_texture(path)
         && !crate::cache::IngestionSelection::ConverterInputsV1.includes(path)
     {
         record_ignored(counts, path);

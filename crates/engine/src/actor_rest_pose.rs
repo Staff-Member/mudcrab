@@ -495,6 +495,7 @@ fn receive_rest_poses(mut commands: Commands, mut loading: ResMut<LoadingRestPos
 
 /// Everything that would move the bones of a corpse.
 type LivingComponents = (
+    crate::actor_behavior::Moving,
     ActorClips,
     ActorDrive,
     ActorGait,

@@ -479,8 +479,8 @@ impl IngestionSelection {
     pub fn recipe(self) -> &'static str {
         match self {
             Self::All => "all-v2",
-            Self::ConverterInputsV1 => "converter-inputs-v4",
-            Self::RuntimeEnglishV1 => "runtime-english-v4",
+            Self::ConverterInputsV1 => "converter-inputs-v5",
+            Self::RuntimeEnglishV1 => "runtime-english-v5",
         }
     }
 
@@ -493,8 +493,8 @@ impl IngestionSelection {
     pub(super) fn accepts_recipe(self, recipe: &str) -> bool {
         let proven = match recipe {
             "" | "all-v1" | "all-v2" => Self::All,
-            "converter-inputs-v4" => Self::ConverterInputsV1,
-            "runtime-english-v4" => Self::RuntimeEnglishV1,
+            "converter-inputs-v5" => Self::ConverterInputsV1,
+            "runtime-english-v5" => Self::RuntimeEnglishV1,
             _ => return false,
         };
         proven.can_satisfy(self)
@@ -1011,6 +1011,8 @@ pub(crate) fn is_animation_input(path: &Path) -> bool {
 }
 
 /// Select cached converter inputs; the three optional control paths are extracted separately.
+/// Textures stay in their archives, where the engine reads them too. The few that a conversion needs
+/// are fetched one by one, see `pipeline::stage_land_textures`.
 fn selection_includes(selection: IngestionSelection, path: &Path) -> bool {
     if selection == IngestionSelection::All {
         return true;
@@ -1028,7 +1030,7 @@ fn selection_includes(selection: IngestionSelection, path: &Path) -> bool {
             .is_some_and(|ext| {
                 matches!(
                     ext.to_ascii_lowercase().as_str(),
-                    "dds" | "nif" | "pex" | "lod" | "strings" | "ilstrings" | "dlstrings"
+                    "nif" | "pex" | "lod" | "strings" | "ilstrings" | "dlstrings"
                 )
             });
     }
@@ -1038,7 +1040,7 @@ fn selection_includes(selection: IngestionSelection, path: &Path) -> bool {
         .to_ascii_lowercase();
     let path = Path::new(&lower);
     let extension = path.extension().and_then(|extension| extension.to_str());
-    if matches!(extension, Some("dds" | "nif" | "pex")) {
+    if matches!(extension, Some("nif" | "pex")) {
         return true;
     }
     if path.parent() == Some(Path::new("lodsettings")) && extension == Some("lod") {
@@ -1449,7 +1451,7 @@ mod tests {
     fn fresh_parallel_duplicates_write_and_flush_one_blob_per_payload() {
         let directory = tempfile::tempdir().unwrap();
         let names: Vec<_> = (0..513)
-            .map(|index| format!("textures/{index:04}.dds"))
+            .map(|index| format!("meshes/{index:04}.nif"))
             .collect();
         let payloads = [
             b"first payload".as_slice(),
@@ -1535,15 +1537,15 @@ mod tests {
         write_archive(
             &first,
             &[
-                dummy_content::Entry::new("textures/overlay.dds", a),
-                dummy_content::Entry::new("textures/first-alias.dds", a),
+                dummy_content::Entry::new("meshes/overlay.nif", a),
+                dummy_content::Entry::new("meshes/first-alias.nif", a),
             ],
         );
         write_archive(
             &second,
             &[
-                dummy_content::Entry::new("textures/second-alias.dds", a),
-                dummy_content::Entry::new("textures/overlay.dds", b),
+                dummy_content::Entry::new("meshes/second-alias.nif", a),
+                dummy_content::Entry::new("meshes/overlay.nif", b),
             ],
         );
         let extract = |archive: &Path, session: &RawIngestionSession| {
@@ -1573,15 +1575,9 @@ mod tests {
         assert_eq!(changed.timings.payload_reuses, 1);
         assert_eq!(changed.timings.unique_payloads, 2);
         assert_eq!(changed.timings.sync_calls, if cfg!(unix) { 1 } else { 2 });
-        assert_eq!(fs::read(output.join("textures/overlay.dds")).unwrap(), b);
-        assert_eq!(
-            fs::read(output.join("textures/first-alias.dds")).unwrap(),
-            a
-        );
-        assert_eq!(
-            fs::read(output.join("textures/second-alias.dds")).unwrap(),
-            a
-        );
+        assert_eq!(fs::read(output.join("meshes/overlay.nif")).unwrap(), b);
+        assert_eq!(fs::read(output.join("meshes/first-alias.nif")).unwrap(), a);
+        assert_eq!(fs::read(output.join("meshes/second-alias.nif")).unwrap(), a);
         assert_eq!(count_files(&cache), 2);
         let resumed = extract(&second, &RawIngestionSession::new(&cache));
         assert_eq!(resumed.timings.payload_writes, 0);
@@ -1596,9 +1592,9 @@ mod tests {
         write_archive(
             &archive,
             &[
-                dummy_content::Entry::new("textures/a.dds", b"a"),
-                dummy_content::Entry::new("textures/alias.dds", b"a"),
-                dummy_content::Entry::new("textures/b.dds", b"b"),
+                dummy_content::Entry::new("meshes/a.nif", b"a"),
+                dummy_content::Entry::new("meshes/alias.nif", b"a"),
+                dummy_content::Entry::new("meshes/b.nif", b"b"),
             ],
         );
         let cache = directory.path().join("cache");
@@ -1742,7 +1738,7 @@ mod tests {
                 &[
                     dummy_content::Entry::new("docs/Readme.txt", b"one"),
                     dummy_content::Entry::new("docs/readme.txt", b"two"),
-                    dummy_content::Entry::new("textures/valid.dds", b"valid"),
+                    dummy_content::Entry::new("meshes/valid.nif", b"valid"),
                 ],
             );
             let root = directory.path().join(extension);
@@ -2221,7 +2217,7 @@ mod tests {
             &archive,
             dummy_content::bsa::v105(
                 &[
-                    dummy_content::Entry::new("textures/test.dds", b"DDS payload"),
+                    dummy_content::Entry::new("meshes/payload.nif", b"DDS payload"),
                     dummy_content::Entry::new("meshes/test.nif", b"mesh"),
                     dummy_content::Entry::new("scripts/test.pex", b"script"),
                     dummy_content::Entry::new("lodsettings/test.lod", b"setting"),
@@ -2481,11 +2477,11 @@ mod tests {
     }
 
     #[test]
-    /// Additive controls leave the established v4 archive coverage and cache keys intact.
+    /// Additive controls leave the established archive coverage and cache keys intact.
     fn control_files_preserve_filtered_archive_recipes() {
         for (selection, recipe) in [
-            (IngestionSelection::ConverterInputsV1, "converter-inputs-v4"),
-            (IngestionSelection::RuntimeEnglishV1, "runtime-english-v4"),
+            (IngestionSelection::ConverterInputsV1, "converter-inputs-v5"),
+            (IngestionSelection::RuntimeEnglishV1, "runtime-english-v5"),
         ] {
             for name in ["controlmap.txt", "keyboard_english.txt", "gamepad.txt"] {
                 let path = format!("Interface/Controls/PC/{name}");
@@ -2525,18 +2521,21 @@ mod tests {
         }
         assert!(ArchiveSelection::any_accepts_recipe("all-v1"));
         assert!(ArchiveSelection::any_accepts_recipe("all-v2"));
-        assert!(ArchiveSelection::any_accepts_recipe("converter-inputs-v4"));
-        assert!(ArchiveSelection::any_accepts_recipe("runtime-english-v4"));
+        assert!(ArchiveSelection::any_accepts_recipe("converter-inputs-v5"));
+        assert!(ArchiveSelection::any_accepts_recipe("runtime-english-v5"));
         assert!(!ArchiveSelection::any_accepts_recipe("converter-inputs-v2"));
         assert!(!ArchiveSelection::any_accepts_recipe("converter-inputs-v3"));
         assert!(!ArchiveSelection::any_accepts_recipe("runtime-english-v2"));
         assert!(!ArchiveSelection::any_accepts_recipe("runtime-english-v3"));
+        // These list the textures too.
+        assert!(!ArchiveSelection::any_accepts_recipe("converter-inputs-v4"));
+        assert!(!ArchiveSelection::any_accepts_recipe("runtime-english-v4"));
     }
 
     #[test]
     fn runtime_selection_is_case_insensitive_and_keeps_only_consumed_paths() {
         for (path, expected) in [
-            ("Textures/Test.DDS", true),
+            ("Textures/Test.DDS", false),
             ("meshes/test.nif", true),
             ("scripts/test.pex", true),
             ("LODSettings/Test.LOD", true),
@@ -2804,11 +2803,11 @@ mod tests {
                 let cache = root.join("cache");
                 let blob = blob_path(&cache, &hash).unwrap();
                 fs::create_dir_all(blob.parent().unwrap()).unwrap();
-                fs::create_dir_all(output.join("textures")).unwrap();
+                fs::create_dir_all(output.join("meshes")).unwrap();
                 let old_name = root.join("old-cache-inode");
                 fs::write(&old_name, &corrupt).unwrap();
                 link_or_copy(&old_name, &blob).unwrap();
-                link_or_copy(&old_name, &output.join("textures/test.dds")).unwrap();
+                link_or_copy(&old_name, &output.join("meshes/payload.nif")).unwrap();
                 let outcome = ArchiveExtractor::extract_cached_with_options(
                     &archive,
                     &output,
@@ -2829,7 +2828,10 @@ mod tests {
                     outcome.cache_hit,
                     "sealed packs prove the source even without a manifest"
                 );
-                assert_eq!(fs::read(output.join("textures/test.dds")).unwrap(), payload);
+                assert_eq!(
+                    fs::read(output.join("meshes/payload.nif")).unwrap(),
+                    payload
+                );
                 assert_eq!(fs::read(blob).unwrap(), payload);
                 assert_eq!(fs::read(&old_name).unwrap(), corrupt);
                 assert_eq!(
@@ -2882,7 +2884,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("vfs");
         let mut bytes = dummy_content::ba2::general(
-            &[dummy_content::Entry::new("textures/test.dds", b"DDS ")],
+            &[dummy_content::Entry::new("meshes/test.nif", b"DDS ")],
             dummy_content::ba2::Compression::None,
         )
         .unwrap();
@@ -2954,7 +2956,7 @@ mod tests {
         fs::write(
             &archive,
             dummy_content::ba2::general(
-                &[dummy_content::Entry::new("textures/test.dds", b"DDS ")],
+                &[dummy_content::Entry::new("meshes/test.nif", b"DDS ")],
                 dummy_content::ba2::Compression::None,
             )
             .unwrap(),
@@ -2979,7 +2981,7 @@ mod tests {
         // A fresh install stores each extracted file as the `vfs` entry and as its blob; the two
         // names have to be one file, or the tree holds every asset twice. NTFS, ext4 and APFS
         // support links, so extraction must not have fallen back to copying.
-        let vfs = output.join("textures/test.dds");
+        let vfs = output.join("meshes/test.nif");
         let blob = blob_path(&cache, &extracted.files[0].sha256).unwrap();
         assert_one_file(&[&vfs, &blob]);
         assert!(fs::read(&vfs).unwrap().starts_with(b"DDS "));
@@ -2992,7 +2994,7 @@ mod tests {
         fs::write(
             &archive,
             dummy_content::bsa::v105(
-                &[dummy_content::Entry::new("textures/test.dds", b"DDS ")],
+                &[dummy_content::Entry::new("meshes/test.nif", b"DDS ")],
                 dummy_content::bsa::Compression::None,
             )
             .unwrap(),
@@ -3034,7 +3036,7 @@ mod tests {
         fs::write(
             &archive,
             dummy_content::bsa::v105(
-                &[dummy_content::Entry::new("textures/test.dds", b"DDS ")],
+                &[dummy_content::Entry::new("meshes/test.nif", b"DDS ")],
                 dummy_content::bsa::Compression::None,
             )
             .unwrap(),
@@ -3076,7 +3078,7 @@ mod tests {
         .unwrap();
         assert!(!stale_outcome.cache_hit);
         assert_eq!(
-            fs::read(directory.path().join("stale/textures/test.dds")).unwrap(),
+            fs::read(directory.path().join("stale/meshes/test.nif")).unwrap(),
             b"DDS "
         );
 
@@ -3093,7 +3095,7 @@ mod tests {
         .unwrap();
         assert!(current.cache_hit);
         assert_eq!(
-            fs::read(directory.path().join("current/textures/test.dds")).unwrap(),
+            fs::read(directory.path().join("current/meshes/test.nif")).unwrap(),
             b"DDS "
         );
     }
@@ -3158,8 +3160,8 @@ mod tests {
             &archive,
             dummy_content::ba2::general(
                 &[
-                    dummy_content::Entry::new("textures/first.dds", b"DDS "),
-                    dummy_content::Entry::new("textures/second.dds", b"DDS "),
+                    dummy_content::Entry::new("meshes/first.nif", b"DDS "),
+                    dummy_content::Entry::new("meshes/second.nif", b"DDS "),
                 ],
                 dummy_content::ba2::Compression::None,
             )
@@ -3185,8 +3187,8 @@ mod tests {
 
         // Both entries hold the same bytes, so both `vfs` paths are names for their one blob.
         let blob = blob_path(&cache, &extracted.files[0].sha256).unwrap();
-        let first = output.join("textures/first.dds");
-        let second = output.join("textures/second.dds");
+        let first = output.join("meshes/first.nif");
+        let second = output.join("meshes/second.nif");
         assert_one_file(&[&blob, &first, &second]);
     }
 
@@ -3201,7 +3203,7 @@ mod tests {
             fs::write(
                 &archive,
                 dummy_content::ba2::general(
-                    &[dummy_content::Entry::new("textures/rock.dds", bytes)],
+                    &[dummy_content::Entry::new("meshes/rock.nif", bytes)],
                     dummy_content::ba2::Compression::None,
                 )
                 .unwrap(),
@@ -3222,7 +3224,7 @@ mod tests {
             );
         }
 
-        assert_eq!(fs::read(output.join("textures/rock.dds")).unwrap(), b"over");
+        assert_eq!(fs::read(output.join("meshes/rock.nif")).unwrap(), b"over");
         let base_blob = blob_path(&cache, &extracted[0].files[0].sha256).unwrap();
         assert_eq!(fs::read(base_blob).unwrap(), b"base");
     }
@@ -3234,7 +3236,7 @@ mod tests {
         fs::write(
             &archive,
             dummy_content::ba2::general(
-                &[dummy_content::Entry::new("textures/test.dds", b"DDS ")],
+                &[dummy_content::Entry::new("meshes/test.nif", b"DDS ")],
                 dummy_content::ba2::Compression::None,
             )
             .unwrap(),
@@ -3276,8 +3278,8 @@ mod tests {
         let hash = &second.files[0].sha256;
         let first_blob = blob_path(&first_cache, hash).unwrap();
         let second_blob = blob_path(&second_cache, hash).unwrap();
-        let first_vfs = first_output.join("textures/test.dds");
-        let second_vfs = second_output.join("textures/test.dds");
+        let first_vfs = first_output.join("meshes/test.nif");
+        let second_vfs = second_output.join("meshes/test.nif");
         assert_one_file(&[&first_blob, &second_blob, &first_vfs, &second_vfs]);
         assert!(fs::read(&second_vfs).unwrap().starts_with(b"DDS "));
     }
@@ -3289,7 +3291,7 @@ mod tests {
         fs::write(
             &archive,
             dummy_content::ba2::general(
-                &[dummy_content::Entry::new("textures/test.dds", b"DDS ")],
+                &[dummy_content::Entry::new("meshes/test.nif", b"DDS ")],
                 dummy_content::ba2::Compression::None,
             )
             .unwrap(),
@@ -3311,7 +3313,7 @@ mod tests {
         .unwrap();
         assert!(!first.cache_hit);
         assert_eq!(
-            fs::read(first_output.join("textures/test.dds")).unwrap(),
+            fs::read(first_output.join("meshes/test.nif")).unwrap(),
             b"DDS "
         );
 
@@ -3330,7 +3332,7 @@ mod tests {
         .unwrap();
         assert!(second.cache_hit);
         assert_eq!(
-            fs::read(second_output.join("textures/test.dds")).unwrap(),
+            fs::read(second_output.join("meshes/test.nif")).unwrap(),
             b"DDS "
         );
 

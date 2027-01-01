@@ -24584,7 +24584,7 @@
     "bit": 0,
     "name": "StaticX",
     "meaning": "Translation/scale X (or quat) component is static",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   },
   {
@@ -24593,7 +24593,7 @@
     "bit": 1,
     "name": "StaticY",
     "meaning": "Translation/scale Y component is static",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   },
   {
@@ -24602,7 +24602,7 @@
     "bit": 2,
     "name": "StaticZ",
     "meaning": "Translation/scale Z component is static",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   },
   {
@@ -24611,7 +24611,7 @@
     "bit": 3,
     "name": "StaticW",
     "meaning": "Quaternion W component is static",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   },
   {
@@ -24620,7 +24620,7 @@
     "bit": 4,
     "name": "SplineX",
     "meaning": "Translation/scale X (or quat) component is spline-compressed",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   },
   {
@@ -24629,7 +24629,7 @@
     "bit": 5,
     "name": "SplineY",
     "meaning": "Translation/scale Y component is spline-compressed",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   },
   {
@@ -24638,7 +24638,7 @@
     "bit": 6,
     "name": "SplineZ",
     "meaning": "Translation/scale Z component is spline-compressed",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   },
   {
@@ -24647,7 +24647,7 @@
     "bit": 7,
     "name": "SplineW",
     "meaning": "Quaternion W component is spline-compressed",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   },
   {
@@ -24656,7 +24656,7 @@
     "bit": "val=0",
     "name": "Polar32",
     "meaning": "32-bit polar quaternion quantization",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   },
   {
@@ -24665,7 +24665,7 @@
     "bit": "val=1",
     "name": "ThreeComp40",
     "meaning": "40-bit three-component quaternion quantization",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   },
   {
@@ -24674,7 +24674,7 @@
     "bit": "val=2",
     "name": "ThreeComp48",
     "meaning": "48-bit three-component quaternion quantization",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   },
   {
@@ -24683,7 +24683,7 @@
     "bit": "val=3",
     "name": "ThreeComp24",
     "meaning": "24-bit three-component quaternion quantization",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   },
   {
@@ -24692,7 +24692,7 @@
     "bit": "val=4",
     "name": "Straight16",
     "meaning": "16-bit straight quaternion quantization",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   },
   {
@@ -24701,7 +24701,7 @@
     "bit": "val=5",
     "name": "Uncompressed",
     "meaning": "Uncompressed 128-bit quaternion",
-    "source": "Mudcrab crates/converter/src/animation/spline.rs",
+    "source": "Mudcrab crates/animation-rules/src/clip/spline.rs",
     "group": "other"
   }
 ]
