@@ -150,10 +150,10 @@ that finding: verified, inferred or unverified.
 ## Not yet
 
 - The glare of the sun after the composite, with a size that follows how much of the disc is
-  hidden: it is drawn with the sky and cut by the land (STAND-IN #891).
+  hidden: it is drawn with the sky and cut by the land (STAND-IN(#891): the true order of drawing).
 - The climate's own star model, and the sizes and speeds of the moons and stars from the loaded
   plugins: `sky_bodies.rs` has the values of `Skyrim.esm`.
 - Aurora, the sound of thunder, splashes on water, and weather that scripts ask for.
-- The pixels of the game's own rain and snow, which nobody has observed (STAND-IN #891).
+- The pixels of the game's own rain and snow, which nobody has observed (STAND-IN(#891): the look of falling rain).
 - A calibrated sky brightness against lit surfaces; the scale is 1.0 until it is measured on
   reference screenshots.

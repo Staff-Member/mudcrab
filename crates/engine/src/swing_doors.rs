@@ -5,7 +5,7 @@
 //! takes its shape along. While a leaf swings it is not solid, so it pushes nobody.
 //!
 //! STAND-IN(#362): a locked door stays shut, whatever key somebody carries. People open a door that
-//! they come near and it closes behind them; how the game does that is not known. Doors that move
+//! they come near and it closes behind them; how the game does that is unverified. Doors that move
 //! by a behaviour file (about 60) or by a script stay as they are.
 
 use crate::{

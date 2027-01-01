@@ -324,7 +324,7 @@ impl SoundFiles {
         })
     }
 
-    /// The file with a name that [`sound_key`] gave. `None` when the game does not have it.
+    /// The file with a name that [`sound_key`] gave. `None` when no archive has it.
     pub fn read(&self, key: &str) -> Option<Result<Vec<u8>>> {
         // A loose file replaces an archived one.
         let loose = self.data.as_ref().map(|data| data.join(key));

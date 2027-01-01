@@ -153,6 +153,7 @@ impl ObjectTextureCatalog {
             let base: u32 = row.get("base_id")?;
             let texture_set: u32 = row.get("texture_set_id")?;
             let kind = match row.get("disposition")? {
+                "null_texture_set" => SwapKind::Hide,
                 "texture_set" => match &sets {
                     None => SwapKind::Missing("no usable texture_sets table".into()),
                     Some(sets) => match sets.get(&texture_set) {

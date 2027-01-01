@@ -1068,7 +1068,7 @@ fn parse_i32(value: Option<std::ffi::OsString>, name: &str) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::{Connection, params};
+    use rusqlite::Connection;
 
     /// A fixture is a small database, which the converter would pack.
     pub(super) fn packed(connection: &Connection) -> WorldTables {
