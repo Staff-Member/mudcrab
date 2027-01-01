@@ -24,7 +24,10 @@ use bevy::{
     prelude::*,
     world_serialization::{WorldAssetRoot, WorldInstanceReady},
 };
-use inventory_rules::lock::{Hardness, Outcome, Pick, Picking};
+use inventory_rules::{
+    lock::{Hardness, Outcome, Pick, Picking},
+    perk,
+};
 use std::{
     f32::consts::FRAC_PI_2,
     hash::{BuildHasher, Hasher, RandomState},
@@ -195,7 +198,10 @@ fn work(
         let skill = skill.map_or(0.0, |(skills, _)| skills[LOCKPICKING_SKILL]);
         let luck = RandomState::new().build_hasher().finish() >> 48;
         let luck = f32::from(u16::try_from(luck).unwrap_or(0)) / f32::from(u16::MAX);
-        let mut picking = Picking::new(hardness, skill, luck, picks.pick);
+        let wider = things.with_perks(perk::LOCK_ZONE, 1.0, |question| {
+            (question.function == perk::LOCK_LEVEL).then_some(f32::from(level))
+        });
+        let mut picking = Picking::new(hardness, skill, luck, picks.pick).widened(wider);
         picking.lasts_forever = holders.player.count(SKELETON_KEY) > 0;
         picks.open = Some(Open {
             reference,

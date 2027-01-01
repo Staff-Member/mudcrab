@@ -224,7 +224,7 @@ fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
     layer.change().go_to(CARD, label, false);
     // Both are what they are for the player, with the skills.
     let own = match item.kind {
-        Kind::Weapon => things.own_damage(things.weapon(stack.form)),
+        Kind::Weapon => things.own_damage(things.weapon(stack.form).map(|it| (stack.form, it))),
         Kind::Armor => things.players_armor(std::iter::once(stack.form)),
         _ => None,
     };
@@ -331,8 +331,9 @@ fn fill_state(layer: &mut Layer, things: &Things, holders: &Holders, view: &View
     let kind = stack.and_then(|stack| Some(things.item(stack.form)?.kind));
     let (label, state) = match kind {
         Some(Kind::Weapon | Kind::Ammo) => {
-            let weapon = things.held_weapon(holders).map(|(_, weapon)| weapon);
-            let damage = things.own_damage(weapon.as_ref());
+            let weapon = things.held_weapon(holders);
+            let weapon = weapon.as_ref().map(|(form, weapon)| (*form, weapon));
+            let damage = things.own_damage(weapon);
             ("Weapon", Some(("DamageValue", damage)))
         }
         Some(Kind::Armor) => {

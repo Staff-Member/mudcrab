@@ -1,7 +1,7 @@
 //! What the player learns: skills grow by their use, and bring levels.
 //!
-//! STAND-IN(#1321): only picking locks, trading, casting and books teach something yet. There are no
-//! perks, nobody else learns, and stones give nothing more. All beds rest the player the same.
+//! STAND-IN(#1321): only picking locks, trading, casting and books teach something yet. Nobody
+//! else learns, and stones give nothing more. All beds rest the player the same.
 
 use super::{Things, say};
 use crate::{objectives::ObjectiveNotice, sun::GameClock, vitals::PLAYER_BASE};

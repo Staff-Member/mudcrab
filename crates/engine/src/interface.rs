@@ -17,6 +17,7 @@ const MOVIES: [&str; 11] = [
     LOCKPICKING,
     MAGIC,
     LEVEL_UP,
+    SKILLS_MENU,
     JOURNAL,
     WAIT,
     LOADING,
@@ -29,6 +30,7 @@ pub const CONTAINER: &str = "containermenu.swf";
 pub const LOCKPICKING: &str = "lockpickingmenu.swf";
 pub const MAGIC: &str = "magicmenu.swf";
 pub const LEVEL_UP: &str = "levelupmenu.swf";
+pub const SKILLS_MENU: &str = "statsmenu.swf";
 pub const JOURNAL: &str = "quest_journal.swf";
 pub const WAIT: &str = "sleepwaitmenu.swf";
 pub const LOADING: &str = "loadingmenu.swf";

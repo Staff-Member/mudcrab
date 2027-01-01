@@ -69,10 +69,11 @@ fn strength(things: &Things, base: u32, weapon: Option<u32>) -> (f32, f32, u8) {
 
 /// The threat that the player is for others.
 fn players_threat(things: &Things, holders: &Holders, vitals: &Vitals) -> Option<f32> {
-    let weapon = things.held_weapon(holders).map(|(_, weapon)| weapon);
+    let weapon = things.held_weapon(holders);
+    let weapon = weapon.as_ref().map(|(form, weapon)| (*form, weapon));
     let (armor, pieces) = things.players_protection(holders)?;
     let health = vitals.of(PLAYER_REFERENCE, Vital::Health)?.left();
-    let damage = things.own_damage(weapon.as_ref())?;
+    let damage = things.own_damage(weapon)?;
     let settings = things.fight_settings();
     Some(side::threat(damage, health, (armor, pieces), settings))
 }

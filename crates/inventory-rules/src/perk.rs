@@ -12,6 +12,11 @@ pub const SELLING: u8 = 60;
 /// The questions that are answered here, by their numbers.
 const SKILL_IS: u16 = 277;
 const HAS_PERK: u16 = 448;
+/// Questions about the thing that takes part: how hard a lock is, whether it has a keyword, and
+/// whether a spell gets cheaper by a perk.
+pub const LOCK_LEVEL: u16 = 65;
+pub const HAS_KEYWORD: u16 = 560;
+pub const SPELL_HAS_PERK: u16 = 713;
 
 /// One rank of a perk.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -70,7 +75,7 @@ impl Question {
         if flags & 4 != 0 || word(field, 20)? > 1 {
             return None;
         }
-        let function = u16::from_le_bytes(field.get(8..10)?.try_into().ok()?);
+        let function = u16::from_le_bytes(*field.get(8..)?.first_chunk()?);
         let about = word(field, 12)?;
         Some(Self {
             or: flags & 1 != 0,
@@ -118,8 +123,8 @@ fn all<'a>(
 }
 
 fn word(field: &[u8], at: usize) -> Option<u32> {
-    let bytes = field.get(at..at + 4)?;
-    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    let bytes = field.get(at..)?.first_chunk()?;
+    Some(u32::from_le_bytes(*bytes))
 }
 
 impl Perk {

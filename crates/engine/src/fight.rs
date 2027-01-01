@@ -441,7 +441,10 @@ fn player_strikes(
         return;
     };
     let settings = things.fight_settings();
-    let weapon = things.held_weapon(&holders).map(|(_, weapon)| weapon);
+    let weapon = things.held_weapon(&holders).map(|(form, weapon)| Weapon {
+        damage: weapon.damage * things.players_blow(Some(form)),
+        ..weapon
+    });
     let Some((_, unarmed)) = things.fight_skills(PLAYER_BASE) else {
         debug!("the player cannot strike: the strength is not known");
         return;

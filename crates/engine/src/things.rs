@@ -13,6 +13,7 @@ mod craft;
 mod drops;
 mod levels;
 mod pages;
+mod perks;
 mod picks;
 mod shop;
 mod skills;
@@ -62,6 +63,7 @@ use inventory_rules::{
     growth::{CARRIES, Course, GAINS, Growth},
     inventory::Inventory,
     item::{Item, Kind, Strength},
+    perk::{self, Node, Perk, tree},
     person::{self, Person},
     plant::Plant,
     recipe::Recipe,
@@ -257,6 +259,11 @@ pub struct Things {
     skill_names: HashMap<usize, String>,
     /// What the player has learned so far.
     growth: Growth,
+    perks: HashMap<u32, perks::Told>,
+    /// The perks of each skill, by its place among the skills.
+    trees: HashMap<usize, Vec<Node>>,
+    /// The perks that the player has.
+    owned: Vec<u32>,
     recipes: Vec<Recipe>,
     benches: HashMap<u32, craft::Bench>,
     /// The beds by their names.
@@ -396,7 +403,12 @@ impl Plugin for ThingsPlugin {
                 |world| world.resource::<Learned>().clone(),
                 |world, learned| *world.resource_mut::<Learned>() = learned,
             )
-            .add_plugins((BagPlugin, PicksPlugin, levels::LevelsPlugin))
+            .add_plugins((
+                BagPlugin,
+                PicksPlugin,
+                levels::LevelsPlugin,
+                perks::PerksPlugin,
+            ))
             .add_saved(
                 "things",
                 |world| world.resource::<Holders>().clone(),
@@ -627,6 +639,23 @@ impl Things {
             let name = field(b"FULL").map(|(_, data)| data.split(|byte| *byte == 0).next());
             let name = name.flatten().map(String::from_utf8_lossy);
             (things.skill_names).extend(name.map(|name| (skill, name.into_owned())));
+            things.trees.insert(skill, tree(fields(record), |id| id));
+        })?;
+        each("PERK", &mut |id, record| {
+            let text = |tag: &[u8; 4]| {
+                let field = fields(record).find(|(found, _)| found == tag);
+                // silent-ok: a perk that is never shown has no words.
+                let words = field.map_or(&[][..], |(_, data)| data);
+                // silent-ok: a split has at least one piece.
+                let words = words.split(|byte| *byte == 0).next().unwrap_or_default();
+                plain(&String::from_utf8_lossy(words))
+            };
+            let told = perks::Told {
+                name: text(b"FULL"),
+                words: text(b"DESC"),
+                perk: Perk::read(fields(record), |id| id),
+            };
+            things.perks.insert(id, told);
         })?;
         each("FLST", &mut |id, record| {
             let forms = fields(record).filter(|(tag, _)| *tag == b"LNAM");
@@ -1164,10 +1193,14 @@ impl Things {
     /// What a spell costs somebody with these skills, as their magicka counts it.
     pub fn spell_cost(&self, form: u32, base: u32) -> Option<f32> {
         let rules = spell::Rules::default();
-        let (cost, skill) = self
-            .spells
-            .get(&form)?
-            .cost(|kind| self.magic.get(&kind), &rules);
+        let spell = self.spells.get(&form)?;
+        let (mut cost, skill) = spell.cost(|kind| self.magic.get(&kind), &rules);
+        if base == PLAYER {
+            cost = self.with_perks(perk::SPELL_COST, cost, |question| {
+                let by = question.about == spell.perk;
+                (question.function == perk::SPELL_HAS_PERK).then(|| f32::from(u8::from(by)))
+            });
+        }
         let Some(skill) = skill else {
             return Some(cost);
         };
@@ -1271,7 +1304,8 @@ impl Things {
 
     /// What a weapon in the hands of the player does before anything protects from it. `None` are
     /// the bare hands.
-    pub fn own_damage(&self, weapon: Option<&Weapon>) -> Option<f32> {
+    pub fn own_damage(&self, held: Option<(u32, &Weapon)>) -> Option<f32> {
+        let weapon = held.map(|(_, weapon)| weapon);
         let (skills, unarmed) = self.fight_skills(PLAYER)?;
         let skill = weapon.and_then(|weapon| skills.get(weapon.skill?.checked_sub(6)?));
         let striker = Striker {
@@ -1280,7 +1314,17 @@ impl Things {
             unarmed: unarmed.damage,
             critical: 0.0,
         };
-        Some(combat_rules::hit::damage(weapon, &striker, &self.fight))
+        let damage = combat_rules::hit::damage(weapon, &striker, &self.fight);
+        Some(damage * self.players_blow(held.map(|(form, _)| form)))
+    }
+
+    /// How much harder perks let the player strike with a weapon.
+    pub fn players_blow(&self, weapon: Option<u32>) -> f32 {
+        let keywords = weapon.and_then(|form| self.keywords.get(&form));
+        self.with_perks(perk::DAMAGE, 1.0, |question| {
+            let has = || keywords.is_some_and(|all| all.contains(&question.about));
+            (question.function == perk::HAS_KEYWORD).then(|| f32::from(u8::from(has())))
+        })
     }
 
     /// The armour that a few things give to the player.
