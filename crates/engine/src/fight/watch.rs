@@ -60,6 +60,13 @@ impl Around<'_, '_> {
             || self.vitals.player_is_dead()
     }
 
+    /// Whether the player is in a conversation.
+    pub(super) fn somebody_talks(&self) -> bool {
+        self.talk
+            .as_ref()
+            .is_some_and(|talk| talk.speaker().is_some())
+    }
+
     pub(super) fn is_outside(&self) -> bool {
         self.space.as_ref().is_none_or(|it| it.interior.is_none())
     }

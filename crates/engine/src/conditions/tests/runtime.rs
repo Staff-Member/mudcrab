@@ -476,6 +476,13 @@ fn explicit_inventory_and_unknown_callbacks_take_priority_over_the_pack() {
 fn affordability_requires_a_known_actor_wallet_and_faction_argument() {
     use condition_rules::Facts;
     let connection = pack_with_items();
+    // It is always the player who pays.
+    insert(
+        &connection,
+        PLAYER_BASE,
+        "NPC_",
+        vec![(*b"ACBS", acbs(false, 0))],
+    );
     let ask = |id, parameter: Parameter| {
         let mut test = item(497);
         test.parameters[0] = parameter;
