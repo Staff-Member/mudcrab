@@ -2,12 +2,12 @@
 //!
 //! STAND-IN(#1321): the skill does not grow yet, and nobody searches for the player.
 
-use super::{Fighter, Standing, watch::Around};
+use super::{ArmRules, Fighter, Standing, watch::Around};
 use crate::{
     actor_behavior::{Behaving, OwnArms},
     actors::Actor,
     objectives::ObjectiveNotice,
-    physics::{CursorCapture, MoveMode, PlayerBody, PlayerPosture, SprintLatch, WalkState},
+    physics::{CursorCapture, MoveMode, PlayerBody, Speeds, SprintLatch, WalkState},
     things::{Holders, Things},
     vitals::PLAYER_BASE,
 };
@@ -19,6 +19,29 @@ use combat_rules::notice::{Sought, notice, players_sneak, range};
 const LOOK: f32 = 0.25;
 /// The place of sneaking among the skills.
 pub(super) const SNEAK: usize = 9;
+
+/// What the animations say about the player's body.
+#[derive(Resource, Debug, Default, PartialEq)]
+pub struct PlayerPosture {
+    speeds: Option<Speeds>,
+    eyes: f32,
+}
+
+impl PlayerPosture {
+    /// The speeds of what the player does. `None` for the usual ones of the race.
+    pub fn speeds(&self) -> Option<Speeds> {
+        self.speeds
+    }
+
+    /// How far the eyes are above where they rest.
+    pub fn eyes(&self) -> f32 {
+        self.eyes
+    }
+
+    pub fn bend(&mut self, eyes: f32) {
+        self.eyes = eyes;
+    }
+}
 
 /// Whether the player sneaks, and how well they are hidden.
 #[derive(Resource, Debug, Default, PartialEq)]
@@ -55,7 +78,7 @@ pub(super) fn what_shows(
 ) -> Sought {
     let settings = things.fight_settings();
     let is_outside = around.is_outside();
-    let speed = walk.horizontal_velocity.length();
+    let speed = walk.speed();
     let worn = holders.worn.forms().map(|form| things.weight_of(form));
     let skill = || {
         let skills = things.fight_skills(PLAYER_BASE);
@@ -154,7 +177,7 @@ pub(super) fn crouch(
     (capture, mode): (Res<CursorCapture>, Res<MoveMode>),
     sprint: Option<Res<SprintLatch>>,
     mut sneaking: ResMut<Sneaking>,
-    mut arms: Query<&mut Behaving, With<OwnArms>>,
+    mut arms: ArmRules,
 ) {
     if time.is_paused() || *capture != CursorCapture::Captured || *mode != MoveMode::Walk {
         return;
@@ -176,14 +199,28 @@ pub(super) fn crouch(
     }
 }
 
+/// The state whose speeds count. The rules of the first person have no number for sneaking, and
+/// strikes, blocks and drawn bows have speeds of their own.
+fn state_of(state: Option<&str>, sneaks: bool) -> Option<&str> {
+    const PLAIN: [&str; 5] = ["NPCDefault", "NPC1HM", "NPC2HM", "NPCBow", "NPCMagic"];
+    let is_plain = state.is_none_or(|state| PLAIN.contains(&state));
+    if sneaks && is_plain {
+        Some("NPCSneaking")
+    } else {
+        state
+    }
+}
+
 /// The speeds of the player are those of what the animations do: sneaking, striking, blocking or
 /// drawing a bow.
 pub(super) fn pace(
     arms: Query<&Behaving, With<OwnArms>>,
-    things: Res<Things>,
+    (things, sneaking): (Res<Things>, Res<Sneaking>),
     mut posture: ResMut<PlayerPosture>,
 ) {
+    // silent-ok: until the animations are read the player goes as usual.
     let state = arms.single().ok().and_then(|arms| arms.state());
+    let state = state_of(state, sneaking.is_on);
     let speeds = state.and_then(|state| things.speeds_of(state));
     if posture.speeds != speeds {
         debug!("the player moves as in {state:?}");
@@ -228,6 +265,14 @@ pub(super) fn look_out(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sneaking_is_slow_unless_something_else_is() {
+        assert_eq!(state_of(Some("NPC1HM"), false), Some("NPC1HM"));
+        assert_eq!(state_of(Some("NPC1HM"), true), Some("NPCSneaking"));
+        assert_eq!(state_of(None, true), Some("NPCSneaking"));
+        assert_eq!(state_of(Some("NPCBowDrawn"), true), Some("NPCBowDrawn"));
+    }
 
     #[test]
     fn the_eye_opens_with_the_notice() {

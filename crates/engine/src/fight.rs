@@ -16,7 +16,7 @@ use crate::{
     actors::Actor,
     door_crossing::DoorCrossing,
     papyrus_host::PLAYER_REFERENCE,
-    physics::{PlayerBody, PlayerInput, PlayerPosture, WalkState},
+    physics::{PlayerBody, PlayerInput, WalkState},
     routines::{Hunts, RoutineSet},
     streaming::PendingAssetProfile,
     things::{Holders, Things},
@@ -133,6 +133,9 @@ struct Struck {
     blocked: Option<f32>,
 }
 
+/// The rules that move the player's own arms.
+type ArmRules<'w, 's> = Query<'w, 's, &'static mut Behaving, With<OwnArms>>;
+
 type View<'w, 's> = Query<'w, 's, &'static GlobalTransform, With<StreamingCamera>>;
 
 pub struct FightPlugin;
@@ -142,7 +145,7 @@ impl Plugin for FightPlugin {
         app.init_resource::<Hands>()
             .init_resource::<Foe>()
             .init_resource::<sneak::Sneaking>()
-            .init_resource::<PlayerPosture>()
+            .init_resource::<sneak::PlayerPosture>()
             .add_message::<Struck>()
             .add_systems(
                 Update,
@@ -189,7 +192,7 @@ fn use_hands(
     view: View,
     mut vitals: ResMut<Vitals>,
     mut hands: ResMut<Hands>,
-    mut arms: Query<&mut Behaving, With<OwnArms>>,
+    mut arms: ArmRules,
 ) {
     let (Ok(mut arms), Some(buttons)) = (arms.single_mut(), buttons) else {
         return;
@@ -547,7 +550,7 @@ type Sufferers<'w, 's> = Query<
 fn hold_off(
     mut blows: MessageReader<Struck>,
     players: Query<(), With<PlayerBody>>,
-    mut arms: Query<&mut Behaving, With<OwnArms>>,
+    mut arms: ArmRules,
     things: Res<Things>,
     mut vitals: ResMut<Vitals>,
 ) {

@@ -12,8 +12,8 @@ use crate::{
     actor_behavior::{Behaving, OwnArms},
     actor_head::{AttachmentLoad, RehostedSkins, attachment_load, rehost_scene_skins},
     actor_skin_tone::ActorSkinTone,
-    fight::Hands,
-    physics::{EYES_ABOVE_FEET, PlayerPosture},
+    fight::{Hands, sneak::PlayerPosture},
+    physics::EYES_ABOVE_FEET,
     things::{Holders, Things},
     vitals::PLAYER_BASE,
     world::components::StreamingCamera,
@@ -68,16 +68,17 @@ pub(super) fn build(app: &mut App) {
         );
 }
 
-/// Puts the arms before the camera as soon as they are drawn for the first time.
+/// Puts the arms before the camera. They are unseen until they are drawn, but the eyes are where
+/// their bone of the camera is.
 fn raise(
     mut commands: Commands,
     server: Res<AssetServer>,
-    (hands, things): (Res<Hands>, Res<Things>),
+    things: Res<Things>,
     models: Option<Res<Models>>,
     arms: Query<(), With<Arms>>,
     cameras: Query<Entity, (With<StreamingCamera>, With<Camera3d>)>,
 ) {
-    if !hands.drawn || !arms.is_empty() {
+    if !arms.is_empty() {
         return;
     }
     let Some(models) = models else {
@@ -325,7 +326,7 @@ fn follow_camera(
             .fold(Vec3::ZERO, |below, above| above.transform_point(below));
         place.set_if_neq(Transform::from_translation(-at));
         // Before the first pose the bones are anywhere.
-        posture.eyes = (at.y - EYES_ABOVE_FEET).clamp(-90.0, 30.0);
+        posture.bend((at.y - EYES_ABOVE_FEET).clamp(-90.0, 30.0));
     }
 }
 

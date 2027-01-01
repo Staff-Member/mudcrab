@@ -36,13 +36,12 @@ const COMPASS: &str = "CompassShoutMeterHolder.Compass";
 const STRIP: &str = "DirectionRect";
 const SUBTITLE: &str = "SubtitleTextHolder";
 /// What has nothing to show yet. Most of it is only seen for a moment in the game too.
-const HIDDEN: [&str; 17] = [
+const HIDDEN: [&str; 16] = [
     "TutorialLockInstance",
     "LocationLockBase",
     "CompassShoutMeterHolder.ShoutMeterInstance",
     "CompassShoutMeterHolder.ShoutWarningInstance",
     "CompassShoutMeterHolder.Compass.CompassTemperatureHolderInstance",
-    "StealthMeterInstance",
     SUBTITLE,
     "RolloverInfoInstance",
     "GrayBarInstance",

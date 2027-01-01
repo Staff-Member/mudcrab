@@ -4168,7 +4168,7 @@ fn walk_camera_follow_system(
     }
     let feet = pose.shown(fixed.overstep_fraction());
     // silent-ok: without the animations the eyes rest.
-    let bent = posture.map_or(0.0, |posture| posture.eyes()) * tuning.actor_scale();
+    let bent = posture.map(|posture| posture.eyes()).unwrap_or_default() * tuning.actor_scale();
     let target = feet + Vec3::Y * (tuning.eye_height + bent);
     if !follow.initialized {
         // The authored startup camera pose is authoritative for the first frame.
