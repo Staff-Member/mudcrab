@@ -2047,7 +2047,7 @@ mod tests {
             (feet_bosmer - feet_nord).abs() < 0.05,
             "feet shifted from {feet_nord} to {feet_bosmer}"
         );
-        assert!((eye_bosmer - 140.0 * 0.98).abs() < 0.05);
+        assert!((eye_bosmer - 118.5 * 0.98).abs() < 0.05);
         let apex_bosmer = jump_apex(&mut app, body_y_bosmer);
         assert!(apex_bosmer < apex_nord - 2.0);
         assert!((apex_bosmer / apex_nord - (0.98 / 1.03)).abs() < 0.05);

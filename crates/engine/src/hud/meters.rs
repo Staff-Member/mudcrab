@@ -117,6 +117,12 @@ pub(super) fn show_eye(
     let eye = path(EYE);
     let shown = sneaking.shown();
     let word = shown.map(|(_, word)| word);
+    // This comes first: it makes the parts of the eye anew, and a word that runs would stop.
+    if word.is_some() != last.is_some() {
+        layer.set_visible(&eye, true);
+        let label = if word.is_some() { "FadeIn" } else { "FadeOut" };
+        layer.change().go_to(&eye, label, true);
+    }
     if let Some((open, word)) = shown {
         layer.set_part(
             &format!("{eye}.SneakAnimInstance"),
@@ -130,11 +136,6 @@ pub(super) fn show_eye(
         // Going to another frame can bring a new field without words.
         let field = format!("{holder}.SneakTextClip.SneakTextInstance");
         layer.say(&field, things.word(word));
-    }
-    if word.is_some() != last.is_some() {
-        layer.set_visible(&eye, true);
-        let label = if word.is_some() { "FadeIn" } else { "FadeOut" };
-        layer.change().go_to(&eye, label, true);
     }
     *last = word;
 }
