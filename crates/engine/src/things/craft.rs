@@ -51,7 +51,7 @@ impl Things {
     fn open_recipes<'a>(
         &'a self,
         base: u32,
-        player: &'a Inventory,
+        player: &Inventory,
     ) -> impl Iterator<Item = &'a Recipe> {
         let keywords = self.benches.get(&base).map(|bench| &bench.keywords);
         let value = |function, form| match function {
