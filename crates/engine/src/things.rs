@@ -227,7 +227,7 @@ impl Plugin for ThingsPlugin {
         let (answer, reading) = bounded(1);
         let started = std::thread::Builder::new()
             .name("things".into())
-            .spawn(move || answer.send(Things::open(&database)));
+            .spawn(move || answer.send(Things::open(&database)).is_ok());
         if let Err(error) = started {
             warn!("nothing can be taken: {error}");
             return;
