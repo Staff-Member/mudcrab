@@ -271,7 +271,7 @@ impl Input {
             (_, b"PLDT") => Self::Place(Place::read(value, forms)?),
             (_, b"PTDA") => Self::Target(Target::read(value, forms)?),
             ("Topic", _) => Self::Topic,
-            // The older files repeat some values in a field that the game does not need.
+            // Some packages give the same value again in this field (unverified).
             (_, b"BNAM") => return Ok(None),
             _ => bail!("the input {input} is given by {}", name(field)),
         }))

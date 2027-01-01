@@ -5648,13 +5648,13 @@ fn cell_translation(key: CellKey, origin: IVec2) -> Vec3 {
     }
 }
 
-pub(crate) fn creation_to_bevy(position: Vec3) -> Vec3 {
+pub fn creation_to_bevy(position: Vec3) -> Vec3 {
     Vec3::from_array(shared::coordinates::creation_to_runtime_vector(
         position.to_array(),
     ))
 }
 
-pub(crate) fn creation_rotation_to_bevy(rotation: [f32; 3]) -> Quat {
+pub fn creation_rotation_to_bevy(rotation: [f32; 3]) -> Quat {
     Quat::from_array(shared::coordinates::creation_euler_to_runtime_quaternion(
         rotation,
     ))

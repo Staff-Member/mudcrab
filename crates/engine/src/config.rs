@@ -1414,7 +1414,7 @@ impl EngineConfig {
         self.visual_profile
     }
 
-    pub(crate) fn worldspace_id(&self) -> u32 {
+    pub fn worldspace_id(&self) -> u32 {
         self.worldspace_id
     }
 

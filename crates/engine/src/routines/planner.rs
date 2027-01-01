@@ -421,6 +421,7 @@ impl Planner {
         let goal = procedures
             .iter()
             .find_map(|procedure| self.goal(resident, procedure, input));
+        // silent-ok: a package without a place of its own keeps people where they were placed.
         let (mut stand, radius) = goal.unwrap_or((resident.home, 0.0));
         let runs = package.speed == Some(ai_rules::package::Speed::Run);
         let named = |name: &str| procedures.iter().find(|procedure| procedure.name == name);
@@ -506,7 +507,7 @@ impl Planner {
     ) -> Option<(Stand, f32)> {
         let records = self.facts.records();
         let reference = |id: u32| {
-            let placed = records.placed(id).ok().flatten()?;
+            let placed = known(records.placed(id))?;
             Some(Stand {
                 reference: id,
                 ..stand(&placed)?
@@ -514,7 +515,7 @@ impl Planner {
         };
         let linked = |keyword: u32| {
             let keyword = (keyword != 0).then_some(keyword);
-            let link = records.link(resident.id, keyword).ok().flatten()?;
+            let link = known(records.link(resident.id, keyword))?;
             reference(link.linked?)
         };
         procedure
@@ -589,8 +590,17 @@ impl Planner {
     }
 }
 
+/// What a record says. One that cannot be read says nothing, and the log tells of it.
+fn known<T>(answer: Result<Option<T>, String>) -> Option<T> {
+    answer.unwrap_or_else(|error| {
+        warn!("a place of the daily routines is not known: {error}");
+        None
+    })
+}
+
 /// The race of a person, or 0.
 fn race(body: &[u8], form: &dyn Fn(u32) -> u32) -> u32 {
+    // silent-ok: `Person::read` has gone through the same fields and reports a bad one.
     let mut fields = fields(body).filter_map(Result::ok);
     let race = fields.find(|(kind, _)| kind == b"RNAM");
     race.and_then(|(_, value)| value.first_chunk().copied())

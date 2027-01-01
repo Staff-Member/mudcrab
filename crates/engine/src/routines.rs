@@ -253,7 +253,9 @@ fn look_at_the_clock(world: &mut World) {
     };
     // Without the thread there is no answer, and nobody is asked again.
     routines.waits = true;
-    let _ = routines.asks.send(ask);
+    if routines.asks.send(ask).is_err() {
+        routines.ended = true;
+    }
 }
 
 fn hear(
@@ -285,6 +287,7 @@ fn hear(
                 let way: Vec<_> = way.into_iter().map(local).collect();
                 let mut actor = commands.entity(actor);
                 if let Some(Seated(how)) = seated {
+                    // silent-ok: without a first point they get up where they are.
                     let first = way.first().copied().unwrap_or(place.translation);
                     let to = place.with_translation(first);
                     actor.insert((
@@ -379,7 +382,7 @@ fn set_out(
     let is_new = std::mem::take(&mut routines.bypass_change_detection().is_new);
     let here = match space.interior_cell() {
         Some(cell) => Space::Interior(cell),
-        None => Space::World(space.exterior_worldspace(config.worldspace_id)),
+        None => Space::World(space.exterior_worldspace(config.worldspace_id())),
     };
     let inside = matches!(here, Space::Interior(_));
     for (entity, id, mut place, global, doing) in &mut people {
@@ -424,12 +427,14 @@ fn set_out(
         let away = Vec3::from_array(from.at).distance(Vec3::from_array(errand.stand.at));
         if away > THERE || errand.seat.is_some() {
             let to = errand.stand;
-            // A thread that ended gives no answer, and the actor stays.
-            let _ = routines.asks.send(Ask::Way {
+            let way = Ask::Way {
                 actor: entity,
                 from,
                 to,
-            });
+            };
+            if routines.asks.send(way).is_err() {
+                debug!("{:08X} stays, because nobody finds ways any more", id.0);
+            }
         }
     }
 }
