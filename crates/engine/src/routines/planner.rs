@@ -536,7 +536,10 @@ mod tests {
     #[test]
     #[ignore = "needs an installed Skyrim and converted data"]
     fn the_people_of_skyrim_are_where_they_belong() {
-        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modern_assets");
+        let pack = std::env::var_os("MUDCRAB_TEST_PACK").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modern_assets"),
+            std::path::PathBuf::from,
+        );
         let start = Instant::now();
         let names = crate::routines::load_order(&pack.join("skyrim_world.db")).unwrap();
         let data = game_files::detection::find_skyrim_data_dir().unwrap();
@@ -556,6 +559,16 @@ mod tests {
                 table.people.len(),
                 start.elapsed()
             );
+            // Ysolda, Belethor, Adrianne, Nazeem and Hulda of Whiterun.
+            for base in [0x1_3bab, 0x1_3ba1, 0x1_3bb9, 0x1_3bbf, 0x1_3ba3] {
+                let mut of_base = planner.residents.iter().filter(|who| who.base == base);
+                let who = of_base.next().unwrap();
+                println!(
+                    "  {base:x} lives at {:?}, now {:x?}",
+                    who.home,
+                    table.people.get(&who.id)
+                );
+            }
             assert!(table.people.len() > 3_000);
         }
     }
