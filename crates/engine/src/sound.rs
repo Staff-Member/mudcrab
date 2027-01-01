@@ -201,7 +201,7 @@ impl Plugin for SoundPlugin {
         let (answer, reading) = bounded(1);
         let started = std::thread::Builder::new()
             .name("sounds".into())
-            .spawn(move || answer.send(Library::read(&config)));
+            .spawn(move || answer.send(Library::read(&config)).is_ok());
         if let Err(error) = started {
             warn!("there is no sound: {error}");
             return;
@@ -360,6 +360,7 @@ fn speak(
 }
 
 /// Starts the sounds of the moment.
+#[allow(clippy::too_many_arguments)]
 fn start(
     mut commands: Commands,
     mut heard: MessageReader<Hear>,
