@@ -277,6 +277,11 @@ impl GameClock {
     pub fn days(&self) -> f64 {
         self.days
     }
+
+    /// The days since the start with the part of this one.
+    pub fn now(&self) -> f64 {
+        self.days + self.hour / 24.0
+    }
 }
 
 /// Marks the world's sun so fixture and other directional lights are never rotated accidentally.

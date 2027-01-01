@@ -128,9 +128,26 @@ fn level_name(level: u8) -> &'static str {
     }
 }
 
+/// The player wants to sleep in the bed that they look at.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct GoesToBed;
+
+/// Whether the marks of a piece of furniture say that somebody lies there, and can choose to.
+fn is_bed(marks: u32) -> bool {
+    const LIES: u32 = 1 << 31;
+    const NOT_USED: u32 = 1 << 25;
+    marks & LIES != 0 && marks & NOT_USED == 0
+}
+
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 63] = [
+const WORDS: [(&str, &str); 66] = [
+    (
+        "sNoSleepHostileActorsNear",
+        "You cannot sleep with enemies nearby.",
+    ),
+    ("sNoSleepInOwnedBed", "You cannot sleep in an owned bed."),
+    ("sFurnitureSleep", "Sleep"),
     (
         "sNoWaitHostileActorsNear",
         "You cannot wait when enemies are nearby.",
@@ -239,6 +256,8 @@ pub struct Things {
     growth: Growth,
     recipes: Vec<Recipe>,
     benches: HashMap<u32, craft::Bench>,
+    /// The beds by their names.
+    beds: HashMap<u32, String>,
     /// The factions of merchants.
     shops: HashMap<u32, Shop>,
     /// Those of the things.
@@ -620,6 +639,11 @@ impl Things {
             if let Some((_, name)) = name {
                 let name = String::from_utf8_lossy(name);
                 let name = name.trim_end_matches('\0').to_owned();
+                let marks = fields(record).find(|(tag, _)| *tag == b"MNAM");
+                let marks = marks.and_then(|(_, data)| data.first_chunk().copied());
+                if marks.is_some_and(|marks| is_bed(u32::from_le_bytes(marks))) {
+                    things.beds.insert(id, name.clone());
+                }
                 things.add_bench(id, craft::Bench { name, keywords });
             }
         })?;
@@ -712,6 +736,7 @@ impl Things {
                     || self.containers.contains_key(base)
                     || self.plants.contains_key(base)
                     || self.benches.contains_key(base)
+                    || self.beds.contains_key(base)
                     || (flags & ACTOR_STARTS_DEAD != 0 && self.people.contains_key(base))
             };
             let Some(base) = base.filter(known) else {
@@ -1364,6 +1389,9 @@ impl Things {
         if let Some(bench) = self.benches.get(&lies.base) {
             return Some((self.word("sActivate").to_owned(), bench.name.clone()));
         }
+        if let Some(name) = self.beds.get(&lies.base) {
+            return Some((self.word("sFurnitureSleep").to_owned(), name.clone()));
+        }
         if let Some(plant) = self.plants.get(&lies.base) {
             let action = plant.action.as_deref().unwrap_or(self.word("sHarvest"));
             let prompt = (action.to_owned(), plant.name.clone());
@@ -1670,7 +1698,7 @@ fn use_thing(
     mut locks: Locks,
     (mut bag, mut pages): (ResMut<bag::Bag>, ResMut<pages::Pages>),
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
-    mut learns: MessageWriter<Learns>,
+    (mut learns, mut sleeps): (MessageWriter<Learns>, MessageWriter<GoesToBed>),
 ) {
     let uses = keyboard.just_pressed(KeyCode::KeyE) && input.moves_player();
     let from_page = pages.bypass_change_detection().taken();
@@ -1708,6 +1736,14 @@ fn use_thing(
         input.take();
         let opens = container.and_then(|container| container.opens);
         hear.write_batch(opens.map(Hear::near));
+        return;
+    }
+    if things.beds.contains_key(&lies.base) {
+        if lies.owner.is_some_and(|owner| owner != PLAYER_BASE) {
+            notices.write(say(things.word("sNoSleepInOwnedBed").to_owned()));
+        } else {
+            sleeps.write(GoesToBed);
+        }
         return;
     }
     if things.benches.contains_key(&lies.base) {

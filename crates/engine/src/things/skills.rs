@@ -1,10 +1,10 @@
 //! What the player learns: skills grow by their use, and bring levels.
 //!
 //! STAND-IN(#1321): only picking locks, trading, casting and books teach something yet. There are no
-//! perks, nobody else learns, and sleep and stones give nothing more.
+//! perks, nobody else learns, and stones give nothing more. All beds rest the player the same.
 
 use super::{Things, say};
-use crate::{objectives::ObjectiveNotice, vitals::PLAYER_BASE};
+use crate::{objectives::ObjectiveNotice, sun::GameClock, vitals::PLAYER_BASE};
 use bevy::prelude::*;
 use inventory_rules::growth::{FIRST_SKILL, Growth};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,8 @@ pub enum Learns {
     Use(usize, f32),
     /// A book, which brings the next rise at once.
     Rise(usize),
+    /// The player has slept, and learns better until this day.
+    Rested(f64),
 }
 
 impl Learns {
@@ -35,14 +37,24 @@ pub struct Learned(pub Growth);
 pub(super) fn learn(
     mut uses: MessageReader<Learns>,
     (mut learned, mut things): (ResMut<Learned>, ResMut<Things>),
+    clock: Option<Res<GameClock>>,
     mut notices: MessageWriter<ObjectiveNotice>,
 ) {
+    let zeal = clock.map_or(1.0, |clock| learned.0.zeal(clock.now()));
     // A saved game brings its own.
     if learned.is_changed() || things.is_added() {
         things.growth = learned.0;
     }
     for lesson in uses.read() {
-        let (Learns::Use(skill, _) | Learns::Rise(skill)) = *lesson;
+        let (skill, amount) = match *lesson {
+            Learns::Use(skill, amount) => (skill, Some(amount * zeal)),
+            Learns::Rise(skill) => (skill, None),
+            Learns::Rested(until) => {
+                learned.0.rested_until = until;
+                things.growth = learned.0;
+                continue;
+            }
+        };
         let start = things
             .first_skills(PLAYER_BASE)
             .and_then(|it| it.get(skill).copied());
@@ -50,9 +62,9 @@ pub(super) fn learn(
             continue;
         };
         let could = learned.0.can_rise();
-        let rose = match *lesson {
-            Learns::Use(_, amount) => learned.0.practise(skill, start, course, amount),
-            Learns::Rise(_) => learned.0.rise_once(skill, start),
+        let rose = match amount {
+            Some(amount) => learned.0.practise(skill, start, course, amount),
+            None => learned.0.rise_once(skill, start),
         };
         if let Some(value) = rose {
             let name = things.skill_names.get(&skill).map_or("", String::as_str);

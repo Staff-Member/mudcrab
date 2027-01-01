@@ -1,6 +1,6 @@
-//! Waiting: T asks for how many hours, and they pass in a few moments.
+//! Waiting and sleeping: T or a bed asks for how many hours, and they pass in a few moments.
 //!
-//! STAND-IN(#1321): nobody sleeps in a bed yet, and the day is written as its number. Owned
+//! STAND-IN(#1321): the day is written as its number, and the player does not lie down. Owned
 //! places and falling are not asked about.
 
 use crate::{
@@ -11,9 +11,10 @@ use crate::{
     physics::PlayerInput,
     settings_ui::SettingsMenuState,
     sun::{GameClock, HourPasses, pass_hours},
-    things::{Bag, Things},
+    things::{Bag, GoesToBed, Learns, Things},
 };
 use bevy::{input::InputSystems, prelude::*};
+use inventory_rules::growth::RESTED_HOURS;
 use ui::{Screen, ShowInterface};
 
 /// Over the HUD and below the console.
@@ -34,6 +35,7 @@ enum State {
 #[derive(Resource, Debug, Default)]
 pub struct Waiting {
     state: Option<State>,
+    sleeps: bool,
     /// The key that closed it must not do anything else, so the input goes back a frame later.
     closing: bool,
 }
@@ -44,6 +46,7 @@ impl Plugin for WaitingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Waiting>()
             .add_message::<HourPasses>()
+            .add_message::<GoesToBed>()
             .add_systems(
                 PreUpdate,
                 wait.after(InputSystems)
@@ -73,12 +76,14 @@ fn wait(
         Option<Res<Bag>>,
         Option<Res<Foe>>,
     ),
-    things: Res<Things>,
+    (things, clock): (Res<Things>, Res<GameClock>),
+    mut learns: MessageWriter<Learns>,
     mut waiting: ResMut<Waiting>,
     mut input: PlayerInput,
-    mut hours_pass: MessageWriter<HourPasses>,
+    (mut beds, mut hours_pass): (MessageReader<GoesToBed>, MessageWriter<HourPasses>),
     mut notices: MessageWriter<crate::objectives::ObjectiveNotice>,
 ) {
+    let to_bed = beds.read().count() > 0;
     if waiting.closing {
         waiting.closing = false;
         input.give_back();
@@ -92,13 +97,18 @@ fn wait(
     }
     let pressed = |codes: &[KeyCode]| keys.any_just_pressed(codes.iter().copied());
     let Some(state) = waiting.state else {
-        if pressed(&[KeyCode::KeyT]) && input.moves_player() && !time.is_paused() {
+        if (to_bed || pressed(&[KeyCode::KeyT])) && input.moves_player() && !time.is_paused() {
             if foe.is_some_and(|foe| foe.is_there()) {
-                let words = things.word("sNoWaitHostileActorsNear").to_owned();
+                let words = match to_bed {
+                    true => "sNoSleepHostileActorsNear",
+                    false => "sNoWaitHostileActorsNear",
+                };
+                let words = things.word(words).to_owned();
                 notices.write(crate::objectives::ObjectiveNotice::words(words));
                 return;
             }
             waiting.state = Some(State::Asks(1));
+            waiting.sleeps = to_bed;
             input.take();
         }
         return;
@@ -122,6 +132,11 @@ fn wait(
                 Some(State::Passes(hours, left))
             } else {
                 hours_pass.write(HourPasses);
+                if waiting.sleeps {
+                    // The clock moves on after this.
+                    let until = clock.now() + (1.0 + RESTED_HOURS) / 24.0;
+                    learns.write(Learns::Rested(until));
+                }
                 (hours > 1).then_some(State::Passes(hours - 1, PACE))
             }
         }
@@ -176,7 +191,11 @@ fn draw(
         return;
     };
     let (State::Asks(hours) | State::Passes(hours, _)) = state;
-    layer.say(&format!("{MENU}.QuestionInstance"), "$Wait how long?");
+    let question = match waiting.sleeps {
+        true => "$Rest how long?",
+        false => "$Wait how long?",
+    };
+    layer.say(&format!("{MENU}.QuestionInstance"), question);
     layer.say(&format!("{MENU}.HoursText"), &hours.to_string());
     let day = clock.days().floor() + 1.0;
     let now = format!("{day:.0}, {}", time_of(&clock));
