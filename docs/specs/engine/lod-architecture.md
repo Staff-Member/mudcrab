@@ -337,7 +337,7 @@ Skyrim draws plants only in the loaded cells and shows trees beyond as flat pict
 `streaming/far_flora.rs` places the real models, trees out to `--distant-tree-radius` cells (8), the rest out to
 `--distant-flora-radius` (4). It also places the objects that have neither a distant model nor a place
 among the large references, such as the rocks of a camp, banners and rubble, out to
-`--distant-detail-radius` (6), when they are 200 units or more across. The picture of
+`--distant-detail-radius` (6), when they are 280 units or more across. The picture of
 a tree leaves by itself when the tree with its FormID stands. `--full-detail-radius` (8) widens the grid
 of `uLargeRefLODGridSize`, so rocks, houses and other big objects keep their real models that many cells
 out. Peaks, cliffs and ridges keep theirs out to `--mountain-radius` cells (30), or as far as the finest

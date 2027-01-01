@@ -1346,7 +1346,7 @@ fn lod_worker(
 /// The record flag of an object with a distant model (`MNAM`).
 const HAS_DISTANT_MODEL: u32 = 0x8000;
 /// Smaller objects are a few pixels wide beyond the loaded cells.
-const DETAIL_SIZE: f32 = 200.0;
+const DETAIL_SIZE: f32 = 280.0;
 
 /// Whether each static object has a distant model. One without flags is left out.
 fn with_distant_model(tables: &WorldTables) -> TableResult<HashMap<u32, bool>> {
@@ -2697,17 +2697,17 @@ pub(crate) mod tests {
             door: None,
         };
         let detail = |row: &ReferenceRow| is_detail(row, &distant);
-        let rock = row(1, "STAT", "Landscape\\Rocks\\RockL01.nif", 100.0);
+        let rock = row(1, "STAT", "Landscape\\Rocks\\RockL01.nif", 140.0);
         assert!(detail(&rock));
-        assert!(detail(&row(1, "MSTT", "Clutter/Banner01.nif", 100.0)));
+        assert!(detail(&row(1, "MSTT", "Clutter/Banner01.nif", 140.0)));
         for other in [
-            row(1, "STAT", "Landscape\\Rocks\\RockL01.nif", 99.0),
-            row(2, "STAT", "Landscape\\Rocks\\RockL01.nif", 100.0),
-            row(3, "STAT", "Landscape\\Rocks\\RockL01.nif", 100.0),
-            row(4, "STAT", "Landscape\\Rocks\\RockL01.nif", 100.0),
-            row(1, "STAT", "Landscape/Roads/RoadChunkM04.nif", 100.0),
-            row(1, "TREE", "Landscape\\Plants\\Shrub.nif", 100.0),
-            row(1, "FURN", "Furniture\\Bed.nif", 100.0),
+            row(1, "STAT", "Landscape\\Rocks\\RockL01.nif", 139.0),
+            row(2, "STAT", "Landscape\\Rocks\\RockL01.nif", 140.0),
+            row(3, "STAT", "Landscape\\Rocks\\RockL01.nif", 140.0),
+            row(4, "STAT", "Landscape\\Rocks\\RockL01.nif", 140.0),
+            row(1, "STAT", "Landscape/Roads/RoadChunkM04.nif", 140.0),
+            row(1, "TREE", "Landscape\\Plants\\Shrub.nif", 140.0),
+            row(1, "FURN", "Furniture\\Bed.nif", 140.0),
             ReferenceRow {
                 initially_enabled: false,
                 ..rock
