@@ -85,6 +85,12 @@ impl Bag {
         self.is_open() || self.closing
     }
 
+    /// The container that stands open.
+    pub fn container(&self) -> Option<u32> {
+        let (reference, ..) = self.shows.as_ref()?.container.as_ref()?;
+        Some(*reference)
+    }
+
     pub fn is_open(&self) -> bool {
         self.shows.is_some()
     }

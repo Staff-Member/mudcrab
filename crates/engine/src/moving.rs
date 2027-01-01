@@ -1,5 +1,5 @@
 //! Things that move on their own: banners, wheels and pots over a fire, and the textures of water,
-//! fire and mist that flow over their shapes.
+//! fire and mist that flow over their shapes. The lid of a chest moves when the player looks inside.
 //!
 //! The game's own models say how ([`game_files::motion::own`]). Each model is read when it is seen
 //! for the first time. What is far away or not in the picture stands still, as nobody sees it.
@@ -8,7 +8,10 @@
 //! brightness and clearness change, and the shape in which a moving thing is solid stays.
 
 use crate::{
-    config::EngineConfig, nif_material::EffectPaletteMaterial, world::components::StreamingCamera,
+    config::EngineConfig,
+    nif_material::EffectPaletteMaterial,
+    things::Bag,
+    world::components::{FormId, StreamingCamera},
 };
 use bevy::{
     math::Affine2,
@@ -20,7 +23,7 @@ use color_eyre::eyre::{Result, eyre};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use game_files::{
     files::{GameFiles, model_key},
-    motion::{Own, Shift, own},
+    motion::{Motion, Own, Part, Pose, Shift, own},
 };
 use std::sync::Arc;
 
@@ -46,6 +49,17 @@ struct Moves {
     own: Arc<Own>,
     /// Each part by its number, with its entity and its place at rest.
     parts: Vec<(usize, Entity, Transform)>,
+}
+
+/// A container with a lid.
+#[derive(Component)]
+struct Lid {
+    own: Arc<Own>,
+    /// What moves, with its name and its place at rest.
+    parts: Vec<(Entity, Name, Transform)>,
+    is_open: bool,
+    /// Seconds into the movement. `None` at rest.
+    moves: Option<f32>,
 }
 
 /// A shape whose texture flows, by the numbers of the flows.
@@ -77,6 +91,7 @@ impl Plugin for MovingPlugin {
                 (
                     receive,
                     turn,
+                    lift.run_if(resource_exists::<Bag>),
                     flow::<StandardMaterial>,
                     flow::<EffectPaletteMaterial>,
                 )
@@ -168,9 +183,10 @@ fn receive(mut models: ResMut<Models>, mut commands: Commands, below: Below) {
         let waiting = models.wait.remove(&key);
         if let Some(own) = &own {
             debug!(
-                "{key} moves: {} parts, {} textures",
+                "{key} moves: {} parts, {} textures, a lid: {}",
                 own.parts.len(),
-                own.flows.len()
+                own.flows.len(),
+                own.lid.is_some()
             );
             for entity in waiting.into_iter().flatten() {
                 below.fit(&mut commands, entity, own);
@@ -190,7 +206,7 @@ struct Below<'w, 's> {
 impl Below<'_, '_> {
     /// Ties the movements of the model to the entities of this one. It can be gone by now.
     fn fit(&self, commands: &mut Commands, thing: Entity, own: &Arc<Own>) {
-        let mut parts = Vec::new();
+        let (mut parts, mut lid) = (Vec::new(), Vec::new());
         for entity in self.children.iter_descendants(thing) {
             let Ok((name, place)) = self.nodes.get(entity) else {
                 continue;
@@ -198,6 +214,10 @@ impl Below<'_, '_> {
             let here = own.parts.iter().enumerate();
             let here = here.filter(|(_, (part, _))| part.node == name.as_str());
             parts.extend(here.map(|(number, _)| (number, entity, *place)));
+            let lids = own.lid.iter().flat_map(|both| both.iter());
+            if lids.clone().any(|motion| part_of(motion, name).is_some()) {
+                lid.push((entity, name.clone(), *place));
+            }
             let flows = own.flows.iter().enumerate();
             let flows = flows.filter(|(_, flow)| flow.shape == name.as_str());
             let flows: Vec<usize> = flows.map(|(number, _)| number).collect();
@@ -211,6 +231,14 @@ impl Below<'_, '_> {
                     flows: flows.clone(),
                 });
             }
+        }
+        if !lid.is_empty() {
+            commands.entity(thing).try_insert(Lid {
+                own: own.clone(),
+                parts: lid,
+                is_open: false,
+                moves: None,
+            });
         }
         if !parts.is_empty() {
             let own = own.clone();
@@ -240,14 +268,55 @@ fn turn(
             else {
                 continue;
             };
-            let pose = part.at(clock.at(now));
-            let next = Transform {
-                translation: pose.place.map_or(rest.translation, Vec3::from),
-                rotation: pose.turn.map_or(rest.rotation, Quat::from_array),
-                scale: pose.size.map_or(rest.scale, Vec3::splat),
-            };
-            place.set_if_neq(next);
+            place.set_if_neq(placed(&part.at(clock.at(now)), rest));
         }
+    }
+}
+
+fn placed(pose: &Pose, rest: &Transform) -> Transform {
+    Transform {
+        translation: pose.place.map_or(rest.translation, Vec3::from),
+        rotation: pose.turn.map_or(rest.rotation, Quat::from_array),
+        scale: pose.size.map_or(rest.scale, Vec3::splat),
+    }
+}
+
+fn part_of<'a>(motion: &'a Motion, name: &Name) -> Option<&'a Part> {
+    motion.parts.iter().find(|part| part.node == name.as_str())
+}
+
+/// The lid of what the player looks into is open.
+fn lift(
+    time: Res<Time<Real>>,
+    bag: Res<Bag>,
+    mut lids: Query<(&FormId, &mut Lid)>,
+    mut places: Query<&mut Transform>,
+    mut before: Local<Option<u32>>,
+) {
+    let now = bag.container();
+    if *before != now {
+        for (id, mut lid) in &mut lids {
+            let is_open = now == Some(id.0);
+            if lid.is_open != is_open {
+                (lid.is_open, lid.moves) = (is_open, Some(0.0));
+            }
+        }
+        *before = now;
+    }
+    for (_, mut lid) in &mut lids {
+        let Some(since) = lid.moves else { continue };
+        let Some([open, close]) = lid.own.lid.as_deref() else {
+            continue;
+        };
+        let motion = if lid.is_open { open } else { close };
+        let since = since + time.delta_secs();
+        for (entity, name, rest) in &lid.parts {
+            if let (Some(part), Ok(mut place)) = (part_of(motion, name), places.get_mut(*entity)) {
+                *place = placed(&part.at(since.min(motion.seconds)), rest);
+            }
+        }
+        let next = (since < motion.seconds).then_some(since);
+        lid.moves = next;
     }
 }
 

@@ -3,7 +3,7 @@
 //!
 //! Models that a behaviour file moves are left out: there the file says when something moves.
 
-use super::{Part, Track, motions, part};
+use super::{Motion, Part, Track, motions, part};
 use crate::nif::{Bytes, Model};
 use color_eyre::eyre::Result;
 
@@ -15,6 +15,8 @@ const IDLES: [&str; 2] = ["SpecialIdle", "Idle"];
 pub struct Own {
     pub parts: Vec<(Part, Clock)>,
     pub flows: Vec<Flow>,
+    /// How its lid opens and closes.
+    pub lid: Option<Box<[Motion; 2]>>,
 }
 
 /// How the time of the game becomes that of a movement.
@@ -56,7 +58,7 @@ pub struct Flow {
 
 impl Own {
     pub fn is_empty(&self) -> bool {
-        self.parts.is_empty() && self.flows.is_empty()
+        self.parts.is_empty() && self.flows.is_empty() && self.lid.is_none()
     }
 }
 
@@ -112,8 +114,14 @@ pub fn own(file: &[u8]) -> Result<Own> {
         return Ok(own);
     }
     if has(b"NiControllerManager") {
-        let all = motions(file)?;
-        let idle = all.into_iter().find(|it| IDLES.contains(&it.name.as_str()));
+        let mut all = motions(file)?;
+        let mut named = |name: &str| {
+            let at = all.iter().position(|it| it.name == name)?;
+            Some(all.swap_remove(at))
+        };
+        let lid = named("Open").zip(named("Close"));
+        own.lid = lid.map(|(open, close)| Box::new([open, close]));
+        let idle = IDLES.iter().find_map(|name| named(name));
         if let Some(idle) = idle {
             let clock = Clock {
                 faster: 1.0,
