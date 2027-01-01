@@ -9,11 +9,12 @@ use std::sync::Arc;
 use ui::{InterfacePlugin, Library, Rows, Screen, ShowsInterface, movie::raster::view};
 
 /// The movies that the engine opens so far. What they need themselves comes with them.
-const MOVIES: [&str; 4] = [HUD, CONVERSATION, INVENTORY, CONTAINER];
+const MOVIES: [&str; 5] = [HUD, CONVERSATION, INVENTORY, CONTAINER, LOCKPICKING];
 pub const HUD: &str = "hudmenu.swf";
 pub const CONVERSATION: &str = "dialoguemenu.swf";
 pub const INVENTORY: &str = "inventorymenu.swf";
 pub const CONTAINER: &str = "containermenu.swf";
+pub const LOCKPICKING: &str = "lockpickingmenu.swf";
 
 /// The mouse over the menus.
 #[derive(SystemParam)]

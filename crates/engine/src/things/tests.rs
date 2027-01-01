@@ -443,6 +443,21 @@ fn a_locked_chest_needs_its_key() {
 }
 
 #[test]
+fn a_lockpick_lets_the_player_try_the_lock() {
+    let (mut game, _) = Game::before(3);
+    let picks = |game: &Game| game.app.world().resource::<Picks>().is_open();
+    let mut holders = game.app.world_mut().resource_mut::<Holders>();
+    holders.player.add(LOCKPICK, 1, None);
+    game.press(KeyCode::KeyE);
+    game.app.update();
+    assert!(picks(&game) && !game.moves());
+    game.press(KeyCode::Tab);
+    game.app.update();
+    assert!(!picks(&game) && game.moves());
+    assert!(game.holders().unlocked.is_empty());
+}
+
+#[test]
 fn a_record_names_its_converted_model() {
     let named = |path: &str| {
         let data = blob(&[(b"MODL", format!("{path}\0").into_bytes())]);

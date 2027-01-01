@@ -9,8 +9,10 @@
 
 mod bag;
 mod pages;
+mod picks;
 
 pub use bag::BagPlugin;
+use picks::{Picks, PicksPlugin};
 
 use crate::{
     config::EngineConfig,
@@ -95,20 +97,25 @@ struct Lock {
 impl Lock {
     /// The setting with the name of its level.
     fn level_name(self) -> &'static str {
-        match self.level {
-            0..25 => "sLockLevelNameVeryEasy",
-            25..50 => "sLockLevelNameEasy",
-            50..75 => "sLockLevelNameAverage",
-            75..100 => "sLockLevelNameHard",
-            100..=254 => "sLockLevelNameVeryHard",
-            255 => "sLockLevelNameImpossible",
-        }
+        level_name(self.level)
+    }
+}
+
+fn level_name(level: u8) -> &'static str {
+    match level {
+        0..25 => "sLockLevelNameVeryEasy",
+        25..50 => "sLockLevelNameEasy",
+        50..75 => "sLockLevelNameAverage",
+        75..100 => "sLockLevelNameHard",
+        100..=254 => "sLockLevelNameVeryHard",
+        255 => "sLockLevelNameImpossible",
     }
 }
 
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 43] = [
+const WORDS: [(&str, &str); 44] = [
+    ("sOutOfLockpicks", "You are out of lockpicks."),
     ("sSneakHidden", "HIDDEN"),
     ("sSneakDetected", "DETECTED"),
     ("sSneakCaution", "CAUTION"),
@@ -295,7 +302,7 @@ impl Plugin for ThingsPlugin {
             .add_message::<ObjectiveNotice>()
             .add_message::<PlayerMoved>()
             .add_message::<ScriptMoved>()
-            .add_plugins(BagPlugin)
+            .add_plugins((BagPlugin, PicksPlugin))
             .add_saved(
                 "things",
                 |world| world.resource::<Holders>().clone(),
@@ -1064,18 +1071,18 @@ fn plain(words: &str) -> String {
     shown.collect()
 }
 
-/// Opens locks with the keys of the player.
+/// Opens locks with the keys of the player, or lets them be picked.
 #[derive(SystemParam)]
 pub struct Locks<'w> {
     things: Option<Res<'w, Things>>,
     holders: Option<ResMut<'w, Holders>>,
+    picks: Option<ResMut<'w, Picks>>,
     notices: MessageWriter<'w, ObjectiveNotice>,
 }
 
 impl Locks<'_> {
-    /// Whether a door or a container can be opened now. Uses the key and says what happened.
-    ///
-    /// STAND-IN(#362): locks cannot be picked yet.
+    /// Whether a door or a container can be opened now. Uses the key and says what happened. Without
+    /// the key the player can try a lockpick.
     pub fn open(&mut self, reference: u32) -> bool {
         let (Some(things), Some(holders)) = (&self.things, &mut self.holders) else {
             return true;
@@ -1084,6 +1091,13 @@ impl Locks<'_> {
             return true;
         };
         let key = lock.key.filter(|key| holders.player.count(*key) > 0);
+        if key.is_none()
+            && holders.player.count(LOCKPICK) > 0
+            && let Some(picks) = &mut self.picks
+            && picks.begin(reference, lock.level)
+        {
+            return false;
+        }
         let words = match key {
             Some(key) => {
                 holders.unlocked.insert(reference);
@@ -1092,7 +1106,7 @@ impl Locks<'_> {
                 things.word("sOpenWithKey").replace("%s", name)
             }
             None if lock.level == u8::MAX => things.word("sImpossibleLock").to_owned(),
-            None => things.word(lock.level_name()).to_owned(),
+            None => things.word("sOutOfLockpicks").to_owned(),
         };
         self.notices.write(say(words));
         key.is_some()
@@ -1325,6 +1339,7 @@ fn use_thing(
         things: Some(things),
         holders: Some(holders),
         notices,
+        ..
     } = &mut locks
     else {
         return;
