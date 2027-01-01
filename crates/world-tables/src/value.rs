@@ -24,7 +24,10 @@ impl Value<'_> {
     pub fn compare(&self, other: &Value<'_>) -> Ordering {
         match (*self, *other) {
             (Value::Integer(a), Value::Integer(b)) => a.cmp(&b),
-            (Value::Real(a), Value::Real(b)) => a.total_cmp(&b),
+            (Value::Real(a), Value::Real(b)) => {
+                // Zero is zero with either sign. The other numbers are in order as they are.
+                a.partial_cmp(&b).unwrap_or_else(|| a.total_cmp(&b))
+            }
             (Value::Integer(a), Value::Real(b)) => compare_mixed(a, b),
             (Value::Real(a), Value::Integer(b)) => compare_mixed(b, a).reverse(),
             (Value::Text(a), Value::Text(b)) => a.as_bytes().cmp(b.as_bytes()),
@@ -44,10 +47,31 @@ impl Value<'_> {
     }
 }
 
-/// An integer beside a real number. Both are exact here: the largest whole numbers of the world are
-/// form IDs, far below the 2^53 up to which every whole number is a real one.
+/// An integer beside a real number, without rounding the integer: above 2^53 not every whole number
+/// is a real one.
 fn compare_mixed(integer: i64, real: f64) -> Ordering {
-    (integer as f64).total_cmp(&real)
+    /// The first real number above every `i64`.
+    const ABOVE: f64 = 9_223_372_036_854_775_808.0;
+    if real.is_nan() {
+        return (integer as f64).total_cmp(&real);
+    }
+    if real >= ABOVE {
+        return Ordering::Less;
+    }
+    if real < -ABOVE {
+        return Ordering::Greater;
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a whole number inside the range of `i64`"
+    )]
+    let whole = real.floor() as i64;
+    let has_more = real > real.floor();
+    integer.cmp(&whole).then(if has_more {
+        Ordering::Less
+    } else {
+        Ordering::Equal
+    })
 }
 
 impl From<u32> for Value<'_> {
@@ -176,5 +200,35 @@ impl<'a, T: FromValue<'a>> FromValue<'a> for Option<T> {
             Value::Null => Some(None),
             value => T::from_value(value).map(Some),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_compare_as_in_sqlite() {
+        let compare = |a: Value<'_>, b: Value<'_>| {
+            assert_eq!(a.compare(&b), b.compare(&a).reverse());
+            a.compare(&b)
+        };
+        let (real, whole) = (Value::Real, Value::Integer);
+        assert_eq!(compare(real(-0.0), real(0.0)), Ordering::Equal);
+        assert_eq!(compare(real(-0.0), whole(0)), Ordering::Equal);
+        // 2^53 is the last of the whole numbers that are all real ones.
+        let large = 9_007_199_254_740_993;
+        assert_eq!(
+            compare(whole(large), real(9_007_199_254_740_992.0)),
+            Ordering::Greater
+        );
+        assert_eq!(compare(whole(-3), real(-2.5)), Ordering::Less);
+        assert_eq!(compare(whole(-2), real(-2.5)), Ordering::Greater);
+        assert_eq!(compare(whole(i64::MAX), real(9.3e18)), Ordering::Less);
+        assert_eq!(compare(whole(i64::MIN), real(-9.3e18)), Ordering::Greater);
+        assert_eq!(
+            compare(whole(i64::MIN), real(i64::MIN as f64)),
+            Ordering::Equal
+        );
     }
 }

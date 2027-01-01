@@ -32,6 +32,8 @@ $ErrorActionPreference = "Stop"
 
 $repository = Split-Path -Parent $PSScriptRoot
 $engine = Join-Path $repository "target\release\engine.exe"
+# The streaming fixture makes its world in SQLite, which the game itself does not contain.
+$fixtureEngine = Join-Path $repository "target\fixture\release\engine.exe"
 $testTemp = Join-Path $repository "target\test-temp"
 $outputBase = if ($OutputRoot) {
     if ([IO.Path]::IsPathRooted($OutputRoot)) { $OutputRoot } else { Join-Path $repository $OutputRoot }
@@ -220,8 +222,15 @@ else {
         if (-not $SkipBuild -or -not (Test-Path -LiteralPath $engine -PathType Leaf)) {
             $releaseBuildExecuted = $true
             $quality += Invoke-RecordedCommand "release-build" "cargo" @("build", "--workspace", "--release", "-j1") $directories.logs
+            # In a build of the whole workspace the converter brings its SQLite into the engine too.
+            # The engine that is measured is built on its own, as it is for players.
+            $quality += Invoke-RecordedCommand "release-build-engine" "cargo" @("build", "-p", "engine", "--release", "-j1") $directories.logs
+        }
+        if (-not $SkipBuild -or -not (Test-Path -LiteralPath $fixtureEngine -PathType Leaf)) {
+            $quality += Invoke-RecordedCommand "release-build-fixture" "cargo" @("build", "-p", "engine", "--bin", "engine", "--features", "streaming-fixture", "--release", "--target-dir", "target/fixture", "-j1") $directories.logs
         }
         if (-not (Test-Path -LiteralPath $engine -PathType Leaf)) { [void]$failures.Add("release engine executable was not produced") }
+        if (-not (Test-Path -LiteralPath $fixtureEngine -PathType Leaf)) { [void]$failures.Add("streaming fixture executable was not produced") }
 
         if ($resolvedAssets) {
             $closureTool = Join-Path $repository "target\release\asset-closure.exe"
@@ -300,6 +309,7 @@ else {
             }
             foreach ($scenario in $scenarios) {
                 $runs = @()
+                $executable = if ($scenario.name -eq "streaming") { $fixtureEngine } else { $engine }
                 $commonArguments = @("--no-grass") + $scenario.arguments + @(
                     "--profile-scenario", $scenario.name,
                     "--profile-commit", $commit, "--profile-hardware", $hardware
@@ -319,7 +329,7 @@ else {
                         "--profile-output", $runDirectory,
                         "--profile-run-id", "run-$run"
                     )
-                    $execution = Invoke-RecordedCommand "$($scenario.name)-run-$run" $engine $arguments $directories.logs
+                    $execution = Invoke-RecordedCommand "$($scenario.name)-run-$run" $executable $arguments $directories.logs
                     $runtimeLogLines = if (Test-Path -LiteralPath $execution.log) { @(Get-Content -LiteralPath $execution.log) } else { @() }
                     $relevantLogLines = @($runtimeLogLines | Where-Object {
                         $_ -match "(?i)(thread .*panicked at|panic at|ERROR\s+(engine|bevy_app)|diagnostic fallback|failed strict validation|asset[^\r\n]*failed)" -and
