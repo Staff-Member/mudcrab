@@ -3,7 +3,7 @@
 //! [`Dialogue`] finds the topics that an actor offers to the player, the lines that can answer a
 //! topic and the topics that follow a line. [`Dialogue::start`], [`Dialogue::say`] and
 //! [`Dialogue::leave`] are the steps of a conversation, which [`crate::conversation`] shows in the
-//! game. The console command `Topics` lists the answers. There is no voice. See
+//! game. The console command `Topics` lists the answers. See
 //! `docs/specs/engine/dialogue.md`.
 
 use std::cell::RefCell;
@@ -20,6 +20,7 @@ use crate::console::{AppConsoleExt, ConsoleCommand};
 use crate::dialogue_memory::DialogueMemory;
 use crate::line_scripts::{LineScript, line_script};
 use crate::objectives::fill_in;
+use crate::sound::Sentence;
 
 const PLAYER: FormId = FormId(0x14);
 /// Flags in `DLBR/DNAM`. A branch without them is only reached from other lines.
@@ -112,6 +113,8 @@ pub struct Line {
 pub struct Step {
     /// The sentences in their order.
     pub said: Vec<String>,
+    /// The same sentences, as their sound files are named after them.
+    pub spoken: Vec<Sentence>,
     /// The topics with their texts.
     pub choices: Vec<(u32, String)>,
     /// The topic that the actor answers when the player leaves instead of choosing.
@@ -530,6 +533,7 @@ impl<'a> Dialogue<'a> {
             let line = self.line(id)?;
             self.remember(id)?;
             step.said.extend(line.responses);
+            step.spoken.extend(self.spoken(id)?);
             let mut has_script = false;
             if self.facts.has_scripts()
                 && let Some(data) = self.record(id, "INFO")?.find(b"VMAD")
@@ -597,6 +601,38 @@ impl<'a> Dialogue<'a> {
             prompt,
             lines,
         })
+    }
+
+    /// What names the sound files of a line. Nothing when a name is missing, as for a beast.
+    fn spoken(&self, id: u32) -> Result<Vec<Sentence>, String> {
+        let fields = self.record(id, "INFO")?;
+        // The line that it takes its sentences from has the files.
+        let (line, fields) = match fields.link(b"DNAM") {
+            Some(shared) => (shared, self.record(shared, "INFO")?),
+            None => (id, fields),
+        };
+        let name = |id: u32, kind: &str| {
+            let fields = self.facts.fields(id, kind)?;
+            fields.find(b"EDID").and_then(text)
+        };
+        let voice = self.facts.voice_type(self.speaker).flatten();
+        let topic = self.facts.records().line_topic(line).map_err(unreadable)?;
+        let (Some(voice), Some(topic)) = (voice.and_then(|id| name(id.0, "VTYP")), topic) else {
+            return Ok(Vec::new());
+        };
+        let quest = self.record(topic, "DIAL")?.link(b"QNAM");
+        // Many topics have no name, and their files show that.
+        let quest = quest.and_then(|id| name(id, "QUST")).unwrap_or_default();
+        let topic = name(topic, "DIAL").unwrap_or_default();
+        let numbers = fields.all(b"TRDT").filter_map(|data| data.get(12));
+        let sentence = |number: &u8| Sentence {
+            voice: voice.clone(),
+            quest: quest.clone(),
+            topic: topic.clone(),
+            line,
+            number: *number,
+        };
+        Ok(numbers.map(sentence).collect())
     }
 
     /// What an actor says in a line, and what can follow.

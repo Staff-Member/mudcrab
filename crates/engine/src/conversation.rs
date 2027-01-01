@@ -1,8 +1,7 @@
 //! The player speaks to an actor: E at a person, a greeting, topics to choose and a farewell.
 //!
 //! The answers need thousands of condition lists, so a thread of their own works them out from the
-//! state at the moment of the question, and the game goes on meanwhile. The lines are shown as text
-//! and not spoken. See `docs/specs/engine/dialogue.md`.
+//! state at the moment of the question, and the game goes on meanwhile. See `docs/specs/engine/dialogue.md`.
 
 mod screen;
 
@@ -26,6 +25,7 @@ use crate::line_scripts::LineSaid;
 use crate::physics::{PlayerBody, PlayerInput};
 use crate::saving::AppSavingExt;
 use crate::settings_ui::SettingsMenuState;
+use crate::sound::Says;
 use crate::things::Bag;
 use crate::world::components::{ExpectedModelBounds, FormId, StreamingCamera};
 
@@ -392,6 +392,7 @@ impl Plugin for ConversationPlugin {
             .add_message::<MouseWheel>()
             .add_message::<screen::RowClicked>()
             .add_message::<LineSaid>()
+            .add_message::<Says>()
             .add_systems(
                 PreUpdate,
                 conversation_keys
@@ -594,6 +595,7 @@ fn receive_replies(
     mut conversation: ResMut<Conversation>,
     mut memory: ResMut<DialogueMemory>,
     mut scripts: MessageWriter<LineSaid>,
+    mut says: MessageWriter<Says>,
 ) {
     while let Some(reply) = worker.reply() {
         let number = reply.as_ref().map_or(0, |reply| reply.number);
@@ -609,6 +611,10 @@ fn receive_replies(
                     info!(target: "dialogue", "not certain: {note}");
                 }
                 *memory = told.memory;
+                let spoken = std::mem::take(&mut told.step.spoken);
+                if !spoken.is_empty() {
+                    says.write(Says(spoken));
+                }
                 let said = std::mem::take(&mut told.step.scripts).into_iter();
                 scripts.write_batch(said.map(|script| LineSaid::new(speaker, script)));
                 if is_farewell {

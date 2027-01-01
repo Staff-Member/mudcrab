@@ -80,6 +80,16 @@ revision 26063). Most of them set a stage of the quest, which decides what can b
 [scripts on](papyrus-host.md), the actor says a line, its functions run, and only then the thread works
 out the topics or the line that follows.
 
+### Voices
+
+Every sentence of a line has a file `sound/voice/<plugin>/<voice type>/<quest>_<topic>_<line>_<number>.fuz`.
+The line has eight digits, without the place of its plugin, and the number is that of the sentence (`TRDT`).
+A line that takes its sentences from another one (`DNAM`) has no files; those of the other one are played.
+If the names of the quest and the topic have more than 25 letters, the quest keeps 10 of them and the topic
+gets what is left. This was compared with the files of `Skyrim.esm`: 34,207 of 34,290 sentences have just that file, and the
+differences that were looked at are older files beside the right one. The sentences of a line follow one another, and the next words of a conversation end
+what is still being said.
+
 ## Not covered
 
 - Speed. The menu of one actor asks thousands of lines. In a test build and a pack with the official
@@ -89,6 +99,6 @@ out the topics or the line that follows.
   default text of the topics without one.
 - What was said lasts as long as the run, because the engine saves no game yet.
 - That the actor turns to the player and stops what it does.
-- Voice files and lip movement.
+- Lip movement, and words that wait for the voice.
 - Without voice, the function for the begin of a line and the one for its end run one after the other,
   when the line appears. The conversation does not wait for a script that waits.
