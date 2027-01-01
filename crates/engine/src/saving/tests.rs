@@ -95,6 +95,31 @@ fn a_written_game_replaces_the_one_before() {
 }
 
 #[test]
+fn the_backup_is_as_old_as_the_game_in_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let folder = folder(directory.path());
+    let (quick, automatic) = (folder.of(&Slot::Quick), folder.file("autosave1"));
+    let mut app = app();
+    let world = app.world_mut();
+    let checks = readers(world);
+    let game = SavedGame {
+        format: FORMAT,
+        plugins: vec!["base".into()],
+        parts: collect(world).unwrap(),
+    };
+    let now = SystemTime::now();
+    for (file, age) in [(&quick, 200), (&automatic, 100)] {
+        write(file, &game, None).unwrap();
+        let file = fs::File::options().write(true).open(file).unwrap();
+        file.set_modified(now - Duration::from_secs(age)).unwrap();
+    }
+    write(&quick, &game, Some(&checks)).unwrap();
+    assert_eq!(folder.newest(), Some(quick.clone()));
+    fs::remove_file(&quick).unwrap();
+    assert_eq!(folder.newest(), Some(automatic));
+}
+
+#[test]
 fn a_bad_quicksave_neither_replaces_the_backup_nor_partially_changes_the_world() {
     let directory = tempfile::tempdir().unwrap();
     let folder = folder(directory.path());

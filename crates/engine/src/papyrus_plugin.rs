@@ -31,7 +31,7 @@ use crate::{
     },
     physics::{CursorCapture, PlayerBody},
     saving::AppSavingExt,
-    things::{Holders, Justice, PlayerMoved, ScriptMoved, Things, WantsTrade},
+    things::{Holders, Justice, PlayerMoved, ScriptMoved, Things, WantsTrade, follow_scripts},
     world::components::{ExpectedModelBounds, FormId, StreamingCamera},
 };
 use bevy::prelude::*;
@@ -148,7 +148,12 @@ pub fn install(app: &mut App, host: PapyrusHost) {
         .add_message::<WantsTrade>()
         .add_message::<Justice>()
         .add_message::<PlayerMoved>()
-        .add_systems(Update, run_line_scripts.after(begin_script_frame))
+        .add_systems(
+            Update,
+            run_line_scripts
+                .after(begin_script_frame)
+                .before(apply_effects),
+        )
         .add_systems(
             Update,
             (
@@ -161,6 +166,8 @@ pub fn install(app: &mut App, host: PapyrusHost) {
                 activate_scripted_reference,
                 tick_scripts,
                 apply_effects,
+                // The next question of a conversation counts what its last line gave.
+                follow_scripts.run_if(resource_exists::<Things>.and(resource_exists::<Holders>)),
                 keep_disabled_references_off,
             )
                 .chain()
