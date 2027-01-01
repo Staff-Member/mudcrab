@@ -313,8 +313,11 @@ pub struct ResolvedSceneGrade {
 impl SceneGradeSource {
     /// How much of the weather is the new one. `None` without weather.
     pub fn weather_share(&self) -> Option<f32> {
-        let turning = self.turning.as_ref().map_or(1.0, |(_, share)| *share);
-        self.weather.as_ref().map(|_| turning)
+        self.weather.as_ref()?;
+        Some(match &self.turning {
+            Some((_, share)) => *share,
+            None => 1.0,
+        })
     }
 
     /// The speed of the wind, from 0 to 1.

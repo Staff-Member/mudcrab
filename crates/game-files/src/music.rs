@@ -4,7 +4,7 @@
 
 use crate::{
     plugin::{Record, fields},
-    sounds::{Condition, all_hold, sound_key, text},
+    sounds::{Condition, all_hold, settle, sound_key, text},
 };
 use color_eyre::eyre::Result;
 use std::collections::HashMap;
@@ -105,7 +105,7 @@ impl Music {
                         b"ANAM" => file = sound_key(&text(data)),
                         b"FLTV" => seconds = float(data).unwrap_or(0.0),
                         b"SNAM" => pieces = links(data),
-                        b"CTDA" => conditions.extend(Condition::read(data)),
+                        b"CTDA" => conditions.extend(Condition::read(data, |id| record.form(id))),
                         _ => {}
                     }
                 }
@@ -120,6 +120,13 @@ impl Music {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Gives the conditions the values of the globals they compare with.
+    pub fn settle(&mut self, globals: &HashMap<u32, f32>) {
+        for track in self.tracks.values_mut() {
+            settle(&mut track.conditions, globals);
+        }
     }
 
     pub fn playlist(&self, id: u32) -> Option<&Playlist> {
@@ -149,12 +156,12 @@ impl Music {
     }
 }
 
-/// The names under which a piece can be in the game's files: its own, and the one of the format
-/// that the game ships instead.
+/// The names under which a piece can be in the game's files. The game asks for `.wav` first, so a
+/// mod's comes before the `.xwm` that the game ships.
 pub fn file_names(key: &str) -> [String; 2] {
     let stem = key.strip_suffix(".wav").unwrap_or(key);
     let stem = stem.strip_suffix(".xwm").unwrap_or(stem);
-    [format!("{stem}.xwm"), format!("{stem}.wav")]
+    [format!("{stem}.wav"), format!("{stem}.xwm")]
 }
 
 #[cfg(test)]
@@ -163,7 +170,7 @@ mod tests {
 
     #[test]
     fn a_piece_is_found_in_both_formats() {
-        let names = ["music/a.xwm".to_owned(), "music/a.wav".to_owned()];
+        let names = ["music/a.wav".to_owned(), "music/a.xwm".to_owned()];
         assert_eq!(file_names("music/a.wav"), names);
         assert_eq!(file_names("music/a.xwm"), names);
     }
@@ -176,7 +183,7 @@ mod tests {
             data[0] = comparison << 5;
             data[4..8].copy_from_slice(&5.0_f32.to_le_bytes());
             data[8] = 18;
-            Condition::read(&data).unwrap()
+            Condition::read(&data, |id| id).unwrap()
         };
         let track = |conditions| Track {
             piece: Piece::Silence(1.0),

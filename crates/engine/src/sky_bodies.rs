@@ -17,7 +17,7 @@ use crate::{
     world::environment::EnvironmentCatalog,
 };
 use bevy::{
-    asset::{RecursiveDependencyLoadState, embedded_asset},
+    asset::{LoadState, RecursiveDependencyLoadState, embedded_asset},
     camera::visibility::NoFrustumCulling,
     gltf::{Gltf, GltfMesh, GltfNode},
     light::NotShadowCaster,
@@ -321,6 +321,34 @@ enum StarModel {
     Unavailable,
 }
 
+/// Whether the stars or a picture of the sun or a moon still load. An automated shot waits for it.
+#[derive(Resource, Debug, Default, PartialEq)]
+pub struct BodiesLoad(pub bool);
+
+fn wait_for_bodies(
+    model: Res<StarModel>,
+    source: Option<Res<SceneGradeSource>>,
+    bodies: Query<&MeshMaterial3d<SkyBodyMaterial>>,
+    materials: Res<Assets<SkyBodyMaterial>>,
+    server: Option<Res<AssetServer>>,
+    mut load: ResMut<BodiesLoad>,
+) {
+    let (Some(source), Some(server)) = (source, server) else {
+        return;
+    };
+    let model = matches!(*model, StarModel::Unloaded | StarModel::Loading(_));
+    let mut pictures = bodies
+        .iter()
+        .filter_map(|body| materials.get(&body.0))
+        .flat_map(|material| [&material.texture, &material.mask])
+        .flatten();
+    let pictures = pictures.any(|picture| {
+        let state = server.get_load_state(picture.id());
+        matches!(state, Some(LoadState::NotLoaded | LoadState::Loading))
+    });
+    load.set_if_neq(BodiesLoad(source.weather.is_some() && (model || pictures)));
+}
+
 /// The bodies of a dome: for which climate, and whether the stars are there.
 #[derive(Component, Debug, PartialEq)]
 struct BuiltBodies {
@@ -335,7 +363,8 @@ impl Plugin for SkyBodiesPlugin {
         embedded_asset!(app, "shaders/sky_bodies.wgsl");
         app.add_plugins(MaterialPlugin::<SkyBodyMaterial>::default())
             .init_resource::<StarModel>()
-            .add_systems(Update, (load_stars, build_bodies).chain())
+            .init_resource::<BodiesLoad>()
+            .add_systems(Update, (load_stars, build_bodies, wait_for_bodies).chain())
             .add_systems(
                 PostUpdate,
                 move_bodies.before(bevy::transform::TransformSystems::Propagate),
