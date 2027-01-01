@@ -13,6 +13,7 @@ members = [
     "crates/mo2",
     "crates/retail-rules",
     "crates/shared",
+    "crates/ui-movie",
     "crates/world-data",
     "crates/world-tables",
 ]
