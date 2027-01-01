@@ -223,6 +223,8 @@ fn refresh_model_bounds(
     }
     crate::esm::rooms::refresh_overlap_rows(&transaction)?;
     transaction.commit()?;
+    drop(connection);
+    crate::pipeline::renew_packed_world(root)?;
     Ok(report)
 }
 
@@ -1093,6 +1095,39 @@ mod tests {
                     .get::<_, i64>(0))
                 .unwrap(),
             0
+        );
+    }
+
+    #[test]
+    fn new_bounds_reach_a_folder_that_is_packed() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let connection = Connection::open(root.join("skyrim_world.db")).unwrap();
+        crate::esm::exporter::create_tables(&connection).unwrap();
+        connection
+            .execute_batch("INSERT INTO statics(id,model_path,flags) VALUES (500,'wall.nif',0)")
+            .unwrap();
+        drop(connection);
+        write_file(
+            root,
+            "meshes/wall.glb",
+            &bounded_glb([-1.0; 3], [1.0; 3], [0.0; 3]),
+        );
+        let refresh = || refresh_native_model_bounds(root, &["meshes/wall.glb".to_owned()]);
+        let tables = root.join(world_data::tables::FILE_NAME);
+        assert_eq!(refresh().unwrap().updated_base_forms, 1);
+        assert!(!tables.exists(), "it was never packed");
+        crate::pipeline::write_packed_world(root).unwrap();
+        write_file(
+            root,
+            "meshes/wall.glb",
+            &bounded_glb([-2.0; 3], [2.0; 3], [0.0; 3]),
+        );
+        refresh().unwrap();
+        let tables = world_data::tables::open(&root.join("skyrim_world.db")).unwrap();
+        assert!(
+            tables.is_mapped(),
+            "the file belongs to the changed database"
         );
     }
 
