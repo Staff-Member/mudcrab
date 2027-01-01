@@ -39,7 +39,7 @@ const BUTTONS: [&str; 6] = [
 ];
 const PAGE: &str = "QuestJournalFader.Menu_mc.QuestsFader.Page_mc";
 const QUESTS: Rows = Rows {
-    list: "QuestJournalFader.Menu_mc.QuestsFader.Page_mc.TitleList_mc",
+    list: "QuestJournalFader.Menu_mc.QuestsFader.Page_mc.TitleList_mc.List_mc",
     count: 17,
     chosen: 8,
 };
@@ -273,6 +273,8 @@ fn draw(
     QUESTS.fill(layer, journal.marked, &titles.collect::<Vec<_>>());
     let marked = journal.entries.get(journal.marked);
     layer.set_visible(&format!("{PAGE}.NoQuestsText"), marked.is_none());
+    // The movie's own script says it in these words, without a translation.
+    layer.say(&format!("{PAGE}.NoQuestsText"), "No Active Quests");
     layer.set_visible(&format!("{PAGE}.objectivesHeader"), marked.is_some());
     layer.set_visible(&format!("{PAGE}.questTitleEndpieces"), marked.is_some());
     let (title, log) = marked.map_or(("", ""), |entry| (&entry.title, &entry.log));
