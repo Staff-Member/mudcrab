@@ -753,6 +753,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
     });
     let origin = RenderOrigin(IVec2::new(config.start_grid.0, config.start_grid.1));
     let mut app = App::new();
+    app.set_error_handler(crate::late_commands::handle);
     let system_info = system_info
         .join()
         .map_err(|_| color_eyre::eyre::eyre!("system information worker panicked"))?;
