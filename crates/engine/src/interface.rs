@@ -9,7 +9,7 @@ use std::sync::Arc;
 use ui::{InterfacePlugin, Library, Rows, Screen, ShowsInterface, movie::raster::view};
 
 /// The movies that the engine opens so far. What they need themselves comes with them.
-const MOVIES: [&str; 11] = [
+const MOVIES: [&str; 12] = [
     HUD,
     CONVERSATION,
     INVENTORY,
