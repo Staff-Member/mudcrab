@@ -1,11 +1,14 @@
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_functions,
+    mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings as view_bindings,
+    mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions,
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
     retail::retail_output,
+    shadows::fetch_directional_shadow,
     view_transformations::position_world_to_clip,
 }
 
@@ -116,6 +119,29 @@ fn object_lit(
     return (sun + ambient) * diffuse * vertex_rgb;
 }
 
+// The sun shadow beyond Skyrim's own range (`far_shadows.rs`). 1 is full sun. The sun's direction
+// stands in for the normal, which is in model space here: both move the point out of its own shadow.
+fn distant_sun_shadow(flags: u32, world_position: vec4<f32>, frag_coord: vec2<f32>) -> f32 {
+    if (flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u {
+        return 1.0;
+    }
+    let view_z = dot(vec4(
+        view_bindings::view.view_from_world[0].z,
+        view_bindings::view.view_from_world[1].z,
+        view_bindings::view.view_from_world[2].z,
+        view_bindings::view.view_from_world[3].z,
+    ), world_position);
+    var shadow = 1.0;
+    for (var i = 0u; i < view_bindings::lights.n_directional_lights; i += 1u) {
+        let light = &view_bindings::lights.directional_lights[i];
+        if ((*light).flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+            shadow = min(shadow, fetch_directional_shadow(
+                i, world_position, (*light).direction_to_light, view_z, frag_coord));
+        }
+    }
+    return shadow;
+}
+
 @vertex
 fn vertex(in: ObjectVertex) -> ObjectFragment {
     let world = mesh_functions::get_world_from_local(in.instance_index);
@@ -191,13 +217,14 @@ fn fragment(in: ObjectFragment, @builtin(front_facing) is_front: bool) -> Fragme
 
     let tangent_normal = decode_object_atlas(textureSample(normal_atlas, atlas_sampler, in.uv).rgb);
     let normal = normalize(mat3x3(in.red, in.green, in.blue) * tangent_normal);
+    let shadow = distant_sun_shadow(input.flags, in.world_position, in.position.xy);
     var color = vec3(0.0);
     if retail {
         // skyrim_decomp#1003 G02 to G05.
         let ambient = object_ambient(
             lighting.mean.rgb, in.ambient_r, in.ambient_g, in.ambient_b, normal,
         );
-        let sun = object_sun(normal, in.sun_direction, lighting.sun_rgb.rgb);
+        let sun = shadow * object_sun(normal, in.sun_direction, lighting.sun_rgb.rgb);
         // The ordinary exterior light assignment skips the stock object LOD root (G04). This shader
         // has no point-light loop, so placed `LIGH` lights (#955) light the full-detail mesh only.
         // Registry `RF-LIGHT-GPU-004`.
@@ -224,7 +251,7 @@ fn fragment(in: ObjectFragment, @builtin(front_facing) is_front: bool) -> Fragme
             + creation_normal.y * lighting.y.rgb + creation_normal.z * lighting.z.rgb;
         for (var i = 0u; i < view_bindings::lights.n_directional_lights; i += 1u) {
             let sun = view_bindings::lights.directional_lights[i];
-            light += clamp(dot(normal, sun.direction_to_light), 0.0, 1.0) * sun.color.rgb / 3.14159265;
+            light += shadow * clamp(dot(normal, sun.direction_to_light), 0.0, 1.0) * sun.color.rgb / 3.14159265;
         }
         // Retail's stock object LOD (BTO, techniques 13 and 15) receives no point lights:
         // skyrim_decomp PR 1003 and NEEDS 14 found no path that fills its light list. This shader

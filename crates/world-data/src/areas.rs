@@ -174,6 +174,8 @@ pub struct CellPayload {
     /// The database holds a `LAND` record or a `land` row for this exterior cell. A cell with one
     /// and no terrain snapshot has land that the pack omitted (#1210).
     pub authors_land: bool,
+    /// References that are only seen here: copies of objects of another worldspace.
+    pub for_looks: std::collections::HashSet<u32>,
 }
 
 #[derive(Debug)]

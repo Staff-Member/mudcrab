@@ -3064,7 +3064,9 @@ fn setup_world(
     }
     // In play the settings take over. A flight reads no settings and should look like play. A run of
     // shots compares exact colors, so its first picture decides: the samples are fixed at the start.
-    let msaa = if config.takes_shots() {
+    let msaa = if let Some(msaa) = config.measured_msaa() {
+        msaa
+    } else if config.takes_shots() {
         let first = shots.as_deref().and_then(|run| run.file.shots.first());
         let first = first.or(start_camera.as_deref().map(|pose| &pose.shot));
         if first.is_some_and(|shot| shot.has_smooth_edges()) {

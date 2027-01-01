@@ -18,7 +18,7 @@ use crate::{
 use bevy::{
     asset::LoadState,
     ecs::schedule::common_conditions::any_with_component,
-    gltf::GltfMaterialExtras,
+    gltf::{GltfMaterialExtras, GltfMaterialName},
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     material::OpaqueRendererMethod,
     mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef},
@@ -145,7 +145,8 @@ struct Atlases {
     /// failure.
     own_normals: HashMap<String, Option<Handle<Image>>>,
     /// By worldspace and, for shapes with a texture of their own, that texture.
-    materials: HashMap<(u32, Option<AssetId<Image>>), Handle<ObjectMaterial>>,
+    /// By worldspace, and by the texture and normal map of a surface with its own.
+    materials: HashMap<(u32, Option<AssetId<Image>>, Option<String>), Handle<ObjectMaterial>>,
     /// Worlds whose `skyrim` lighting is missing and already logged.
     unlit: HashSet<u32>,
     /// Weather values already logged as missing: the world, the row and the day part.
@@ -174,6 +175,9 @@ fn own_texture_sampler() -> ImageSampler {
         ..ImageSamplerDescriptor::linear()
     })
 }
+
+/// How the converter names a material with a repeating texture of its own.
+const OWN_TEXTURE_NAME: &str = "lod_objects_own_texture";
 
 /// The normal map that the converter names for a texture other than the atlas.
 fn own_normal_path(extras: &GltfMaterialExtras) -> Option<String> {
@@ -336,6 +340,7 @@ fn apply_object_atlases(
         &Mesh3d,
         &MeshMaterial3d<StandardMaterial>,
         Option<&GltfMaterialExtras>,
+        Option<&GltfMaterialName>,
     )>,
     config: Res<EngineConfig>,
     assets: Res<AssetServer>,
@@ -390,7 +395,7 @@ fn apply_object_atlases(
         // A chunk changes its materials in one step, so it waits for every normal map it needs.
         let mut own_normals = HashMap::new();
         for piece in children.iter_descendants(entity) {
-            let Ok((_, _, Some(extras))) = pieces.get(piece) else {
+            let Ok((_, _, Some(extras), _)) = pieces.get(piece) else {
                 continue;
             };
             let Some(path) = own_normal_path(extras) else {
@@ -405,7 +410,7 @@ fn apply_object_atlases(
             }
         }
         for piece in children.iter_descendants(entity) {
-            let Ok((mesh, material, extras)) = pieces.get(piece) else {
+            let Ok((mesh, material, extras, name)) = pieces.get(piece) else {
                 continue;
             };
             let Some(mesh) = meshes.get(&mesh.0) else {
@@ -421,6 +426,11 @@ fn apply_object_atlases(
                 continue;
             };
             let own = extras.and_then(own_normal_path);
+            // A repeating texture without a normal map keeps the plain material too. It must not
+            // pass for the atlas.
+            if own.is_none() && name.is_some_and(|name| name.0.starts_with(OWN_TEXTURE_NAME)) {
+                continue;
+            }
             let normal = match &own {
                 Some(path) => own_normals.get(path),
                 None => Some(&image),
@@ -435,7 +445,7 @@ fn apply_object_atlases(
                 .map(Handle::id);
             let handle = atlases
                 .materials
-                .entry((world, texture))
+                .entry((world, texture, own.clone()))
                 .or_insert_with(|| {
                     if own.is_none()
                         && let Some(texture) = &base.base_color_texture
@@ -502,7 +512,7 @@ fn update_object_lighting(
     } = &mut *atlases;
     let (Some(clock), Some(catalog)) = (clock, catalog) else {
         if skyrim {
-            for (world, _) in handles.keys() {
+            for (world, ..) in handles.keys() {
                 warn_unlit(
                     &config,
                     unlit,
@@ -513,7 +523,7 @@ fn update_object_lighting(
         }
         return;
     };
-    for ((world, _), handle) in handles.iter() {
+    for ((world, ..), handle) in handles.iter() {
         let mut gaps = Vec::new();
         let lighting = if skyrim {
             object_lighting(&catalog, &config, clock.hour, *world, &mut gaps)
@@ -1323,7 +1333,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<Atlases>()
             .materials
-            .insert((WORLD, None), handle.clone());
+            .insert((WORLD, None, None), handle.clone());
         (app, handle)
     }
 

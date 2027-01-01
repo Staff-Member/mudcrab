@@ -1,4 +1,7 @@
-pub use far_view::{FAR_VIEW_FLAGS, FarView, MAX_DISTANT_OBJECT_SCALE};
+pub use far_view::{
+    FAR_VIEW_FLAGS, FarView, MAX_DISTANT_OBJECT_SCALE, MAX_FULL_DETAIL_RADIUS, MAX_MOUNTAIN_RADIUS,
+    MAX_SUN_SHADOW_RADIUS,
+};
 
 use crate::{
     color_pipeline::{SCENE_GRADE_VALUES, SceneGradeMode, SceneVisualPreset},
@@ -775,6 +778,8 @@ pub struct EngineConfig {
     /// The sample count the terrain/water fixture camera draws with
     /// (`--terrain-water-fixture-msaa`). Off by default, so the fixture renders as it always has.
     pub terrain_water_fixture_msaa: Msaa,
+    /// MSAA samples of flights and picture runs (`--msaa`), which read no settings.
+    measured_msaa: Option<Msaa>,
     pub transform_bounds_fixture: bool,
     pub renderer_fixture: bool,
     pub streaming_fixture: bool,
@@ -1049,6 +1054,7 @@ impl Default for EngineConfig {
             material_fixture: false,
             terrain_water_fixture: false,
             terrain_water_fixture_msaa: Msaa::Off,
+            measured_msaa: None,
             transform_bounds_fixture: false,
             renderer_fixture: false,
             streaming_fixture: false,
@@ -1134,6 +1140,14 @@ Grass (enabled by default with a valid cache):
                                        0 is Skyrim's own: the loaded cells only
   --distant-grass-radius <cells>       thin the grass out to this cell (default: 4, maximum: 8);
                                        0 is Skyrim's own distance
+  --distant-flora-radius <cells>       draw real trees, bushes and plants out to this cell
+                                       (default: 4, maximum: 8); 0 is Skyrim's own distance
+  --full-detail-radius <cells>         keep the real models of rocks, houses and other big objects out
+                                       to this cell (default: 8, maximum: 16); 0 is Skyrim's own
+  --mountain-radius <cells>            keep the real models of peaks, cliffs and ridges out to this
+                                       cell (default: 30, maximum: 60); 0 is Skyrim's own distance
+  --sun-shadow-radius <cells>          draw sun shadows out to this distance, in cells (default: 8,
+                                       maximum: 32); 0 is Skyrim's own distance
   --real-cities                        show the real Whiterun from outside its walls (the default)
   --no-real-cities                     show Skyrim's rough stand-ins for it
   --distant-object-scale <times>       draw distant objects and trees this many times as far out as
@@ -1213,6 +1227,8 @@ Diagnostics:
   --diagnostic-asset-fallbacks          log every fallback asset substitution
   --material-fixture                    run the material fixture (no world database)
   --terrain-water-fixture               run the terrain-water fixture (no world database)
+  --msaa <n>                            MSAA samples of flights and picture runs: 1, 2, 4 or 8; in play the
+                                        settings decide
   --terrain-water-fixture-msaa <n>      terrain-water fixture MSAA samples: 1, 2, 4 or 8 (default: 1)
   --transform-bounds-fixture            run the transform-bounds fixture (no world database)
   --renderer-fixture                    run the renderer fixture (no world database)
@@ -1417,6 +1433,16 @@ impl EngineConfig {
         &self.far_view
     }
 
+    /// MSAA samples that the launch asks for, in place of the run's own choice.
+    pub(crate) fn measured_msaa(&self) -> Option<Msaa> {
+        self.measured_msaa
+    }
+
+    /// Whether this run draws one fixed picture with nothing beyond Skyrim's own distances.
+    pub(crate) fn is_acceptance_picture(&self) -> bool {
+        self.acceptance_screenshot.is_some()
+    }
+
     pub(crate) fn set_far_view(&mut self, far_view: FarView) {
         self.far_view = far_view.clamped();
     }
@@ -1470,7 +1496,10 @@ impl EngineConfig {
     /// Cells from the camera's cell to the edge of the large-reference grid:
     /// `uLargeRefLODGridSize` is the side, so the radius is half of it, rounded down.
     pub fn large_ref_grid_radius(&self) -> i32 {
-        self.large_ref_grid_size.max(1) / 2
+        self.effective_large_ref_grid_size()
+            .unwrap_or(self.large_ref_grid_size)
+            .max(1)
+            / 2
     }
 
     /// Effective width (in exterior cells around the camera's cell) of the `0x8000`
@@ -1480,8 +1509,10 @@ impl EngineConfig {
     /// drawn (`stream_radius >= 0`) and `large_ref_grid_size > 0`, without requiring
     /// `uLargeRefLODGridSize / 2 > stream_radius` (so Low preset width 5 stays active).
     pub fn effective_large_ref_grid_size(&self) -> Option<i32> {
-        (self.stream_radius >= 0 && self.large_ref_grid_size > 0)
-            .then_some(self.large_ref_grid_size)
+        (self.stream_radius >= 0 && self.large_ref_grid_size > 0).then_some(
+            self.large_ref_grid_size
+                .max(2 * self.far_view.full_detail_radius + 1),
+        )
     }
 
     /// The horizontal field of view this run's camera starts with, in degrees. Retail uses the
@@ -1969,6 +2000,22 @@ impl EngineConfig {
                 "--detailed-ground-radius" => {
                     config.far_view.detailed_ground_radius =
                         detail_radius("--detailed-ground-radius", args.next())?;
+                }
+                "--distant-flora-radius" => {
+                    config.far_view.distant_flora_radius =
+                        detail_radius("--distant-flora-radius", args.next())?;
+                }
+                "--full-detail-radius" => {
+                    config.far_view.full_detail_radius =
+                        cell_count("--full-detail-radius", MAX_FULL_DETAIL_RADIUS, args.next())?;
+                }
+                "--sun-shadow-radius" => {
+                    config.far_view.sun_shadow_radius =
+                        cell_count("--sun-shadow-radius", MAX_SUN_SHADOW_RADIUS, args.next())?;
+                }
+                "--mountain-radius" => {
+                    config.far_view.mountain_radius =
+                        cell_count("--mountain-radius", MAX_MOUNTAIN_RADIUS, args.next())?;
                 }
                 "--distant-object-scale" => {
                     config.far_view.distant_object_scale = ranged(
@@ -2514,6 +2561,7 @@ impl EngineConfig {
                 "--diagnostic-asset-fallbacks" => config.diagnostic_asset_fallbacks = true,
                 "--material-fixture" => config.material_fixture = true,
                 "--terrain-water-fixture" => config.terrain_water_fixture = true,
+                "--msaa" => config.measured_msaa = Some(parse_msaa("--msaa", args.next())?),
                 "--terrain-water-fixture-msaa" => {
                     config.terrain_water_fixture_msaa =
                         parse_msaa("--terrain-water-fixture-msaa", args.next())?
@@ -2700,11 +2748,21 @@ fn ranged(
 }
 
 fn detail_radius(flag: &'static str, value: Option<String>) -> Result<i32, ConfigError> {
-    const EXPECTED: &str = "a whole number of cells from 0 to 8";
-    let raw = take_raw(flag, EXPECTED, value)?;
+    cell_count(flag, MAX_DETAILED_GROUND_RADIUS, value)
+}
+
+/// A number of cells up to `most`.
+fn cell_count(flag: &'static str, most: i32, value: Option<String>) -> Result<i32, ConfigError> {
+    let expected = match most {
+        MAX_MOUNTAIN_RADIUS => "a whole number of cells from 0 to 60",
+        MAX_SUN_SHADOW_RADIUS => "a whole number of cells from 0 to 32",
+        MAX_FULL_DETAIL_RADIUS => "a whole number of cells from 0 to 16",
+        _ => "a whole number of cells from 0 to 8",
+    };
+    let raw = take_raw(flag, expected, value)?;
     match raw.parse::<i32>() {
-        Ok(cells) if (0..=MAX_DETAILED_GROUND_RADIUS).contains(&cells) => Ok(cells),
-        _ => Err(ConfigError::invalid_value(flag, Some(raw), EXPECTED)),
+        Ok(cells) if (0..=most).contains(&cells) => Ok(cells),
+        _ => Err(ConfigError::invalid_value(flag, Some(raw), expected)),
     }
 }
 
@@ -4880,6 +4938,13 @@ mod tests {
     }
 
     #[test]
+    fn flights_and_picture_runs_take_their_samples_from_the_launch() {
+        assert_eq!(run_config(&[]).measured_msaa(), None);
+        let eight = run_config(&["--msaa", "8"]);
+        assert_eq!(eight.measured_msaa(), Some(Msaa::Sample8));
+    }
+
+    #[test]
     fn terrain_water_fixture_msaa_defaults_off_and_needs_the_fixture() {
         assert_eq!(run_config(&[]).terrain_water_fixture_msaa, Msaa::Off);
         for (value, expected) in [
@@ -6651,7 +6716,11 @@ mod tests {
             "fMeshLODLevel2FadeDist"
         );
         assert_eq!(config.large_ref_grid_size, 11, "uLargeRefLODGridSize");
-        assert_eq!(config.large_ref_grid_radius(), 5);
+        let skyrim = EngineConfig {
+            far_view: FarView::SKYRIM,
+            ..EngineConfig::default()
+        };
+        assert_eq!(skyrim.large_ref_grid_radius(), 5);
         assert!(config.settings_overrides.is_empty());
     }
 
@@ -6938,6 +7007,12 @@ mod tests {
     #[test]
     fn effective_large_ref_grid_size_tracks_exterior_lod_without_promotion_gate() {
         let mut config = EngineConfig::default();
+        assert_eq!(
+            config.effective_large_ref_grid_size(),
+            Some(2 * config.far_view.full_detail_radius + 1),
+            "the far view widens the grid"
+        );
+        config.far_view = FarView::SKYRIM;
         assert_eq!(config.stream_radius, 2);
         assert_eq!(config.large_ref_grid_size, 11);
         assert_eq!(config.effective_large_ref_grid_size(), Some(11));

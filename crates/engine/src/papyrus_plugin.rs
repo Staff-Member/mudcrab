@@ -187,7 +187,8 @@ fn begin_script_frame(
 /// Attach scripts to every reference the streamer just spawned.
 fn attach_scripts(
     mut host: NonSendMut<PapyrusHostResource>,
-    new: Query<(Entity, &FormId), Added<FormId>>,
+    // A copy for looks only shares its FormID with the real object and must not run its scripts.
+    new: Query<(Entity, &FormId), (Added<FormId>, Without<crate::world::components::ForLooks>)>,
     mut entities: ResMut<ReferenceEntities>,
     mut commands: Commands,
 ) {

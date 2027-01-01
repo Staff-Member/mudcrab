@@ -1167,6 +1167,7 @@ pub(super) fn hide_loaded_object_cells(
     children: Query<&Children>,
     parents: Query<&ChildOf>,
     pending: Query<(), Or<(With<PendingModel>, With<PendingAssetProfile>)>>,
+    arriving: Query<(), With<Arriving>>,
     added_or_reparented_pending: Query<
         Entity,
         (
@@ -1214,6 +1215,7 @@ pub(super) fn hide_loaded_object_cells(
         &children,
         &parents,
         &pending,
+        &arriving,
         &added_or_reparented_pending,
         removed_pending_model,
         removed_pending_profile,
@@ -1243,6 +1245,7 @@ fn reconcile_loaded_object_cells(
     children: &Query<&Children>,
     parents: &Query<&ChildOf>,
     pending: &Query<(), Or<(With<PendingModel>, With<PendingAssetProfile>)>>,
+    arriving: &Query<(), With<Arriving>>,
     added_or_reparented_pending: &Query<
         Entity,
         (
@@ -1364,7 +1367,15 @@ fn reconcile_loaded_object_cells(
             .hide_deadlines
             .iter()
             .filter_map(|(&key, &deadline)| {
-                (bypass_delay || now.is_some_and(|now| deadline < now)).then_some(key)
+                // A model that is still blending in needs its distant version behind it.
+                let solid = || {
+                    !state.cell_roots.get(&key).is_some_and(|root| {
+                        children
+                            .get(*root)
+                            .is_ok_and(|models| models.iter().any(|model| arriving.contains(model)))
+                    })
+                };
+                (bypass_delay || (now.is_some_and(|now| deadline < now) && solid())).then_some(key)
             })
             .collect();
         for key in expired {
@@ -1841,6 +1852,7 @@ mod tests {
             children: Query<&Children>,
             parents: Query<&ChildOf>,
             pending: Query<(), Or<(With<PendingModel>, With<PendingAssetProfile>)>>,
+            arriving: Query<(), With<Arriving>>,
             added_or_reparented_pending: Query<
                 Entity,
                 (
@@ -1877,6 +1889,7 @@ mod tests {
                 &children,
                 &parents,
                 &pending,
+                &arriving,
                 &added_or_reparented_pending,
                 removed_pending_model,
                 removed_pending_profile,
@@ -3205,6 +3218,7 @@ mod tests {
             stream_radius: 2,
             large_ref_grid_size: 11,
             terrain_lod: low_split,
+            far_view: crate::config::FarView::SKYRIM,
             ..Default::default()
         };
         let active = wanted_object_chunks(
@@ -3234,6 +3248,7 @@ mod tests {
             stream_radius: 2,
             large_ref_grid_size: 5,
             terrain_lod: low_preset,
+            far_view: crate::config::FarView::SKYRIM,
             ..Default::default()
         };
         let low_tier4 = chunk_of(LodTier::Tier4, 26, 26);
@@ -3255,6 +3270,7 @@ mod tests {
             stream_radius: 2,
             large_ref_grid_size: 0,
             terrain_lod: low_preset,
+            far_view: crate::config::FarView::SKYRIM,
             ..Default::default()
         };
         let disabled = wanted_object_chunks(

@@ -16,7 +16,7 @@ use super::{
     lod::{LodChunkGridOrigin, lod_data_worldspace, lod_worldspace},
     lod_objects::LodObjectCell,
     lod_trees::DrawableReplacementReady,
-    reference_placement,
+    reference_placement, requests,
 };
 use crate::{
     config::EngineConfig,
@@ -34,6 +34,7 @@ use bevy::{
     camera::primitives::Aabb,
     gltf::GltfAssetLabel,
     light::NotShadowCaster,
+    math::{Affine2, DVec3},
     mesh::{Indices, VertexAttributeValues},
     prelude::*,
     tasks::{AsyncComputeTaskPool, IoTaskPool, Task, block_on, poll_once},
@@ -106,8 +107,30 @@ enum Cell {
     Drawn(Entity),
 }
 
-/// The textures that make two surfaces look the same.
-type Look = (Option<AssetId<Image>>, Option<AssetId<Image>>);
+/// What makes two surfaces look the same.
+#[derive(Debug, Clone, PartialEq)]
+struct Look {
+    textures: [Option<AssetId<Image>>; 2],
+    uv_transform: Affine2,
+    color: Color,
+    alpha: AlphaMode,
+    roughness: f32,
+}
+
+impl Look {
+    fn of(material: &StandardMaterial) -> Self {
+        Self {
+            textures: [
+                material.base_color_texture.as_ref().map(Handle::id),
+                material.normal_map_texture.as_ref().map(Handle::id),
+            ],
+            uv_transform: material.uv_transform,
+            color: material.base_color,
+            alpha: material.alpha_mode,
+            roughness: material.perceptual_roughness,
+        }
+    }
+}
 
 #[derive(Resource, Default)]
 pub(super) struct FarRoads {
@@ -392,6 +415,7 @@ type Surfaces<'w, 's> = Query<
         &'static Mesh3d,
         &'static MeshMaterial3d<StandardMaterial>,
         &'static GlobalTransform,
+        &'static Visibility,
     ),
 >;
 
@@ -429,14 +453,12 @@ pub(super) fn update(
             roads.reading = Some(IoTaskPool::get().spawn(async move {
                 let (rows, land) = read().map_err(|error| format!("{error:#}"))?;
                 let mut map = road_map(worldspace, &rows);
-                for (path, cells) in land {
-                    let path = assets.join(path);
-                    if let Some(corner) = cells.iter().copied().reduce(IVec2::min) {
-                        map.land.extend(cells.into_iter().map(|cell| {
-                            let path = path.clone();
-                            (cell, LandFile { path, corner })
-                        }));
-                    }
+                for file in land {
+                    let (path, corner) = (assets.join(file.path), file.corner);
+                    map.land.extend(file.cells.into_iter().map(|cell| {
+                        let path = path.clone();
+                        (cell, LandFile { path, corner })
+                    }));
                 }
                 Ok(map)
             }));
@@ -487,6 +509,7 @@ pub(super) fn update(
             if !roads.models.contains_key(&base) {
                 let template = spawn_template(
                     &mut commands,
+                    (&config, cell),
                     &asset_server,
                     &catalog,
                     &mut streaming,
@@ -572,6 +595,7 @@ pub(super) fn update(
 /// Loads one road model out of sight, the way a placed reference loads.
 fn spawn_template(
     commands: &mut Commands,
+    (config, cell): (&EngineConfig, IVec2),
     asset_server: &AssetServer,
     catalog: &AssetCatalog,
     streaming: &mut StreamingWorld,
@@ -587,10 +611,6 @@ fn spawn_template(
         WorldTransform(Mat4::IDENTITY),
         Visibility::Hidden,
         MeshHandle(path.clone()),
-        PendingModel {
-            handle: asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.clone())),
-            sequence,
-        },
         PendingAssetProfile {
             started: Instant::now(),
             scene_spawned: false,
@@ -603,6 +623,31 @@ fn spawn_template(
             actor_scene: false,
         },
     ));
+    if requests::enabled(config) {
+        template.insert(requests::SceneRequest {
+            path: path.clone(),
+            cell: None,
+            coarse_terrain: false,
+            retry_cleanup: None,
+            content_identity: None,
+            sequence,
+            center: DVec3::new(
+                (f64::from(cell.x) + 0.5) * f64::from(CELL_SIZE),
+                0.0,
+                -(f64::from(cell.y) + 0.5) * f64::from(CELL_SIZE),
+            ),
+            radius: None,
+            collision_candidate: false,
+            handle: None,
+            started: Instant::now(),
+            allow_retry: false,
+        });
+    } else {
+        template.insert(PendingModel {
+            handle: asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.clone())),
+            sequence,
+        });
+    }
     if let Some(bounds) = model.bounds {
         template.insert(bounds);
     }
@@ -638,16 +683,17 @@ fn collect_models(
         }
         let mut parts = Vec::new();
         for entity in children.iter_descendants(template).filter(|_| ready) {
-            let Ok((mesh, material, to_model)) = surfaces.get(entity) else {
+            let Ok((mesh, material, to_model, visibility)) = surfaces.get(entity) else {
                 continue;
             };
+            // A texture swap can hide a shape. The template itself is always hidden.
+            if *visibility == Visibility::Hidden {
+                continue;
+            }
             let (Some(mesh), Some(material)) = (meshes.get(mesh), materials.get(material)) else {
                 continue;
             };
-            let look = (
-                material.base_color_texture.as_ref().map(Handle::id),
-                material.normal_map_texture.as_ref().map(Handle::id),
-            );
+            let look = Look::of(material);
             parts.push(Part {
                 mesh: Arc::new(part_mesh(mesh, to_model.compute_transform())),
                 surface: roads.surface(look, entity),
@@ -783,14 +829,23 @@ mod tests {
     }
 
     #[test]
-    fn the_same_textures_share_a_surface() {
+    fn only_surfaces_that_look_the_same_are_shared() {
         let mut roads = FarRoads::default();
         let mut world = World::new();
         let (first, second) = (world.spawn_empty().id(), world.spawn_empty().id());
-        let snow = (Some(AssetId::invalid()), None);
-        assert_eq!(roads.surface((None, None), first), 0);
+        let plain = Look::of(&StandardMaterial::default());
+        let snow = Look {
+            textures: [Some(AssetId::invalid()), None],
+            ..plain.clone()
+        };
+        let wider = Look {
+            uv_transform: Affine2::from_scale(Vec2::splat(2.0)),
+            ..plain.clone()
+        };
+        assert_eq!(roads.surface(plain.clone(), first), 0);
         assert_eq!(roads.surface(snow, second), 1);
-        assert_eq!(roads.surface((None, None), second), 0);
+        assert_eq!(roads.surface(wider, second), 2);
+        assert_eq!(roads.surface(plain, second), 0);
         assert_eq!(roads.surfaces[0].1, first);
     }
 }

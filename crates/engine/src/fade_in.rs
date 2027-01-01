@@ -177,7 +177,7 @@ fn hold_new_meshes(
 /// Ends the arrival of a reference once none of its meshes is held back or blending in.
 fn finish_arrivals(
     mut commands: Commands,
-    arriving: Query<(Entity, Option<Ref<Visibility>>), With<Arriving>>,
+    arriving: Query<(Entity, Option<Ref<Visibility>>, Ref<Arriving>)>,
     fading: Query<(Entity, &Fading, &InheritedVisibility)>,
     loading_models: Query<(), With<PendingAssetProfile>>,
 ) {
@@ -192,9 +192,9 @@ fn finish_arrivals(
         })
         .map(|(_, fade, _)| fade.reference)
         .collect();
-    for (reference, visibility) in &arriving {
+    for (reference, visibility, arrival) in &arriving {
         // Just switched on: its meshes do not know yet that they are visible.
-        if visibility.is_some_and(|visibility| visibility.is_changed()) {
+        if arrival.is_changed() || visibility.is_some_and(|visibility| visibility.is_changed()) {
             continue;
         }
         if !unfinished.contains(&reference) {
@@ -268,7 +268,7 @@ fn advance_departures(
     loading: Option<Res<LoadingPhase>>,
     mut leaving: Query<(Entity, &mut Leaving)>,
     children: Query<&Children>,
-    meshes: Query<(), With<Mesh3d>>,
+    mut meshes: Query<&mut Mesh3d>,
 ) {
     let at_once = loading.is_some_and(|loading| loading.is_active());
     for (root, mut departure) in &mut leaving {
@@ -278,10 +278,16 @@ fn advance_departures(
         if at_once || left == 0 {
             commands.entity(root).try_despawn();
         } else if left != before {
-            for mesh in std::iter::once(root)
-                .chain(children.iter_descendants(root))
-                .filter(|entity| meshes.contains(*entity))
-            {
+            for mesh in std::iter::once(root).chain(children.iter_descendants(root)) {
+                // silent-ok: a node without a mesh has nothing to blend out.
+                let Ok(mut drawn) = meshes.get_mut(mesh) else {
+                    continue;
+                };
+                // The pipeline of a mesh is chosen once. Without this, one that never had a range
+                // keeps a pipeline that cannot leave out pixels, and stays solid until it is gone.
+                if before == STEPS {
+                    drawn.set_changed();
+                }
                 commands
                     .entity(mesh)
                     .try_remove::<Fading>()
@@ -382,6 +388,38 @@ mod tests {
     fn drawn_missing(missing: u8, distance: f32) -> i32 {
         let end = range_of(missing).end_margin;
         ((distance - end.start) / (end.end - end.start) * 16.0).round() as i32
+    }
+
+    #[test]
+    fn a_model_told_to_arrive_waits_until_its_hidden_meshes_have_blended_in() {
+        let mut app = app(Duration::from_millis(50));
+        let model = app.world_mut().spawn(FadesIn).id();
+        let mesh = shown_mesh(&mut app, model);
+        app.world_mut()
+            .entity_mut(mesh)
+            .insert(InheritedVisibility::HIDDEN);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(
+            app.world().get::<Arriving>(model).is_none(),
+            "a hidden mesh holds up nothing"
+        );
+        // What `large_references.rs` does when it shows the models of a cell.
+        app.world_mut().entity_mut(model).insert(Arriving);
+        app.update();
+        assert!(app.world().get::<Arriving>(model).is_some());
+        app.world_mut()
+            .entity_mut(mesh)
+            .insert(InheritedVisibility::VISIBLE);
+        app.update();
+        assert!(app.world().get::<Arriving>(model).is_some());
+        assert!(app.world().get::<VisibilityRange>(mesh).is_some());
+        for _ in 0..60 {
+            app.update();
+        }
+        assert!(app.world().get::<Arriving>(model).is_none());
+        assert!(app.world().get::<VisibilityRange>(mesh).is_none());
     }
 
     #[test]

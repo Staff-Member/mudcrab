@@ -7,9 +7,10 @@
 //! same surface.
 
 use super::{
-    ActiveSpace, RenderOrigin, StreamingCamera, build_terrain_quadrant_mesh, cell_translation,
+    ActiveSpace, RenderOrigin, StreamingCamera, SurfaceDependencyState, SurfaceImageKind,
+    build_terrain_quadrant_mesh, cell_translation,
     lod::{LodChunkGridOrigin, LodStreaming, lod_worldspace},
-    validate_terrain_snapshot,
+    validate_surface_dependencies, validate_terrain_snapshot,
 };
 use crate::{
     config::EngineConfig,
@@ -41,6 +42,52 @@ const CELLS_PER_FRAME: usize = 1;
 /// One quarter of a cell's ground.
 #[derive(Component)]
 pub(crate) struct FarGroundPart;
+
+/// The normal maps a quarter of ground still waits for.
+#[derive(Component)]
+pub(super) struct FarGroundNormals {
+    color: Vec<Handle<Image>>,
+    normal: Vec<Handle<Image>>,
+}
+
+/// Draws ground without normal maps when one of them cannot be loaded, as the near ground does.
+/// It would wait for the map forever, and its cell would keep the distant land and get no grass.
+pub(super) fn drop_failed_normals(
+    mut commands: Commands,
+    (asset_server, images): (Res<AssetServer>, Res<Assets<Image>>),
+    profile: Res<VisualProfile>,
+    mut materials: ResMut<Assets<TerrainMaterial>>,
+    parts: Query<(
+        Entity,
+        &FarGroundNormals,
+        &MeshMaterial3d<TerrainMaterial>,
+        Has<SwapPrepared>,
+    )>,
+) {
+    for (part, waiting, material, prepared) in &parts {
+        let state = validate_surface_dependencies(
+            &asset_server,
+            &images,
+            &waiting.normal,
+            SurfaceImageKind::TerrainNormal,
+            profile.decodes_colour_srgb(),
+        );
+        if let SurfaceDependencyState::Failed(reason) = state {
+            debug!(%reason, "distant ground keeps its geometric normal");
+            if let Some(mut material) = materials.get_mut(&material.0) {
+                material.extension.drop_normal_maps();
+            }
+            let bound: Vec<_> = waiting.color.iter().map(Handle::id).collect();
+            commands
+                .entity(part)
+                .entry::<SwapSurface>()
+                .and_modify(move |mut surface| surface.set_images(bound));
+        } else if !prepared {
+            continue;
+        }
+        commands.entity(part).try_remove::<FarGroundNormals>();
+    }
+}
 
 /// A cell that draws its real ground without being loaded.
 #[derive(Component, Clone, Copy)]
@@ -96,12 +143,12 @@ impl FarGround {
 
 type Built = Result<([Mesh; 4], Option<GrassTerrain>), String>;
 
-fn distance(cell: IVec2, center: IVec2) -> i32 {
+pub(super) fn distance(cell: IVec2, center: IVec2) -> i32 {
     (cell - center).abs().max_element()
 }
 
 /// The cells from just outside the loaded ones out to `radius`, nearest first.
-fn ring(center: IVec2, loaded: i32, radius: i32) -> Vec<IVec2> {
+pub(super) fn ring(center: IVec2, loaded: i32, radius: i32) -> Vec<IVec2> {
     let mut cells: Vec<IVec2> = (-radius..=radius)
         .flat_map(|y| (-radius..=radius).map(move |x| center + IVec2::new(x, y)))
         .filter(|&cell| distance(cell, center) > loaded)
@@ -345,6 +392,10 @@ fn spawn(
         commands.spawn((
             Name::new("Far ground quarter"),
             FarGroundPart,
+            FarGroundNormals {
+                color: images.color,
+                normal: images.normal,
+            },
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(material),
             Transform::IDENTITY,

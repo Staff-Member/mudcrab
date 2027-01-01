@@ -329,6 +329,24 @@ and grass grows on it out to `--distant-grass-radius` cells (4), with fewer blad
 stands. 0 puts either back to Skyrim's own distance. Where near ground arrives below distant land, the
 distant land steps back in depth, so the near ground fills in instead of switching on.
 
+### Real trees, plants and mountains further out
+
+Skyrim draws plants only in the loaded cells and shows trees beyond as flat pictures.
+`streaming/far_flora.rs` places the real models out to `--distant-flora-radius` cells (4). The picture of
+a tree leaves by itself when the tree with its FormID stands. `--full-detail-radius` (8) widens the grid
+of `uLargeRefLODGridSize`, so rocks, houses and other big objects keep their real models that many cells
+out. Peaks, cliffs and ridges keep theirs out to `--mountain-radius` cells (30), or as far as the finest
+distant object files reach: their rough copies are pieces of their own there, and
+`streaming/far_mountains.rs` hides a piece once the real models of its cell stand. 0 puts each back to
+Skyrim's own distance.
+
+### Sun shadows further out
+
+Skyrim ends its sun shadows at `fShadowDistance`, 10,000 units on Ultra. One more cascade reaches from
+there to `--sun-shadow-radius` cells (8). The near cascades keep their bounds and their sharpness, and the
+fade moves to the new end. Distant land and objects are shaded, and distant objects and trees cast
+shadows (`streaming/far_shadows.rs`); distant land does not cast. 0 puts Skyrim's own distance back.
+
 ### The real Whiterun from outside
 
 Skyrim shows 22 rough stand-ins for the houses of Whiterun, because the city is a world of its own.

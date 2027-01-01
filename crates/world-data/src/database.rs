@@ -823,6 +823,7 @@ pub fn load_cell(
         references,
         land_hide_flags,
         authors_land,
+        for_looks: Default::default(),
     })
 }
 

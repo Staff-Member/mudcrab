@@ -1106,6 +1106,7 @@ mod tests {
             references: vec![row(7, false), row(8, false), row(9, true)],
             land_hide_flags: 0,
             authors_land: false,
+            for_looks: Default::default(),
         };
         routines.settle(&mut cell, &[7, 9].into());
         let left: Vec<_> = cell.references.iter().map(|row| row.form_id).collect();

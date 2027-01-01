@@ -784,7 +784,7 @@
     "streaming|config|foreign_field_reach|EngineConfig.terrain_lod": 1,
     "streaming|config|foreign_field_reach|EngineConfig.unload_radius": 3,
     "streaming|config|foreign_field_reach|EngineConfig.use_water": 1,
-    "streaming|config|foreign_field_reach|EngineConfig.visual_profile": 5,
+    "streaming|config|foreign_field_reach|EngineConfig.visual_profile": 3,
     "streaming|config|foreign_field_reach|EngineConfig.worldspace_id": 11,
     "streaming|console|foreign_field_reach|ConsoleCommand.handler": 2,
     "streaming|console|foreign_field_reach|ConsoleCommand.help": 2,
@@ -912,5 +912,5 @@
     "world|streaming|non_pub_reach|converted_model_path": 1,
     "world|streaming|non_pub_reach|streaming::lod::verify_payload_hash": 2
   },
-  "revision": 19
+  "revision": 20
 }

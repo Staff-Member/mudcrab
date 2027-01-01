@@ -47,6 +47,11 @@ pub enum DatabaseRequest {
         cancelled: Arc<AtomicBool>,
         reply: Sender<std::result::Result<LargeReferenceRows, String>>,
     },
+    /// The trees, bushes and plants of an outside cell, without the rest of it.
+    LoadFlora {
+        key: CellKey,
+        reply: Sender<std::result::Result<Vec<ReferenceRow>, String>>,
+    },
     LoadLodChunks {
         generation: u64,
         query: LodChunkQuery,
@@ -846,7 +851,12 @@ impl AssetCatalog {
         let mut reader = CellReader::open(path, features);
         let cities = city::read_or_none(reader.connection());
         for (key, rows) in city::all_large_references(&cities, &mut reader) {
-            members.insert(key, rows.iter().map(|row| row.form_id).collect());
+            if rows.is_empty() {
+                // Its stand-ins are gone, and nothing large took their place.
+                members.remove(&key);
+            } else {
+                members.insert(key, rows.iter().map(|row| row.form_id).collect());
+            }
         }
     }
 
@@ -1330,6 +1340,10 @@ fn lod_worker(
                 debug_assert!(false, "cell request sent to LOD database worker");
                 bevy::log::error!(?key, "cell load request ignored on LOD database worker");
             }
+            DatabaseRequest::LoadFlora { key, .. } => {
+                debug_assert!(false, "flora request sent to LOD database worker");
+                bevy::log::error!(?key, "flora request ignored on LOD database worker");
+            }
             DatabaseRequest::LoadLargeReferences { key, .. } => {
                 debug_assert!(false, "large-reference request sent to LOD database worker");
                 bevy::log::error!(
@@ -1339,6 +1353,20 @@ fn lod_worker(
             }
         }
     }
+}
+
+/// Whether a placed object is a tree, a bush or another plant that stands in the open.
+fn is_flora(row: &ReferenceRow) -> bool {
+    row.initially_enabled
+        && !row.enable_state_unresolved
+        && !row.base_is_marker
+        && row.model_path.as_deref().is_some_and(|path| {
+            let path = path.to_ascii_lowercase().replace('/', "\\");
+            row.base_record_type.as_deref() == Some("TREE")
+                || ["landscape\\trees\\", "landscape\\plants\\"]
+                    .iter()
+                    .any(|folder| path.starts_with(folder))
+        })
 }
 
 fn handle_lod_chunks_request(
@@ -1598,6 +1626,17 @@ fn worker(
                 if let Err(crossbeam_channel::SendError(Err(error))) = reply.send(result) {
                     bevy::log::warn!(?key, %error, "large-reference request failed after cancellation");
                 }
+            }
+            DatabaseRequest::LoadFlora { key, reply } => {
+                let result = reader.cell(0, key).map(|mut payload| {
+                    if real_cities.load(Ordering::Relaxed) {
+                        city::show(&mut payload, &cities, &mut reader);
+                    }
+                    payload.references.retain(is_flora);
+                    payload.references
+                });
+                // silent-ok: nobody waits for a cell that is out of sight again.
+                let _ = reply.send(result.map_err(|error| format!("{error:#}")));
             }
             DatabaseRequest::LoadLodChunks {
                 generation,
@@ -2272,10 +2311,19 @@ fn large_reference_index(
 }
 
 /// Placements, and distant land files with the cells each covers.
-pub(crate) type PlacedModels = (Vec<ReferenceRow>, Vec<(String, Vec<IVec2>)>);
+pub(crate) type PlacedModels = (Vec<ReferenceRow>, Vec<PlacedLand>);
+
+/// A file with the finest distant land.
+#[derive(Debug, PartialEq)]
+pub(crate) struct PlacedLand {
+    pub path: String,
+    /// The south-west cell of the square the file covers, which it may have no land for.
+    pub corner: IVec2,
+    pub cells: Vec<IVec2>,
+}
 
 /// The tier-4 terrain chunks of a worldspace. A pack without terrain LOD has none.
-fn land_files(connection: &Connection, worldspace_id: u32) -> Result<Vec<(String, Vec<IVec2>)>> {
+fn land_files(connection: &Connection, worldspace_id: u32) -> Result<Vec<PlacedLand>> {
     let has_land: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='lod_chunks')",
         [],
@@ -2286,14 +2334,20 @@ fn land_files(connection: &Connection, worldspace_id: u32) -> Result<Vec<(String
     }
     let rows = connection
         .prepare(
-            "SELECT payload_path,source_cells FROM lod_chunks WHERE worldspace_id=?1 AND tier=4",
+            "SELECT payload_path,source_cells,anchor_x,anchor_y FROM lod_chunks
+             WHERE worldspace_id=?1 AND tier=4",
         )?
         .query_map([worldspace_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                IVec2::new(row.get(2)?, row.get(3)?),
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    rows.into_iter()
-        .map(|(path, cells)| {
+    let mut files = rows
+        .into_iter()
+        .map(|(path, cells, anchor)| {
             let cells = cells
                 .split(';')
                 .map(|cell| {
@@ -2303,9 +2357,24 @@ fn land_files(connection: &Connection, worldspace_id: u32) -> Result<Vec<(String
                     Ok(IVec2::new(x.parse()?, y.parse()?))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            Ok((path, cells))
+            Ok(PlacedLand {
+                path,
+                corner: anchor * LodTier::Tier4.side_cells() as i32,
+                cells,
+            })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    // The squares of a worldspace share one grid. A file without land in its south-west cells
+    // starts later than its square, but never earlier.
+    let origin = files
+        .iter()
+        .filter_map(|file| Some(file.cells.iter().copied().reduce(IVec2::min)? - file.corner))
+        .reduce(IVec2::min)
+        .unwrap_or_default();
+    for file in &mut files {
+        file.corner += origin;
+    }
+    Ok(files)
 }
 
 /// Archived WATR records for tests, shaped as the converter writes `waters.data`.
@@ -2592,6 +2661,33 @@ pub(crate) mod tests {
             )
             .unwrap();
         rnam_cell(60, 2, -3)
+    }
+
+    #[test]
+    fn a_land_file_without_its_first_cells_keeps_the_corner_of_its_square() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE lod_chunks(worldspace_id,tier,anchor_x,anchor_y,payload_path,source_cells);
+                 INSERT INTO lod_chunks VALUES
+                 (60,4,0,0,'whole','-6,-5;-5,-5;-6,-4'),
+                 (60,4,1,0,'sparse','-1,-3;0,-2'),
+                 (60,8,0,0,'coarse','-6,-5'),
+                 (61,4,0,0,'other','9,9');",
+            )
+            .unwrap();
+        let files = land_files(&connection, 60).unwrap();
+        let corners: Vec<_> = files
+            .iter()
+            .map(|file| (file.path.as_str(), file.corner))
+            .collect();
+        assert_eq!(
+            corners,
+            [
+                ("whole", IVec2::new(-6, -5)),
+                ("sparse", IVec2::new(-2, -5))
+            ]
+        );
     }
 
     #[test]

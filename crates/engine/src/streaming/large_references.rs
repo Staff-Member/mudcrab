@@ -9,11 +9,12 @@ use super::{
 };
 use crate::{
     config::EngineConfig,
+    fade_in::{Arriving, FadesIn},
     profiling::ProfilingState,
     render::PLACED_OBJECT_RENDER_LAYERS,
     world::{
         actor_catalog::ActorCatalog,
-        components::{CellRef, ExteriorCellGrid, FormId, MeshHandle, WorldTransform},
+        components::{CellRef, ExteriorCellGrid, ForLooks, FormId, MeshHandle, WorldTransform},
         database::{
             AssetCatalog, CellKey, DatabaseRequest, LargeReferenceRows, ReferenceRow,
             WorldDatabase, large_reference_in_bucket,
@@ -209,6 +210,8 @@ pub(super) struct LargeReferences {
     now: Duration,
     owners: HashMap<CellKey, Owner>,
     held_ordinary: HashSet<CellKey>,
+    /// Who drew a cell before its promoted models, which are still blending in.
+    handing_over: HashMap<CellKey, Owner>,
     ordinary_radius: i32,
     /// Cells from the camera's cell to the edge of the large-reference grid, from
     /// `EngineConfig::large_ref_grid_radius`. `update` refreshes it every frame.
@@ -223,6 +226,7 @@ impl Default for LargeReferences {
             now: Duration::ZERO,
             owners: HashMap::new(),
             held_ordinary: HashSet::new(),
+            handing_over: HashMap::new(),
             ordinary_radius: 0,
             grid_radius: crate::config::ULTRA_LARGE_REF_LOD_GRID_SIZE / 2,
         }
@@ -267,10 +271,18 @@ impl LargeReferences {
     }
 
     pub(super) fn marked_visibility(&self, key: CellKey) -> Option<Visibility> {
-        self.owners.get(&key).map(|owner| match owner {
-            Owner::Lod => Visibility::Inherited,
-            Owner::Ordinary | Owner::Promoted => Visibility::Hidden,
+        self.owners.contains_key(&key).then(|| {
+            if self.drawn_by(key, Owner::Lod) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            }
         })
+    }
+
+    /// Whether `owner` draws the cell, alone or while the next one blends in over it.
+    fn drawn_by(&self, key: CellKey, owner: Owner) -> bool {
+        self.owner(key) == owner || self.handing_over.get(&key) == Some(&owner)
     }
 
     pub(super) fn owner_keys(&self) -> impl Iterator<Item = &CellKey> {
@@ -337,6 +349,7 @@ pub(super) fn update(
         }
         large.owners.clear();
         large.held_ordinary.clear();
+        large.handing_over.clear();
     }
     large.window = window;
     large.ordinary_radius = config.stream_radius;
@@ -448,6 +461,93 @@ pub(super) fn update(
     metrics.loading_large_reference_cells = outstanding;
 }
 
+/// Places one model for its looks only: it blends in, nothing bumps into it and nothing uses it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn place_model(
+    parent: &mut ChildSpawnerCommands,
+    (config, asset_server, catalog, actor_catalog): (
+        &EngineConfig,
+        &AssetServer,
+        &AssetCatalog,
+        Option<&ActorCatalog>,
+    ),
+    key: CellKey,
+    reference: ReferenceRow,
+    path: String,
+    (streaming, profiler): (&mut StreamingWorld, Option<&mut ProfilingState>),
+    marker: impl Bundle,
+) {
+    let actor_model = actor_catalog.and_then(|actors| actors.get(reference.base_form_id));
+    let (world_position, transform, model_bounds, bounds) =
+        super::reference_placement(key, &reference, actor_model);
+    let mut entity = parent.spawn((
+        FormId(reference.form_id),
+        CellRef(reference.cell_id),
+        world_position,
+        WorldTransform(transform.to_matrix()),
+        transform,
+        Propagate(PLACED_OBJECT_RENDER_LAYERS),
+        marker,
+        ForLooks,
+        FadesIn,
+    ));
+    if let Some(bounds) = bounds.zip(model_bounds) {
+        entity.insert(bounds);
+    }
+    if let Some(rgb) = reference.emittance {
+        let units = crate::retail_lighting::LightUnits::of(config.visual_profile);
+        entity.insert(crate::emittance::ReferenceEmittance::of(units, rgb));
+    }
+    if !config.visual_profile.decodes_colour_srgb()
+        && let Some(parts) = reference.emittance_day_parts
+    {
+        entity.insert(crate::emittance::EmittanceDayParts(parts));
+    }
+    if let Some(swaps) = catalog.object_texture_swaps(reference.base_form_id) {
+        entity.insert(swaps);
+    }
+    let sequence = streaming.next_model_sequence;
+    streaming.next_model_sequence = sequence.saturating_add(1);
+    if requests::enabled(config) {
+        let (center, radius) = requests::reference_geometry(world_position, &transform, bounds);
+        entity.insert(requests::SceneRequest {
+            path: path.clone(),
+            // The promoted root owns this request outside the ordinary resident map.
+            cell: None,
+            coarse_terrain: false,
+            retry_cleanup: None,
+            content_identity: None,
+            sequence,
+            center,
+            radius,
+            collision_candidate: false,
+            handle: None,
+            started: Instant::now(),
+            allow_retry: false,
+        });
+    } else {
+        let handle = asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.clone()));
+        if let Some(profiler) = profiler {
+            profiler.observe_scene(handle.id(), asset_server);
+        }
+        entity.insert(PendingModel { handle, sequence });
+    }
+    entity.insert((
+        MeshHandle(path.clone()),
+        PendingAssetProfile {
+            started: Instant::now(),
+            scene_spawned: false,
+            path,
+            form_id: reference.form_id,
+            base_form_id: reference.base_form_id,
+            base_record_type: reference.base_record_type,
+            static_physics: false,
+            cell_id: reference.cell_id,
+            actor_scene: false,
+        },
+    ));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_cell(
     commands: &mut Commands,
@@ -494,74 +594,18 @@ fn spawn_cell(
         .id();
     commands.entity(root).with_children(|parent| {
         for (reference, path) in placements {
-            let actor_model = actor_catalog.and_then(|actors| actors.get(reference.base_form_id));
-            let (world_position, transform, model_bounds, bounds) =
-                super::reference_placement(key, &reference, actor_model);
-            let mut entity = parent.spawn((
-                Name::new(format!("Large reference {:08X}", reference.form_id)),
-                FormId(reference.form_id),
-                CellRef(reference.cell_id),
-                world_position,
-                WorldTransform(transform.to_matrix()),
-                transform,
-                Propagate(PLACED_OBJECT_RENDER_LAYERS),
-                LargeReferenceModel { ready: false },
-                crate::fade_in::FadesIn,
-            ));
-            if let Some(bounds) = bounds.zip(model_bounds) {
-                entity.insert(bounds);
-            }
-            if let Some(rgb) = reference.emittance {
-                let units = crate::retail_lighting::LightUnits::of(config.visual_profile);
-                entity.insert(crate::emittance::ReferenceEmittance::of(units, rgb));
-            }
-            if !config.visual_profile.decodes_colour_srgb()
-                && let Some(parts) = reference.emittance_day_parts
-            {
-                entity.insert(crate::emittance::EmittanceDayParts(parts));
-            }
-            if let Some(swaps) = catalog.object_texture_swaps(reference.base_form_id) {
-                entity.insert(swaps);
-            }
-            let sequence = streaming.next_model_sequence;
-            streaming.next_model_sequence = sequence.saturating_add(1);
-            if requests::enabled(config) {
-                let (center, radius) =
-                    requests::reference_geometry(world_position, &transform, bounds);
-                entity.insert(requests::SceneRequest {
-                    path: path.clone(),
-                    // The promoted root owns this request outside the ordinary resident map.
-                    cell: None,
-                    coarse_terrain: false,
-                    retry_cleanup: None,
-                    content_identity: None,
-                    sequence,
-                    center,
-                    radius,
-                    collision_candidate: false,
-                    handle: None,
-                    started: Instant::now(),
-                    allow_retry: false,
-                });
-            } else {
-                let handle = asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.clone()));
-                profiler.observe_scene(handle.id(), asset_server);
-                entity.insert(PendingModel { handle, sequence });
-            }
-            entity.insert((
-                MeshHandle(path.clone()),
-                PendingAssetProfile {
-                    started: Instant::now(),
-                    scene_spawned: false,
-                    path,
-                    form_id: reference.form_id,
-                    base_form_id: reference.base_form_id,
-                    base_record_type: reference.base_record_type,
-                    static_physics: false,
-                    cell_id: reference.cell_id,
-                    actor_scene: false,
-                },
-            ));
+            place_model(
+                parent,
+                (config, asset_server, catalog, actor_catalog),
+                key,
+                reference,
+                path,
+                (streaming, Some(&mut *profiler)),
+                (
+                    Name::new("Large reference"),
+                    LargeReferenceModel { ready: false },
+                ),
+            );
         }
     });
     debug!(?key, models, "large-reference models queued");
@@ -640,6 +684,8 @@ impl Handoff {
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn resolve_visibility(
+    mut commands: Commands,
+    (fading, arriving): (Query<(), With<FadesIn>>, Query<(), With<Arriving>>),
     mut large: ResMut<LargeReferences>,
     streaming: Res<StreamingWorld>,
     lod: Res<LodObjects>,
@@ -669,6 +715,7 @@ pub(super) fn resolve_visibility(
             .copied(),
     );
     large.owners.retain(|key, _| keys.contains(key));
+    large.handing_over.retain(|key, _| keys.contains(key));
     drawable_lod.clear();
     drawable_lod.extend(marked_pieces.iter().filter_map(|(cell, piece)| {
         (keys.contains(&cell.0) && lod.marked_piece_ready(piece)).then_some(cell.0)
@@ -745,7 +792,31 @@ pub(super) fn resolve_visibility(
             ordinary_settled: ordinary_resident && !ordinary_pending,
             lod: lod.large_reference_lod(key, drawable_lod.contains(&key)),
         };
-        let owner = handoff.owner(large.owner(key));
+        let before = large.owner(key);
+        let owner = handoff.owner(before);
+        if owner != Owner::Promoted {
+            large.handing_over.remove(&key);
+        } else if before != Owner::Promoted {
+            // Hidden meshes cannot blend in, so they start now. What drew the cell stays until
+            // they are solid.
+            let models: Vec<_> = promoted_root
+                .into_iter()
+                .flat_map(children_of)
+                .filter(|entity| fading.contains(*entity))
+                .collect();
+            if !models.is_empty() {
+                large.handing_over.insert(key, before);
+            }
+            for model in models {
+                commands.entity(model).try_insert(Arriving);
+            }
+        } else if !promoted_root
+            .into_iter()
+            .flat_map(children_of)
+            .any(|entity| arriving.contains(entity))
+        {
+            large.handing_over.remove(&key);
+        }
         if promoted_root.is_some()
             || ordinary_root
                 .is_some_and(|root| children_of(root).any(|entity| models.contains(entity)))
@@ -756,12 +827,13 @@ pub(super) fn resolve_visibility(
         } else {
             large.owners.remove(&key);
         }
-        if owner == Owner::Ordinary {
+        let ordinary_drawn = large.drawn_by(key, Owner::Ordinary);
+        if ordinary_drawn {
             large.held_ordinary.insert(key);
         }
         for entity in ordinary_root.into_iter().flat_map(children_of) {
             if let Ok((_, mut visibility)) = models.get_mut(entity) {
-                set_visibility(&mut visibility, owner == Owner::Ordinary);
+                set_visibility(&mut visibility, ordinary_drawn);
             }
         }
         if let Some(root) = promoted_root
@@ -870,7 +942,10 @@ mod tests {
 
     #[test]
     fn the_default_grid_is_the_ultra_width_and_includes_both_edges() {
-        let config = EngineConfig::default();
+        let config = EngineConfig {
+            far_view: crate::config::FarView::SKYRIM,
+            ..default()
+        };
         assert_eq!(config.large_ref_grid_size, 11);
         let radius = config.large_ref_grid_radius();
         assert_eq!(radius, 5);
@@ -908,6 +983,7 @@ mod tests {
                 stream_radius: 2,
                 max_scene_loads: 1,
                 large_ref_grid_size: grid_size,
+                far_view: crate::config::FarView::SKYRIM,
                 ..default()
             })
             .insert_resource(StreamingWorld {
@@ -1110,6 +1186,7 @@ mod tests {
                 .init_resource::<LodObjects>()
                 .insert_resource(EngineConfig {
                     large_ref_grid_size: FIXTURE_GRID_SIZE,
+                    far_view: crate::config::FarView::SKYRIM,
                     ..default()
                 })
                 .init_resource::<StreamingMetrics>()
@@ -1234,6 +1311,31 @@ mod tests {
             rig.app.world().resource::<LargeReferences>().demotion(),
             Some(rig.cell)
         );
+    }
+
+    /// The models are hidden until the handoff, so they only start to blend in with it.
+    #[test]
+    fn distant_objects_stay_until_the_promoted_models_have_blended_in() {
+        let mut rig = HandoffRig::new(false);
+        let model = rig
+            .app
+            .world_mut()
+            .spawn((ChildOf(rig.promoted), FadesIn))
+            .id();
+        rig.app.world_mut().entity_mut(model).remove::<Arriving>();
+        rig.pass_deadline();
+        for _ in 0..3 {
+            rig.app.update();
+            let world = rig.app.world();
+            let owner = world.resource::<LargeReferences>().owner(rig.cell);
+            assert_eq!(owner, Owner::Promoted);
+            assert!(world.get::<Arriving>(model).is_some(), "it starts to blend");
+            for entity in [rig.promoted, rig.marked] {
+                assert_eq!(world.get(entity), Some(&Visibility::Inherited));
+            }
+        }
+        rig.app.world_mut().entity_mut(model).remove::<Arriving>();
+        rig.expect_owner(Owner::Promoted);
     }
 
     #[test]

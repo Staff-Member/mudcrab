@@ -743,6 +743,7 @@ fn spawn_merged_cell(
             references: Vec::new(),
             land_hide_flags: 0,
             authors_land: false,
+            for_looks: Default::default(),
         },
         Some(snapshot),
         Some(MergedSpawn {
@@ -1086,6 +1087,7 @@ fn payload_for(key: CellKey, cell_id: u32) -> Result<CellPayload, String> {
         references: Vec::new(),
         land_hide_flags: 0,
         authors_land: false,
+        for_looks: Default::default(),
     })
 }
 
@@ -1265,6 +1267,7 @@ fn merged_mesh_and_collider_omit_hidden_quadrants_for_0x04_and_0x0f() {
                         references: Vec::new(),
                         land_hide_flags: flags,
                         authors_land: false,
+                        for_looks: Default::default(),
                     },
                     Some(snapshot),
                     Some(MergedSpawn {

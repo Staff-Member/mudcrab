@@ -4,11 +4,21 @@ use super::MAX_DETAILED_GROUND_RADIUS;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_DISTANT_OBJECT_SCALE: f32 = 4.0;
+/// The finest distant object files reach a little further, and only they make room cell by cell.
+pub const MAX_FULL_DETAIL_RADIUS: i32 = 16;
+/// The farthest step of the sun shadows gets too coarse to be of use beyond this.
+pub const MAX_SUN_SHADOW_RADIUS: i32 = 32;
+/// The distant land ends before this.
+pub const MAX_MOUNTAIN_RADIUS: i32 = 60;
 
 /// The launch flags that set a part of [`FarView`].
-pub const FAR_VIEW_FLAGS: [&str; 6] = [
+pub const FAR_VIEW_FLAGS: [&str; 10] = [
     "--detailed-ground-radius",
     "--distant-grass-radius",
+    "--distant-flora-radius",
+    "--full-detail-radius",
+    "--mountain-radius",
+    "--sun-shadow-radius",
     "--real-cities",
     "--no-real-cities",
     "--distant-object-scale",
@@ -24,6 +34,18 @@ pub struct FarView {
     /// Cells around the camera with grass, thinning out from Skyrim's fade start on. 0 restores
     /// Skyrim's own distance. Applies on the next start.
     pub distant_grass_radius: i32,
+    /// Cells around the camera with real trees, bushes and plants. 0 restores Skyrim's own distance:
+    /// the loaded cells only, with flat pictures of trees beyond. Applies on the next start.
+    pub distant_flora_radius: i32,
+    /// Cells around the camera in which rocks, houses and other big objects keep their real models.
+    /// 0 restores Skyrim's own distance. Applies on the next start.
+    pub full_detail_radius: i32,
+    /// Cells around the camera in which peaks, cliffs and ridges keep their real models, as far as
+    /// the finest distant objects reach. 0 restores Skyrim's own distance. Applies on the next start.
+    pub mountain_radius: i32,
+    /// Cells from the camera to the end of the sun shadows. 0 restores Skyrim's own distance. What
+    /// lies beyond that gets a shadow map of its own, so near shadows stay as sharp as they are.
+    pub sun_shadow_radius: i32,
     /// Show the real buildings of Whiterun from outside its walls. Skyrim shows rough stand-ins.
     /// Applies on the next start.
     pub real_cities: bool,
@@ -39,6 +61,10 @@ impl Default for FarView {
         Self {
             detailed_ground_radius: 4,
             distant_grass_radius: 4,
+            distant_flora_radius: 4,
+            full_detail_radius: 8,
+            mountain_radius: 30,
+            sun_shadow_radius: 8,
             real_cities: true,
             distant_object_scale: 2.0,
             fair_weather_haze: 0.5,
@@ -51,6 +77,10 @@ impl FarView {
     pub const SKYRIM: Self = Self {
         detailed_ground_radius: 0,
         distant_grass_radius: 0,
+        distant_flora_radius: 0,
+        full_detail_radius: 0,
+        mountain_radius: 0,
+        sun_shadow_radius: 0,
         real_cities: false,
         distant_object_scale: 1.0,
         fair_weather_haze: 1.0,
@@ -69,6 +99,10 @@ impl FarView {
         Self {
             detailed_ground_radius: cells(self.detailed_ground_radius),
             distant_grass_radius: cells(self.distant_grass_radius),
+            distant_flora_radius: cells(self.distant_flora_radius),
+            full_detail_radius: self.full_detail_radius.clamp(0, MAX_FULL_DETAIL_RADIUS),
+            mountain_radius: self.mountain_radius.clamp(0, MAX_MOUNTAIN_RADIUS),
+            sun_shadow_radius: self.sun_shadow_radius.clamp(0, MAX_SUN_SHADOW_RADIUS),
             real_cities: self.real_cities,
             distant_object_scale: within(
                 self.distant_object_scale,
@@ -87,6 +121,10 @@ impl FarView {
                 self.detailed_ground_radius = source.detailed_ground_radius;
             }
             "--distant-grass-radius" => self.distant_grass_radius = source.distant_grass_radius,
+            "--distant-flora-radius" => self.distant_flora_radius = source.distant_flora_radius,
+            "--full-detail-radius" => self.full_detail_radius = source.full_detail_radius,
+            "--mountain-radius" => self.mountain_radius = source.mountain_radius,
+            "--sun-shadow-radius" => self.sun_shadow_radius = source.sun_shadow_radius,
             "--real-cities" | "--no-real-cities" => self.real_cities = source.real_cities,
             "--distant-object-scale" => self.distant_object_scale = source.distant_object_scale,
             "--fair-weather-haze" => self.fair_weather_haze = source.fair_weather_haze,
@@ -104,6 +142,10 @@ mod tests {
         let source = FarView {
             detailed_ground_radius: 7,
             distant_grass_radius: 6,
+            distant_flora_radius: 5,
+            full_detail_radius: 9,
+            mountain_radius: 20,
+            sun_shadow_radius: 12,
             real_cities: false,
             distant_object_scale: 3.0,
             fair_weather_haze: 0.1,
@@ -119,6 +161,10 @@ mod tests {
         let bad = FarView {
             detailed_ground_radius: 99,
             distant_grass_radius: -3,
+            distant_flora_radius: 9,
+            full_detail_radius: 99,
+            mountain_radius: 99,
+            sun_shadow_radius: -1,
             real_cities: true,
             distant_object_scale: f32::NAN,
             fair_weather_haze: 9.0,
@@ -126,6 +172,10 @@ mod tests {
         let wanted = FarView {
             detailed_ground_radius: 8,
             distant_grass_radius: 0,
+            distant_flora_radius: 8,
+            full_detail_radius: 16,
+            mountain_radius: 60,
+            sun_shadow_radius: 0,
             real_cities: true,
             distant_object_scale: 1.0,
             fair_weather_haze: 1.0,

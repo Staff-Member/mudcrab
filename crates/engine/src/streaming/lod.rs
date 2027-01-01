@@ -3379,6 +3379,17 @@ fn cell_bits(min: IVec2, max: IVec2, marked: impl Fn(IVec2) -> bool) -> [UVec4; 
     bits
 }
 
+/// [`cell_bits`] of `cells`. The shaders read the last column and row for everything beyond them, so
+/// those also stand for the cells out there.
+fn last_column_bits(min: IVec2, max: IVec2, cells: &HashSet<IVec2>) -> [UVec4; 8] {
+    let last = IVec2::splat(LOD_OVERLAP_SIDE - 1);
+    let cells: HashSet<IVec2> = cells
+        .iter()
+        .map(|cell| min + (*cell - min).min(last))
+        .collect();
+    cell_bits(min, max, |cell| cells.contains(&cell))
+}
+
 /// What the LOD land vertex shader reads for these lowered cells.
 fn overlap_for_cells(cells: &HashSet<IVec2>, origin: IVec2) -> LodOverlap {
     let bounds = cell_bounds(cells);
@@ -3561,7 +3572,7 @@ fn publish_lowered_cells(
     let mut overlap = overlap_for_cells(&cells, origin);
     if let Some((min, max)) = cell_bounds(&lod.arriving_land) {
         overlap.arriving_rect = overlap_rect_for_bounds(Some((min, max)), origin);
-        overlap.arriving = cell_bits(min, max, |cell| lod.arriving_land.contains(&cell));
+        overlap.arriving = last_column_bits(min, max, &lod.arriving_land);
     }
     lod.lowered_cells = cells;
     lod.overlap = overlap;
@@ -4057,6 +4068,14 @@ mod tests {
         ]);
         assert_eq!(lod_data_worldspace(201, Some(&broken)), None);
         assert_eq!(lod_data_worldspace(202, Some(&broken)), None);
+    }
+
+    #[test]
+    fn a_cell_beyond_the_last_column_marks_the_last_one() {
+        let min = IVec2::new(-16, 0);
+        let max = IVec2::new(16, 0);
+        let bits = last_column_bits(min, max, &HashSet::from([min, max]));
+        assert_eq!(bits[0].x, 1 | 1 << 31);
     }
 
     #[test]

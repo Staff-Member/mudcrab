@@ -18,6 +18,11 @@ use std::collections::{HashMap, HashSet};
 const CITIES: [(&str, &str); 1] = [("WhiterunWorld", "architecture\\whiterun\\")];
 /// Two placements of one model closer than this are the same object, placed in both worlds.
 const SAME_PLACE: f32 = 48.0;
+/// The city walls below the folder of a city.
+const WALLS: &str = "wrcitywalls\\";
+/// A wall of the city and its outside copy stand on the same spot, but the copy can be this much
+/// lower or higher (up to 183 units in `skyrim_world.db`).
+const WALL_COPY_HEIGHT: f32 = 300.0;
 
 /// The city inside each world, with the folder of its stand-ins.
 pub(super) type Cities = HashMap<u32, (u32, &'static str)>;
@@ -96,12 +101,14 @@ pub(super) fn show(outside: &mut CellPayload, cities: &Cities, reader: &mut Cell
         return;
     };
     match reader.cell(outside.generation, square.inside) {
-        Ok(inside) => replace(
-            &mut outside.references,
-            inside.references,
-            square.folder,
-            square.outside_world,
-        ),
+        Ok(inside) => {
+            outside.for_looks = replace(
+                &mut outside.references,
+                inside.references,
+                square.folder,
+                square.outside_world,
+            );
+        }
         // The city has no ground here.
         Err(error) if error.downcast_ref::<NoExteriorCell>().is_some() => {}
         Err(error) => {
@@ -149,7 +156,7 @@ pub(super) fn large_references(
     })
 }
 
-/// [`large_references`] of every outside cell that a city changes.
+/// [`large_references`] of every outside cell that a city changes. A cell can end up with none.
 pub(super) fn all_large_references(
     cities: &Cities,
     reader: &mut CellReader,
@@ -175,7 +182,6 @@ pub(super) fn all_large_references(
                 grid_y,
             };
             match large_references(key, 0, cities, reader) {
-                Ok(rows) if rows.references.is_empty() => {}
                 Ok(rows) => changed.push((key, rows.references)),
                 // A square of the city without ground outside.
                 Err(error) if error.downcast_ref::<NoExteriorCell>().is_some() => {}
@@ -202,45 +208,85 @@ fn squares_of(connection: &Connection, city: u32) -> Result<Vec<(i32, i32)>> {
     Ok(squares)
 }
 
+/// Puts the objects of the city among those outside, and returns the FormIDs it added.
 fn replace(
     outside: &mut Vec<ReferenceRow>,
     city: Vec<ReferenceRow>,
     folder: &str,
     worldspace_id: u32,
-) {
+) -> HashSet<u32> {
+    // The outside copy of a wall is often a little lower than the wall. With both drawn, their
+    // stones show through each other and swap as the camera moves, so the wall of the city wins.
+    outside.retain(|copy| {
+        !is_wall(copy, folder)
+            || city.iter().any(|wall| is_exact_copy(copy, wall))
+            || !city.iter().any(|wall| {
+                is_wall(wall, folder) && can_be_drawn(wall) && is_moved_copy(copy, wall)
+            })
+    });
     let real: Vec<_> = city
         .into_iter()
-        .filter(|row| !outside.iter().any(|other| same_object(row, other)))
+        .filter(|row| {
+            !outside
+                .iter()
+                .any(|other| can_be_drawn(other) && same_object(row, other))
+        })
         .filter_map(|row| for_looks(row, worldspace_id))
         .collect();
+    let added = real.iter().map(|row| row.form_id).collect();
     if !real.is_empty() {
         outside.retain(|row| !is_stand_in(row, folder));
         outside.extend(real);
     }
+    added
+}
+
+/// The lower-case path of a model below the folder of the city.
+fn path_in(row: &ReferenceRow, folder: &str) -> Option<String> {
+    let path = row.model_path.as_deref()?;
+    let path = path.to_ascii_lowercase().replace('/', "\\");
+    path.strip_prefix(folder).map(str::to_owned)
+}
+
+fn is_wall(row: &ReferenceRow, folder: &str) -> bool {
+    path_in(row, folder).is_some_and(|path| path.starts_with(WALLS))
+}
+
+fn is_exact_copy(copy: &ReferenceRow, wall: &ReferenceRow) -> bool {
+    copy.base_form_id == wall.base_form_id && offsets(copy, wall).iter().all(|d| *d < 1.0)
+}
+
+/// A wall on the same spot at another height. Two different models at exactly the same place are
+/// not copies: the two sides of the main gate belong together.
+fn is_moved_copy(copy: &ReferenceRow, wall: &ReferenceRow) -> bool {
+    let [x, y, z] = offsets(copy, wall);
+    x < SAME_PLACE && y < SAME_PLACE && z < WALL_COPY_HEIGHT && [x, y, z].iter().any(|d| *d >= 1.0)
+}
+
+fn offsets(a: &ReferenceRow, b: &ReferenceRow) -> [f32; 3] {
+    std::array::from_fn(|axis| (a.position[axis] - b.position[axis]).abs())
 }
 
 fn is_stand_in(row: &ReferenceRow, folder: &str) -> bool {
-    row.model_path.as_deref().is_some_and(|path| {
-        let path = path.to_ascii_lowercase().replace('/', "\\");
-        path.strip_prefix(folder)
-            .and_then(|rest| rest.rsplit('\\').next())
+    path_in(row, folder).is_some_and(|path| {
+        path.rsplit('\\')
+            .next()
             // The glow of the castle's windows fits the real castle, which has none of its own.
             .is_some_and(|file| file.contains("lod") && !file.contains("glow"))
     })
 }
 
 fn same_object(row: &ReferenceRow, other: &ReferenceRow) -> bool {
-    row.base_form_id == other.base_form_id
-        && row
-            .position
-            .iter()
-            .zip(other.position)
-            .all(|(a, b)| (a - b).abs() < SAME_PLACE)
+    row.base_form_id == other.base_form_id && offsets(row, other).iter().all(|d| *d < SAME_PLACE)
+}
+
+fn can_be_drawn(row: &ReferenceRow) -> bool {
+    row.initially_enabled && !row.enable_state_unresolved && !row.base_is_marker
 }
 
 /// The object without anything to use, or `None` for one that is not part of the view.
 fn for_looks(mut row: ReferenceRow, worldspace_id: u32) -> Option<ReferenceRow> {
-    if !row.initially_enabled || row.enable_state_unresolved || row.base_is_marker {
+    if !can_be_drawn(&row) {
         return None;
     }
     // The outside has its own copy of the gate.
@@ -306,6 +352,58 @@ mod tests {
             destination_name: None,
         });
         row
+    }
+
+    #[test]
+    fn a_disabled_object_outside_does_not_take_the_place_of_the_real_one() {
+        let folder = CITIES[0].1;
+        let path = "Architecture\\WhiteRun\\WRCityWalls\\WRWallTower01.nif";
+        let tower = |form_id, enabled| {
+            let mut row = row(form_id, "STAT", path, 0.0);
+            row.base_form_id = 50;
+            row.initially_enabled = enabled;
+            row
+        };
+        let drawn = |outside_on, city_on| {
+            let mut outside = vec![tower(1, outside_on)];
+            let copies = replace(&mut outside, vec![tower(11, city_on)], folder, 60);
+            outside.retain(can_be_drawn);
+            let rows = outside
+                .iter()
+                .map(|row| (row.form_id, copies.contains(&row.form_id)));
+            rows.collect::<Vec<_>>()
+        };
+        assert_eq!(drawn(true, true), [(1, false)]);
+        assert_eq!(drawn(false, true), [(11, true)]);
+        assert_eq!(drawn(true, false), [(1, false)]);
+    }
+
+    #[test]
+    fn a_wall_replaces_its_copy_at_another_height() {
+        let folder = CITIES[0].1;
+        let wall = |form_id, base, file: &str, x, z| {
+            let path = format!("Architecture\\WhiteRun\\WRCityWalls\\{file}.nif");
+            let mut row = row(form_id, "STAT", &path, x);
+            row.base_form_id = base;
+            row.position[2] = z;
+            row
+        };
+        let mut outside = vec![
+            wall(1, 50, "WRWallCap01", 0.0, -175.0),
+            wall(2, 51, "WRWallStrUp128", 500.0, -183.0),
+            wall(3, 52, "WRWallTower01", 1000.0, 0.0),
+            wall(4, 53, "WRWallMainGate01EXT", 2000.0, 0.0),
+            wall(5, 50, "WRWallCap01", 3000.0, 0.0),
+        ];
+        let city = vec![
+            wall(11, 50, "WRWallCap01", 2.0, 0.0),
+            wall(12, 54, "WRWallStr01", 501.0, 0.0),
+            wall(13, 52, "WRWallTower01", 1000.0, 0.0),
+            wall(14, 55, "WRWallMainGate01", 2000.0, 0.0),
+        ];
+        replace(&mut outside, city, folder, 60);
+        let ids: Vec<_> = outside.iter().map(|row| row.form_id).collect();
+        assert_eq!(ids, [3, 4, 5, 11, 12, 14]);
     }
 
     #[test]

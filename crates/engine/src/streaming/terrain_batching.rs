@@ -199,6 +199,8 @@ struct TerrainBatch {
     state: RenderState,
     pending_upload: bool,
     fallback_entities: Vec<Entity>,
+    /// The member that each of them draws.
+    fallback_members: Vec<usize>,
     /// Its fallback quadrants blend in until then, and the merged mesh waits for them.
     blends_until: Option<Instant>,
 }
@@ -779,6 +781,7 @@ pub(super) fn install(
                 state: prepared.state,
                 pending_upload: prepared.selected != 0,
                 fallback_entities: Vec::new(),
+                fallback_members: Vec::new(),
                 blends_until: None,
             }
         })
@@ -1111,6 +1114,9 @@ impl LodBatchVisibility<'_, '_> {
         let mut visible_quadrants = 0;
         let mut visible_batches = 0;
         let mut changed_batches = 0;
+        // Quarters that leave in this pass, and those that take a place.
+        let mut left = HashSet::new();
+        let mut taken = Vec::new();
         for (root, mut chunk, ready) in &mut self.chunks {
             let initial_upload = chunk.source_children.is_some();
             for batch in &mut chunk.batches {
@@ -1170,6 +1176,8 @@ impl LodBatchVisibility<'_, '_> {
                                     Some(member.bounds),
                                 );
                                 self.commands.entity(old).insert(Leaving::default());
+                                let coverage = &batch.coverage[index];
+                                left.insert((coverage.grid, coverage.quadrant));
                             }
                         }
                     }
@@ -1177,8 +1185,16 @@ impl LodBatchVisibility<'_, '_> {
                     self.commands
                         .entity(batch.entity)
                         .insert((Mesh3d(batch.mesh.clone()), Visibility::Hidden));
-                    for fallback in batch.fallback_entities.drain(..) {
-                        self.commands.entity(fallback).try_despawn();
+                    // One that stays selected keeps its entity, and with it a fade in progress.
+                    let members = std::mem::take(&mut batch.fallback_members);
+                    let drawn = std::mem::take(&mut batch.fallback_entities);
+                    for (index, fallback) in members.into_iter().zip(drawn) {
+                        if selected & (1 << index) != 0 {
+                            batch.fallback_members.push(index);
+                            batch.fallback_entities.push(fallback);
+                        } else {
+                            self.commands.entity(fallback).try_despawn();
+                        }
                     }
                     if selected != 0 {
                         readiness.request(batch.mesh.id());
@@ -1187,7 +1203,9 @@ impl LodBatchVisibility<'_, '_> {
                             // lifetime. Draw the exact newly selected coverage while its merged GPU
                             // buffers wait for upload; old batch triangles stay hidden.
                             for (index, member) in batch.members.iter().enumerate() {
-                                if selected & (1 << index) != 0 {
+                                if selected & (1 << index) != 0
+                                    && !batch.fallback_members.contains(&index)
+                                {
                                     let quadrant = spawn_render_mesh(
                                         &mut self.commands,
                                         root,
@@ -1197,8 +1215,10 @@ impl LodBatchVisibility<'_, '_> {
                                         Some(member.bounds),
                                     );
                                     if blends && before & (1 << index) == 0 {
-                                        self.commands.entity(quadrant).insert(replacing());
+                                        let coverage = &batch.coverage[index];
+                                        taken.push((quadrant, (coverage.grid, coverage.quadrant)));
                                     }
+                                    batch.fallback_members.push(index);
                                     batch.fallback_entities.push(quadrant);
                                 }
                             }
@@ -1211,6 +1231,13 @@ impl LodBatchVisibility<'_, '_> {
                 if !initial_upload {
                     visible_batches += usize::from(selected != 0 && !batch.pending_upload);
                 }
+            }
+        }
+        // Land outside the batches switches off at once. What takes its place is solid at once too:
+        // blended in over nothing, it would show a hole.
+        for (quadrant, place) in taken {
+            if left.contains(&place) {
+                self.commands.entity(quadrant).insert(replacing());
             }
         }
         (visible_quadrants, visible_batches, changed_batches)
@@ -1227,6 +1254,7 @@ fn activate_uploaded_batch(
     }
     readiness.forget(batch.mesh.id());
     batch.pending_upload = false;
+    batch.fallback_members.clear();
     for fallback in batch.fallback_entities.drain(..) {
         commands.entity(fallback).try_despawn();
     }

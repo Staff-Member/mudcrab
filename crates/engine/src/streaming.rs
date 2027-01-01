@@ -65,8 +65,11 @@ use std::time::Instant;
 
 pub(crate) mod admission;
 pub(crate) mod control;
+mod far_flora;
 pub mod far_ground;
+mod far_mountains;
 mod far_roads;
+mod far_shadows;
 mod large_references;
 #[cfg(test)]
 mod local_light_tests;
@@ -260,10 +263,32 @@ impl Plugin for StreamingPlugin {
                     .before(finish_streaming_commit_budget)
                     .before(update_render_origin),
             )
+            .add_systems(PostUpdate, far_shadows::join_sun_shadows)
+            .init_resource::<far_mountains::FarMountains>()
+            .add_systems(
+                Update,
+                far_mountains::update
+                    .after(collect_cells)
+                    .before(requests::dispatch_scene_requests)
+                    .before(update_render_origin),
+            )
+            .add_systems(
+                PostUpdate,
+                far_mountains::tag_rough_mountains.after(lod_objects::tag_object_cells),
+            )
+            .init_resource::<far_flora::FarFlora>()
+            .add_systems(
+                Update,
+                far_flora::update
+                    .after(collect_cells)
+                    .before(requests::dispatch_scene_requests)
+                    .before(update_render_origin),
+            )
             .init_resource::<far_ground::FarGround>()
             .add_systems(
                 Update,
-                far_ground::update
+                (far_ground::update, far_ground::drop_failed_normals)
+                    .chain()
                     .after(collect_cells)
                     .before(update_render_origin)
                     .run_if(
@@ -1689,6 +1714,7 @@ fn admit_arrivals(
             schedule_scenes: requests::enabled(&config),
             colour_srgb: profile.decodes_colour_srgb(),
             large_members: None,
+            for_looks: None,
             model_sequence: &mut streaming.next_model_sequence,
             profiler: None,
         };
@@ -2581,6 +2607,7 @@ fn spawn_cell(
             schedule_scenes,
             colour_srgb,
             large_members,
+            for_looks: Some(&payload.for_looks),
             model_sequence,
             profiler: Some(&mut *profiler),
         }
@@ -2612,6 +2639,8 @@ pub(crate) struct ReferenceSpawner<'a> {
     pub schedule_scenes: bool,
     pub colour_srgb: bool,
     pub large_members: Option<&'a HashSet<u32>>,
+    /// Those that are only seen.
+    pub for_looks: Option<&'a HashSet<u32>>,
     pub model_sequence: &'a mut u64,
     pub profiler: Option<&'a mut ProfilingState>,
 }
@@ -2630,6 +2659,7 @@ impl ReferenceSpawner<'_> {
             schedule_scenes,
             colour_srgb,
             large_members,
+            for_looks,
             model_sequence,
             mut profiler,
         } = self;
@@ -2678,6 +2708,9 @@ impl ReferenceSpawner<'_> {
                 // instead of inserted here; see `render::add_placed_object_layer_propagation`.
                 Propagate(PLACED_OBJECT_RENDER_LAYERS),
             ));
+            if for_looks.is_some_and(|copies| copies.contains(&reference.form_id)) {
+                entity.insert(crate::world::components::for_looks_only());
+            }
             if matches!(key, CellKey::Exterior { .. })
                 && actor_plan.is_none()
                 // Takes over from the promoted copy, which is already on screen.
@@ -6986,6 +7019,7 @@ mod tests {
                         references: Vec::new(),
                         land_hide_flags: 0,
                         authors_land: false,
+                        for_looks: Default::default(),
                     },
                     Some(terrain),
                     None,
@@ -8445,6 +8479,7 @@ mod tests {
                             references: Vec::new(),
                             land_hide_flags: flags,
                             authors_land: false,
+                            for_looks: Default::default(),
                         },
                         Some(terrain),
                         None,
@@ -11516,6 +11551,7 @@ mod tests {
                 }],
                 land_hide_flags: 0,
                 authors_land: false,
+                for_looks: Default::default(),
             },
             Some(terrain),
             None,
@@ -12635,6 +12671,7 @@ mod tests {
                     references: queued.0.clone(),
                     land_hide_flags: 0,
                     authors_land: false,
+                    for_looks: Default::default(),
                 },
                 None,
                 None,

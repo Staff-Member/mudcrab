@@ -426,6 +426,7 @@ impl Areas {
             references: with_features(area.references, features),
             land_hide_flags: area.land_hide_flags,
             authors_land: area.authors_land,
+            for_looks: Default::default(),
         })
     }
 
