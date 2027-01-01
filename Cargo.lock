@@ -206,6 +206,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
+name = "animation-rules"
+version = "0.1.0"
+dependencies = [
+ "color-eyre",
+ "game-files",
+ "log",
+]
+
+[[package]]
 name = "anstyle"
 version = "1.0.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2337,6 +2346,7 @@ dependencies = [
 name = "converter"
 version = "0.1.0"
 dependencies = [
+ "animation-rules",
  "basis-universal",
  "cc",
  "color-eyre",
@@ -2843,6 +2853,7 @@ checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
 name = "engine"
 version = "0.1.0"
 dependencies = [
+ "animation-rules",
  "bevy",
  "bevy_rapier3d",
  "bytemuck",

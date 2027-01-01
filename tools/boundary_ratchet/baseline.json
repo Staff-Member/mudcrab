@@ -3,7 +3,6 @@
   "counts": {
     "actors|physics|foreign_field_reach|ActorMovementSpeeds.run": 3,
     "actors|physics|foreign_field_reach|ActorMovementSpeeds.walk": 1,
-    "actors|streaming|non_pub_reach|PendingAssetProfile": 1,
     "actors|streaming|non_pub_reach|converted_model_path": 3,
     "app|config|foreign_field_reach|EngineConfig.acceptance_screenshot": 4,
     "app|config|foreign_field_reach|EngineConfig.allow_incomplete_assets": 1,

@@ -4,7 +4,7 @@
 //! [`shared::billboard`]. Packs converted before that carry no mode, and their cards keep the
 //! authored orientation.
 
-use crate::world::components::StreamingCamera;
+use crate::{streaming::PendingAssetProfile, world::components::StreamingCamera};
 use bevy::{gltf::GltfExtras, prelude::*, transform::TransformSystems};
 use shared::billboard::{BILLBOARD_EXTRA, BillboardTurn};
 
@@ -20,13 +20,18 @@ struct Billboard {
     authored: Quat,
 }
 
+/// The size of the model is still to be compared with the converted one, and a turned card would
+/// change it.
+#[derive(Component)]
+struct Unchecked;
+
 pub struct BillboardPlugin;
 
 impl Plugin for BillboardPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            (tag_billboards, turn_billboards)
+            (tag_billboards, release_billboards, turn_billboards)
                 .chain()
                 .before(TransformSystems::Propagate),
         );
@@ -39,10 +44,25 @@ type NewNodes<'w, 's> =
 fn tag_billboards(mut commands: Commands, nodes: NewNodes) {
     for (entity, extras, transform) in &nodes {
         if let Some(turn) = authored_turn(&extras.value) {
-            commands.entity(entity).insert(Billboard {
+            let billboard = Billboard {
                 turn,
                 authored: transform.rotation,
-            });
+            };
+            commands.entity(entity).insert((billboard, Unchecked));
+        }
+    }
+}
+
+fn release_billboards(
+    mut commands: Commands,
+    waiting: Query<Entity, With<Unchecked>>,
+    parents: Query<&ChildOf>,
+    pending: Query<(), With<PendingAssetProfile>>,
+) {
+    for card in &waiting {
+        let mut above = parents.iter_ancestors(card);
+        if !above.any(|entity| pending.contains(entity)) {
+            commands.entity(card).remove::<Unchecked>();
         }
     }
 }
@@ -57,18 +77,20 @@ fn authored_turn(extras: &str) -> Option<BillboardTurn> {
     BillboardTurn::from_mode(extras.get(BILLBOARD_EXTRA)?.as_u64()?)
 }
 
+type CheckedCard = (
+    &'static Billboard,
+    &'static ChildOf,
+    &'static GlobalTransform,
+    &'static InheritedVisibility,
+    &'static mut Transform,
+);
+
 /// Turns every visible billboard. Camera and parent transforms are those of the last frame, so
 /// a card trails a fast camera by one frame.
 fn turn_billboards(
     camera: Query<&GlobalTransform, With<StreamingCamera>>,
     parents: Query<&GlobalTransform>,
-    mut billboards: Query<(
-        &Billboard,
-        &ChildOf,
-        &GlobalTransform,
-        &InheritedVisibility,
-        &mut Transform,
-    )>,
+    mut billboards: Query<CheckedCard, Without<Unchecked>>,
 ) {
     let Ok(camera) = camera.single() else {
         return;
@@ -230,6 +252,26 @@ mod tests {
                 assert!(close(normal, eye.normalize()), "{scale}: {normal}");
             }
         }
+    }
+
+    #[test]
+    fn a_card_waits_until_the_size_of_its_model_is_checked() {
+        let (mut app, card) = app(3, Transform::from_xyz(300.0, 20.0, 0.0));
+        let world = app.world_mut();
+        let model = world.get::<ChildOf>(card).unwrap().parent();
+        world
+            .entity_mut(model)
+            .insert(PendingAssetProfile::test_actor());
+        world.get_mut::<Transform>(card).unwrap().rotation = hearth().1;
+        world.entity_mut(card).insert(Unchecked);
+        app.update();
+        let rotation = |app: &App| app.world().get::<Transform>(card).unwrap().rotation;
+        assert_eq!(rotation(&app), hearth().1);
+        app.world_mut()
+            .entity_mut(model)
+            .remove::<PendingAssetProfile>();
+        app.update();
+        assert_ne!(rotation(&app), hearth().1);
     }
 
     #[test]

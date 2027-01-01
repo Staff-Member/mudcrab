@@ -406,19 +406,19 @@
       "status": "exhaustive"
     },
     {
-      "file": "crates/converter/src/animation/spline.rs",
+      "file": "crates/animation-rules/src/clip/spline.rs",
       "anchor": "0 => Self::Polar32,",
       "enum_id": "HKX.hkaSplineCompressedAnimation.RotationQuantization",
       "status": "exhaustive"
     },
     {
-      "file": "crates/converter/src/animation/spline.rs",
+      "file": "crates/animation-rules/src/clip/spline.rs",
       "anchor": "0 => Self::Bits8,",
       "enum_id": "HKX.hkaSplineCompressedAnimation.ScalarQuantization",
       "status": "exhaustive"
     },
     {
-      "file": "crates/converter/src/animation/spline.rs",
+      "file": "crates/animation-rules/src/clip/spline.rs",
       "anchor": "fn read_quat(cursor: &mut Cursor<'_>, quantization: RotationQuantization) -> Result<[f32; 4]> {",
       "enum_id": "HKX.hkaSplineCompressedAnimation.RotationQuantization",
       "status": "exhaustive"

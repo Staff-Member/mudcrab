@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/animation-rules",
     "crates/condition-rules",
     "crates/converter",
     "crates/dummy-content",
