@@ -162,7 +162,8 @@ pub fn install(app: &mut App, host: PapyrusHost) {
                 tick_scripts,
                 apply_effects,
                 // The next question of a conversation counts what its last line gave.
-                follow_scripts.run_if(resource_exists::<Things>.and(resource_exists::<Holders>)),
+                follow_scripts
+                    .run_if(resource_exists::<Things>.and_then(resource_exists::<Holders>)),
                 keep_disabled_references_off,
             )
                 .chain()
