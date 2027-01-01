@@ -3016,8 +3016,7 @@ fn setup_world(
     config: Res<EngineConfig>,
     ground_height: Option<Res<InitialCameraGroundHeight>>,
     tuning: Option<Res<MovementTuning>>,
-    start_camera: Option<Res<InitialWorldCameraPose>>,
-    shots: Option<Res<ShotsRun>>,
+    (start_camera, shots): (Option<Res<InitialWorldCameraPose>>, Option<Res<ShotsRun>>),
     environment: Option<Res<crate::world::environment::EnvironmentCatalog>>,
 ) {
     let ground_height = ground_height.as_deref().map_or(0.0, |height| height.0);
