@@ -660,7 +660,7 @@ mod tests {
     fn walker(app: &mut App, way: Vec<Vec3>, seat: Option<Use>) -> Entity {
         let end = Transform::from_translation(way[way.len() - 1]);
         let from = Transform::from_translation(way[0]);
-        let speeds = ActorMovementSpeeds::new(80.0, 370.0, SpeedMultiplier::default());
+        let speeds = ActorMovementSpeeds::new(80.0, 370.0, SpeedMultiplier::NEUTRAL);
         let walking = Walking {
             way,
             next: 1,
