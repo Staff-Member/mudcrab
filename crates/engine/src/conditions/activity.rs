@@ -407,16 +407,28 @@ impl EngineFacts<'_> {
 }
 
 impl ActivityContext {
+    pub(super) fn selection(&self, actor: FormId) -> Option<Option<FormId>> {
+        if self.no_opponent.contains(&actor) {
+            Some(None)
+        } else {
+            self.opponents.get(&actor).copied().map(Some)
+        }
+    }
+
+    pub(super) fn forget_opponent(&mut self, actor: FormId) {
+        self.opponents.remove(&actor);
+        self.no_opponent.remove(&actor);
+        self.combat_matches.retain(|(a, _), _| *a != actor);
+        self.combat_keywords.retain(|(a, _), _| *a != actor);
+        if let Some(r) = self.references.get_mut(&actor) {
+            r.combat_members = None;
+        }
+    }
+
     /// Record a target change or a confirmed absence without keeping the previous state.
     pub fn set_opponent(&mut self, actor: FormId, opponent: Option<FormId>) {
-        if self.opponents.get(&actor).copied() != opponent
-            || (opponent.is_none() && !self.no_opponent.contains(&actor))
-        {
-            self.combat_matches.retain(|(a, _), _| *a != actor);
-            self.combat_keywords.retain(|(a, _), _| *a != actor);
-            if let Some(r) = self.references.get_mut(&actor) {
-                r.combat_members = None;
-            }
+        if self.selection(actor) != Some(opponent) {
+            self.forget_opponent(actor);
         }
         if let Some(target) = opponent {
             self.no_opponent.remove(&actor);
@@ -913,12 +925,19 @@ impl EngineFacts<'_> {
                 let i = axis(direct()?)
                     .ok_or(UnknownReason::Unsettled("which axis the parameter names"))?;
                 let id = subject()?;
+                let angles = || self.providers?.inputs.pathing.get(&id)?.as_ref();
                 match query.function {
                     446 => self.reading(id, |r| r.velocity[i]),
                     619 => self.reading(id, |r| r.linear_target_offset[i]),
-                    620 => self.reading(id, |r| r.target_offset[i]),
-                    622 => self.reading(id, |r| r.target_angle[i]),
-                    _ => self.reading(id, |r| r.current_angle[i]),
+                    620 => self
+                        .reading(id, |r| r.target_offset[i])
+                        .or_else(|| angles()?.target_offset[i]),
+                    622 => self
+                        .reading(id, |r| r.target_angle[i])
+                        .or_else(|| angles()?.target_angle[i]),
+                    _ => self
+                        .reading(id, |r| r.current_angle[i])
+                        .or_else(|| angles()?.current_angle[i]),
                 }
             }
             476 => {
@@ -1037,12 +1056,19 @@ impl EngineFacts<'_> {
             725 => self.reading(subject()?, |r| r.knocked_state).map(f32::from),
             732 => self.reading(subject()?, |r| r.patrol_queued).map(flag),
             733 => self.reading(subject()?, |r| r.fast_travel).map(flag),
-            621 => self
-                .reading(subject()?, |r| r.target_speed)
-                .filter(|v| *v >= 0.0),
-            683 => self
-                .reading(subject()?, |r| r.current_speed)
-                .filter(|v| *v >= 0.0),
+            621 | 683 => {
+                let id = subject()?;
+                let target = query.function == 621;
+                self.reading(id, |r| {
+                    if target {
+                        r.target_speed
+                    } else {
+                        r.current_speed
+                    }
+                })
+                .or_else(|| self.providers?.inputs.speed(id, target))
+                .filter(|v| *v >= 0.0)
+            }
             _ => return self.event_answer(query),
         };
         answer
