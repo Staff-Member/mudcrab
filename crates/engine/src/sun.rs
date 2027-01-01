@@ -229,6 +229,10 @@ pub struct SavedClock {
     hour: f64,
 }
 
+/// The player waited for an hour of the game.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct HourPasses;
+
 impl GameClock {
     /// What a saved game keeps.
     pub fn kept(world: &mut World) -> Option<SavedClock> {
@@ -510,6 +514,13 @@ pub fn sun_path_problem(
         window_hours: (set_begin + set_end) * 0.5 - (rise_begin + rise_end) * 0.5
             + f64::from(transition),
     })
+}
+
+/// Lets the hours pass that the player waits.
+pub fn pass_hours(mut hours: MessageReader<HourPasses>, mut clock: ResMut<GameClock>) {
+    for HourPasses in hours.read() {
+        clock.pass(1.0);
+    }
 }
 
 /// Advance before rendering; no allocations or database access occur per frame.

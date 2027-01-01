@@ -10,9 +10,8 @@ use crate::{
     interface::WAIT,
     physics::PlayerInput,
     settings_ui::SettingsMenuState,
-    sun::GameClock,
+    sun::{GameClock, HourPasses, pass_hours},
     things::{Bag, Things},
-    vitals::PlayerRests,
 };
 use bevy::{input::InputSystems, prelude::*};
 use ui::{Screen, ShowInterface};
@@ -44,7 +43,7 @@ pub struct WaitingPlugin;
 impl Plugin for WaitingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Waiting>()
-            .add_message::<PlayerRests>()
+            .add_message::<HourPasses>()
             .add_systems(
                 PreUpdate,
                 wait.after(InputSystems)
@@ -52,6 +51,7 @@ impl Plugin for WaitingPlugin {
                     .run_if(resource_exists::<Things>)
                     .run_if(resource_exists::<GameClock>),
             )
+            .add_systems(Update, pass_hours.run_if(resource_exists::<GameClock>))
             .add_systems(
                 PostUpdate,
                 draw.run_if(resource_changed::<Waiting>)
@@ -75,9 +75,8 @@ fn wait(
     ),
     things: Res<Things>,
     mut waiting: ResMut<Waiting>,
-    mut clock: ResMut<GameClock>,
     mut input: PlayerInput,
-    mut rests: MessageWriter<PlayerRests>,
+    mut hours_pass: MessageWriter<HourPasses>,
     mut notices: MessageWriter<crate::objectives::ObjectiveNotice>,
 ) {
     if waiting.closing {
@@ -122,8 +121,7 @@ fn wait(
             if left > 0.0 {
                 Some(State::Passes(hours, left))
             } else {
-                clock.pass(1.0);
-                rests.write(PlayerRests);
+                hours_pass.write(HourPasses);
                 (hours > 1).then_some(State::Passes(hours - 1, PACE))
             }
         }

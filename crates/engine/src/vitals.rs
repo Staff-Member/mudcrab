@@ -7,6 +7,7 @@ use crate::{
     console::{AppConsoleExt, ConsoleCommand},
     papyrus_host::PLAYER_REFERENCE,
     saving::AppSavingExt,
+    sun::HourPasses,
     things::{LevelGained, Things},
 };
 use bevy::prelude::*;
@@ -221,7 +222,7 @@ impl Plugin for VitalsPlugin {
                 1.0,
             ))
             .add_message::<LevelGained>()
-            .add_message::<PlayerRests>()
+            .add_message::<HourPasses>()
             .add_systems(
                 Update,
                 (renew, pass.run_if(resource_exists::<Things>)).chain(),
@@ -244,14 +245,10 @@ fn change_player(world: &mut World, vital: Vital, amount: f32) -> Result<String,
     })
 }
 
-/// The player waited for an hour.
-#[derive(Message, Debug, Clone, Copy)]
-pub struct PlayerRests;
-
 /// A new level or an hour of rest gives the player full strength, as it is from now on.
 fn renew(
     mut gained: MessageReader<LevelGained>,
-    mut rests: MessageReader<PlayerRests>,
+    mut rests: MessageReader<HourPasses>,
     mut vitals: ResMut<Vitals>,
 ) {
     if gained.read().count() + rests.read().count() > 0 {
