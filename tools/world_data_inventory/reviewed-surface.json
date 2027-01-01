@@ -52,6 +52,7 @@
     "crates/world-data/src/database.rs::query_row::7ac7aed9b758baca::1": null,
     "crates/world-data/src/database.rs::query_row::9f18ed841b8d9583::1": "51cf55ddb67e99c3",
     "crates/world-data/src/database.rs::query_row::c457b8b8870241db::1": "a484ef053db1a57b",
+    "crates/world-data/src/areas.rs::execute_batch::4ec7c53222c8a758::1": null,
     "crates/world-data/src/database.rs::query_row::d7768aac31751878::1": null,
     "crates/world-data/src/database.rs::query_row::e1509d227111c145::1": "1531d8210f2b527d",
     "crates/world-data/src/packed.rs::execute::44bfe11d1feb1830::1": "206d087e384134f3",
