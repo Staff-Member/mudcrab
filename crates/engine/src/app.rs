@@ -3045,7 +3045,7 @@ fn setup_world(
         near: config.near_distance,
         ..default()
     };
-    if let Some(pose) = start_camera {
+    if let Some(pose) = &start_camera {
         camera_transform.translation = crate::shots::shot_camera_translation(
             pose.shot.position,
             IVec2::new(config.start_grid.0, config.start_grid.1),
