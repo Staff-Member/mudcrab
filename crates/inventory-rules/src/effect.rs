@@ -38,7 +38,7 @@ pub fn effects<'a>(fields: impl IntoIterator<Item = (&'a [u8], &'a [u8])>) -> Ve
 }
 
 /// What an effect of this kind does to whom it reaches.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MagicEffect {
     pub name: String,
     /// The sentence about it, with places for the numbers.
@@ -47,6 +47,10 @@ pub struct MagicEffect {
     archetype: u32,
     /// The number of the actor value that it changes.
     value: Option<u32>,
+    /// What one point of it costs a caster.
+    pub base_cost: f32,
+    /// The actor value of the skill that it belongs to.
+    pub skill: Option<u32>,
 }
 
 /// A change of an actor value.
@@ -68,6 +72,8 @@ impl MagicEffect {
                 b"DATA" => {
                     // silent-ok: a record without data does nothing.
                     effect.flags = long(field, 0).unwrap_or(0);
+                    effect.base_cost = float(field, 4).unwrap_or(0.0); // silent-ok: as above.
+                    effect.skill = long(field, 12).filter(|value| *value != u32::MAX);
                     effect.archetype = long(field, 0x40).unwrap_or(u32::MAX); // silent-ok: as above.
                     effect.value = long(field, 0x44).filter(|value| *value != u32::MAX);
                 }

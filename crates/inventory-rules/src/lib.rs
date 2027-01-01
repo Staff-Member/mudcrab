@@ -10,4 +10,5 @@ pub mod item;
 pub mod lock;
 pub mod person;
 pub mod plant;
+pub mod spell;
 pub mod worn;
