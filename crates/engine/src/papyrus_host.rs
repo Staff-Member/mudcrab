@@ -115,6 +115,18 @@ pub struct ItemsMoved {
     pub count: u32,
 }
 
+impl ItemsMoved {
+    /// From one holder to another.
+    pub fn between(from: Option<u32>, to: Option<u32>, item: u32, count: u32) -> Self {
+        Self {
+            from,
+            to,
+            item,
+            count,
+        }
+    }
+}
+
 /// Per-quest state the stage natives read and write.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct QuestState {
@@ -2546,6 +2558,7 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
             if container == PLAYER_REFERENCE && count > 0 {
                 world.inventory_story(&*added_forms, item, true, None);
             }
+            // silent-ok: a script that gives less than one thing gives nothing.
             if let Some(count) = u32::try_from(count).ok().filter(|count| *count > 0) {
                 world.effects.push(Effect::Items(ItemsMoved {
                     from: None,
@@ -2587,6 +2600,7 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
             if let Some(receiver) = receiver {
                 *world.items.entry((receiver, item)).or_insert(0) += removed;
             }
+            // silent-ok: nothing was there to remove.
             if let Some(count) = u32::try_from(removed).ok().filter(|count| *count > 0) {
                 world.effects.push(Effect::Items(ItemsMoved {
                     from: Some(container),

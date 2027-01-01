@@ -304,6 +304,20 @@
       "enforce_api": false,
       "allowed_deps": ["*"]
     },
+    "things": {
+      "layer": 2,
+      "owner": "things",
+      "modules": ["things"],
+      "paths": [
+        "crates/engine/src/things.rs",
+        "crates/engine/src/things/bag.rs",
+        "crates/engine/src/things/pages.rs",
+        "crates/engine/src/things/tests.rs"
+      ],
+      "api": [],
+      "enforce_api": false,
+      "allowed_deps": ["*"]
+    },
     "quests": {
       "layer": 2,
       "owner": "quests",

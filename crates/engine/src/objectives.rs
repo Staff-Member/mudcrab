@@ -45,6 +45,15 @@ pub struct ObjectiveNotice {
 }
 
 impl ObjectiveNotice {
+    /// Words that belong to no quest.
+    pub fn words(words: String) -> Self {
+        let text = ObjectiveText {
+            quest: None,
+            objective: words,
+        };
+        Self::new(ObjectiveChange::Shown, text)
+    }
+
     pub fn new(change: ObjectiveChange, text: ObjectiveText) -> Self {
         Self { change, text }
     }

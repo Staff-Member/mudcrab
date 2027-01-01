@@ -16,7 +16,7 @@ use crate::{
     config::EngineConfig,
     conversation::ConversationStartSet,
     door_crossing::{DoorTarget, no_door_crossing, ray_hits_door},
-    objectives::{ObjectiveChange, ObjectiveNotice, ObjectiveText},
+    objectives::ObjectiveNotice,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     papyrus_plugin::ScriptDisabled,
     physics::{GROUP_WORLD, PlayerInput},
@@ -317,7 +317,7 @@ impl Things {
             let (ids, _) = list
                 .map(|(_, data)| data.as_chunks())
                 .next()
-                .unwrap_or_default();
+                .unwrap_or_default(); // silent-ok: an outfit without clothes
             let ids = ids.iter().map(|id| u32::from_le_bytes(*id));
             things.outfits.insert(id, ids.collect());
         })?;
@@ -413,7 +413,7 @@ impl Things {
         for row in details.rows() {
             if let Some(level) = row.get::<Option<i64>>("lock_level")? {
                 let lock = Lock {
-                    // A lock that no number fits needs its key.
+                    // silent-ok: a lock that no number fits needs its key.
                     level: u8::try_from(level).unwrap_or(u8::MAX),
                     key: row.get("lock_key_id")?,
                 };
@@ -577,11 +577,7 @@ impl Locks<'_> {
 
 /// A line in the corner of the screen.
 fn say(words: String) -> ObjectiveNotice {
-    let text = ObjectiveText {
-        quest: None,
-        objective: words,
-    };
-    ObjectiveNotice::new(ObjectiveChange::Shown, text)
+    ObjectiveNotice::words(words)
 }
 
 fn receive(mut commands: Commands, reading: Res<Reading>) {
@@ -841,12 +837,12 @@ fn use_thing(
             let added = things.word("sAddItemtoInventory");
             notices.write(say(format!("{}{number} {added}", item.name)));
         }
-        moved.write(PlayerMoved(ItemsMoved {
-            from: None,
-            to: Some(PLAYER_REFERENCE),
-            item: form,
+        moved.write(PlayerMoved(ItemsMoved::between(
+            None,
+            Some(PLAYER_REFERENCE),
+            form,
             count,
-        }));
+        )));
         info!("took {count} x {form:08X}");
     }
 }

@@ -239,7 +239,7 @@ fn update_hud(
         _ => thing
             .as_deref()
             .and_then(ThingTarget::prompt)
-            .unwrap_or([""; 2]),
+            .unwrap_or([""; 2]), // silent-ok: nothing is looked at.
     };
     for (mut current, line) in &mut lines {
         let text = match line {

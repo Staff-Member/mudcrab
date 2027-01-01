@@ -125,12 +125,12 @@ impl Shows {
         } else {
             (*reference, PLAYER_REFERENCE)
         };
-        Some(PlayerMoved(ItemsMoved {
-            from: Some(from),
-            to: Some(to),
-            item: stack.form,
+        Some(PlayerMoved(ItemsMoved::between(
+            Some(from),
+            Some(to),
+            stack.form,
             count,
-        }))
+        )))
     }
 }
 
@@ -181,7 +181,7 @@ fn keys(
         return;
     }
     let stacks = shows.list(&holders).map(|list| listed(&things, list));
-    let stacks = stacks.unwrap_or_default();
+    let stacks = stacks.unwrap_or_default(); // silent-ok: a container that has gone is empty.
     let (own, marked) = (shows.own, shows.marked.min(stacks.len().saturating_sub(1)));
     if keys.just_pressed(KeyCode::KeyR) && !own {
         for stack in &stacks {
