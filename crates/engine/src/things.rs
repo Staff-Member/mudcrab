@@ -866,12 +866,7 @@ impl Things {
     /// The spells that somebody can cast, in the order of their names. `learned` are those that they
     /// read in books.
     pub fn castable(&self, base: u32, learned: impl IntoIterator<Item = u32>) -> Vec<u32> {
-        let race = person::stats(self, base).and_then(|stats| stats.race);
-        let gifts = race.and_then(|race| self.gifts.get(&race));
-        let own = person::spells(self, base).iter().copied();
-        let all = own
-            .chain(gifts.into_iter().flatten().copied())
-            .chain(learned);
+        let all = self.all_spells(base).chain(learned);
         let named = all.filter_map(|form| {
             let spell = self.spells.get(&form)?;
             let is_cast = matches!(spell.kind, spell::Kind::Spell | spell::Kind::Power(_));
@@ -892,11 +887,51 @@ impl Things {
     }
 
     /// What a spell changes in whom it reaches. A lasting one does it in each second.
-    pub fn spell_changes(&self, form: u32) -> Vec<Change> {
+    /// They resist only what does harm.
+    pub fn spell_changes(&self, form: u32, whom: u32) -> Vec<Change> {
+        const ALL_MAGIC: u32 = 44;
         let effects = self.spells.get(&form).map(|spell| &spell.effects[..]);
         let effects = effects.into_iter().flatten();
-        let changes = effects.filter_map(|effect| self.magic.get(&effect.kind)?.change(effect));
+        let changes = effects.filter_map(|effect| {
+            let kind = self.magic.get(&effect.kind)?;
+            let mut change = kind.change(effect)?;
+            if change.amount < 0.0 {
+                let own = kind.resisted_by.filter(|value| *value != ALL_MAGIC);
+                let own = own.map_or(0.0, |value| self.resists(whom, value));
+                change.amount *= spell::gets_through(self.resists(whom, ALL_MAGIC), own);
+            }
+            Some(change)
+        });
         changes.collect()
+    }
+
+    /// How much somebody resists by their own abilities and those of their race, in hundredths.
+    ///
+    /// STAND-IN(#1321): enchanted things and potions do not count yet.
+    fn resists(&self, whom: u32, value: u32) -> f32 {
+        /// `fPlayerMaxResistance`
+        const MOST_OF_PLAYER: f32 = 85.0;
+        let spells = (self.all_spells(whom)).filter_map(|form| self.spells.get(&form));
+        let abilities = spells.filter(|spell| spell.kind == spell::Kind::Trait);
+        let effects = abilities.flat_map(|ability| &ability.effects);
+        let adds = effects.filter_map(|effect| self.magic.get(&effect.kind)?.adds(effect));
+        let sum: f32 = adds
+            .filter(|add| add.value == value)
+            .map(|add| add.amount)
+            .sum();
+        if whom == PLAYER {
+            sum.min(MOST_OF_PLAYER)
+        } else {
+            sum
+        }
+    }
+
+    /// The spells and abilities that somebody has from the start.
+    fn all_spells(&self, base: u32) -> impl Iterator<Item = u32> + '_ {
+        let race = person::stats(self, base).and_then(|stats| stats.race);
+        let gifts = race.and_then(|race| self.gifts.get(&race));
+        let own = person::spells(self, base).iter().copied();
+        own.chain(gifts.into_iter().flatten().copied())
     }
 
     /// How a spell flies, and its model.

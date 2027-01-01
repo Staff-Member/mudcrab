@@ -480,6 +480,40 @@ fn a_book_teaches_its_spell_once() {
 }
 
 #[test]
+fn an_ability_of_the_race_protects() {
+    const FROST: u32 = 43;
+    const SPELL: u32 = 0x71;
+    const ABILITY: u32 = 0x72;
+    let mut things = Things::two_people(0x80, 0);
+    let mut add = |form: u32, kind, flags: u32, resisted_by: u32, value: u32| {
+        let mut data = vec![0; 0x98];
+        for (at, number) in [(0, flags), (16, resisted_by), (0x44, value)] {
+            data[at..at + 4].copy_from_slice(&number.to_le_bytes());
+        }
+        let fields: [(&[u8], &[u8]); 1] = [(b"DATA", &data)];
+        things.magic.insert(form, MagicEffect::read(fields));
+        let effect = inventory_rules::effect::Effect {
+            kind: form,
+            magnitude: 50.0,
+            area: 0,
+            seconds: 0,
+        };
+        let spell = Spell {
+            kind,
+            effects: vec![effect],
+            ..Spell::default()
+        };
+        things.spells.insert(form, spell);
+    };
+    add(SPELL, spell::Kind::Spell, 0x4, FROST, 24);
+    add(ABILITY, spell::Kind::Trait, 0x2, u32::MAX, FROST);
+    let harm = |things: &Things| things.spell_changes(SPELL, 0x80)[0].amount;
+    assert_eq!(harm(&things), -50.0);
+    things.gifts.insert(0xA0, vec![ABILITY]);
+    assert_eq!(harm(&things), -25.0);
+}
+
+#[test]
 fn a_record_names_its_converted_model() {
     let named = |path: &str| {
         let data = blob(&[(b"MODL", format!("{path}\0").into_bytes())]);

@@ -1,6 +1,6 @@
 //! Casting: a spell in the right hand is charged while the button is down, and let go with it.
 //!
-//! STAND-IN(#1321): only the player casts, with one hand, and nobody resists. Only what changes
+//! STAND-IN(#1321): only the player casts, with one hand. Only what changes
 //! health, magicka or stamina works, nothing burns on, and the fire in the hand and on the way is not
 //! seen.
 
@@ -119,7 +119,7 @@ pub(super) fn reach(
     (by, form, part): (Entity, u32, f32),
 ) -> Option<Struck> {
     let mut health = 0.0;
-    for change in things.spell_changes(form) {
+    for change in things.spell_changes(form, base) {
         let change = Change {
             amount: change.amount * part,
             ..change
@@ -182,7 +182,7 @@ pub(super) fn cast(
         if cast.beat <= 0.0 {
             cast.beat += BEAT;
             if is_own {
-                for change in things.spell_changes(cast.form) {
+                for change in things.spell_changes(cast.form, PLAYER_BASE) {
                     let amount = change.amount * BEAT;
                     vitals.change(&things, me, &Change { amount, ..change });
                 }
@@ -210,7 +210,7 @@ pub(super) fn cast(
     debug!("the player casts {} for {cost:.1}", spell.name);
     vitals.take(&things, me, Vital::Magicka, cost);
     if is_own {
-        for change in things.spell_changes(cast.form) {
+        for change in things.spell_changes(cast.form, PLAYER_BASE) {
             vitals.change(&things, me, &change);
         }
         return;

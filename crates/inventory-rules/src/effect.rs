@@ -51,6 +51,8 @@ pub struct MagicEffect {
     pub base_cost: f32,
     /// The actor value of the skill that it belongs to.
     pub skill: Option<u32>,
+    /// The actor value that protects from it, besides the one for all magic.
+    pub resisted_by: Option<u32>,
     /// What flies to whom it is aimed at.
     pub projectile: Option<u32>,
 }
@@ -76,6 +78,7 @@ impl MagicEffect {
                     effect.flags = long(field, 0).unwrap_or(0);
                     effect.base_cost = float(field, 4).unwrap_or(0.0); // silent-ok: as above.
                     effect.skill = long(field, 12).filter(|value| *value != u32::MAX);
+                    effect.resisted_by = long(field, 16).filter(|value| *value != u32::MAX);
                     effect.projectile = long(field, 0x48).filter(|form| *form != 0);
                     effect.archetype = long(field, 0x40).unwrap_or(u32::MAX); // silent-ok: as above.
                     effect.value = long(field, 0x44).filter(|value| *value != u32::MAX);
@@ -117,12 +120,23 @@ impl MagicEffect {
     /// that end with their time.
     pub fn change(&self, effect: &Effect) -> Option<Change> {
         const RECOVERS: u32 = 0x2;
-        const HARMS: u32 = 0x4;
         // The second one changes another value too, which is left out.
         const CHANGES_A_VALUE: [u32; 2] = [0, 5];
         if !CHANGES_A_VALUE.contains(&self.archetype) || self.flags & RECOVERS != 0 {
             return None;
         }
+        self.signed(effect)
+    }
+
+    /// What it adds to an actor value for as long as somebody has it, as abilities do.
+    pub fn adds(&self, effect: &Effect) -> Option<Change> {
+        const CHANGE_A_VALUE: [u32; 2] = [0, 34];
+        let changes = CHANGE_A_VALUE.contains(&self.archetype);
+        changes.then(|| self.signed(effect)).flatten()
+    }
+
+    fn signed(&self, effect: &Effect) -> Option<Change> {
+        const HARMS: u32 = 0x4;
         let harms = self.flags & HARMS != 0;
         Some(Change {
             value: self.value?,
