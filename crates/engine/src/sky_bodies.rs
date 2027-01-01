@@ -484,8 +484,10 @@ fn build_bodies(
             );
         }
         if let Some(look) = climate.and_then(|climate| catalog.climate_bodies(climate)) {
+            // A climate without the byte has no moons.
+            let moons = look.moons.unwrap_or(0);
             for (number, moon) in MOONS.iter().enumerate() {
-                if look.moons & moon.bit != 0 {
+                if moons & moon.bit != 0 {
                     let body = Body::Moon(number, None);
                     spawn(moon.name.to_owned(), body, square.clone(), None, None);
                 }
@@ -585,7 +587,8 @@ fn light_bodies(
     let colours = weather.body_colours(hour);
     let phase = climate
         .and_then(|climate| catalog.climate_bodies(climate))
-        .map_or(0, |look| phase(look.moons, clock.days()));
+        .and_then(|look| look.moons)
+        .map_or(0, |byte| phase(byte, clock.days()));
     // The colour of the moons is what makes them drawn, and with them what they hide.
     let moonlit = colours.moon != Vec3::ZERO;
     let mut hiding = [Vec4::ZERO; 6];

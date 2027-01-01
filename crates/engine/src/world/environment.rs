@@ -318,7 +318,7 @@ pub struct ClimateBodies {
     pub sun: Option<String>,
     pub glare: Option<String>,
     /// Bit 7 is Masser and bit 6 Secunda; the rest is how many days a phase lasts.
-    pub moons: u8,
+    pub moons: Option<u8>,
 }
 
 /// One entry of a climate's weather list (`WLST`).
@@ -670,8 +670,7 @@ impl EnvironmentCatalog {
                 let bodies = ClimateBodies {
                     sun: row.get(1)?,
                     glare: row.get(2)?,
-                    // A climate without the byte has no moons.
-                    moons: row.get::<_, Option<u8>>(3)?.unwrap_or(0),
+                    moons: row.get(3)?,
                 };
                 Ok((row.get::<_, u32>(0)?, bodies))
             },
@@ -848,6 +847,7 @@ impl EnvironmentCatalog {
     pub fn weather_named(&self, name: &str) -> Option<u32> {
         let number = u32::from_str_radix(name.trim_start_matches("0x"), 16);
         // silent-ok: a name that is no number is looked up as a name.
+        // silent-ok: a name is no number.
         let number = number.ok().filter(|id| self.weathers.contains_key(id));
         number.or_else(|| {
             let same = |weather: &Weather| {
