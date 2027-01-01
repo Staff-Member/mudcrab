@@ -154,14 +154,46 @@ pub fn pick(list: &[Chance], global: impl Fn(u32) -> Option<f32>, roll: f32) -> 
     None
 }
 
-/// The longest time that a weather lasts, in hours of the game (`CLMT` volatility).
-pub fn longest(volatility: u8) -> f64 {
+/// How long a weather lasts, in hours of the game (`CLMT` volatility).
+pub fn lasts(volatility: u8) -> f64 {
     CALM_HOURS * f64::from(255 - volatility) / 255.0 + 1.0
 }
 
-/// Whether a weather goes on that began `hours` ago. `roll` is at least 0 and below 1.
-pub fn goes_on(hours: f64, volatility: u8, roll: f32) -> bool {
-    f64::from(roll) < 1.0 - hours / longest(volatility)
+/// The weather that is there, and what the climate makes of it.
+#[derive(Clone, Copy)]
+pub struct Here {
+    pub weather: u32,
+    /// How many hours ago it came.
+    pub age: f64,
+    pub volatility: u8,
+}
+
+/// The weather that follows, if another one comes now. A weather stays until its time is over, and
+/// then any other of the list comes. Only for somebody who enters a region can it end before: it
+/// stays the more likely the younger it is, and not at all if the region does not know it. The
+/// rolls are at least 0 and below 1.
+pub fn follows(
+    list: &[Chance],
+    here: Here,
+    enters: bool,
+    global: impl Fn(u32) -> Option<f32>,
+    rolls: [f32; 2],
+) -> Option<u32> {
+    let left = 1.0 - here.age / lasts(here.volatility);
+    let next = if enters {
+        let known = |entry: &Chance| entry.weather == here.weather && entry.now(&global) > 0.0;
+        if list.iter().any(known) && f64::from(rolls[0]) < left {
+            return None;
+        }
+        pick(list, &global, rolls[1])
+    } else if left > 0.0 {
+        None
+    } else {
+        let mut others = list.to_vec();
+        others.retain(|entry| entry.weather != here.weather);
+        pick(&others, &global, rolls[1])
+    };
+    next.filter(|next| *next != here.weather)
 }
 
 #[cfg(test)]
@@ -219,8 +251,23 @@ mod tests {
     }
 
     #[test]
-    fn a_weather_ends_within_the_time_of_its_climate() {
-        assert!((longest(255) - 1.0).abs() < 1e-9 && (longest(0) - 23.0).abs() < 1e-9);
-        assert!(goes_on(0.5, 255, 0.4) && !goes_on(0.5, 255, 0.6) && !goes_on(1.0, 255, 0.0));
+    fn a_weather_lasts_its_time_and_then_another_comes() {
+        assert!((lasts(255) - 1.0).abs() < 1e-9 && (lasts(0) - 23.0).abs() < 1e-9);
+        let list = [entry(1, 99, None), entry(2, 1, None)];
+        let next = |list: &[Chance], weather, age, enters, rolls| {
+            let here = Here {
+                weather,
+                age,
+                volatility: 255,
+            };
+            follows(list, here, enters, |_| None, rolls)
+        };
+        assert_eq!(next(&list, 1, 0.9, false, [0.99, 0.99]), None);
+        assert_eq!(next(&list, 1, 1.0, false, [0.0, 0.0]), Some(2));
+        assert_eq!(next(&list[..1], 1, 5.0, false, [0.0, 0.0]), None);
+        // At the border of a region it may end early, or has to.
+        assert_eq!(next(&list, 2, 0.5, true, [0.4, 0.0]), None);
+        assert_eq!(next(&list, 2, 0.5, true, [0.6, 0.0]), Some(1));
+        assert_eq!(next(&list[..1], 2, 0.0, true, [0.0, 0.0]), Some(1));
     }
 }
