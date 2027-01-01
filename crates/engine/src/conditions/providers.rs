@@ -46,9 +46,9 @@ impl RuntimeConditions {
     pub(super) fn capture(world: &mut World, days: Option<f64>) -> Self {
         // silent-ok: the world can have no plugin providers.
         let mut snapshot = world.get_resource::<Self>().cloned().unwrap_or_default();
-        // silent-ok: without routines nobody is about anything.
-        let routines = world.get_resource::<crate::routines::Routines>();
-        snapshot.duties = routines.map(|all| all.duties()).unwrap_or_default();
+        if let Some(routines) = world.get_resource::<crate::routines::Routines>() {
+            snapshot.duties = routines.duties();
+        }
         snapshot.inputs.capture(world, days);
         snapshot
     }
