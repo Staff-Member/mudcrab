@@ -427,9 +427,9 @@ mod tests {
     fn a_loose_sound_replaces_an_archived_one() {
         let data = tempfile::tempdir().unwrap();
         let entries = [
-            Entry::new("sound\\fx\\a.wav", b"old a"),
-            Entry::new("sound\\fx\\b.wav", b"old b"),
-            Entry::new("textures\\c.dds", b"c"),
+            Entry::new("sound/fx/a.wav", b"old a"),
+            Entry::new("sound/fx/b.wav", b"old b"),
+            Entry::new("textures/c.dds", b"c"),
         ];
         let archive = data.path().join("Game.bsa");
         let bytes = fixture::v105(&entries, fixture::Compression::Lz4).unwrap();

@@ -56,6 +56,13 @@ pub struct Hear {
     pub loudness: f32,
 }
 
+/// Plays a sound once by the name of its record, as the models of the game name it.
+#[derive(Message, Debug, Clone)]
+pub struct HearNamed {
+    pub sound: String,
+    pub at: Vec3,
+}
+
 /// What is heard as long as it is asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Lasting {
@@ -174,7 +181,7 @@ pub struct SoundPlugin;
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<Hear>();
+        app.add_message::<Hear>().add_message::<HearNamed>();
         let config = app.world().resource::<EngineConfig>();
         // Pictures, measurements and runs that nobody sees are silent.
         let wanted = std::env::var_os("MUDCRAB_SOUND").is_some();
@@ -200,6 +207,7 @@ impl Plugin for SoundPlugin {
                 (
                     give_ears,
                     (
+                        by_name,
                         ambience::listen,
                         ambience::listen_to_doors,
                         steps::listen_to_actors,
@@ -248,6 +256,24 @@ fn give_ears(
 ) {
     for camera in &cameras {
         commands.entity(camera).insert(SpatialListener::new(EARS));
+    }
+}
+
+fn by_name(
+    library: Res<Library>,
+    mut named: MessageReader<HearNamed>,
+    mut hear: MessageWriter<Hear>,
+) {
+    for wanted in named.read() {
+        let Some(sound) = library.sounds.named(&wanted.sound) else {
+            debug!("the game has no sound {}", wanted.sound);
+            continue;
+        };
+        hear.write(Hear {
+            sound,
+            at: Some(wanted.at),
+            loudness: 1.0,
+        });
     }
 }
 

@@ -13,7 +13,7 @@ struct FallUniform {
     moved: vec4<f32>,
     // The way they fall. w: the length of a streak.
     way: vec4<f32>,
-    // Half the width and the height, and how far flakes swing at least and at most.
+    // The width and the height to each side, and how far flakes swing at least and at most.
     shape: vec4<f32>,
     // x: layers of particles. y: 1 for snow. zw: pictures in the texture.
     look: vec4<f32>,

@@ -5,7 +5,7 @@
 //! the graphics card finds the place of each one from its number and the time.
 //!
 //! STAND-IN(#891): nobody has observed the pixels of the game's own rain and snow. The turn of the
-//! flakes, the length of a streak and the light on both are this engine's own.
+//! flakes, the length of a streak and how large both are for the numbers of the record are this engine's own.
 //!
 //! Nothing falls under a roof. The game draws the world a second time from above to know that. Here
 //! a few rays a frame feel for roofs, which costs next to nothing.
@@ -175,7 +175,7 @@ struct FallUniform {
     moved: Vec4,
     /// The way they fall. w: the length of a streak.
     way: Vec4,
-    /// Half the width and the height, and how far flakes swing at least and at most.
+    /// The width and the height to each side, and how far flakes swing at least and at most.
     shape: Vec4,
     /// x: layers of particles. y: 1 for snow. zw: pictures in the texture.
     look: Vec4,
@@ -464,12 +464,11 @@ fn draw(
         return;
     };
     let outside = space.is_none_or(|space| space.interior_cell().is_none());
-    let bytes = palette.fog_near.to_srgba();
+    // The pictures of drops and flakes are their light: neither the sun nor the fog changes them.
     let light = if retail.look() == FogLook::Retail {
-        Vec3::new(bytes.red, bytes.green, bytes.blue) * crate::retail_lighting::OUTPUT_SCALE
+        Vec3::ONE
     } else {
-        let linear = palette.fog_near.to_linear();
-        Vec3::new(linear.red, linear.green, linear.blue) * palette.brightness
+        Vec3::splat(palette.brightness)
     };
     for fall in &falling.0 {
         let Some((_, mut state, mut visibility, handle)) =
@@ -536,8 +535,8 @@ fn uniform(fall: &Fall, state: &Drawn, camera: &GlobalTransform, light: Vec3) ->
             .normalize_or(Vec3::NEG_Y)
             .extend(particles.size.y * STREAK),
         shape: Vec4::new(
-            particles.size.x * 0.5,
-            particles.size.y * 0.5,
+            particles.size.x,
+            particles.size.y,
             particles.swing.x,
             particles.swing.y,
         ),

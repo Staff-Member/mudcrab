@@ -1059,6 +1059,37 @@ fn see_through_shapes(asset: &CollisionAsset) -> Vec<bool> {
         .collect()
 }
 
+/// A shape of a door, and the part of the model that it belongs to.
+pub(crate) struct DoorShape {
+    pub part: Option<String>,
+    pub at: Vec3,
+    pub collider: Collider,
+}
+
+/// The shapes of a door whose model has come. `None` while it has not, or when it has none.
+pub(crate) fn door_shapes(
+    door: Entity,
+    children: &Query<&Children>,
+    extras: &Query<&GltfSceneExtras>,
+) -> Result<Option<Vec<DoorShape>>, String> {
+    let Some(asset) = authored_collision_from_hierarchy(door, children, extras)? else {
+        return Ok(None);
+    };
+    let shapes = (0..).zip(&asset.shapes).map(|(number, shape)| {
+        let part = collider_part_from_shape(shape)?;
+        let owner = asset
+            .bodies
+            .iter()
+            .find(|body| body.shapes.contains(&number));
+        Ok(DoorShape {
+            part: owner.map(|body| body.target.clone()),
+            at: part.translation,
+            collider: part.collider,
+        })
+    });
+    shapes.collect::<Result<_, String>>().map(Some)
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct TerrainContinuity {
     edges: HashMap<CellKey, TerrainEdges>,

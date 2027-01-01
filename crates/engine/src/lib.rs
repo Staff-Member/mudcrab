@@ -111,6 +111,7 @@ pub mod sun;
 pub mod sun_shadow_fade;
 mod sun_shadow_grid;
 pub mod swap_bridge;
+pub mod swing_doors;
 mod terrain_lod_noise;
 pub mod terrain_merge;
 #[cfg(test)]
