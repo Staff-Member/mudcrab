@@ -294,12 +294,11 @@ fn nock(
                     continue;
                 };
                 let model = WorldAssetRoot(scene(&server, model));
-                let arrow = (
-                    Name::new("Nocked arrow"),
-                    model,
-                    under_a_bone(),
-                    ChildOf(hand),
-                );
+                let held = HeldModel {
+                    is_own: true,
+                    ..default()
+                };
+                let arrow = (held, model, under_a_bone(), ChildOf(hand));
                 arms.arrow = Some(commands.spawn(arrow).id());
             }
             _ => {}

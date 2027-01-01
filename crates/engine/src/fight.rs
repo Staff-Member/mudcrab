@@ -688,10 +688,21 @@ fn fight(
         let to = foe.translation() - at.translation();
         let is_near = reaches(to, at.forward().as_vec3(), hunts.near, USUAL_WIDTH);
         if fighter.waits > 0.0 || !is_near {
+            if fighter.waits == 0.0 {
+                let angle = to.angle_between(at.forward().as_vec3()).to_degrees();
+                debug!(
+                    "{:08X} is {:.0} units away at {angle:.0} degrees, and {:.0} are near",
+                    id.0,
+                    to.with_y(0.0).length(),
+                    hunts.near
+                );
+                fighter.waits = 0.25;
+            }
             continue;
         }
         *seed ^= id.0;
-        let attack = things.attack(actor.race_id, dice(&mut seed)).cloned();
+        let attack = things.attack(actor.race_id, fighter.weapon.is_none(), dice(&mut seed));
+        let attack = attack.cloned();
         let event = attack
             .as_ref()
             .map_or("attackStart", |attack| &attack.event);

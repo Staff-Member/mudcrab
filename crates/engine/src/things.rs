@@ -718,11 +718,14 @@ impl Things {
     }
 
     /// One of the blows of a race. `dice` is from 0 to 1.
-    pub fn attack(&self, race: u32, dice: f32) -> Option<&Attack> {
+    pub fn attack(&self, race: u32, is_bare: bool, dice: f32) -> Option<&Attack> {
         let all = self.attacks.get(&race)?;
         let is_plain = |attack: &&Attack| {
             let other = ["left", "sprint", "dual", "bow"];
-            !attack.is_bash && !attack.is_power && !other.iter().any(|it| attack.event.contains(it))
+            // A hand with a weapon knows nothing of the blows with the fist.
+            let other = other.iter().chain((!is_bare).then_some(&"h2h"));
+            let is_other = { other }.any(|it| attack.event.contains(it));
+            !attack.is_bash && !attack.is_power && !is_other
         };
         let plain: Vec<_> = all.iter().filter(is_plain).collect();
         let whole: f32 = plain.iter().map(|attack| attack.chance).sum();

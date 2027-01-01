@@ -206,7 +206,9 @@ fn prepare(
             continue;
         };
         let is_scabbard = name.eq_ignore_ascii_case("Scb");
-        if name.starts_with("Blood") || (is_scabbard && model.is_own) {
+        // The trail of an arrow is for its flight.
+        let is_trail = name.eq_ignore_ascii_case("TracerRoot");
+        if name.starts_with("Blood") || ((is_scabbard || is_trail) && model.is_own) {
             commands.entity(entity).insert(Visibility::Hidden);
         } else if is_scabbard
             && let (Ok(place), Ok(parent)) = (places.get(entity), parents.get(entity))

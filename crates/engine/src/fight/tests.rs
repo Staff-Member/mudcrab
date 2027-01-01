@@ -111,6 +111,7 @@ fn the_systems_of_the_fight_can_run() {
         .init_resource::<CursorCapture>()
         .init_resource::<WalkIntent>()
         .init_resource::<LookIntent>()
+        .add_message::<crate::things::ArrowShot>()
         .add_plugins((FightPlugin, crate::held::HeldPlugin));
     app.world_mut().spawn(PlayerBody);
     app.update();
