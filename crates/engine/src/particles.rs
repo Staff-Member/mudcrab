@@ -8,7 +8,9 @@
 //! tails and a strength that changes with the time are left out. Of several places that pull, only
 //! one does.
 
-use crate::{clouds::cloud_texture, texture_binding::TextureSlotExpectation};
+use crate::{
+    clouds::cloud_texture, streaming::PendingAssetProfile, texture_binding::TextureSlotExpectation,
+};
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
     camera::{
@@ -148,7 +150,8 @@ impl Plugin for ParticlesPlugin {
 type Shared = (Handle<Mesh>, Handle<ParticleMaterial>, Aabb);
 
 fn begin(
-    new: Query<(Entity, &Gives), Added<Gives>>,
+    // The size of a model is checked first, and particles are no part of it.
+    new: Query<(Entity, &Gives), Without<PendingAssetProfile>>,
     server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ParticleMaterial>>,
@@ -156,6 +159,7 @@ fn begin(
     mut commands: Commands,
 ) {
     for (thing, gives) in &new {
+        commands.entity(thing).remove::<Gives>();
         // The model is kept with its looks, so that its address stays its own.
         let key = Arc::as_ptr(&gives.0).addr();
         let (_, shared) = looks.entry(key).or_insert_with(|| {

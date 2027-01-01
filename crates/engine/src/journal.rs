@@ -92,7 +92,8 @@ impl Plugin for JournalPlugin {
             )
             .add_systems(
                 PostUpdate,
-                draw.run_if(resource_changed::<Journal>)
+                // Parts of the movie come a frame after it opens, and have to be filled in as well.
+                draw.run_if(|journal: Res<Journal>| journal.is_open || journal.is_changed())
                     .before(ShowInterface),
             );
     }
