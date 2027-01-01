@@ -195,7 +195,7 @@ fn draw(
             paper
                 .spawn((
                     Text::new(first),
-                    TextLayout::new_with_justify(side),
+                    TextLayout::justify(side),
                     TextFont::from_font_size(LETTERS),
                     TextColor(INK),
                 ))
