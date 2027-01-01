@@ -128,6 +128,9 @@ fn level_name(level: u8) -> &'static str {
     }
 }
 
+/// The function of a condition that only asks for luck (`GetRandomPercent`).
+const CHANCE: u16 = 77;
+
 /// The player wants to sleep in the bed that they look at.
 #[derive(Message, Debug, Clone, Copy)]
 pub struct GoesToBed;
@@ -258,6 +261,8 @@ pub struct Things {
     benches: HashMap<u32, craft::Bench>,
     /// The beds by their names.
     beds: HashMap<u32, String>,
+    /// What the loading screens say that can come anywhere.
+    tips: Vec<String>,
     /// The factions of merchants.
     shops: HashMap<u32, Shop>,
     /// Those of the things.
@@ -645,6 +650,16 @@ impl Things {
                     things.beds.insert(id, name.clone());
                 }
                 things.add_bench(id, craft::Bench { name, keywords });
+            }
+        })?;
+        each("LSCR", &mut |_, record| {
+            // STAND-IN(#1321): those that ask for a place or a quest never come.
+            let mut asks = fields(record).filter(|(tag, _)| *tag == b"CTDA");
+            let by_chance = |data: &[u8]| data.get(8..10) == Some(&CHANCE.to_le_bytes()[..]);
+            let text = fields(record).find(|(tag, _)| *tag == b"DESC");
+            if let (true, Some((_, text))) = (asks.all(|(_, data)| by_chance(data)), text) {
+                let text = String::from_utf8_lossy(text);
+                things.tips.push(text.trim_end_matches('\0').to_owned());
             }
         })?;
         each("CLAS", &mut |id, record| {
@@ -1345,6 +1360,15 @@ impl Things {
         let stands_in = || WORDS.iter().find(|(known, _)| *known == name);
         // silent-ok: every name asked for is in the list, so nothing is ever missing.
         given.or_else(|| Some(stands_in()?.1)).unwrap_or_default()
+    }
+
+    pub fn tips(&self) -> &[String] {
+        &self.tips
+    }
+
+    /// The level of the player, and the part of the way to the next one.
+    pub fn level(&self) -> (u16, f32) {
+        (self.growth.level, self.growth.level_progress())
     }
 
     /// What lies somewhere, from the start or since the player put it there.

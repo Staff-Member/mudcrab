@@ -37,6 +37,8 @@ pub struct Layer {
     pub depth: i32,
     player: Player,
     is_visible: bool,
+    /// Whether it hides the world and every movie below it.
+    covers: bool,
     /// Seconds that have passed since the last frame of the movie.
     waited: f32,
     has_changed: bool,
@@ -51,6 +53,12 @@ impl Layer {
     pub fn change(&mut self) -> &mut Player {
         self.has_changed = true;
         &mut self.player
+    }
+
+    /// Hides the world and every movie below behind black.
+    pub fn cover(&mut self) {
+        self.has_changed |= !self.covers;
+        self.covers = true;
     }
 
     pub fn is_visible(&self) -> bool {
@@ -177,6 +185,7 @@ impl Screen {
             depth,
             player,
             is_visible: true,
+            covers: false,
             waited: 0.0,
             has_changed: true,
         };
@@ -287,8 +296,10 @@ fn lay_out(
 
 fn add_all(screen: &Screen, pages: &mut Pages, size: UVec2) {
     let pixels = size.to_array().map(|side| side as usize);
-    pages.begin(size);
-    for layer in screen.layers.iter().filter(|layer| layer.is_visible) {
+    let cover = (screen.layers.iter()).rposition(|layer| layer.is_visible && layer.covers);
+    pages.begin(size, cover.is_some());
+    let seen = screen.layers.iter().skip(cover.unwrap_or(0)); // silent-ok: nothing hides any.
+    for layer in seen.filter(|layer| layer.is_visible) {
         let view = raster::view(layer.player.movie().stage, pixels);
         let draws = layer.player.draws();
         let pieces = pieces::split(&screen.library, &draws, &view, pixels);

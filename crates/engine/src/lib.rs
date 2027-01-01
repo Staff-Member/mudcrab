@@ -54,6 +54,7 @@ pub mod lights;
 pub mod line_scripts;
 mod live_console;
 pub mod live_control;
+pub mod loading;
 mod matched_route;
 pub mod mesh_preparation_retry;
 pub mod metrics;

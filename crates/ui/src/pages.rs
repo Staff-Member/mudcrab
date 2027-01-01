@@ -77,6 +77,8 @@ pub struct Work {
     pub quads: Vec<Quad>,
     /// How many of the quads in a row have the same blend.
     pub runs: Vec<(Blend, u32)>,
+    /// Whether nothing is seen of the world behind it.
+    pub covers: bool,
 }
 
 #[derive(Resource, Default)]
@@ -131,9 +133,10 @@ impl Pages {
         is_ready.then(|| std::mem::take(&mut self.work))
     }
 
-    pub fn begin(&mut self, size: UVec2) {
+    pub fn begin(&mut self, size: UVec2, covers: bool) {
         self.size = size;
         self.work.size = size;
+        self.work.covers = covers;
         self.work.quads.clear();
         self.work.runs.clear();
     }

@@ -1007,6 +1007,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 crate::startup_cover::StartupCoverPlugin,
                 crate::interface::GameInterfacePlugin,
                 crate::hud::HudPlugin,
+                crate::loading::LoadingPlugin,
                 crate::coordinates::CoordinatesPlugin,
             ));
             if app.world().resource::<EngineConfig>().papyrus_scripts {
