@@ -52,6 +52,17 @@ pub struct Hands {
     holds: Option<u32>,
 }
 
+/// Whom the player fights, for the display.
+#[derive(Resource, Debug, Default, PartialEq)]
+pub struct Foe {
+    /// The reference.
+    pub who: Option<u32>,
+    pub name: String,
+}
+
+/// Seconds after the last blow in which the health of a foe is shown.
+const SHOWN: f32 = 10.0;
+
 /// Somebody who fights.
 #[derive(Component, Debug)]
 pub struct Fighter {
@@ -83,6 +94,7 @@ pub struct FightPlugin;
 impl Plugin for FightPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Hands>()
+            .init_resource::<Foe>()
             .add_message::<Struck>()
             .add_systems(
                 Update,
@@ -90,6 +102,7 @@ impl Plugin for FightPlugin {
                     use_hands,
                     hit_the_ground,
                     (player_strikes, others_strike),
+                    name_foe,
                     suffer,
                     fight,
                     fall_down,
@@ -334,6 +347,38 @@ fn others_strike(
             by,
             health: harm.health,
         });
+    }
+}
+
+/// Keeps the name of whom the player struck last. It goes some time later, or with the dead.
+fn name_foe(
+    mut blows: MessageReader<Struck>,
+    people: Query<(&Actor, &FormId)>,
+    players: Query<(), With<PlayerBody>>,
+    (time, things, vitals): (Res<Time>, Res<Things>, Res<Vitals>),
+    mut foe: ResMut<Foe>,
+    mut left: Local<f32>,
+) {
+    for blow in blows.read() {
+        let other = if players.contains(blow.by) {
+            blow.who
+        } else if players.contains(blow.who) {
+            blow.by
+        } else {
+            continue;
+        };
+        if let Ok((actor, id)) = people.get(other) {
+            *left = SHOWN;
+            foe.set_if_neq(Foe {
+                who: Some(id.0),
+                name: things.person_name(actor.base_form_id),
+            });
+        }
+    }
+    *left -= time.delta_secs();
+    let dead = foe.who.and_then(|who| vitals.of(who, Vital::Health));
+    if foe.who.is_some() && (*left <= 0.0 || dead.is_some_and(|health| health.is_empty())) {
+        foe.set_if_neq(Foe::default());
     }
 }
 

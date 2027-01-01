@@ -609,6 +609,11 @@ impl Things {
         }
     }
 
+    /// The name of somebody, as the game shows it.
+    pub fn person_name(&self, base: u32) -> String {
+        person::name(self, base).to_owned()
+    }
+
     /// The skills of somebody, and how their bare hands strike.
     pub fn fight_skills(&self, base: u32) -> Option<([f32; SKILLS], Unarmed)> {
         let (_, skills) = self.strength(base)?;

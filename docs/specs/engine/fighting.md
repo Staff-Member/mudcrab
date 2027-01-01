@@ -29,6 +29,9 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
 - The player's arms are seen from drawing until they are down again. Their model has the skeleton
   of the first person, and stands so that its bone of the camera is where the camera is.
 
+- The display shows the name and the health of the last foe for ten seconds after each blow. How long
+  the game does that is not observed.
+
 ## What is missing
 
 Each has a stand-in comment in the code: the player always has the bare arms of a

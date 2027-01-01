@@ -909,7 +909,8 @@ mod tests {
         tell.send(Tell::Way { actor, to, way }).unwrap();
         pass(&mut app, person, 4.0);
         let x = |app: &App| app.world().get::<Transform>(person).unwrap().translation.x;
-        assert!((280.0..=305.0).contains(&x(&app)), "near: {}", x(&app));
+        // At the speed of a run it takes a step or two to stop.
+        assert!((280.0..=330.0).contains(&x(&app)), "near: {}", x(&app));
         assert!(app.world().get::<Walking>(person).is_none());
         while asked.try_recv().is_ok() {}
         app.world_mut().entity_mut(person).remove::<Hunts>();

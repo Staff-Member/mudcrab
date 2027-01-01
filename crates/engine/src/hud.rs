@@ -13,6 +13,7 @@ use crate::{
     conversation::Conversation,
     door_crossing::{DoorCrossing, DoorCrossingSet, DoorTarget},
     doors::LoadDoor,
+    fight::Foe,
     interface::HUD as MOVIE,
     objectives::ObjectiveNotice,
     physics::CursorCapture,
@@ -35,7 +36,7 @@ const COMPASS: &str = "CompassShoutMeterHolder.Compass";
 const STRIP: &str = "DirectionRect";
 const SUBTITLE: &str = "SubtitleTextHolder";
 /// What has nothing to show yet. Most of it is only seen for a moment in the game too.
-const HIDDEN: [&str; 18] = [
+const HIDDEN: [&str; 17] = [
     "TutorialLockInstance",
     "LocationLockBase",
     "CompassShoutMeterHolder.ShoutMeterInstance",
@@ -52,7 +53,6 @@ const HIDDEN: [&str; 18] = [
     "BottomLeftLockInstance",
     "BottomRightLockInstance",
     "ArrowInfoInstance",
-    "EnemyHealth_mc",
     "QuestUpdateBaseInstance.LevelMeterBaseInstance",
 ];
 
@@ -77,6 +77,7 @@ impl Plugin for HudPlugin {
                     turn,
                     show_subtitle,
                     meters::show,
+                    meters::show_foe.run_if(resource_exists::<Foe>),
                     notices::take,
                     notices::show,
                 )

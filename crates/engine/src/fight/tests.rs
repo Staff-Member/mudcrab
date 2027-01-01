@@ -129,3 +129,15 @@ fn a_deep_fall_hurts_once() {
     assert!((35.0..38.0).contains(&left), "{left}");
     assert_eq!(state(false, 340.0), Some(left));
 }
+
+#[test]
+fn the_display_knows_the_foe_for_some_time() {
+    let (mut app, player, one) = app(0);
+    app.init_resource::<Foe>().add_systems(Update, name_foe);
+    blow(&mut app, one, player, 1.0);
+    assert_eq!(app.world().resource::<Foe>().who, Some(ONE));
+    let time = std::time::Duration::from_secs_f32(SHOWN + 0.1);
+    app.world_mut().resource_mut::<Time>().advance_by(time);
+    app.update();
+    assert_eq!(app.world().resource::<Foe>().who, None);
+}

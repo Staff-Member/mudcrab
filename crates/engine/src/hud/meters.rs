@@ -2,6 +2,7 @@
 
 use super::{MOVIE, path};
 use crate::{
+    fight::Foe,
     papyrus_host::PLAYER_REFERENCE,
     vitals::{Vital, Vitals},
 };
@@ -29,8 +30,14 @@ const METERS: [(&str, &str, &str); 3] = [
 /// Where the movie waits with a meter that is seen.
 const SEEN: usize = 39;
 
+const FOE: &str = "EnemyHealth_mc";
+/// The sign for a name of each length stands this much further, and no longer name has one.
+const PER_LETTER: f32 = 3.5;
+const LONGEST_NAME: usize = 99;
+
 /// Hides them until they are needed.
 pub(super) fn prepare(layer: &mut Layer) {
+    layer.set_visible(&path(FOE), false);
     for (meter, _, penalty) in METERS {
         layer.set_visible(&path(meter), false);
         layer.set_visible(&path(penalty), false);
@@ -65,5 +72,31 @@ pub(super) fn show(vitals: Option<Res<Vitals>>, mut screen: ResMut<Screen>) {
             // It has played to its end.
             layer.set_visible(&meter, false);
         }
+    }
+}
+
+/// Shows the health of whom the player struck last.
+pub(super) fn show_foe(foe: Res<Foe>, vitals: Option<Res<Vitals>>, mut screen: ResMut<Screen>) {
+    let Some(layer) = screen.bypass_change_detection().layer_mut(MOVIE) else {
+        return;
+    };
+    let meter = path(FOE);
+    let health = foe.who.and_then(|who| {
+        // Whoever is whole again is no longer among the hurt.
+        let part = vitals?
+            .of(who, Vital::Health)
+            .map_or(1.0, |pool| pool.part());
+        Some((&foe.name, part))
+    });
+    layer.set_visible(&meter, health.is_some());
+    let Some((name, part)) = health else { return };
+    layer.set_part(&meter, ["Empty", "Full"], part);
+    let brackets = format!("{meter}.BracketsInstance");
+    if layer.say(&format!("{brackets}.RolloverNameInstance"), name) {
+        let letters = (name.chars().count() + 5) as f32;
+        let frame = (letters * PER_LETTER) as usize;
+        layer
+            .change()
+            .go_to_frame(&brackets, frame.min(LONGEST_NAME), false);
     }
 }
