@@ -15,6 +15,7 @@ mod levels;
 mod pages;
 mod perks;
 mod picks;
+mod pockets;
 mod shop;
 mod skills;
 
@@ -24,6 +25,7 @@ pub use law::{Justice, Offence};
 pub use levels::LevelGained;
 pub(crate) use perks::Perks;
 use picks::{Picks, PicksPlugin};
+pub use pockets::PicksPocket;
 pub use shop::WantsTrade;
 pub use skills::{Learned, Learns};
 
@@ -231,6 +233,12 @@ const WORDS: &[(&str, &str)] = &[
     ("sAddItemtoInventory", "Added"),
     ("sAddCrimeGold", " bounty added to "),
     ("sRemoveCrimeGold", " bounty removed from "),
+    ("sPickpocketFail", "You've been caught pickpocketing."),
+    ("sNoPickPocketAgain", " has already caught you."),
+    (
+        "sInvalidPickpocket",
+        "You cannot place items in a container while pickpocketing.",
+    ),
     ("sRemoveItemfromInventory", "Removed"),
     ("sOpenWithKey", "Unlocked with %s."),
     (
@@ -344,6 +352,8 @@ pub struct Holders {
     learned: BTreeSet<u32>,
     /// What the player put down.
     drops: drops::Drops,
+    /// Whoever caught the player with a hand in their pocket.
+    wary: HashSet<u32>,
     /// The crimes of the player.
     pub crimes: Record,
 }
@@ -412,6 +422,7 @@ impl Plugin for ThingsPlugin {
             .add_message::<PlayerMoved>()
             .add_message::<ScriptMoved>()
             .add_message::<WantsTrade>()
+            .add_message::<PicksPocket>()
             .add_message::<Learns>()
             .add_message::<Offence>()
             .add_message::<Justice>()
@@ -441,7 +452,14 @@ impl Plugin for ThingsPlugin {
                         follow_scripts,
                         spend_arrows,
                         weigh.run_if(resource_changed::<Holders>),
-                        (drops::fall, drops::show, shop::trade, skills::learn).chain(),
+                        (
+                            drops::fall,
+                            drops::show,
+                            shop::trade,
+                            pockets::reach,
+                            skills::learn,
+                        )
+                            .chain(),
                         mark,
                         keep_taken_away,
                         look,

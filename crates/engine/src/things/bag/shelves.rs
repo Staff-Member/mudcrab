@@ -140,6 +140,9 @@ impl View {
             if let Some(deal) = &shows.deal {
                 all.retain(|stack| deal.has(things, stack, *own));
             }
+            if shows.pocket.is_some() && !*own {
+                all.retain(|stack| things.is_loose(stack.form));
+            }
             for kind in 0..KINDS.len() {
                 let shelf = Shelf {
                     magic: false,

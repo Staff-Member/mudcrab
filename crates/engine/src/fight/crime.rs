@@ -1,8 +1,8 @@
 //! Crimes of the player: who notices them, and which faction wants gold for them.
 //!
 //! STAND-IN(#1321): nobody lets a crime of a friend pass, warns first, or is silenced by being
-//! killed later. People asleep see as well as others. Picking pockets is no crime yet. Nobody locks
-//! their door for the night, so only doors that are always locked make a trespasser.
+//! killed later. People asleep see as well as others. Nobody locks their door for the night, so only
+//! doors that are always locked make a trespasser.
 
 use super::{
     Falls, Fighter, Standing, Struck,
@@ -190,13 +190,17 @@ pub(super) fn judge(
             let law = things.law_of(base)?;
             let who = (place, base, fights);
             let notice = notices(&around, &things, who, (player, at), &shows);
-            (notice > 0.0).then_some((entity, base, law))
+            Some((entity, base, law, notice > 0.0))
         })
         .collect();
     for offence in offences.read() {
         let witnesses: Vec<_> = (seen.iter())
             .filter(|(entity, ..)| offence.silent != Some(*entity))
-            .map(|&(_, base, law)| Witness {
+            // Whoever feels a hand in their pocket need not see it.
+            .filter(|(_, base, _, sees)| {
+                *sees || offence.crime == Crime::Pickpocketing && *base == offence.against
+            })
+            .map(|&(_, base, law, _)| Witness {
                 law,
                 is_wronged: things.is_or_serves(base, offence.against),
                 is_guard: things.is_guard(base),

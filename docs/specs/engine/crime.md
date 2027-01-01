@@ -13,9 +13,11 @@ sends the guards.
 - Killing somebody who was attacked in this way.
 - Turning a pick in the lock of a door or a container that has an owner of its own. It costs as much
   as trespassing, 5 gold.
-
 - Being noticed inside a home whose locked door the player opened without its key, once for each visit,
   after five seconds. Cells that are marked as public are no homes.
+- Being caught with a hand in a pocket. `things/pockets.rs`: E at somebody while sneaking opens what they
+  carry but do not wear. Each grab has a chance from both skills, the value and the weight, at most 90 in
+  100. The one who felt it is always a witness, and never lets the player try again.
 
 ## Who tells it
 

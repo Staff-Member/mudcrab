@@ -6,8 +6,11 @@ use crate::item::float;
 pub const BUYING: u8 = 8;
 pub const DAMAGE: u8 = 35;
 pub const SPELL_COST: u8 = 38;
+/// The chance of picking a pocket, and whether what somebody wears is in reach.
+pub const POCKET_CHANCE: u8 = 56;
 pub const LOCK_ZONE: u8 = 59;
 pub const SELLING: u8 = 60;
+pub const POCKET_WORN: u8 = 61;
 
 /// The questions that are answered here, by their numbers.
 const SKILL_IS: u16 = 277;
@@ -16,6 +19,7 @@ const HAS_PERK: u16 = 448;
 /// whether a spell gets cheaper by a perk.
 pub const LOCK_LEVEL: u16 = 65;
 pub const HAS_KEYWORD: u16 = 560;
+pub const IS: u16 = 72;
 pub const SPELL_HAS_PERK: u16 = 713;
 
 /// One rank of a perk.

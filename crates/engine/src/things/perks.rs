@@ -132,6 +132,24 @@ impl Things {
             |about, question| (about == 1).then(|| answer(question)).flatten(),
         )
     }
+
+    /// The same for picking a pocket. There the thing in it comes second, after its owner, who is
+    /// not asked anything.
+    pub(super) fn with_pocket_perks(&self, value: u8, start: f32, form: u32) -> f32 {
+        let owned = self.owned.iter().filter_map(|id| self.perks.get(id));
+        let keywords = self.keywords.get(&form);
+        let answer = |about, question: &Question| {
+            let holds = match question.function {
+                _ if about != 2 => return None,
+                perk::IS => question.about == form,
+                perk::HAS_KEYWORD => keywords.is_some_and(|all| all.contains(&question.about)),
+                _ => return None,
+            };
+            Some(f32::from(u8::from(holds)))
+        };
+        let has = |id| self.owned.contains(&id);
+        perk::changed(value, start, owned.map(|told| &told.perk), has, answer)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

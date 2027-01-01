@@ -21,12 +21,13 @@ use crate::dialogue_memory::DialogueMemory;
 use crate::door_crossing::{
     DOOR_BLOCKER_SLACK, DOOR_REACH, DoorCrossing, no_door_crossing, ray_hits_door,
 };
+use crate::fight::sneak::Sneaking;
 use crate::line_scripts::LineSaid;
 use crate::physics::{PlayerBody, PlayerInput};
 use crate::saving::AppSavingExt;
 use crate::settings_ui::SettingsMenuState;
 use crate::sound::Says;
-use crate::things::Bag;
+use crate::things::{Bag, PicksPocket};
 use crate::world::components::{ExpectedModelBounds, FormId, StreamingCamera};
 
 /// The box around an actor that the player aims at, in game units from its feet. A person is about
@@ -406,6 +407,7 @@ impl Plugin for ConversationPlugin {
             .add_message::<MouseWheel>()
             .add_message::<screen::RowClicked>()
             .add_message::<LineSaid>()
+            .add_message::<PicksPocket>()
             .add_message::<Says>()
             .add_systems(
                 PreUpdate,
@@ -487,6 +489,7 @@ fn start_conversation(
     mut input: PlayerInput,
     mut conversation: ResMut<Conversation>,
     crossing: Option<Res<DoorCrossing>>,
+    (sneaking, mut pockets): (Option<Res<Sneaking>>, MessageWriter<PicksPocket>),
     camera: Query<&Transform, With<StreamingCamera>>,
     actors: Query<ActorFields, With<Actor>>,
     (physics, player): (ReadRapierContext, Query<Entity, With<PlayerBody>>),
@@ -526,6 +529,10 @@ fn start_conversation(
         if solid.is_some_and(|(_, solid)| solid < distance - DOOR_BLOCKER_SLACK) {
             return;
         }
+    }
+    if sneaking.is_some_and(|sneaking| sneaking.is_on) {
+        pockets.write(PicksPocket(entity));
+        return;
     }
     conversation.start(entity, speaker);
     input.take();

@@ -13,6 +13,7 @@ pub mod lock;
 pub mod perk;
 pub mod person;
 pub mod plant;
+pub mod pocket;
 pub mod recipe;
 pub mod spell;
 pub mod trade;

@@ -27,6 +27,7 @@ use bevy::{
     prelude::*,
 };
 use inventory_rules::{
+    crime::Crime,
     inventory::{GOLD, Inventory, Stack},
     worn::Places,
 };
@@ -48,6 +49,8 @@ struct Shows {
     deal: Option<Deal>,
     /// It is a bench with this record, and its things are those that can be made.
     craft: Option<u32>,
+    /// These are the pockets of somebody with this record.
+    pocket: Option<u32>,
     shelf: Shelf,
     /// Whether the keys move through the shelves, and not through the things.
     on_shelves: bool,
@@ -60,6 +63,7 @@ impl Bag {
             container: Some((reference, name, closes)),
             deal: None,
             craft: None,
+            pocket: None,
             shelf: Shelf::all(false),
             on_shelves: false,
             marked: 0,
@@ -70,6 +74,13 @@ impl Bag {
         self.open(chest, name, None);
         if let Some(shows) = &mut self.shows {
             shows.deal = Some(deal);
+        }
+    }
+
+    pub(super) fn rob(&mut self, (reference, name): (u32, String), base: u32) {
+        self.open(reference, name, None);
+        if let Some(shows) = &mut self.shows {
+            shows.pocket = Some(base);
         }
     }
 
@@ -284,6 +295,7 @@ fn keys(
                 container: None,
                 deal: None,
                 craft: None,
+                pocket: None,
                 shelf,
                 on_shelves: true,
                 marked: 0,
@@ -317,7 +329,11 @@ fn keys(
             bag.closing = true;
             return;
         }
-        Wish::TakeAll if shows.deal.is_some() || shows.craft.is_some() => return,
+        Wish::TakeAll
+            if shows.deal.is_some() || shows.craft.is_some() || shows.pocket.is_some() =>
+        {
+            return;
+        }
         Wish::TakeAll if !own => {
             let list = shows.list(false, &holders);
             // silent-ok: a container that has gone is empty.
@@ -437,6 +453,27 @@ fn keys(
                     let price = deal.price(&things, stack.form, own).saturating_mul(count);
                     #[allow(clippy::cast_precision_loss, reason = "it is only practice")]
                     learns.write(Learns::Use(SPEECH, price as f32));
+                }
+                if let (Some(base), Some((reference, ..))) = (shows.pocket, &shows.container) {
+                    if own {
+                        let words = things.word("sInvalidPickpocket").to_owned();
+                        notices.write(ObjectiveNotice::words(words));
+                        return;
+                    }
+                    let Some(lesson) = things.slips_out(base, stack, count) else {
+                        holders.wary.insert(*reference);
+                        let words = things.word("sPickpocketFail").to_owned();
+                        notices.write(ObjectiveNotice::words(words));
+                        offences.write(Offence {
+                            crime: Crime::Pickpocketing,
+                            against: base,
+                            silent: None,
+                        });
+                        bag.shows = None;
+                        bag.closing = true;
+                        return;
+                    };
+                    learns.write(lesson);
                 }
                 let owner = shows.robs(&things, &holders).filter(|_| !own);
                 let theft = owner.map(|owner| things.theft(owner, &[(stack.form, count)]));

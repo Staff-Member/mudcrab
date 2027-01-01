@@ -511,6 +511,17 @@ fn only_the_lock_of_somebody_else_is_broken_into() {
 }
 
 #[test]
+fn only_what_is_not_worn_can_be_picked_from_a_pocket() {
+    const UNLUCKY: u32 = 0x80;
+    let things = things();
+    let pockets = things.pockets(UNLUCKY);
+    let owners = pockets.stacks().iter().map(|stack| stack.owner);
+    assert!(owners.eq(pockets.stacks().iter().map(|_| Some(UNLUCKY))));
+    assert_eq!((pockets.count(0xF), pockets.count(SWORD)), (3, 1));
+    assert!(things.is_loose(0xF) && !things.is_loose(SWORD));
+}
+
+#[test]
 fn whoever_picks_the_door_of_a_home_is_no_guest() {
     const HOME: u32 = 77;
     let mut things = things();
