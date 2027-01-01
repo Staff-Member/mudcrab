@@ -177,7 +177,13 @@ fn own_texture_sampler() -> ImageSampler {
 
 /// The normal map that the converter names for a texture other than the atlas.
 fn own_normal_path(extras: &GltfMaterialExtras) -> Option<String> {
-    let extras: serde_json::Value = serde_json::from_str(&extras.value).ok()?;
+    let extras: serde_json::Value = match serde_json::from_str(&extras.value) {
+        Ok(extras) => extras,
+        Err(error) => {
+            warn_once!(%error, "a distant object material has damaged extras; no normal map");
+            return None;
+        }
+    };
     extras[OBJECT_NORMAL_EXTRA]
         .as_str()
         .filter(|path| is_object_normal_path(path))

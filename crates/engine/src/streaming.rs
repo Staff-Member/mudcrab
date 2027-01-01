@@ -65,7 +65,7 @@ use std::time::Instant;
 
 pub(crate) mod admission;
 pub(crate) mod control;
-pub(crate) mod far_ground;
+pub mod far_ground;
 mod far_roads;
 mod large_references;
 #[cfg(test)]

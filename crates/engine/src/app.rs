@@ -250,10 +250,16 @@ fn open_world_catalogs_parallel(
         let actor_handle = scope.spawn(|| ActorCatalog::open(database_path));
         let environment_handle =
             scope.spawn(|| crate::world::environment::EnvironmentCatalog::open(database_path));
-        let asset_handle = scope.spawn(|| AssetCatalog::open(database_path));
+        let asset_handle = scope.spawn(|| {
+            let mut catalog = AssetCatalog::open(database_path)?;
+            if config.far_view().real_cities {
+                catalog.show_real_cities(database_path, database_features);
+            }
+            Ok(catalog)
+        });
         let aux_handle = scope.spawn(|| {
             let database = WorldDatabase::open_with(database_path, database_features)
-                .inspect(|database| database.show_real_cities(config.real_cities));
+                .inspect(|database| database.show_real_cities(config.far_view().real_cities));
             let terrain_merge = crate::terrain_merge::TerrainMerge::open(&config.assets_dir);
             let grade_source = SceneGradeSource::load(config, retail_world);
             let movement_tuning =

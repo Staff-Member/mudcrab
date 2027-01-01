@@ -30,7 +30,7 @@ use std::{
 
 /// Immutable surface actually committed by terrain streaming, after edge welding.
 #[derive(Component, Clone)]
-pub(crate) struct GrassTerrain(Arc<GrassSurface>);
+pub struct GrassTerrain(Arc<GrassSurface>);
 
 struct GrassSurface {
     /// One 33x33 height plane, followed by an optional 33x33 VCLR luminance plane.
@@ -453,7 +453,7 @@ fn stream_grass(
         Vec::new()
     } else {
         // A cell that is about to be unloaded hands its grass to the ground that stays.
-        let loaded = config.stream_radius.max(0) as u32;
+        let loaded = config.stream_radius().max(0) as u32;
         let far: HashMap<_, _> = far_cells
             .iter()
             .filter(|(_, cell, _)| matches_space(cell.id) && away(cell.grid) <= radius as u32)

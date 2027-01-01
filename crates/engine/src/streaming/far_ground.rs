@@ -1,7 +1,7 @@
 //! The real ground of cells beyond the loaded ones.
 //!
 //! The distant land has one blurry picture for 4 x 4 cells, and a coarser shape. This draws the
-//! ground the near cells draw, without their objects, for [`EngineConfig::detailed_ground_radius`]
+//! ground the near cells draw, without their objects, for [`crate::config::FarView::detailed_ground_radius`]
 //! cells. Each cell blends in over the distant land, which then makes room for it the way it does
 //! below a loaded cell. When the cell itself is loaded and solid, this copy goes: the two are the
 //! same surface.
@@ -44,7 +44,7 @@ pub(crate) struct FarGroundPart;
 
 /// A cell that draws its real ground without being loaded.
 #[derive(Component, Clone, Copy)]
-pub(crate) struct FarGroundCell {
+pub struct FarGroundCell {
     pub id: u32,
     pub grid: IVec2,
 }
@@ -155,7 +155,7 @@ pub(super) fn update(
     };
     let ground = &mut *ground;
     let loaded = config.stream_radius();
-    let radius = config.detailed_ground_radius;
+    let radius = config.far_view().detailed_ground_radius;
     let worldspace = lod_worldspace(loaded, space.as_deref(), config.worldspace_id())
         .filter(|_| radius > loaded && config.acceptance_screenshot.is_none());
     if ground.worldspace != worldspace {

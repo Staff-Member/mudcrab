@@ -858,7 +858,7 @@ pub(super) fn update_lod_objects(
                 atlas,
                 &config.assets_dir,
                 Some(camera),
-                &config.terrain_lod,
+                &config.distant_object_distances(),
                 nama,
                 large_ref_grid_size,
                 max_check_workers,
@@ -882,11 +882,12 @@ pub(super) fn update_lod_objects(
         objects.atlas_handle = Some(asset_server.load(atlas.payload_path.clone()));
     }
     let now = Instant::now();
-    if objects.selection_changed(camera, &config.terrain_lod, nama, large_ref_grid_size) {
+    let distances = config.distant_object_distances();
+    if objects.selection_changed(camera, &distances, nama, large_ref_grid_size) {
         let wanted = wanted_object_chunks(
             &objects.chunks,
             camera,
-            &config.terrain_lod,
+            &distances,
             nama,
             large_ref_grid_size,
         )
@@ -2305,6 +2306,7 @@ mod tests {
         .init_asset::<WorldAsset>()
         .init_asset::<Image>()
         .insert_resource(EngineConfig {
+            far_view: crate::config::FarView::SKYRIM,
             assets_dir: assets.path().into(),
             worldspace_id: 60,
             headless: true,
@@ -2976,6 +2978,7 @@ mod tests {
     fn hide_loaded_object_cells_hides_parent_lod_when_child_world_cell_loads() {
         let mut app = App::new();
         app.insert_resource(EngineConfig {
+            far_view: crate::config::FarView::SKYRIM,
             worldspace_id: 107119,
             ..default()
         })

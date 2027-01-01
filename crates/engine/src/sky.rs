@@ -432,6 +432,19 @@ pub fn fog_for(palette: &SkyPalette) -> Option<DistanceFog> {
     exterior_fog(palette, 1.0, FogLook::Mudcrab)
 }
 
+/// Mudcrab's split of the weather records: the fog, rain and snow types end their fog by the first
+/// distance, and the fair ones only past the second. In between the haze thins in part.
+const THICK_WEATHER_FAR: f32 = 25_000.0;
+const FAIR_WEATHER_FAR: f32 = 50_000.0;
+
+/// The density that leaves `haze` of the fog in fair weather, and all of it in thick weather.
+fn fair_weather_density(palette: &SkyPalette, haze: f32) -> f32 {
+    let fair = palette.fog_ramp.map_or(0.0, |ramp| {
+        ((ramp.far - THICK_WEATHER_FAR) / (FAIR_WEATHER_FAR - THICK_WEATHER_FAR)).clamp(0.0, 1.0)
+    });
+    1.0 + fair * (haze.clamp(0.0, 1.0) - 1.0)
+}
+
 /// The weather's fog fields for one frame, scaled by the density scales, in the fog colours. The
 /// density scales divide the distances, so a larger scale draws a denser fog; the floor keeps a
 /// zero multiplier finite. `None` when the palette has no ramp (the record omitted a fog field).
@@ -1119,9 +1132,17 @@ fn apply_fog(
             // The fog is the clear colour, so it takes the same brightness scale as the sky.
             let scaled = scaled_palette(&palette, settings.as_deref());
             // The player's multiplier scales the authored weather density once.
-            let user_multiplier = settings
-                .as_deref()
-                .map_or(1.0, |settings| settings.fog_density_scale);
+            let haze = match (settings.as_deref(), look) {
+                (Some(settings), FogLook::Retail) => {
+                    fair_weather_density(&palette, settings.fair_weather_haze())
+                }
+                // Mudcrab's own look thins its fog already.
+                _ => 1.0,
+            };
+            let user_multiplier = haze
+                * settings
+                    .as_deref()
+                    .map_or(1.0, |settings| settings.fog_density_scale);
             wanted_pass = retail_fog_pass(&scaled, user_multiplier, look);
             exterior_fog(&scaled, user_multiplier, look)
         }
@@ -2460,6 +2481,24 @@ mod tests {
             .id();
         app.update();
         assert!(app.world().get::<DistanceFog>(camera).is_none());
+    }
+
+    #[test]
+    fn haze_thins_in_fair_weather_only() {
+        let weather = |far| SkyPalette {
+            fog_ramp: Some(FogRamp {
+                near: 0.0,
+                far,
+                power: 0.4,
+                max: 0.85,
+            }),
+            ..SkyPalette::default()
+        };
+        // The fog distances of SkyrimClear, its night, and SkyrimOvercastRain.
+        assert_eq!(fair_weather_density(&weather(80_000.0), 0.5), 0.5);
+        assert!((fair_weather_density(&weather(40_000.0), 0.5) - 0.7).abs() < 1.0e-6);
+        assert_eq!(fair_weather_density(&weather(15_000.0), 0.5), 1.0);
+        assert_eq!(fair_weather_density(&weather(80_000.0), 1.0), 1.0);
     }
 
     #[test]

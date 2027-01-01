@@ -832,6 +832,21 @@ impl AssetCatalog {
         self.water_noise.get(&form_id)
     }
 
+    /// Counts the real buildings of the cities among the large references of the world around them,
+    /// as [`WorldDatabase::show_real_cities`] sends them.
+    pub(crate) fn show_real_cities(&mut self, path: &Path, features: WorldDatabaseFeatures) {
+        let members = &mut self.large_references.members;
+        // A world that does not promote its large references gets none from the city either.
+        if members.is_empty() {
+            return;
+        }
+        let mut reader = CellReader::open(path, features);
+        let cities = city::read_or_none(reader.connection());
+        for (key, rows) in city::all_large_references(&cities, &mut reader) {
+            members.insert(key, rows.iter().map(|row| row.form_id).collect());
+        }
+    }
+
     /// The cells at a grid square of a world. Some squares have a second record without land.
     pub(crate) fn exterior_cells(
         &self,
@@ -1427,23 +1442,81 @@ fn handle_lod_tree_chunks_request(
         .is_ok()
 }
 
-/// The database, for an answer that the packed file could not give. A place without a cell is an
-/// answer, not damage.
-fn after_damage(
-    error: color_eyre::Report,
-    setup: &mut Result<(Connection, ReferenceQuery), String>,
-    key: CellKey,
-) -> color_eyre::Result<(&Connection, &mut ReferenceQuery)> {
-    if error.downcast_ref::<NoExteriorCell>().is_some() {
-        return Err(error);
+/// Reads cells from the packed areas, or from the database without them.
+struct CellReader {
+    features: WorldDatabaseFeatures,
+    /// If the database cannot be opened or probed, every request is still answered, with that
+    /// error, so the cells fail visibly instead of waiting forever.
+    setup: std::result::Result<(Connection, ReferenceQuery), String>,
+    areas: Result<Areas>,
+}
+
+impl CellReader {
+    /// Which optional tables and columns this database has does not change while it is open, so
+    /// the reference query is built once for the connection.
+    fn open(path: &Path, features: WorldDatabaseFeatures) -> Self {
+        Self {
+            features,
+            setup: shared::database::open_read_only(path)
+                .map_err(color_eyre::eyre::Report::from)
+                .and_then(|connection| {
+                    let query = ReferenceQuery::for_connection(&connection, features)?;
+                    Ok((connection, query))
+                })
+                .map_err(|error| {
+                    format!("world database {} is unusable: {error:#}", path.display())
+                }),
+            areas: Areas::open(path),
+        }
     }
-    bevy::log::warn!(
-        ?key,
-        "the packed areas cannot answer ({error:#}); the database is asked instead"
-    );
-    match setup {
-        Ok((connection, query)) => Ok((connection, query)),
-        Err(_) => Err(error),
+
+    fn cell(&mut self, generation: u64, key: CellKey) -> Result<CellPayload> {
+        if let Ok(areas) = &self.areas {
+            match areas.cell(self.features, generation, key) {
+                Ok(payload) => return Ok(payload),
+                Err(error) => self.after_damage(error, key)?,
+            }
+        }
+        let (connection, query) = self.database()?;
+        load_cell(connection, query, generation, key)
+    }
+
+    fn large_references(&mut self, key: CellKey, omissions: usize) -> Result<LargeReferenceRows> {
+        if let Ok(areas) = &self.areas {
+            match areas.large_references(self.features, key, omissions) {
+                Ok(rows) => return Ok(rows),
+                Err(error) => self.after_damage(error, key)?,
+            }
+        }
+        let (connection, query) = self.database()?;
+        load_large_references(connection, query, key, omissions)
+    }
+
+    fn connection(&self) -> std::result::Result<&Connection, &str> {
+        match &self.setup {
+            Ok((connection, _)) => Ok(connection),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn database(&mut self) -> Result<(&Connection, &mut ReferenceQuery)> {
+        match &mut self.setup {
+            Ok((connection, query)) => Ok((connection, query)),
+            Err(error) => Err(color_eyre::eyre::eyre!(error.clone())),
+        }
+    }
+
+    /// Lets the database answer what the packed file could not. A place without a cell is an
+    /// answer, not damage.
+    fn after_damage(&self, error: color_eyre::Report, key: CellKey) -> Result<()> {
+        if error.downcast_ref::<NoExteriorCell>().is_some() || self.setup.is_err() {
+            return Err(error);
+        }
+        bevy::log::warn!(
+            ?key,
+            "the packed areas cannot answer ({error:#}); the database is asked instead"
+        );
+        Ok(())
     }
 }
 
@@ -1457,35 +1530,13 @@ fn worker(
     lod_tree_responses: Sender<LodTreeResponse>,
     real_cities: Arc<AtomicBool>,
 ) {
-    // Which optional tables and columns this database has does not change while it is open, so
-    // the reference query is built once for the connection. If the database cannot be opened or
-    // probed, every request is still answered, with that error, so the cells fail visibly instead
-    // of waiting forever.
-    let mut setup = shared::database::open_read_only(&path)
-        .map_err(color_eyre::eyre::Report::from)
-        .and_then(|connection| {
-            let query = ReferenceQuery::for_connection(&connection, features)?;
-            Ok((connection, query))
-        })
-        .map_err(|error| format!("world database {} is unusable: {error:#}", path.display()));
-    let areas = match Areas::open(&path) {
-        Ok(areas) => Some(areas),
-        Err(error) => {
-            bevy::log::warn!(
-                "no usable packed areas ({error:#}); cells load more slowly from the database. `converter pack` writes them"
-            );
-            None
-        }
-    };
-    let cities = match setup.as_ref().map(|(connection, _)| city::read(connection)) {
-        Ok(Ok(cities)) => cities,
-        Ok(Err(error)) => {
-            bevy::log::warn!("the cities keep their stand-ins outside: {error:#}");
-            HashMap::new()
-        }
-        // Every request reports this error.
-        Err(_) => HashMap::new(),
-    };
+    let mut reader = CellReader::open(&path, features);
+    if let Err(error) = &reader.areas {
+        bevy::log::warn!(
+            "no usable packed areas ({error:#}); cells load more slowly from the database. `converter pack` writes them"
+        );
+    }
+    let cities = city::read_or_none(reader.connection());
     while let Ok(request) = requests.recv() {
         match request {
             DatabaseRequest::Shutdown => break,
@@ -1497,23 +1548,11 @@ fn worker(
                 let queue_wait_micros = elapsed_micros(queued_at);
                 let started = Instant::now();
                 let mut no_cell_record = false;
-                let mut load = |key| match (&areas, &mut setup) {
-                    (Some(areas), setup) => {
-                        areas.cell(features, generation, key).or_else(|error| {
-                            let (connection, query) = after_damage(error, setup, key)?;
-                            load_cell(connection, query, generation, key)
-                        })
-                    }
-                    (None, Ok((connection, query))) => {
-                        load_cell(connection, query, generation, key)
-                    }
-                    (None, Err(error)) => Err(color_eyre::eyre::eyre!(error.clone())),
-                };
-                let mut loaded = load(key);
+                let mut loaded = reader.cell(generation, key);
                 if real_cities.load(Ordering::Relaxed)
                     && let Ok(payload) = &mut loaded
                 {
-                    city::show(payload, &cities, load);
+                    city::show(payload, &cities, &mut reader);
                 }
                 let result = loaded.map_err(|error| {
                     no_cell_record = error.downcast_ref::<NoExteriorCell>().is_some();
@@ -1548,18 +1587,10 @@ fn worker(
                 if cancelled.load(Ordering::Relaxed) {
                     continue;
                 }
-                let result = match (&areas, &mut setup) {
-                    (Some(areas), setup) => {
-                        let found = areas.large_references(features, key, omissions);
-                        found.or_else(|error| {
-                            let (connection, query) = after_damage(error, setup, key)?;
-                            load_large_references(connection, query, key, omissions)
-                        })
-                    }
-                    (None, Ok((connection, query))) => {
-                        load_large_references(connection, query, key, omissions)
-                    }
-                    (None, Err(error)) => Err(color_eyre::eyre::eyre!(error.clone())),
+                let result = if real_cities.load(Ordering::Relaxed) {
+                    city::large_references(key, omissions, &cities, &mut reader)
+                } else {
+                    reader.large_references(key, omissions)
                 }
                 .map_err(|error| format!("{error:#}"));
                 // A demotion can drop the receiver while SQL is running. Keep SQL failures.
@@ -1573,10 +1604,7 @@ fn worker(
                 queued_at,
             } => {
                 if !handle_lod_chunks_request(
-                    setup
-                        .as_ref()
-                        .map(|(connection, _)| connection)
-                        .map_err(String::as_str),
+                    reader.connection(),
                     &lod_responses,
                     generation,
                     query,
@@ -1591,10 +1619,7 @@ fn worker(
                 queued_at: _,
             } => {
                 if !handle_lod_object_chunks_request(
-                    setup
-                        .as_ref()
-                        .map(|(connection, _)| connection)
-                        .map_err(String::as_str),
+                    reader.connection(),
                     &lod_object_responses,
                     generation,
                     worldspace_id,
@@ -1608,10 +1633,7 @@ fn worker(
                 queued_at: _,
             } => {
                 if !handle_lod_tree_chunks_request(
-                    setup
-                        .as_ref()
-                        .map(|(connection, _)| connection)
-                        .map_err(String::as_str),
+                    reader.connection(),
                     &lod_tree_responses,
                     generation,
                     worldspace_id,

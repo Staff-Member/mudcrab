@@ -1,3 +1,5 @@
+pub use far_view::{FAR_VIEW_FLAGS, FarView, MAX_DISTANT_OBJECT_SCALE};
+
 use crate::{
     color_pipeline::{SCENE_GRADE_VALUES, SceneGradeMode, SceneVisualPreset},
     skyrim_ini::SkyrimIni,
@@ -515,6 +517,7 @@ impl TerrainLodDistances {
     }
 }
 
+mod far_view;
 mod grass_ini;
 
 #[cfg(test)]
@@ -625,14 +628,8 @@ pub struct EngineConfig {
     pub grass_disabled_by_terrain: bool,
     /// Radius in exterior cells, clamped below the terrain stream radius.
     pub grass_radius: i32,
-    /// Cells around the camera that draw their real ground, also beyond the loaded ones. Skyrim
-    /// draws it for the loaded cells only, which 0 restores.
-    pub detailed_ground_radius: i32,
-    /// Cells around the camera with grass, thinning out from Skyrim's fade start on. 0 restores
-    /// Skyrim's own distance.
-    pub distant_grass_radius: i32,
-    /// Show the real buildings of Whiterun from outside its walls. Skyrim shows rough stand-ins.
-    pub real_cities: bool,
+    /// What is drawn beyond the limits of the original game.
+    pub far_view: FarView,
     /// Species batches admitted to the renderer each frame. Zero is unlimited.
     pub grass_uploads_per_frame: usize,
     pub grass_density_multiplier: f32,
@@ -972,9 +969,7 @@ impl Default for EngineConfig {
             grass: true,
             grass_disabled_by_terrain: false,
             grass_radius: grass.cell_radius,
-            detailed_ground_radius: 4,
-            distant_grass_radius: 4,
-            real_cities: true,
+            far_view: FarView::default(),
             grass_uploads_per_frame: 64,
             grass_density_multiplier: 1.0,
             grass_min_spacing: grass.min_grass_size as f32,
@@ -1139,7 +1134,13 @@ Grass (enabled by default with a valid cache):
                                        0 is Skyrim's own: the loaded cells only
   --distant-grass-radius <cells>       thin the grass out to this cell (default: 4, maximum: 8);
                                        0 is Skyrim's own distance
-  --no-real-cities                     show Skyrim's rough stand-ins for Whiterun from outside
+  --real-cities                        show the real Whiterun from outside its walls (the default)
+  --no-real-cities                     show Skyrim's rough stand-ins for it
+  --distant-object-scale <times>       draw distant objects and trees this many times as far out as
+                                       the game's settings say (default: 2, maximum: 4); 1 is
+                                       Skyrim's own distance
+  --fair-weather-haze <share>          thickness of the haze in fair weather (default: 0.5); 1 is
+                                       Skyrim's own
   --grass                              force authored grass on for this session
   --no-grass                           force grass off for this session (last switch wins)
   --grass-tuning <path>                hot-reload appearance TOML (or MUDCRAB_GRASS_TUNING)
@@ -1412,6 +1413,35 @@ impl EngineConfig {
         }
     }
 
+    pub fn far_view(&self) -> &FarView {
+        &self.far_view
+    }
+
+    pub(crate) fn set_far_view(&mut self, far_view: FarView) {
+        self.far_view = far_view.clamped();
+    }
+
+    /// The one distance that changes while the game runs.
+    pub(crate) fn set_distant_object_scale(&mut self, far_view: &FarView) {
+        self.far_view.distant_object_scale = far_view.clamped().distant_object_scale;
+    }
+
+    /// The distances of distant objects and trees, pushed out by
+    /// [`FarView::distant_object_scale`]. Nothing is drawn past the land it stands on.
+    pub(crate) fn distant_object_distances(&self) -> TerrainLodDistances {
+        let own = self.terrain_lod;
+        let scale = self.far_view.distant_object_scale;
+        let land = own.block_maximum_distance * own.split_distance_mult;
+        let reach = |distance: f32| (distance * scale).min(land.max(distance));
+        TerrainLodDistances {
+            block_level0_distance: reach(own.block_level0_distance),
+            block_level1_distance: reach(own.block_level1_distance),
+            block_maximum_distance: reach(own.block_maximum_distance),
+            tree_load_distance: reach(own.tree_load_distance),
+            ..own
+        }
+    }
+
     pub fn assets_dir(&self) -> &std::path::Path {
         &self.assets_dir
     }
@@ -1422,10 +1452,6 @@ impl EngineConfig {
 
     pub(crate) fn stream_radius(&self) -> i32 {
         self.stream_radius
-    }
-
-    pub(crate) fn terrain_lod(&self) -> &TerrainLodDistances {
-        &self.terrain_lod
     }
 
     /// A run that draws the poses of a shots file.
@@ -1617,12 +1643,12 @@ impl EngineConfig {
         if !self.grass_enable_fade {
             return near;
         }
-        let ground = if self.detailed_ground_radius > self.stream_radius {
-            self.detailed_ground_radius
+        let ground = if self.far_view.detailed_ground_radius > self.stream_radius {
+            self.far_view.detailed_ground_radius
         } else {
             self.stream_radius.saturating_sub(1)
         };
-        near.max(self.distant_grass_radius.min(ground))
+        near.max(self.far_view.distant_grass_radius.min(ground))
     }
 
     /// The fade that fills [`Self::grass_reach`]. It starts where Skyrim's own fade starts.
@@ -1941,13 +1967,29 @@ impl EngineConfig {
                     config.grass_tuning_info = true;
                 }
                 "--detailed-ground-radius" => {
-                    config.detailed_ground_radius =
+                    config.far_view.detailed_ground_radius =
                         detail_radius("--detailed-ground-radius", args.next())?;
                 }
-                "--real-cities" => config.real_cities = true,
-                "--no-real-cities" => config.real_cities = false,
+                "--distant-object-scale" => {
+                    config.far_view.distant_object_scale = ranged(
+                        "--distant-object-scale",
+                        "a number from 1 to 4",
+                        1.0..=MAX_DISTANT_OBJECT_SCALE,
+                        args.next(),
+                    )?;
+                }
+                "--fair-weather-haze" => {
+                    config.far_view.fair_weather_haze = ranged(
+                        "--fair-weather-haze",
+                        "a number from 0 to 1",
+                        0.0..=1.0,
+                        args.next(),
+                    )?;
+                }
+                "--real-cities" => config.far_view.real_cities = true,
+                "--no-real-cities" => config.far_view.real_cities = false,
                 "--distant-grass-radius" => {
-                    config.distant_grass_radius =
+                    config.far_view.distant_grass_radius =
                         detail_radius("--distant-grass-radius", args.next())?;
                 }
                 "--grass-radius"
@@ -2643,13 +2685,27 @@ pub const MAX_STREAM_RADIUS: i32 = (i32::MAX - 3) / 2;
 /// The finest distant land ends a little further out, and only it lines up with the cells.
 pub const MAX_DETAILED_GROUND_RADIUS: i32 = 8;
 
+/// A number inside `range`, which `expected` spells out.
+fn ranged(
+    flag: &'static str,
+    expected: &'static str,
+    range: std::ops::RangeInclusive<f32>,
+    value: Option<String>,
+) -> Result<f32, ConfigError> {
+    let raw = take_raw(flag, expected, value)?;
+    match raw.parse::<f32>() {
+        Ok(value) if range.contains(&value) => Ok(value),
+        _ => Err(ConfigError::invalid_value(flag, Some(raw), expected)),
+    }
+}
+
 fn detail_radius(flag: &'static str, value: Option<String>) -> Result<i32, ConfigError> {
     const EXPECTED: &str = "a whole number of cells from 0 to 8";
     let raw = take_raw(flag, EXPECTED, value)?;
-    raw.parse::<i32>()
-        .ok()
-        .filter(|cells| (0..=MAX_DETAILED_GROUND_RADIUS).contains(cells))
-        .ok_or_else(|| ConfigError::invalid_value(flag, Some(raw), EXPECTED))
+    match raw.parse::<i32>() {
+        Ok(cells) if (0..=MAX_DETAILED_GROUND_RADIUS).contains(&cells) => Ok(cells),
+        _ => Err(ConfigError::invalid_value(flag, Some(raw), EXPECTED)),
+    }
 }
 
 /// What `--stream-radius` takes, with [`MAX_STREAM_RADIUS`] spelled out; a test holds the two
@@ -3428,6 +3484,26 @@ mod tests {
         let (start, end) = EngineConfig::default().effective_grass_fade();
         assert!((start - 3584.0).abs() < 0.001);
         assert_eq!(end, 4096.0);
+    }
+
+    #[test]
+    fn distant_objects_reach_further_but_not_past_the_land_and_one_is_skyrims_own() {
+        let distances = |flags: &[&str]| run_config(flags).distant_object_distances();
+        let own = EngineConfig::default().terrain_lod;
+        assert_eq!(distances(&["--distant-object-scale", "1"]), own);
+        let wide = distances(&["--distant-object-scale", "2"]);
+        assert_eq!(wide.block_level0_distance, own.block_level0_distance * 2.0);
+        assert_eq!(wide.tree_load_distance, own.tree_load_distance * 2.0);
+        assert_eq!(wide.split_distance_mult, own.split_distance_mult);
+        let land = own.block_maximum_distance * own.split_distance_mult;
+        assert_eq!(wide.block_maximum_distance, land);
+        for bad in ["0.5", "5", "NaN"] {
+            assert!(
+                parse_error(&["--distant-object-scale", bad])
+                    .to_string()
+                    .contains("1 to 4")
+            );
+        }
     }
 
     #[test]

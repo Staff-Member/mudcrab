@@ -1257,6 +1257,7 @@ impl LodWaterMaterials<'_, '_> {
         let reflection = self.reflection.as_deref().map(|image| image.0.clone());
         let mut material = super::water_material(
             colors,
+            // silent-ok: a scene without mirrors has no image.
             reflection.unwrap_or_default(),
             None,
             None,

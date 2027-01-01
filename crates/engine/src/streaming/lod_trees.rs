@@ -735,7 +735,7 @@ pub(super) fn update_lod_trees(
             Some(atlas),
             config.assets_dir(),
             Some(camera_world),
-            config.terrain_lod().tree_load_distance(),
+            config.distant_object_distances().tree_load_distance(),
         );
     }
 
@@ -771,12 +771,13 @@ pub(super) fn update_lod_trees(
         return;
     }
 
-    let tree_load_distance = config.terrain_lod().tree_load_distance();
+    let distances = config.distant_object_distances();
+    let tree_load_distance = distances.tree_load_distance();
     if trees.last_camera != Some(camera_world) || trees.last_distance != Some(tree_load_distance) {
         trees.last_camera = Some(camera_world);
         trees.last_distance = Some(tree_load_distance);
         let new_wanted: HashSet<ChunkKey> =
-            wanted_tree_chunks(&trees.chunks, camera_world, config.terrain_lod())
+            wanted_tree_chunks(&trees.chunks, camera_world, &distances)
                 .into_iter()
                 .collect();
         trees.decoding.retain(|key, _| new_wanted.contains(key));

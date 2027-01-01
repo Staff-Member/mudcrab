@@ -1,6 +1,9 @@
 //! Interactive rendering and control preferences. Automated runs keep explicit configuration.
 
-use crate::{config::EngineConfig, world::components::StreamingCamera};
+use crate::{
+    config::{EngineConfig, FAR_VIEW_FLAGS, FarView},
+    world::components::StreamingCamera,
+};
 use bevy::{
     camera::{Exposure, visibility::NoCpuCulling},
     core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping},
@@ -61,12 +64,8 @@ pub struct RenderingSettings {
     pub grass: bool,
     /// Requested cell ring, applied on next start and clamped by explicit terrain limits.
     pub grass_radius: i32,
-    /// See [`EngineConfig::distant_grass_radius`] and [`EngineConfig::detailed_ground_radius`].
-    /// Both apply on the next start.
-    pub distant_grass_radius: i32,
-    pub detailed_ground_radius: i32,
-    /// See [`EngineConfig::real_cities`]. Applies on the next start.
-    pub real_cities: bool,
+    /// What is drawn beyond the limits of the original game.
+    pub far_view: FarView,
     pub point_lights: bool,
     pub point_light_budget: usize,
     pub point_light_shadows: bool,
@@ -176,9 +175,7 @@ impl Default for RenderingSettings {
             version: 2,
             grass: config.grass,
             grass_radius: config.grass_radius,
-            distant_grass_radius: config.distant_grass_radius,
-            detailed_ground_radius: config.detailed_ground_radius,
-            real_cities: config.real_cities,
+            far_view: *config.far_view(),
             // Retail lights every placed LIGH reference and has no INI key to turn them off (#955).
             point_lights: config.lights,
             point_light_budget: crate::lights::ENABLED_LIGHT_BUDGET,
@@ -321,24 +318,24 @@ pub struct SettingSpec {
 }
 
 macro_rules! toggle {
-    ($group:literal, $label:literal, $field:ident) => {
+    ($group:literal, $label:literal, $($field:ident).+) => {
         SettingSpec {
             label: $label,
             page: SettingsPage::Graphics,
             group: $group,
             kind: SettingKind::Toggle,
             requires: None,
-            read: |s| u8::from(s.$field) as f64,
-            write: |s, value| s.$field = value != 0.0,
+            read: |s| u8::from(s.$($field).+) as f64,
+            write: |s, value| s.$($field).+ = value != 0.0,
         }
     };
 }
 macro_rules! number {
-    ($page:ident, $group:literal, $label:literal, $field:ident $( [$index:literal] )?; $min:expr, $max:expr, $step:expr) => { SettingSpec {
+    ($page:ident, $group:literal, $label:literal, $($field:ident).+ $( [$index:literal] )?; $min:expr, $max:expr, $step:expr) => { SettingSpec {
         label: $label, page: SettingsPage::$page, group: $group,
         kind: SettingKind::Number { min: $min, max: $max, step: $step },
         requires: None,
-        read: |s| s.$field $( [$index] )? as f64, write: |s, value| s.$field $( [$index] )? = value as _,
+        read: |s| s.$($field).+ $( [$index] )? as f64, write: |s, value| s.$($field).+ $( [$index] )? = value as _,
     } };
 }
 macro_rules! grade_number {
@@ -392,10 +389,10 @@ pub static SETTING_SPECS: &[SettingSpec] = &[
     // Keep menu coverage at the default window under G4's per-cell budgets.
     // Larger deliberate launch radii remain available through the CLI.
     number!(Graphics, "Grass (applies on next start)", "Grass radius", grass_radius; 1.0, 2.0, 1.0),
-    number!(Graphics, "Distance (applies on next start)", "Distant grass (cells, 0 is Skyrim's)", distant_grass_radius; 0.0, 8.0, 1.0)
+    number!(Graphics, "Distance (applies on next start)", "Distant grass (cells, 0 is Skyrim's)", far_view.distant_grass_radius; 0.0, 8.0, 1.0)
         .when(|s| s.grass),
-    number!(Graphics, "Distance (applies on next start)", "Detailed ground (cells, 0 is Skyrim's)", detailed_ground_radius; 0.0, 8.0, 1.0),
-    toggle!("Distance (applies on next start)", "Real Whiterun from outside", real_cities),
+    number!(Graphics, "Distance (applies on next start)", "Detailed ground (cells, 0 is Skyrim's)", far_view.detailed_ground_radius; 0.0, 8.0, 1.0),
+    toggle!("Distance (applies on next start)", "Real Whiterun from outside", far_view.real_cities),
     toggle!("Sun and ambient light", "Sun lighting", sun),
     number!(Graphics, "Sun and ambient light", "Sun illuminance (lux)", sun_illuminance; 0.0, 100_000.0, 1000.0)
         .when(|s| s.sun),
@@ -422,6 +419,8 @@ pub static SETTING_SPECS: &[SettingSpec] = &[
     number!(Graphics, "Sky and fog", "Sky-brightness multiplier", sky_brightness_scale; 0.0, 4.0, 0.1)
         .when(|s| s.sky),
     toggle!("Sky and fog", "Exterior distance fog", fog),
+    number!(Graphics, "Sky and fog", "Haze in fair weather (1 is Skyrim's)", far_view.fair_weather_haze; 0.0, 1.0, 0.1)
+        .when(|s| s.fog),
     number!(Graphics, "Sky and fog", "Fog-density multiplier", fog_density_scale; 0.0, 4.0, 0.1)
         .when(|s| s.fog),
     toggle!("Water", "Water reflections", water_reflections),
@@ -503,6 +502,7 @@ pub static SETTING_SPECS: &[SettingSpec] = &[
     number!(Streaming, "Range", "Unload radius (cells)", unload_radius; 0.0, 32.0, 1.0),
     number!(Streaming, "Terrain level of detail", "Object LOD level-4 distance (units)", lod_level0_distance; 0.0, 1_000_000.0, 5000.0),
     number!(Streaming, "Terrain level of detail", "Object LOD level-8 distance (units)", lod_level1_distance; 0.0, 1_000_000.0, 5000.0),
+    number!(Streaming, "Terrain level of detail", "Distant objects and trees (times Skyrim's distance)", far_view.distant_object_scale; 1.0, 4.0, 0.25),
     number!(Streaming, "Terrain level of detail", "Terrain LOD outer reach (units, times the split multiplier)", lod_maximum_distance; 0.0, 1_000_000.0, 10_000.0),
     number!(Streaming, "Terrain level of detail", "Terrain LOD split multiplier", lod_multiplier; 0.0, 4.0, 0.25),
     number!(Streaming, "Per-frame budgets", "Cell commits per frame (default 64)", cell_commits; 1.0, 64.0, 1.0),
@@ -753,9 +753,7 @@ impl RenderingSettings {
     fn take_launch_values(&mut self, config: &EngineConfig) {
         self.grass = config.grass || config.grass_disabled_by_terrain;
         self.grass_radius = config.grass_radius;
-        self.distant_grass_radius = config.distant_grass_radius;
-        self.detailed_ground_radius = config.detailed_ground_radius;
-        self.real_cities = config.real_cities;
+        self.far_view = *config.far_view();
         self.color_grade = config.color_grade.index();
         self.visual_preset =
             usize::from(config.visual_preset == crate::color_pipeline::SceneVisualPreset::CoolGray);
@@ -830,13 +828,9 @@ impl RenderingSettings {
             match flag.as_str() {
                 "--grass" | "--no-grass" | "ini:grass" => self.grass = source.grass,
                 "--grass-radius" | "ini:grass-radius" => self.grass_radius = source.grass_radius,
-                "--distant-grass-radius" => {
-                    self.distant_grass_radius = source.distant_grass_radius;
+                flag if FAR_VIEW_FLAGS.contains(&flag) => {
+                    self.far_view.take_launch_owned(&source.far_view, flag);
                 }
-                "--detailed-ground-radius" => {
-                    self.detailed_ground_radius = source.detailed_ground_radius;
-                }
-                "--real-cities" | "--no-real-cities" => self.real_cities = source.real_cities,
                 "--lights" | "--no-lights" => self.point_lights = source.point_lights,
                 "ini:fov" => self.horizontal_fov_degrees = source.horizontal_fov_degrees,
                 "--stream-radius" => {
@@ -877,6 +871,10 @@ impl RenderingSettings {
         }
     }
 
+    pub fn fair_weather_haze(&self) -> f32 {
+        self.far_view.fair_weather_haze
+    }
+
     pub(crate) fn apply_config(&self, config: &mut EngineConfig) {
         if let Some(mode) = crate::color_pipeline::SceneGradeMode::from_index(self.color_grade) {
             config.color_grade = mode;
@@ -893,6 +891,7 @@ impl RenderingSettings {
         config.terrain_lod.block_level1_distance = self.lod_level1_distance;
         config.terrain_lod.block_maximum_distance = self.lod_maximum_distance;
         config.terrain_lod.split_distance_mult = self.lod_multiplier;
+        config.set_distant_object_scale(&self.far_view);
         config.max_cell_commits_per_frame = self.cell_commits;
         config.max_commit_micros_per_frame = (self.commit_ms * 1000.0) as u64;
         config.max_cell_unloads_per_frame = self.cell_unloads;
@@ -914,6 +913,8 @@ impl RenderingSettings {
             || self.lod_level1_distance != config.terrain_lod.block_level1_distance
             || self.lod_maximum_distance != config.terrain_lod.block_maximum_distance
             || self.lod_multiplier != config.terrain_lod.split_distance_mult
+            || self.far_view.clamped().distant_object_scale
+                != config.far_view().distant_object_scale
             || self.cell_commits != config.max_cell_commits_per_frame
             || (self.commit_ms * 1000.0) as u64 != config.max_commit_micros_per_frame
             || self.cell_unloads != config.max_cell_unloads_per_frame
@@ -1250,14 +1251,7 @@ pub(crate) fn prepare_settings_at(
     // apply_config deliberately leaves the active grass state and radius alone.
     config.grass = settings.grass;
     config.grass_radius = settings.grass_radius;
-    let cells = 0..=crate::config::MAX_DETAILED_GROUND_RADIUS;
-    config.distant_grass_radius = settings
-        .distant_grass_radius
-        .clamp(*cells.start(), *cells.end());
-    config.detailed_ground_radius = settings
-        .detailed_ground_radius
-        .clamp(*cells.start(), *cells.end());
-    config.real_cities = settings.real_cities;
+    config.set_far_view(settings.far_view);
     config.grass_disabled_by_terrain = false;
     config.disable_grass_outside_explicit_terrain();
     config.discard_inactive_grass_imports();

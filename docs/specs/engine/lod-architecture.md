@@ -322,6 +322,29 @@ loaded cells. `streaming/far_roads.rs` builds them while the game runs; the pack
 
 Mudcrab adds this; retail draws nothing there.
 
+### Real ground and grass beyond the loaded cells
+
+`streaming/far_ground.rs` draws the game's real ground out to `--detailed-ground-radius` cells (4),
+and grass grows on it out to `--distant-grass-radius` cells (4), with fewer blades the further out it
+stands. 0 puts either back to Skyrim's own distance. Where near ground arrives below distant land, the
+distant land steps back in depth, so the near ground fills in instead of switching on.
+
+### The real Whiterun from outside
+
+Skyrim shows 22 rough stand-ins for the houses of Whiterun, because the city is a world of its own.
+Both worlds use the same coordinates. `world/database/city.rs` therefore takes the stand-ins out of an
+outside cell when it is read and adds the city's own objects, except those that the outside already
+has. The large references of these cells change in the same way, so the real houses show as far out as
+the stand-ins did. They are for looks only: nobody lives there, no door opens, and the gate keeps its
+loading screen. `--no-real-cities` brings the stand-ins back. Object LOD further out is unchanged.
+Only Whiterun is listed; another city needs its two worlds compared first.
+
+### Objects and trees further out
+
+`--distant-object-scale` (2) multiplies the object LOD distances and `fTreeLoadDistance` after the
+game's INI files are read, up to the end of the distant land. 1 is Skyrim's own. Terrain keeps its
+distances.
+
 ### Blending near objects in
 
 A cell's placed objects and the promoted large references do not switch on. `fade_in.rs` holds each
