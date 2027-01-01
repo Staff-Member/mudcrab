@@ -7,6 +7,7 @@
 //! Not done yet: tools in the hands, routines that a quest gives to somebody, and plugins that
 //! a mod manager keeps elsewhere.
 
+mod bypass;
 mod doors;
 mod hunt;
 mod planner;
@@ -27,6 +28,7 @@ use crate::{
 };
 use ai_rules::way::SearchFailure;
 use bevy::prelude::*;
+use bevy_rapier3d::prelude::ReadRapierContext;
 use color_eyre::eyre::{Result, eyre};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use game_files::detection;
@@ -106,6 +108,7 @@ struct Doing(Errand);
 struct Walking {
     way: Vec<Vec3>,
     next: usize,
+    bypass: bypass::Bypass,
     /// Where the actor ends up: in the seat, if there is one.
     end: Transform,
     turns: bool,
@@ -430,6 +433,7 @@ fn hear(
                 actor.insert(Walking {
                     way,
                     next: 1,
+                    bypass: default(),
                     end,
                     turns,
                     leaves,
@@ -601,6 +605,7 @@ type Walkers<'w, 's> = Query<
         Entity,
         &'static mut Walking,
         &'static mut Transform,
+        &'static GlobalTransform,
         &'static mut ActorDrive,
         Option<&'static ActorMovementSpeeds>,
         Option<&'static Doing>,
@@ -661,7 +666,14 @@ type Seats<'w, 's> = Query<
 >;
 
 /// Turns everybody towards the next corner of their way. [`crate::actor_drive`] moves them on.
-fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers, seats: Seats) {
+fn walk(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut walkers: Walkers,
+    seats: Seats,
+    physics: ReadRapierContext,
+    leaves: Query<(), With<crate::swing_doors::OpenLeaf>>,
+) {
     let seconds = time.delta_secs();
     let turn = TURN * seconds;
     let taken = |(sits, slides): (Option<&Seated>, Option<&Sliding>)| {
@@ -669,10 +681,19 @@ fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers, seats: Se
         [sits, slides.and_then(|sliding| sliding.leaves)]
     };
     let mut taken: HashSet<_> = seats.iter().flat_map(taken).flatten().collect();
-    for (entity, mut walking, mut place, mut drive, speeds, doing) in &mut walkers {
+    // silent-ok: unloaded physics and worlds without open leaves use the planned way.
+    let solid = (!leaves.is_empty())
+        .then(|| physics.single().ok())
+        .flatten();
+    for (entity, mut walking, mut place, global, mut drive, speeds, doing) in &mut walkers {
         let flat = |to: Vec3| (to - place.translation).with_y(0.0);
         while walking.next < walking.way.len()
-            && flat(walking.way[walking.next]).length() < AT_CORNER
+            && flat(walking.way[walking.next]).length()
+                < if walking.next <= walking.bypass.until {
+                    1.0
+                } else {
+                    AT_CORNER
+                }
         {
             walking.next += 1;
         }
@@ -704,11 +725,24 @@ fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers, seats: Se
             }
             continue;
         };
+        if let Some(context) = &solid {
+            let start = global.translation();
+            let offset = corner - place.translation;
+            if bypass::wait(context, &leaves, &mut walking, start, offset, seconds) {
+                drive.speed = 0.0;
+                continue;
+            }
+        }
         let to = flat(corner);
         let wanted = Transform::IDENTITY.looking_to(to, Vec3::Y).rotation;
         place.rotation = place.rotation.rotate_towards(wanted, turn);
         // Whoever looks the other way turns round first.
-        let ahead = place.rotation.angle_between(wanted) < 1.0;
+        let angle = place.rotation.angle_between(wanted);
+        let ahead = if walking.next <= walking.bypass.until {
+            angle < 0.01
+        } else {
+            angle < 1.0
+        };
         // silent-ok: a race without speeds cannot walk, and stays.
         let speed = speeds.map_or(0.0, |speeds| {
             // Whoever is about nothing goes after somebody.
@@ -1114,6 +1148,7 @@ mod tests {
         let walking = Walking {
             way,
             next: 1,
+            bypass: default(),
             end,
             turns: false,
             leaves: false,
@@ -1328,6 +1363,7 @@ mod tests {
         let walking = Walking {
             way: vec![Vec3::ZERO, Vec3::X * 900.0],
             next: 1,
+            bypass: default(),
             end: Transform::IDENTITY,
             turns: false,
             leaves: false,
