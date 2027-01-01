@@ -721,7 +721,8 @@ impl Things {
     pub fn attack(&self, race: u32, is_bare: bool, dice: f32) -> Option<&Attack> {
         let all = self.attacks.get(&race)?;
         let is_plain = |attack: &&Attack| {
-            let other = ["left", "sprint", "dual", "bow"];
+            // The blows with `_mc` are those on horseback.
+            let other = ["left", "sprint", "dual", "bow", "_mc"];
             // A hand with a weapon knows nothing of the blows with the fist.
             let other = other.iter().chain((!is_bare).then_some(&"h2h"));
             let is_other = { other }.any(|it| attack.event.contains(it));
