@@ -129,6 +129,16 @@ struct Files {
 }
 
 impl Files {
+    /// Forgets the files once there are too many. What plays holds its file itself. This comes
+    /// before new ones are taken in, so that each is there for at least one frame: a file that is
+    /// too large on its own would never be heard otherwise.
+    fn make_room(&mut self) {
+        if self.bytes > KEPT {
+            self.known.clear();
+            self.bytes = 0;
+        }
+    }
+
     fn start(files: Arc<SoundFiles>) -> std::io::Result<Self> {
         let (ask, asked) = unbounded::<String>();
         let (answer, answers) = unbounded();
@@ -373,16 +383,12 @@ fn start(
     voices: Query<&Voice>,
     surroundings: ambience::Surroundings,
 ) {
+    files.make_room();
     while let Ok((key, bytes)) = files.answers.try_recv() {
         files.asked.remove(&key);
         files.bytes += bytes.as_ref().map_or(0, |bytes| bytes.len());
         let handle = bytes.map(|bytes| sources.add(AudioSource { bytes }));
         files.known.insert(key, handle);
-    }
-    if files.bytes > KEPT {
-        // What plays holds its file itself.
-        files.known.clear();
-        files.bytes = 0;
     }
     let Ok(ears) = ears.single().map(GlobalTransform::translation) else {
         return;
@@ -533,6 +539,22 @@ mod tests {
         assert_eq!(voice.heard(Vec3::new(-900.0, 0.0, 0.0)), 0.0);
         let near = Voice { at: None, ..voice };
         assert_eq!(near.heard(Vec3::new(-900.0, 0.0, 0.0)), 0.5);
+    }
+
+    #[test]
+    fn files_are_forgotten_only_when_there_are_too_many() {
+        let mut files = Files {
+            ask: unbounded().0,
+            answers: unbounded().1,
+            asked: HashSet::new(),
+            known: HashMap::from([("a".to_owned(), None)]),
+            bytes: KEPT,
+        };
+        files.make_room();
+        assert_eq!((files.known.len(), files.bytes), (1, KEPT));
+        files.bytes += 1;
+        files.make_room();
+        assert_eq!((files.known.len(), files.bytes), (0, 0));
     }
 
     #[test]
