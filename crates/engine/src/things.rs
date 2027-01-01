@@ -36,7 +36,7 @@ use bevy_rapier3d::prelude::{
 use color_eyre::eyre::{Result, eyre};
 use combat_rules::{
     actor::{Class, Race, SKILLS, Three},
-    hit::Guard,
+    hit::{Guard, Striker},
     weapon::{Attack, Hold, Weapon},
 };
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
@@ -707,6 +707,26 @@ impl Things {
     pub fn held_weapon(&self, holders: &Holders) -> Option<(u32, Weapon)> {
         let mut weapons = holders.worn.forms();
         weapons.find_map(|form| Some((form, *self.weapons.get(&form)?)))
+    }
+
+    /// What a weapon in the hands of the player does before anything protects from it. `None` are
+    /// the bare hands.
+    pub fn own_damage(&self, weapon: Option<&Weapon>) -> Option<f32> {
+        let (skills, unarmed) = self.fight_skills(PLAYER)?;
+        let skill = weapon.and_then(|weapon| skills.get(weapon.skill?.checked_sub(6)?));
+        let striker = Striker {
+            is_player: true,
+            skill: skill.copied().unwrap_or(0.0), // silent-ok: bare hands have no skill.
+            unarmed: unarmed.damage,
+            critical: 0.0,
+        };
+        Some(combat_rules::hit::damage(weapon, &striker, &self.fight))
+    }
+
+    /// The armour that a few things give to the player.
+    pub fn players_armor(&self, worn: impl Iterator<Item = u32>) -> Option<f32> {
+        let (skills, _) = self.fight_skills(PLAYER)?;
+        Some(self.armor(worn, &skills, true).0)
     }
 
     /// The armour of some things with these skills, and how many of them protect.

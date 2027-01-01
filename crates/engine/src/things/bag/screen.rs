@@ -2,15 +2,19 @@
 //! `containermenu.swf`. Both have the same parts: the shelves, the things on the open one, a card
 //! for the chosen thing, and a bar with the keys, the weight and the gold.
 //!
-//! STAND-IN(#569): the chosen thing is not shown in space, effects are not named, damage and armour
-//! are those without skills, and shelves without things are left out. The places of the keys in the
+//! STAND-IN(#569): the chosen thing is not shown in space, effects are not named, the bar does not
+//! tell what a change of weapon or armour would do, and shelves without things are left out. The places of the keys in the
 //! bar are this engine's own.
 
 use super::{
     Bag, Holders, Shows, Things,
     shelves::{Shelf, View},
 };
-use crate::interface::{CONTAINER, INVENTORY};
+use crate::{
+    interface::{CONTAINER, INVENTORY},
+    papyrus_host::PLAYER_REFERENCE,
+    vitals::{Vital, Vitals},
+};
 use bevy::prelude::*;
 use inventory_rules::{
     inventory::{GOLD, Stack},
@@ -64,6 +68,7 @@ pub(super) fn draw(
     bag: Res<Bag>,
     holders: Res<Holders>,
     things: Res<Things>,
+    vitals: Option<Res<Vitals>>,
     screen: Option<ResMut<Screen>>,
     mut open: Local<Option<Open>>,
 ) {
@@ -104,6 +109,8 @@ pub(super) fn draw(
     fill(layer, &things, shows, &view);
     mark_worn(layer, &things, &holders, &view);
     fill_card(layer, &things, view.stack().filter(|_| !view.on_shelves));
+    fill_state(layer, &things, &holders, &view);
+    fill_health(layer, vitals.as_deref());
     fill_bar(layer, &library, &things, &holders, &view);
 }
 
@@ -115,9 +122,6 @@ fn prepare(layer: &mut Layer) {
         let icon = format!("{}.EquipIcon", THINGS.path(row));
         layer.set_visible(&format!("{icon}.FavoriteIconInstance"), false);
     }
-    layer
-        .change()
-        .go_to(&format!("{BAR}.PlayerInfoCard_mc"), "Default", false);
     for at in 0..BUTTONS {
         layer.set_visible(&format!("{BAR}.Button{at}.border"), false);
     }
@@ -190,9 +194,16 @@ fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
         Kind::Key | Kind::SoulGem | Kind::Light | Kind::Misc => "Misc_reg",
     };
     layer.change().go_to(CARD, label, false);
+    // Both are what they are for the player, with the skills.
+    let own = match item.kind {
+        Kind::Weapon => things.own_damage(things.weapon(stack.form)),
+        Kind::Armor => things.players_armor(std::iter::once(stack.form)),
+        _ => None,
+    };
     let strength = match item.strength {
-        Some(Strength::Damage(damage)) => Some(("WeaponDamageValue", damage)),
-        Some(Strength::Armor(armor)) => Some(("ApparelArmorValue", armor)),
+        // silent-ok: without the skills the plain number is the best one.
+        Some(Strength::Damage(plain)) => Some(("WeaponDamageValue", own.unwrap_or(plain))),
+        Some(Strength::Armor(plain)) => Some(("ApparelArmorValue", own.unwrap_or(plain))),
         None => None,
     };
     let strength = strength.map(|(field, value)| (field, number(value.round())));
@@ -243,6 +254,41 @@ fn keys_of(things: &Things, view: &View, is_container: bool) -> Vec<[String; 2]>
     }
     add("Tab", "$Exit");
     keys
+}
+
+/// Shows what of the player the chosen thing is about: the armour, the damage or neither.
+fn fill_state(layer: &mut Layer, things: &Things, holders: &Holders, view: &View) {
+    let card = format!("{BAR}.PlayerInfoCard_mc");
+    let stack = view.stack().filter(|_| !view.on_shelves);
+    let kind = stack.and_then(|stack| Some(things.item(stack.form)?.kind));
+    let (label, state) = match kind {
+        Some(Kind::Weapon | Kind::Ammo) => {
+            let weapon = things.held_weapon(holders).map(|(_, weapon)| weapon);
+            let damage = things.own_damage(weapon.as_ref());
+            ("Weapon", Some(("DamageValue", damage)))
+        }
+        Some(Kind::Armor) => {
+            let armor = things.players_armor(holders.worn.forms());
+            ("Armor", Some(("ArmorRatingValue", armor)))
+        }
+        _ => ("Default", None),
+    };
+    layer.change().go_to(&card, label, false);
+    if let Some((field, Some(value))) = state {
+        layer.say(&format!("{card}.{field}"), &number(value.round()));
+    }
+    // Only a game with hunger and cold has them.
+    for part in ["WarmthRatingLabel", "WarmthRatingValue"] {
+        layer.set_visible(&format!("{card}.{part}"), false);
+    }
+}
+
+fn fill_health(layer: &mut Layer, vitals: Option<&Vitals>) {
+    let health = vitals.and_then(|vitals| vitals.of(PLAYER_REFERENCE, Vital::Health));
+    let part = health.map_or(1.0, |pool| pool.part());
+    let meter = format!("{BAR}.PlayerInfoCard_mc.HealthRect.MeterInstance");
+    layer.change().go_to_frame(&meter, 0, false);
+    layer.set_part(&format!("{meter}.Meter_mc"), ["Empty", "Full"], part);
 }
 
 fn fill_bar(layer: &mut Layer, library: &Library, things: &Things, holders: &Holders, view: &View) {
