@@ -6,7 +6,8 @@
 //! its own grass takes over. Blocks of cells share one batch per kind of grass, for few draws.
 
 use super::{
-    GrassBatch, GrassFade, GrassInstance, GrassTerrain, drawn_slots, generation, grass_task_pool,
+    GrassBatch, GrassFade, GrassInstance, GrassMetrics, GrassTerrain, drawn_slots, generation,
+    grass_task_pool,
 };
 use crate::{
     config::EngineConfig,
@@ -139,6 +140,7 @@ pub(super) fn stream_clumps(
     origin: Res<RenderOrigin>,
     camera: Query<&Transform, With<StreamingCamera>>,
     mut far: ResMut<FarClumps>,
+    mut metrics: ResMut<GrassMetrics>,
 ) {
     // silent-ok: without a camera nothing is drawn.
     let Ok(camera) = camera.single() else {
@@ -224,6 +226,8 @@ pub(super) fn stream_clumps(
         .flat_map(|x| (low.y..=high.y).map(move |y| IVec2::new(x, y)))
         .filter(|block| wanted(*block, 0) && !far.blocks.contains_key(block))
         .collect();
+    // A picture waits for these blocks as it does for the grass nearby.
+    metrics.ready &= growing == 0 && missing.is_empty();
     missing.sort_by_key(|&block| (reach(block, center).0, block.x, block.y));
     for block in missing
         .into_iter()

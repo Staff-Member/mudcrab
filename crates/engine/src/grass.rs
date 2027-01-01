@@ -277,7 +277,9 @@ impl Plugin for GrassPlugin {
             .init_resource::<clumps::FarClumps>()
             .add_systems(
                 PostUpdate,
-                (stream_grass, clumps::stream_clumps).in_set(GrassStreaming),
+                (stream_grass, clumps::stream_clumps)
+                    .chain()
+                    .in_set(GrassStreaming),
             )
             .add_plugins(GrassRenderPlugin);
     }
@@ -803,6 +805,64 @@ mod tests {
                 let apart = f32::from(near.position[axis]) / 4.0 - f32::from(far.position[axis]);
                 assert!(apart.abs() <= 1.0, "a quarter of a unit at most");
             }
+        }
+    }
+
+    #[test]
+    fn clumps_come_up_on_distant_land_and_leave_when_it_is_too_far_away() {
+        let (mut app, _directory) = surface_streaming_app();
+        {
+            let mut config = app.world_mut().resource_mut::<EngineConfig>();
+            config.worldspace_id = 3;
+            assert_eq!(config.grass_clump_reach(), Some(12));
+        }
+        app.init_resource::<clumps::FarClumps>()
+            .add_systems(Update, clumps::stream_clumps);
+        let mut stand_at = |cells: f32| {
+            let world = app.world_mut();
+            world
+                .query_filtered::<&mut Transform, With<StreamingCamera>>()
+                .single_mut(world)
+                .unwrap()
+                .translation
+                .x = cells * CELL_SIZE;
+            let start = Instant::now();
+            loop {
+                app.update();
+                let world = app.world_mut();
+                let count = world
+                    .query_filtered::<&GrassBatch, With<GrassClumps>>()
+                    .iter(world)
+                    .count();
+                if (count == 1) == (cells < 12.0) || start.elapsed().as_secs() > 20 {
+                    return count;
+                }
+                std::thread::yield_now();
+            }
+        };
+        assert_eq!(stand_at(8.5), 1);
+        assert_eq!(stand_at(40.5), 0);
+    }
+
+    /// Prints what a block of real cells costs. Needs `GRASS_CACHE`, the path of a converted file.
+    #[test]
+    #[ignore = "needs converted game data"]
+    fn time_a_block_of_real_clumps() {
+        let path = std::env::var("GRASS_CACHE").unwrap();
+        let cache = GrassCache::open(std::path::Path::new(&path)).unwrap();
+        let config = EngineConfig {
+            grass: true,
+            ..EngineConfig::default()
+        };
+        for block in [IVec2::new(-2, -2), IVec2::new(0, 1), IVec2::new(0, -1)] {
+            let start = Instant::now();
+            let batches = clumps::grow(&cache, 60, block, &config, 16_384.0);
+            let tufts: usize = batches.iter().map(|batch| batch.instances.len()).sum();
+            let kinds = batches.len();
+            println!(
+                "{block}: {kinds} kinds, {tufts} tufts, {:?}",
+                start.elapsed()
+            );
         }
     }
 
