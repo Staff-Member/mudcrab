@@ -269,6 +269,10 @@ fn parts(
 type Unhung = (Without<SwingDoor>, Without<PendingAssetProfile>);
 
 /// Hangs the doors whose model has come.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a Bevy system: each argument is a resource or query it reads"
+)]
 fn hang(
     mut commands: Commands,
     facts: Res<Facts>,
