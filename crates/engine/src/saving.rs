@@ -92,7 +92,7 @@ struct Part {
     name: &'static str,
     take: Box<dyn Fn(&mut World) -> Result<Value, String> + Send + Sync>,
     /// Reads what was saved, and changes nothing before all of it could be read.
-    read: Box<dyn Fn(Value) -> Result<Put, String> + Send + Sync>,
+    read: Box<dyn Fn(Option<Value>) -> Result<Put, String> + Send + Sync>,
 }
 
 #[derive(Resource, Default)]
@@ -125,10 +125,10 @@ impl AppSavingExt for App {
     where
         T: Serialize + DeserializeOwned + Default + 'static,
     {
-        let read = move |value: Value| -> Result<Put, String> {
+        let read = move |value: Option<Value>| -> Result<Put, String> {
             let value: T = match value {
-                Value::Null => T::default(),
-                value => serde_json::from_value(value).map_err(|error| error.to_string())?,
+                None => T::default(),
+                Some(value) => serde_json::from_value(value).map_err(|error| error.to_string())?,
             };
             Ok(Box::new(move |world| put(world, value)))
         };
@@ -137,7 +137,7 @@ impl AppSavingExt for App {
             take: Box::new(move |world| {
                 let value = serde_json::to_value(take(world)).map_err(|error| error.to_string())?;
                 // A number that is none can be written and not read. Better no game than a broken one.
-                drop(read(value.clone())?);
+                drop(read(Some(value.clone()))?);
                 Ok(value)
             }),
             read: Box::new(read),
@@ -506,8 +506,8 @@ fn give_back(world: &mut World, mut saved: BTreeMap<String, Value>) -> Result<()
     let mut parts = world.resource_mut::<Parts>();
     let puts = (parts.known.iter())
         .map(|part| {
-            // silent-ok: a part that the game lacks begins as in a new game.
-            let value = saved.remove(part.name).unwrap_or_default();
+            // A part that the game lacks begins as in a new game.
+            let value = saved.remove(part.name);
             (part.read)(value).map_err(|error| format!("{}: {error}", part.name))
         })
         .collect::<Result<Vec<_>, _>>()?;
