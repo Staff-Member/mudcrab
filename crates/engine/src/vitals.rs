@@ -6,6 +6,7 @@
 use crate::{
     console::{AppConsoleExt, ConsoleCommand},
     papyrus_host::PLAYER_REFERENCE,
+    physics::Swimming,
     saving::AppSavingExt,
     sun::HourPasses,
     things::{LevelGained, Things},
@@ -225,7 +226,11 @@ impl Plugin for VitalsPlugin {
             .add_message::<HourPasses>()
             .add_systems(
                 Update,
-                (renew, pass.run_if(resource_exists::<Things>)).chain(),
+                (
+                    renew,
+                    (pass, breathe).chain().run_if(resource_exists::<Things>),
+                )
+                    .chain(),
             );
     }
 }
@@ -261,6 +266,32 @@ fn pass(things: Res<Things>, mut vitals: ResMut<Vitals>, time: Res<Time<Virtual>
     // Nobody looks at this for changes: it is different in nearly every frame.
     vitals.body(&things, PLAYER_REFERENCE, PLAYER_BASE);
     vitals.pass(time.delta_secs());
+}
+
+/// Seconds that the player can be under water, from half of 50 and 10 more, and the part of the
+/// whole health that every second after that costs (`fActorSwimBreathDamage`).
+const BREATH: f32 = 35.0;
+const DROWNS: f32 = 0.08;
+
+fn breathe(
+    things: Res<Things>,
+    swimming: Option<Res<Swimming>>,
+    time: Res<Time<Virtual>>,
+    mut vitals: ResMut<Vitals>,
+    mut held: Local<f32>,
+) {
+    if !swimming.is_some_and(|swimming| swimming.is_under()) {
+        *held = 0.0;
+        return;
+    }
+    *held += time.delta_secs();
+    if *held > BREATH {
+        let health = vitals.of(PLAYER_REFERENCE, Vital::Health);
+        let whole = health.map_or(0.0, |pool| pool.most);
+        let player = (PLAYER_REFERENCE, PLAYER_BASE);
+        let amount = whole * DROWNS * time.delta_secs();
+        vitals.take(&things, player, Vital::Health, amount);
+    }
 }
 
 /// What a record says about the strength of somebody: the three values and the skills.
