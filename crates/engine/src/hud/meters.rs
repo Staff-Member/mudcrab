@@ -86,6 +86,8 @@ pub(super) fn show_foe(foe: Res<Foe>, vitals: Option<Res<Vitals>>, mut screen: R
     let Some((name, part)) = health else { return };
     layer.set_part(&meter, ["Empty", "Full"], part);
     let brackets = format!("{meter}.BracketsInstance");
+    // The movie has the name and its frame unseen until somebody is struck.
+    layer.set_opacity(&brackets, 1.0);
     if layer.say(&format!("{brackets}.RolloverNameInstance"), name) {
         let letters = (name.chars().count() + 5) as f32;
         let frame = (letters * PER_LETTER) as usize;

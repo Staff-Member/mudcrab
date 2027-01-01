@@ -40,6 +40,11 @@ const USUAL_WIDTH: f32 = 35.0;
 const BLOCK: usize = 3;
 /// Seconds between two blows of somebody.
 const PAUSE: [f32; 2] = [0.4, 1.6];
+/// Seconds from the end of reeling to the next blow.
+///
+/// STAND-IN(#1321): that people draw again after a hit is unverified. Nothing else that is known
+/// brings them back into the fight.
+const AFTER_REELING: f32 = 0.6;
 /// Seconds that somebody takes to fall.
 const FALLS: f32 = 1.3;
 
@@ -65,6 +70,13 @@ pub struct Hands {
     drew: f32,
     /// Whether an arrow is on the string.
     nocked: bool,
+}
+
+impl Hands {
+    /// Whether an arrow is on the string of the drawn bow.
+    pub fn has_arrow(&self) -> bool {
+        self.nocked
+    }
 }
 
 /// Seconds that the button is down before a blow has power.
@@ -354,7 +366,7 @@ fn player_strikes(
     }
     let harm = strike_other(
         &things,
-        actor,
+        actor.base_form_id,
         weapon,
         hands.power.as_ref(),
         dice(&mut seed),
@@ -658,6 +670,13 @@ fn fight(
             behaving.send("WeapEquip");
             fighter.waits = 1.5;
             continue;
+        }
+        // Whoever reels does not end the blow, and stands as in peace afterwards. Drawing in the
+        // frame of the hit has no effect either.
+        if behaving.has("staggerStop") {
+            hunts.stays = false;
+            behaving.send("WeapEquip");
+            fighter.waits = fighter.waits.max(AFTER_REELING);
         }
         if behaving.has("attackStop") {
             hunts.stays = false;

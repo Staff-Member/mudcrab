@@ -93,6 +93,13 @@ impl Layer {
         })
     }
 
+    /// How much a part covers what is behind it, from 0 to 1.
+    pub fn set_opacity(&mut self, path: &str, opacity: f32) -> bool {
+        self.set(path, |node| {
+            std::mem::replace(&mut node.take().tint.times[3], opacity) != opacity
+        })
+    }
+
     /// Moves something to the side, in pixels of the stage.
     pub fn set_x(&mut self, path: &str, x: f32) -> bool {
         self.set(path, |node| {

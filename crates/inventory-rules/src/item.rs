@@ -238,7 +238,10 @@ mod tests {
                 value: 7,
                 weight: 0.5,
                 strength: (kind == Kind::Ammo).then_some(Strength::Damage(f32::from_bits(3))),
-                places: Places::default(),
+                places: match kind {
+                    Kind::Ammo => Places::QUIVER,
+                    _ => Places::default(),
+                },
                 is_heavy: None,
                 is_food: false,
                 is_poison: false,

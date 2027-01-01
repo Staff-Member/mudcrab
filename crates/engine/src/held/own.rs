@@ -42,6 +42,8 @@ struct Arms {
     camera: Option<Entity>,
     weapon: Option<(u32, Entity)>,
     hands: Option<Entity>,
+    /// The arrow on the string.
+    arrow: Option<Entity>,
 }
 
 /// The model of the hands, which is bound to the bones of the arms.
@@ -53,7 +55,7 @@ pub(super) fn build(app: &mut App) {
         .add_observer(bind_hands)
         .add_systems(
             Update,
-            (raise, show, hold)
+            (raise, show, hold, nock)
                 .chain()
                 .run_if(resource_exists::<Things>)
                 .run_if(resource_exists::<Hands>),
@@ -267,6 +269,41 @@ fn hold(
         };
         let model = (model, held, under_a_bone(), ChildOf(hand));
         arms.weapon = Some((form, commands.spawn(model).id()));
+    }
+}
+
+/// Shows the arrow between the moments in which the hand takes it and lets it go.
+fn nock(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    hands: Res<Hands>,
+    (things, holders): (Res<Things>, Res<Holders>),
+    mut arms: Query<&mut Arms>,
+) {
+    for mut arms in &mut arms {
+        match arms.arrow {
+            Some(arrow) if !hands.has_arrow() => {
+                commands.entity(arrow).despawn();
+                arms.arrow = None;
+            }
+            None if hands.has_arrow() => {
+                let bow = things.held_weapon(&holders);
+                let arrow = bow.and_then(|(_, bow)| things.arrow_for(&holders, bow.hold));
+                let model = arrow.and_then(|(_, arrow)| things.flight(arrow.projectile));
+                let (Some((_, model)), Some(hand)) = (model, arms.bones.get(HAND).copied()) else {
+                    continue;
+                };
+                let model = WorldAssetRoot(scene(&server, model));
+                let arrow = (
+                    Name::new("Nocked arrow"),
+                    model,
+                    under_a_bone(),
+                    ChildOf(hand),
+                );
+                arms.arrow = Some(commands.spawn(arrow).id());
+            }
+            _ => {}
+        }
     }
 }
 

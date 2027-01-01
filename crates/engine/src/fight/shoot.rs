@@ -27,6 +27,10 @@ const TALL: f32 = 130.0;
 /// STAND-IN(#1321): the time of the game is unverified.
 const STAYS: f32 = 60.0;
 
+/// How long an arrow is, from the place of its model to the tip, and how deep it sinks in.
+const LENGTH: f32 = 58.0;
+const SINKS: f32 = 12.0;
+
 /// An arrow on its way or in a wall.
 #[derive(Component)]
 pub(super) struct Arrow {
@@ -226,7 +230,7 @@ pub(super) fn fly(
             }
             commands.entity(entity).despawn();
         } else if let Some(wall) = wall {
-            place.translation = from + way * wall;
+            place.translation = from + way * wall - *ahead * (LENGTH - SINKS);
             arrow.stays = Some(STAYS);
         } else if arrow.flown > arrow.flight.range {
             commands.entity(entity).despawn();

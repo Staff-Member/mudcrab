@@ -119,6 +119,7 @@ mod tests {
         worn.take_off(6);
         let mut held = Inventory::default();
         held.add(7, 1, None);
+        held.add(9, 1, None);
         assert!(!worn.keep(&held));
         held.take(7, 1, None);
         assert!(worn.keep(&held));
