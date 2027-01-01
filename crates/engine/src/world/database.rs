@@ -1348,19 +1348,19 @@ const HAS_DISTANT_MODEL: u32 = 0x8000;
 /// Smaller objects are a few pixels wide beyond the loaded cells.
 const DETAIL_SIZE: f32 = 200.0;
 
-/// Whether each static object has a distant model.
+/// Whether each static object has a distant model. One without flags is left out.
 fn with_distant_model(tables: &WorldTables) -> TableResult<HashMap<u32, bool>> {
     let Some(statics) = tables.optional("statics") else {
         return Ok(HashMap::new());
     };
     let [id, flags] = statics.columns(["id", "flags"])?;
-    statics
-        .rows()
-        .map(|row| {
-            let flags: Option<u32> = row.at(flags)?;
-            Ok((row.at(id)?, flags.unwrap_or(0) & HAS_DISTANT_MODEL != 0))
-        })
-        .collect()
+    let mut distant = HashMap::new();
+    for row in statics.rows() {
+        if let Some(flags) = row.at::<Option<u32>>(flags)? {
+            distant.insert(row.at(id)?, flags & HAS_DISTANT_MODEL != 0);
+        }
+    }
+    Ok(distant)
 }
 
 /// Whether nothing stands for this object from afar, though it is big enough to be seen. Roads have
@@ -1551,16 +1551,14 @@ fn worker(
         cities: city::read_or_none(tables.as_deref().map_err(String::as_str)),
         real_cities,
     };
-    let distant = tables
-        .as_deref()
-        .ok() // silent-ok: every cell request reports files that do not open.
-        .map(|tables| {
-            with_distant_model(tables).unwrap_or_else(|error| {
-                bevy::log::warn!("no distant details, their records are unusable: {error}");
-                HashMap::new()
-            })
-        })
-        .unwrap_or_default();
+    let distant = match &tables {
+        Ok(tables) => with_distant_model(tables).unwrap_or_else(|error| {
+            bevy::log::warn!("no distant details, their records are unusable: {error}");
+            HashMap::new()
+        }),
+        // silent-ok: every cell request reports files that do not open.
+        Err(_) => HashMap::new(),
+    };
     while let Ok(request) = requests.recv() {
         match request {
             DatabaseRequest::Shutdown => break,
@@ -2701,10 +2699,11 @@ pub(crate) mod tests {
         let detail = |row: &ReferenceRow| is_detail(row, &distant);
         let rock = row(1, "STAT", "Landscape\\Rocks\\RockL01.nif", 100.0);
         assert!(detail(&rock));
-        assert!(detail(&row(3, "MSTT", "Clutter/Banner01.nif", 100.0)));
+        assert!(detail(&row(1, "MSTT", "Clutter/Banner01.nif", 100.0)));
         for other in [
             row(1, "STAT", "Landscape\\Rocks\\RockL01.nif", 99.0),
             row(2, "STAT", "Landscape\\Rocks\\RockL01.nif", 100.0),
+            row(3, "STAT", "Landscape\\Rocks\\RockL01.nif", 100.0),
             row(4, "STAT", "Landscape\\Rocks\\RockL01.nif", 100.0),
             row(1, "STAT", "Landscape/Roads/RoadChunkM04.nif", 100.0),
             row(1, "TREE", "Landscape\\Plants\\Shrub.nif", 100.0),
