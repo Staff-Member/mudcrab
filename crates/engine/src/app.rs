@@ -862,7 +862,11 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             crate::terrain_upload::TerrainUploadPlugin,
             crate::mesh_preparation_retry::MeshPreparationRetryPlugin,
             crate::mesh_residency_audit::MeshResidencyAuditPlugin,
-            (SkyPlugin, crate::clouds::CloudsPlugin),
+            (
+                SkyPlugin,
+                crate::clouds::CloudsPlugin,
+                crate::sky_bodies::SkyBodiesPlugin,
+            ),
             SkyrimCinematicPostPlugin,
             ConsolePlugin,
             crate::console_selection::ConsoleSelectionPlugin,

@@ -2,8 +2,9 @@
 
 The engine draws Skyrim's daytime sky as a gradient dome around the world camera and fogs the
 world to meet it (`crates/engine/src/sky.rs`, `crates/engine/src/shaders/sky.wgsl`). The
-weather's cloud layers are drawn over the dome (`crates/engine/src/clouds.rs`). There are no sun,
-moons or stars yet, and the weather does not change.
+weather's cloud layers are drawn over the dome (`crates/engine/src/clouds.rs`). The sun, its glare,
+the moons and the stars are drawn between the two (`crates/engine/src/sky_bodies.rs`). The weather
+changes by region and climate (`crates/engine/src/weather.rs`).
 
 ## What vanilla does
 
@@ -147,11 +148,10 @@ that finding: verified, inferred or unverified.
 
 ## Not yet
 
-- Weather selection and weather transitions: the active weather is the fixed `SkyrimClear`, and the
-  transition factor is always 1. The sun and ambient light colours, the image space and the water
-  multiplier do not follow the weather's time-of-day slots yet. External emittance (#242) already stores
-  its sources' colours at sunrise, day, sunset and night, and the engine applies the day colour.
-- Stars, sun and glare, moons and aurora. For the clouds: the blend between two weathers, the
-  lightning flash.
+- The glare of the sun after the composite, with a size that follows how much of the disc is
+  hidden: it is drawn with the sky and cut by the land (STAND-IN #891).
+- The climate's own star model, and the sizes and speeds of the moons and stars from the loaded
+  plugins: `sky_bodies.rs` has the values of `Skyrim.esm`.
+- Aurora, lightning, rain and snow, and weather that scripts ask for.
 - A calibrated sky brightness against lit surfaces; the scale is 1.0 until it is measured on
   reference screenshots.

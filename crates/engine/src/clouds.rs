@@ -299,10 +299,10 @@ enum CloudModel {
 }
 
 #[derive(Debug, Clone)]
-struct LayerShape {
-    layer: u8,
-    mesh: Handle<Mesh>,
-    transform: Transform,
+pub(crate) struct LayerShape {
+    pub layer: u8,
+    pub mesh: Handle<Mesh>,
+    pub transform: Transform,
 }
 
 /// The layers a dome was built for. A weather with other layers replaces them.
@@ -456,8 +456,8 @@ fn parents_first(children: &[Vec<usize>]) -> Result<Vec<(usize, Option<usize>)>,
     Ok(order)
 }
 
-/// Every cloud shape of the model with its transform under the sky root.
-fn layer_shapes(
+/// Every shape of a sky model with its transform under the sky root.
+pub(crate) fn layer_shapes(
     gltf: &Gltf,
     nodes: &Assets<GltfNode>,
     gltf_meshes: &Assets<GltfMesh>,
@@ -543,7 +543,8 @@ fn layer_shapes(
     Ok(shapes)
 }
 
-fn cloud_texture(server: &AssetServer, path: &str) -> Handle<Image> {
+/// A texture of the sky, as its stored bytes.
+pub(crate) fn cloud_texture(server: &AssetServer, path: &str) -> Handle<Image> {
     server
         .load_builder()
         .with_settings(|settings: &mut ImageLoaderSettings| {

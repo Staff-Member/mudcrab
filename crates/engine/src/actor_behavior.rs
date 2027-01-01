@@ -270,7 +270,7 @@ impl Kinds {
                     None
                 }
             };
-            // Nobody else fills this slot.
+            // silent-ok: nobody else fills this slot.
             let _ = result.set(kind);
         };
         AsyncComputeTaskPool::get().spawn(read).detach();

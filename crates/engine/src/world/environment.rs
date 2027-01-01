@@ -189,6 +189,16 @@ impl Weather {
         self.colors.get(&(color_type.to_owned(), time)).copied()
     }
 
+    /// How fast the wind is, from 0 to 1.
+    pub fn wind_speed(&self) -> Option<f32> {
+        self.data.wind_speed.map(|speed| f32::from(speed) / 255.0)
+    }
+
+    /// How strong the glare of the sun is, from 0 to 1. A weather without the byte has none.
+    pub fn sun_glare(&self) -> f32 {
+        f32::from(self.data.sun_glare.unwrap_or(0)) / 255.0
+    }
+
     /// The published cloud layers in layer order, disabled ones included.
     pub fn cloud_layers(&self) -> &[CloudLayer] {
         &self.clouds
@@ -255,6 +265,9 @@ impl Weather {
                 }
             }
         }
+        if let (Some(from), Some(to)) = (self.data.sun_glare, next.data.sun_glare) {
+            mixed.data.sun_glare = Some(mix([from; 3], [to; 3])[0]);
+        }
         mixed.fog = self.fog.turning_to(&next.fog, share.clamp(0.0, 1.0));
         mixed
     }
@@ -278,6 +291,34 @@ pub struct ImageSpace {
     pub tint_amount: Option<f32>,
     pub tint: Option<[f32; 3]>,
     pub depth_of_field: [Option<f32>; 4],
+}
+
+/// The weather that shows, for whoever turns one into another.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ShownWeather<'w> {
+    catalog: Option<ResMut<'w, EnvironmentCatalog>>,
+}
+
+impl ShownWeather<'_> {
+    pub fn catalog(&self) -> Option<&EnvironmentCatalog> {
+        self.catalog.as_deref()
+    }
+
+    /// Shows a weather, or its look while it changes.
+    pub fn show(&mut self, id: u32, look: Option<Weather>) {
+        if let Some(catalog) = &mut self.catalog {
+            catalog.show_weather(id, look);
+        }
+    }
+}
+
+/// What a climate says of the sun and the moons (`FNAM`, `GNAM` and the last byte of `TNAM`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClimateBodies {
+    pub sun: Option<String>,
+    pub glare: Option<String>,
+    /// Bit 7 is Masser and bit 6 Secunda; the rest is how many days a phase lasts.
+    pub moons: u8,
 }
 
 /// One entry of a climate's weather list (`WLST`).
@@ -307,6 +348,7 @@ pub struct EnvironmentCatalog {
     image_spaces: HashMap<u32, ImageSpace>,
     climate_weathers: HashMap<u32, Vec<ClimateWeather>>,
     sun_timings: HashMap<u32, crate::sun::SunTiming>,
+    climate_bodies: HashMap<u32, ClimateBodies>,
     parent_worlds: HashMap<u32, u32>,
     /// The pack's winning sun GMSTs in `sun::SUN_KEYS` order; `None` where the pack has none.
     sun_settings: [Option<f32>; 5],
@@ -620,6 +662,21 @@ impl EnvironmentCatalog {
             &mut startup_diagnostics,
         );
         let sun_timings = read_sun_timings(connection, &mut startup_diagnostics);
+        let climate_bodies = read_rows(
+            connection,
+            "SELECT id, sun_texture, sun_glare_texture, moon_phase FROM climates",
+            "climates",
+            |row| {
+                let bodies = ClimateBodies {
+                    sun: row.get(1)?,
+                    glare: row.get(2)?,
+                    // A climate without the byte has no moons.
+                    moons: row.get::<_, Option<u8>>(3)?.unwrap_or(0),
+                };
+                Ok((row.get::<_, u32>(0)?, bodies))
+            },
+            &mut startup_diagnostics,
+        );
         let sun_settings = read_sun_settings(connection, &mut startup_diagnostics);
         let (game_hour, timescale) = read_clock_globals(connection);
         let weathers = read_weathers(connection, &mut startup_diagnostics);
@@ -700,6 +757,7 @@ impl EnvironmentCatalog {
             image_spaces,
             climate_weathers,
             sun_timings,
+            climate_bodies: climate_bodies.into_iter().collect(),
             parent_worlds,
             sun_settings,
             startup_diagnostics,
@@ -859,6 +917,11 @@ impl EnvironmentCatalog {
     /// Authored TNAM in ten-minute units, absent for incomplete or invalid climates.
     pub fn sun_timing(&self, climate_id: u32) -> Option<crate::sun::SunTiming> {
         self.sun_timings.get(&climate_id).copied()
+    }
+
+    /// The sun and the moons of a climate.
+    pub fn climate_bodies(&self, climate_id: u32) -> Option<&ClimateBodies> {
+        self.climate_bodies.get(&climate_id)
     }
 
     /// Winning GMST sun settings in `sun::SUN_KEYS` order. A key the pack lacks stays `None`;

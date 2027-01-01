@@ -98,6 +98,7 @@ mod shader_validation;
 pub mod shots;
 pub mod skin_material;
 pub mod sky;
+pub mod sky_bodies;
 pub mod skyrim_ini;
 mod startup_cover;
 pub mod streaming;

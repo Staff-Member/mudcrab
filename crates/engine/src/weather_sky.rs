@@ -49,7 +49,7 @@
 use crate::sky::{FogRamp, SkyPalette, WeatherLighting};
 use crate::sun::SunTiming;
 use crate::world::environment::{EnvironmentCatalog, TimeOfDay, Weather};
-use bevy::prelude::Color;
+use bevy::prelude::{Color, Vec3};
 
 /// `SkyrimClear` (`WTHR` 0x0000081A). The engine's sky has always been this weather. Retail picks
 /// the weather from the climate and region weather lists, which the engine does not simulate.
@@ -303,10 +303,25 @@ pub struct WeatherSky {
     image_spaces: [Option<u32>; 4],
     /// The speed of the wind, from 0 to 1.
     pub wind: Option<f32>,
+    /// The colours of the sun, its glare, the moons and the stars, in the order of the day parts.
+    bodies: [[[u8; 3]; 4]; 4],
+    /// How strong the glare of the sun is, from 0 to 1.
+    glare: f32,
     /// The cloud layers the weather shows. Empty for a pack without `weather_cloud_layers`.
     pub clouds: Vec<crate::clouds::CloudLook>,
     /// Shown layers whose texture path is unsafe, so they are not drawn.
     pub refused_clouds: Vec<u8>,
+}
+
+/// The colours of what shines in the sky, as record bytes / 255.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyColours {
+    pub sun: Vec3,
+    pub glare: Vec3,
+    pub moon: Vec3,
+    pub stars: Vec3,
+    /// How strong the glare is, from 0 to 1.
+    pub glare_share: f32,
 }
 
 impl WeatherSky {
@@ -387,7 +402,11 @@ impl WeatherSky {
             lighting,
             lighting_omissions,
             image_spaces: weather.image_spaces,
-            wind: (weather.data.wind_speed).map(|speed| f32::from(speed) / 255.0),
+            wind: weather.wind_speed(),
+            // A body without a colour is not drawn.
+            bodies: ["sun", "sun_glare", "moon_glare", "stars"]
+                .map(|name| TimeOfDay::ALL.map(|time| weather.color(name, time).unwrap_or([0; 3]))),
+            glare: weather.sun_glare(),
             clouds,
             refused_clouds,
         })
@@ -414,8 +433,29 @@ impl WeatherSky {
             lighting_omissions: Vec::new(),
             image_spaces: [None; 4],
             wind: None,
+            bodies: [[[0; 3]; 4]; 4],
+            glare: 0.0,
             clouds,
             refused_clouds: Vec::new(),
+        }
+    }
+
+    /// The colours of the sun, the moons and the stars at a game hour.
+    pub fn body_colours(&self, hour: f64) -> BodyColours {
+        let weights = self.slot_weights_at(hour);
+        let [sun, glare, moon, stars] = self.bodies.map(|slots| {
+            let parts = slots.iter().zip(weights);
+            parts
+                .map(|(rgb, weight)| Vec3::from(rgb.map(f32::from)) / 255.0 * weight)
+                .sum::<Vec3>()
+                .min(Vec3::ONE)
+        });
+        BodyColours {
+            sun,
+            glare,
+            moon,
+            stars,
+            glare_share: self.glare,
         }
     }
 

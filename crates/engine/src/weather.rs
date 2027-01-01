@@ -16,7 +16,7 @@ use crate::{
     weather_sky::WeatherSky,
     world::{
         components::{CELL_SIZE, StreamingCamera},
-        environment::{EnvironmentCatalog, Weather},
+        environment::{EnvironmentCatalog, ShownWeather, Weather},
     },
 };
 use bevy::prelude::*;
@@ -243,15 +243,13 @@ fn choose(
 fn turn(
     mut sky: ResMut<Sky>,
     clock: Option<Res<GameClock>>,
-    catalog: Option<ResMut<EnvironmentCatalog>>,
+    mut shown: ShownWeather,
     source: Option<ResMut<SceneGradeSource>>,
     image_space: Option<ResMut<RetailImageSpaceInputs>>,
     space: Option<Res<ActiveSpace>>,
     config: Res<EngineConfig>,
 ) {
-    let (Some(clock), Some(mut catalog), Some(mut source), Some(space)) =
-        (clock, catalog, source, space)
-    else {
+    let (Some(clock), Some(mut source), Some(space)) = (clock, source, space) else {
         return;
     };
     if sky.wish.is_none() && sky.turn.is_none() {
@@ -259,6 +257,9 @@ fn turn(
     }
     let now = hours(&clock);
     if let Some((id, at_once)) = sky.wish.take() {
+        let Some(catalog) = shown.catalog() else {
+            return;
+        };
         let Some(next) = catalog.weather(id) else {
             warn!("there is no weather {id:08X}");
             return;
@@ -281,8 +282,11 @@ fn turn(
                 began: now,
                 hours: CHANGE.0 + (CHANGE.1 - CHANGE.0) * pace,
             });
-        catalog.show_weather(id, None);
+        shown.show(id, None);
     }
+    let Some(catalog) = shown.catalog() else {
+        return;
+    };
     let id = catalog.shown_weather_id();
     let Some(next) = catalog.weather(id).cloned() else {
         return;
@@ -311,7 +315,7 @@ fn turn(
         image_space.weather_transition = before.clone();
     }
     source.turning = before;
-    catalog.show_weather(id, mixed);
+    shown.show(id, mixed);
     if share >= 1.0 {
         sky.turn = None;
     }
@@ -319,29 +323,25 @@ fn turn(
 
 /// `fw` and `sw`: a weather by its number or its name.
 fn command(name: &'static str, short: &'static str, at_once: bool) -> ConsoleCommand {
-    ConsoleCommand {
-        name,
-        short: Some(short),
-        usage: "<weather: form ID or editor ID>",
-        help: if at_once {
-            "show a weather at once"
-        } else {
-            "turn slowly to a weather"
-        },
-        handler: Box::new(move |world, args| {
-            let [wanted] = args else {
-                return Err("name one weather by its form ID or editor ID".to_owned());
-            };
-            let catalog = world.get_resource::<EnvironmentCatalog>();
-            let catalog = catalog.ok_or("there is no world with weather")?;
-            let id = catalog
-                .weather_named(wanted)
-                .ok_or_else(|| format!("there is no weather {wanted}"))?;
-            let now = world.get_resource::<GameClock>().map_or(0.0, hours);
-            let sky = world.get_resource_mut::<Sky>();
-            let mut sky = sky.ok_or("the weather does not change in this run")?;
-            (sky.wish, sky.began) = (Some((id, at_once)), now);
-            Ok(format!("the weather becomes {id:08X}"))
-        }),
-    }
+    let help = if at_once {
+        "show a weather at once"
+    } else {
+        "turn slowly to a weather"
+    };
+    let run = move |world: &mut World, args: &[&str]| {
+        let [wanted] = args else {
+            return Err("name one weather by its form ID or editor ID".to_owned());
+        };
+        let catalog = world.get_resource::<EnvironmentCatalog>();
+        let catalog = catalog.ok_or("there is no world with weather")?;
+        let id = catalog
+            .weather_named(wanted)
+            .ok_or_else(|| format!("there is no weather {wanted}"))?;
+        let now = world.get_resource::<GameClock>().map_or(0.0, hours);
+        let sky = world.get_resource_mut::<Sky>();
+        let mut sky = sky.ok_or("the weather does not change in this run")?;
+        (sky.wish, sky.began) = (Some((id, at_once)), now);
+        Ok(format!("the weather becomes {id:08X}"))
+    };
+    ConsoleCommand::new(name, "<weather: form ID or editor ID>", help, run).with_short(short)
 }
