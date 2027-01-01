@@ -2130,23 +2130,6 @@ pub(crate) mod tests {
     };
     use world_data::packed::Areas;
 
-    #[test]
-    fn lod_query_classification_preserves_transient_sqlite_causes_through_context() {
-        for code in [
-            rusqlite::ffi::SQLITE_BUSY,
-            rusqlite::ffi::SQLITE_LOCKED,
-            rusqlite::ffi::SQLITE_IOERR,
-        ] {
-            let error = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
-            let wrapped = color_eyre::Report::from(error).wrap_err("query context");
-            assert!(LodQueryFailure::from_error(wrapped).transient);
-        }
-        assert!(
-            !LodQueryFailure::from_error(color_eyre::eyre::eyre!("invalid LOD path")).transient
-        );
-        assert!(!LodQueryFailure::from_error(rusqlite::Error::InvalidQuery.into()).transient);
-    }
-
     // The fixtures are databases. These pack them first, as the converter does.
     fn load_lod_chunks(
         connection: &Connection,

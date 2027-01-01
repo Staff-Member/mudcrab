@@ -30,8 +30,10 @@ pub fn build_identity(tables: &WorldTables) -> Result<Option<String>> {
         builds.len() <= 1,
         "lod_build has multiple core build identities"
     );
-    let row = builds.rows().next();
-    let identity = row.map(|row| row.get("build_identity")).transpose();
+    let identity = builds.column("build_identity").and_then(|column| {
+        let row = builds.rows().next();
+        row.map(|row| row.at(column)).transpose()
+    });
     identity.wrap_err("reading core build identity from lod_build")
 }
 

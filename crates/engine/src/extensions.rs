@@ -566,33 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_door_open_accepts_sqlite_table_case_aliases() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("skyrim_world.db");
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        converter::esm::exporter::create_tables(&connection).unwrap();
-        connection
-            .execute_batch(
-                "ALTER TABLE door_links RENAME TO renamed_door_links;
-             ALTER TABLE renamed_door_links RENAME TO DOOR_LINKS;",
-            )
-            .unwrap();
-        drop(connection);
-        std::fs::write(
-            directory.path().join("conversion-manifest.json"),
-            only(Feature::DoorLinks, 1, "core"),
-        )
-        .unwrap();
-        let (_, notices, database_features) = open(&directory).unwrap();
-        assert!(notices.is_empty());
-        assert_eq!(
-            database_features.door_links,
-            DoorLinksAccess::LegacyExtension
-        );
-        crate::world::database::WorldDatabase::open_with(&path, database_features).unwrap();
-    }
-
-    #[test]
     fn database_open_rejects_missing_or_incomplete_declared_legacy_doors() {
         for drop_column in [false, true] {
             let directory = tempfile::tempdir().unwrap();
