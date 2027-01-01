@@ -215,7 +215,7 @@ impl Game {
             .add_message::<PlayerMoved>()
             .add_message::<ObjectiveNotice>()
             .add_message::<ScriptMoved>()
-            .add_plugins(BagPlugin)
+            .add_plugins((BagPlugin, PicksPlugin))
             .add_systems(
                 Update,
                 (

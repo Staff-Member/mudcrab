@@ -136,6 +136,7 @@ mod tests {
         Race {
             start,
             heals: [0.7, 3.0, 5.0],
+            mass: 1.0,
             unarmed_damage: 4.0,
             unarmed_reach: 96.0,
             skills,

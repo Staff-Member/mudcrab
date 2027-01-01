@@ -11,11 +11,12 @@ use super::{
 use crate::{
     actor_behavior::Behaving,
     actors::Actor,
+    papyrus_host::PLAYER_REFERENCE,
     physics::{PlayerBody, WalkState},
     routines::{Hunts, to_game, to_render},
     streaming::RenderOrigin,
     things::{Holders, Things},
-    vitals::{PLAYER_BASE, PLAYER_REFERENCE, Vital, Vitals},
+    vitals::{PLAYER_BASE, Vital, Vitals},
     world::components::FormId,
 };
 use bevy::prelude::*;
