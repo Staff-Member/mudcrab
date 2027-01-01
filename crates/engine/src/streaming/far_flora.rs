@@ -163,7 +163,11 @@ pub(super) fn update<const KIND: u8>(
         };
         reading -= 1;
         let key = key(cell);
-        let models = drawn_here(rows, catalog.large_references.members.get(&key));
+        // A square with an unknown large reference keeps its distant copies and draws none of the
+        // large ones itself. Those without a distant copy would be missing until the cell loads.
+        let blocked = KIND == DETAILS && catalog.keeps_distant_copies(key);
+        let large = catalog.large_references.members.get(&key);
+        let models = drawn_here(rows, large.filter(|_| !blocked));
         if models.is_empty() {
             flora.cells.insert(cell, Cell::Without);
             continue;

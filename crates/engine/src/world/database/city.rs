@@ -196,6 +196,69 @@ pub(super) fn all_large_references(
     changed
 }
 
+/// The squares that have to change from stand-ins to the real city at the same moment: a stand-in
+/// of one covers pieces of the real city in the others. Half a castle would be seen otherwise.
+pub(super) fn squares_that_change_together(
+    shown: &[(CellKey, Vec<ReferenceRow>)],
+    cities: &Cities,
+    reader: &mut Cells,
+) -> Vec<Vec<CellKey>> {
+    let mut groups: Vec<Vec<CellKey>> = Vec::new();
+    for &(key, _) in shown {
+        let Some(square) = square(key, cities) else {
+            continue;
+        };
+        let own = match reader.large_references(key, 0) {
+            Ok(own) => own,
+            Err(error) => {
+                bevy::log::warn!(?key, "the stand-ins here are unknown: {error:#}");
+                continue;
+            }
+        };
+        let stand_ins: Vec<_> = own
+            .references
+            .iter()
+            .filter(|row| is_stand_in(row, square.folder))
+            .collect();
+        let covered = shown.iter().filter(|(other, rows)| {
+            *other != key
+                && rows.iter().any(|row| {
+                    path_in(row, square.folder).is_some()
+                        && stand_ins.iter().any(|stand_in| covers(stand_in, row))
+                })
+        });
+        let mut group: Vec<_> = covered.map(|(other, _)| *other).collect();
+        if group.is_empty() {
+            continue;
+        }
+        group.push(key);
+        groups.retain(|known| {
+            let apart = known.iter().all(|key| !group.contains(key));
+            if !apart {
+                let new: Vec<_> = known
+                    .iter()
+                    .filter(|key| !group.contains(key))
+                    .copied()
+                    .collect();
+                group.extend(new);
+            }
+            apart
+        });
+        groups.push(group);
+    }
+    groups
+}
+
+/// Whether an object stands within the ground plan of a model.
+fn covers(model: &ReferenceRow, object: &ReferenceRow) -> bool {
+    let [x, y] = [0, 1].map(|axis| object.position[axis] - model.position[axis]);
+    let (sin, cos) = model.rotation[2].sin_cos();
+    let inside = |at: f32, axis: usize| {
+        (model.bounds_min[axis]..=model.bounds_max[axis]).contains(&(at / model.scale))
+    };
+    model.bounds_valid && inside(x * cos - y * sin, 0) && inside(x * sin + y * cos, 1)
+}
+
 fn squares_of(tables: &WorldTables, city: u32) -> TableResult<BTreeSet<(i32, i32)>> {
     let mut squares = BTreeSet::new();
     for cell in tables.table("cells")?.rows_where("worldspace_id", city)? {
@@ -532,6 +595,57 @@ mod tests {
             )
             .unwrap();
         path
+    }
+
+    #[test]
+    fn a_stand_in_covers_what_stands_on_its_turned_ground_plan() {
+        let mut castle = row(1, "STAT", "castleLOD.nif", 1000.0);
+        castle.bounds_valid = true;
+        castle.bounds_min = [-100.0, -10.0, 0.0];
+        castle.bounds_max = [100.0, 10.0, 0.0];
+        let at = |x: f32, y: f32| {
+            let mut tower = row(2, "STAT", "tower.nif", x);
+            tower.position[1] = y;
+            tower
+        };
+        assert!(covers(&castle, &at(1090.0, 0.0)));
+        assert!(!covers(&castle, &at(1000.0, 90.0)));
+        castle.rotation[2] = std::f32::consts::FRAC_PI_2;
+        assert!(!covers(&castle, &at(1090.0, 0.0)));
+        assert!(covers(&castle, &at(1000.0, 90.0)));
+    }
+
+    #[test]
+    fn squares_under_one_stand_in_change_together() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = database(folder.path());
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "UPDATE statics SET bounds_min_x=-2000, bounds_max_x=6000, bounds_min_y=-2000,
+                    bounds_max_y=2000 WHERE id=1;
+                 INSERT INTO cells VALUES (14, 61, 3, -3);
+                 INSERT INTO \"references\" VALUES (25,14,2,12500,-12200,50,0,0,0,1);
+                 INSERT INTO exterior_spatial VALUES
+                    (25,12500,12500,-12200,-12200,50,50,14,61);
+                 INSERT INTO large_references VALUES (61,3,-3,25);",
+            )
+            .unwrap();
+        let mut reader = Cells::open(&path, Default::default()).unwrap();
+        let tables = world_data::tables::open(&path).unwrap();
+        let cities = read_or_none(Ok(&tables));
+        let shown = all_large_references(&cities, &tables, &mut reader);
+        let groups = squares_that_change_together(&shown, &cities, &mut reader);
+        assert_eq!(groups.len(), 1);
+        let mut squares: Vec<_> = groups[0]
+            .iter()
+            .map(|key| match key {
+                CellKey::Exterior { grid_x, grid_y, .. } => (*grid_x, *grid_y),
+                CellKey::Interior(_) => unreachable!(),
+            })
+            .collect();
+        squares.sort_unstable();
+        assert_eq!(squares, [(2, -3), (3, -3)]);
     }
 
     #[test]

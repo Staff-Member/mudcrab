@@ -820,12 +820,29 @@ impl AssetCatalog {
         self.water_noise.get(&form_id)
     }
 
+    /// Whether an unknown large reference keeps the distant copies of a square.
+    pub(crate) fn keeps_distant_copies(&self, key: CellKey) -> bool {
+        self.large_references.omissions(key) != 0
+    }
+
+    /// The squares that change from distant copies to real models only together with this one.
+    pub(crate) fn squares_changing_with(&self, key: CellKey) -> &[CellKey] {
+        self.large_references
+            .together
+            .get(&key)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a square has large references.
+    pub(crate) fn has_large_references(&self, key: CellKey) -> bool {
+        self.large_references.members.contains_key(&key)
+    }
+
     /// Counts the real buildings of the cities among the large references of the world around them,
     /// as [`WorldDatabase::show_real_cities`] sends them.
     pub(crate) fn show_real_cities(&mut self, path: &Path, features: WorldDatabaseFeatures) {
-        let members = &mut self.large_references.members;
         // A world that does not promote its large references gets none from the city either.
-        if members.is_empty() {
+        if self.large_references.members.is_empty() {
             return;
         }
         let opened = world_data::tables::open(path)
@@ -838,13 +855,15 @@ impl AssetCatalog {
             }
         };
         let cities = city::read_or_none(Ok(&tables));
-        for (key, rows) in city::all_large_references(&cities, &tables, &mut cells) {
-            if rows.is_empty() {
-                // Its stand-ins are gone, and nothing large took their place.
-                members.remove(&key);
-            } else {
-                members.insert(key, rows.iter().map(|row| row.form_id).collect());
+        let shown = city::all_large_references(&cities, &tables, &mut cells);
+        for group in city::squares_that_change_together(&shown, &cities, &mut cells) {
+            for &key in &group {
+                self.large_references.together.insert(key, group.clone());
             }
+        }
+        for (key, rows) in shown {
+            let shown = rows.iter().map(|row| row.form_id).collect();
+            self.large_references.show_city(key, shown);
         }
     }
 
@@ -2102,6 +2121,8 @@ fn is_canonical_sha256(value: &str) -> bool {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct LargeReferenceIndex {
     pub(crate) members: HashMap<CellKey, HashSet<u32>>,
+    /// Squares that change from distant copies to real models only together, under each of them.
+    together: HashMap<CellKey, Vec<CellKey>>,
     bucket_omissions: HashMap<CellKey, usize>,
     world_omissions: HashMap<u32, usize>,
     unlocated_omissions: usize,
@@ -2123,6 +2144,20 @@ impl LargeReferenceIndex {
                     .unwrap_or(0),
             )
             .saturating_add(self.unlocated_omissions)
+    }
+
+    /// Takes over what the real city shows in a square. An unknown member keeps the distant copies
+    /// of other squares, but here those copies are the stand-ins of the city: with them in one
+    /// square and real houses in the next, a building across both is cut in half.
+    fn show_city(&mut self, key: CellKey, shown: HashSet<u32>) {
+        // silent-ok: a square without an entry has no large references.
+        let before = self.members.remove(&key).unwrap_or_default();
+        if before != shown {
+            self.bucket_omissions.remove(&key);
+        }
+        if !shown.is_empty() {
+            self.members.insert(key, shown);
+        }
     }
 
     fn omit(&mut self, worldspace_id: u32, key: Option<CellKey>, count: usize) {
@@ -2779,6 +2814,23 @@ pub(crate) mod tests {
         assert_eq!(rows.references.len(), 1);
         assert_eq!(rows.references[0].form_id, 31);
         assert_eq!(rows.references[0].cell_id, 99);
+    }
+
+    #[test]
+    fn a_square_with_the_real_city_does_not_wait_for_an_unknown_large_reference() {
+        let (city, hill) = (rnam_cell(60, 7, 0), rnam_cell(60, 8, 0));
+        let mut index = LargeReferenceIndex::default();
+        for key in [city, hill] {
+            index.members.insert(key, HashSet::from([1, 2]));
+            index.omit(60, Some(key), 1);
+        }
+        index.show_city(city, HashSet::from([1, 12]));
+        index.show_city(hill, HashSet::from([1, 2]));
+        assert_eq!(index.omissions(city), 0);
+        assert_eq!(index.members[&city], HashSet::from([1, 12]));
+        assert_eq!(index.omissions(hill), 1, "the city changes nothing here");
+        index.show_city(city, HashSet::new());
+        assert!(!index.members.contains_key(&city));
     }
 
     #[test]

@@ -772,7 +772,24 @@ pub(super) fn resolve_visibility(
             }
             _ => false,
         };
-        let in_large_grid = in_window(key, large.window, large.grid_radius);
+        let group = catalog.squares_changing_with(key);
+        let all_in_grid = group
+            .iter()
+            .all(|&key| in_window(key, large.window, large.grid_radius));
+        let in_large_grid = in_window(key, large.window, large.grid_radius) && all_in_grid;
+        // The others stand, or are ready to, in their own cell or as promoted models.
+        let group_ready = group.iter().all(|&other| {
+            other == key
+                || large.owner(other) != Owner::Lod
+                || match large.cells.get(&other) {
+                    Some(Cell::Promoted {
+                        models, deadline, ..
+                    }) => *models == 0 || deadline.is_some_and(|at| at < large.now),
+                    Some(Cell::Loading(_)) => false,
+                    Some(Cell::Failed) => true,
+                    None => !catalog.has_large_references(other),
+                }
+        });
         let ordinary_incomplete = near
             && ordinary_bucket.is_some()
             && (expected_ordinary.is_none()
@@ -784,7 +801,7 @@ pub(super) fn resolve_visibility(
             ordinary_ready,
             ordinary_drawable: ready_count > 0,
             ordinary_resident,
-            promoted_ready: deadline.is_some_and(|deadline| deadline < large.now),
+            promoted_ready: group_ready && deadline.is_some_and(|deadline| deadline < large.now),
             promotion_pending: promotion_pending && in_large_grid,
             incomplete: ordinary_incomplete
                 || catalog.large_references.omissions(key) != 0
