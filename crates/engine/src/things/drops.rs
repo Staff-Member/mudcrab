@@ -8,7 +8,7 @@ use crate::{
     physics::PlayerBody,
     routines::{to_game, to_render},
     streaming::{ActiveSpace, RenderOrigin},
-    world::components::{ExpectedModelBounds, FormId, StreamingCamera},
+    world::components::{FormId, StreamingCamera},
 };
 use bevy::{prelude::*, world_serialization::WorldAssetRoot};
 use bevy_rapier3d::prelude::*;

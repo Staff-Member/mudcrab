@@ -3,9 +3,9 @@
 //! The lock, the blade and the pick are the game's own models, held before the camera as the
 //! player's arms are. `lockpickingmenu.swf` shows the words.
 //!
-//! STAND-IN(#362): nobody minds and no skill grows. The scene behind is the world as it is.
+//! STAND-IN(#362): nobody minds. The scene behind is the world as it is.
 
-use super::{Holders, LOCKPICK, PlayerMoved, SKELETON_KEY, Things, bag::BagInputSet};
+use super::{Holders, LOCKPICK, Learns, PlayerMoved, SKELETON_KEY, Things, bag::BagInputSet};
 use crate::{
     console::ConsoleState,
     held::scene,
@@ -44,6 +44,19 @@ const TURN: f32 = 0.25;
 const DEPTH: i32 = 3;
 /// The place of this among the skills.
 const LOCKPICKING_SKILL: usize = 8;
+/// What a broken pick teaches: `fSkillUsageLockPickBroken`.
+const FOR_A_PICK: f32 = 0.25;
+
+/// What a lock teaches: `fSkillUsageLockPickVeryEasy` to `fSkillUsageLockPickVeryHard`.
+fn for_a_lock(level: u8) -> f32 {
+    match Hardness::of(level) {
+        Some(Hardness::Novice) | None => 2.0,
+        Some(Hardness::Apprentice) => 3.0,
+        Some(Hardness::Adept) => 5.0,
+        Some(Hardness::Expert) => 8.0,
+        Some(Hardness::Master) => 13.0,
+    }
+}
 
 /// The sounds by their records.
 mod sounds {
@@ -152,6 +165,7 @@ fn work(
     (things, mut holders): (Res<Things>, ResMut<Holders>),
     mut input: PlayerInput,
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
+    mut learns: MessageWriter<Learns>,
     mut notices: MessageWriter<ObjectiveNotice>,
 ) {
     if picks.entered {
@@ -230,6 +244,7 @@ fn work(
     }
     match outcome {
         Outcome::Breaks => {
+            learns.write(Learns::Use(LOCKPICKING_SKILL, FOR_A_PICK));
             holders.player.remove(LOCKPICK, 1);
             let gone = ItemsMoved::between(Some(PLAYER_REFERENCE), None, LOCKPICK, 1);
             moved.write(PlayerMoved(gone));
@@ -242,6 +257,7 @@ fn work(
         }
         Outcome::Opens => {
             holders.unlocked.insert(open.reference);
+            learns.write(Learns::Use(LOCKPICKING_SKILL, for_a_lock(open.level)));
             debug!("the player picks the lock of {:08X}", open.reference);
             (picks.open, picks.closing, picks.enters) = (None, true, true);
         }

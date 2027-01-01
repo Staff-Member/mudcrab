@@ -6,9 +6,9 @@ mod screen;
 mod shelves;
 
 use super::{
-    Holders, PlayerMoved, Things,
+    Holders, Learns, PlayerMoved, Things,
     pages::{Pages, PagesPlugin},
-    shop::Deal,
+    shop::{Deal, SPEECH},
 };
 use crate::{
     console::ConsoleState,
@@ -230,6 +230,7 @@ fn keys(
     ),
     mut vitals: Option<ResMut<Vitals>>,
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
+    mut learns: MessageWriter<Learns>,
     mut notices: MessageWriter<ObjectiveNotice>,
     mut pages: ResMut<Pages>,
 ) {
@@ -340,6 +341,7 @@ fn keys(
                     let left = view.stacks.len() - usize::from(stack.count <= 1);
                     next.2 = marked.min(left.saturating_sub(1));
                 } else if things.books.contains_key(&stack.form) {
+                    learns.write_batch(things.lesson(&holders, stack.form));
                     pages.open(&things, &mut holders, stack.form, None);
                 } else if let Some((item, changes)) = things
                     .item(stack.form)
@@ -378,6 +380,9 @@ fn keys(
                         notices.write(ObjectiveNotice::words(words));
                         return;
                     }
+                    let price = deal.price(&things, stack.form, own).saturating_mul(count);
+                    #[allow(clippy::cast_precision_loss, reason = "it is only practice")]
+                    learns.write(Learns::Use(SPEECH, price as f32));
                 }
                 moved.write_batch(shows.give(&mut holders, own, stack, count));
                 let item = things.item(stack.form);

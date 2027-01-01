@@ -12,11 +12,13 @@ mod drops;
 mod pages;
 mod picks;
 mod shop;
+mod skills;
 
 pub use bag::Bag;
 pub use bag::BagPlugin;
 use picks::{Picks, PicksPlugin};
 pub use shop::WantsTrade;
+pub use skills::{Learned, Learns};
 
 use crate::{
     config::EngineConfig,
@@ -53,6 +55,7 @@ use inventory_rules::{
     book::{Book, Teaches},
     container::Container,
     effect::{Change, Effect, MagicEffect},
+    growth::{Course, GAINS, Growth},
     inventory::Inventory,
     item::{Item, Kind, Strength},
     person::{self, Person},
@@ -122,7 +125,9 @@ fn level_name(level: u8) -> &'static str {
 
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 53] = [
+const WORDS: [(&str, &str); 55] = [
+    ("sSkillIncreased", "increased to"),
+    ("sLevelUpAvailable", "LEVEL UP"),
     ("sGold", "gold"),
     ("sNotEnoughGold", "You do not have enough gold."),
     ("sAlteration", "Alteration"),
@@ -208,6 +213,11 @@ pub struct Things {
     /// What a race gives to all of its people.
     gifts: HashMap<u32, Vec<u32>>,
     factions: HashMap<u32, Faction>,
+    /// How skills grow, and their names, by their place among the skills.
+    courses: HashMap<usize, Course>,
+    skill_names: HashMap<usize, String>,
+    /// What the player has learned so far.
+    growth: Growth,
     /// The factions of merchants.
     shops: HashMap<u32, Shop>,
     /// Those of the things.
@@ -261,7 +271,6 @@ pub struct Holders {
     /// The references of plants that gave what they had.
     picked: HashSet<u32>,
     /// The books that the player has opened.
-    /// STAND-IN(#563): nobody learns a skill or a spell from them yet.
     read: HashSet<u32>,
     /// The references whose locks were opened.
     unlocked: HashSet<u32>,
@@ -334,6 +343,13 @@ impl Plugin for ThingsPlugin {
             .add_message::<PlayerMoved>()
             .add_message::<ScriptMoved>()
             .add_message::<WantsTrade>()
+            .add_message::<Learns>()
+            .init_resource::<Learned>()
+            .add_saved(
+                "skills",
+                |world| world.resource::<Learned>().clone(),
+                |world, learned| *world.resource_mut::<Learned>() = learned,
+            )
             .add_plugins((BagPlugin, PicksPlugin))
             .add_saved(
                 "things",
@@ -349,7 +365,7 @@ impl Plugin for ThingsPlugin {
                         follow_scripts,
                         spend_arrows,
                         weigh.run_if(resource_changed::<Holders>),
-                        (drops::fall, drops::show, shop::trade).chain(),
+                        (drops::fall, drops::show, shop::trade, skills::learn).chain(),
                         mark,
                         keep_taken_away,
                         look,
@@ -549,6 +565,22 @@ impl Things {
             let shop = Shop::read(fields(record));
             things.shops.extend(shop.map(|shop| (id, shop)));
         })?;
+        each("AVIF", &mut |id, record| {
+            // The records of the skills stand one after the other.
+            const ONE_HANDED: u32 = 0x44C;
+            let skill = id
+                .checked_sub(ONE_HANDED)
+                .and_then(|at| usize::try_from(at).ok());
+            let field = |tag: &[u8; 4]| fields(record).find(|(found, _)| found == tag);
+            let Some(skill) = skill.filter(|skill| *skill < SKILLS) else {
+                return;
+            };
+            let course = field(b"AVSK").and_then(|(_, data)| Course::read(data));
+            things.courses.extend(course.map(|course| (skill, course)));
+            let name = field(b"FULL").map(|(_, data)| data.split(|byte| *byte == 0).next());
+            let name = name.flatten().map(String::from_utf8_lossy);
+            (things.skill_names).extend(name.map(|name| (skill, name.into_owned())));
+        })?;
         each("FLST", &mut |id, record| {
             let forms = fields(record).filter(|(tag, _)| *tag == b"LNAM");
             let forms = forms.flat_map(|(_, data)| forms_in(data)).collect();
@@ -711,7 +743,27 @@ impl Things {
         let race = self.races.get(&stats.race?)?;
         let class = stats.class.and_then(|class| self.classes.get(&class));
         let is_player = base == PLAYER;
-        Some(strength(&stats, race, class, is_player, &self.fight))
+        let (mut three, mut skills) = strength(&stats, race, class, is_player, &self.fight);
+        if is_player {
+            for (at, skill) in skills.iter_mut().enumerate() {
+                *skill += self.growth.risen(at);
+            }
+            for (most, chosen) in three.iter_mut().zip(self.growth.chosen) {
+                *most += f32::from(chosen) * GAINS;
+            }
+        }
+        Some((three, skills))
+    }
+
+    /// The skills of somebody as their record has them.
+    fn first_skills(&self, base: u32) -> Option<[f32; SKILLS]> {
+        let (_, mut skills) = self.strength(base)?;
+        if base == PLAYER {
+            for (at, skill) in skills.iter_mut().enumerate() {
+                *skill -= self.growth.risen(at);
+            }
+        }
+        Some(skills)
     }
 
     /// The parts of these three, in hundredths, that come back in a second.
@@ -922,6 +974,16 @@ impl Things {
         }
         holders.learned.insert(spell);
         Some(name)
+    }
+
+    /// What a book of skills teaches, the first time it is opened.
+    fn lesson(&self, holders: &Holders, book: u32) -> Option<Learns> {
+        let Some(Teaches::Skill(value)) = self.books.get(&book)?.teaches else {
+            return None;
+        };
+        let skill = value.checked_sub(inventory_rules::growth::FIRST_SKILL)?;
+        let skill = usize::try_from(skill).ok()?;
+        (!holders.read.contains(&book)).then_some(Learns::Rise(skill))
     }
 
     /// The spells that somebody can cast, in the order of their names. `learned` are those that they
@@ -1560,6 +1622,7 @@ fn use_thing(
     mut locks: Locks,
     (mut bag, mut pages): (ResMut<bag::Bag>, ResMut<pages::Pages>),
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
+    mut learns: MessageWriter<Learns>,
 ) {
     let uses = keyboard.just_pressed(KeyCode::KeyE) && input.moves_player();
     let from_page = pages.bypass_change_detection().taken();
@@ -1598,6 +1661,9 @@ fn use_thing(
         let opens = container.and_then(|container| container.opens);
         hear.write_batch(opens.map(Hear::near));
         return;
+    }
+    if from_page.is_none() {
+        learns.write_batch(things.lesson(holders, lies.base));
     }
     if from_page.is_none() && pages.open(things, holders, lies.base, Some(looked.reference)) {
         input.take();

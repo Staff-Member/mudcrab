@@ -1,7 +1,7 @@
 //! Shops: a merchant opens the lists of a container, and every thing that moves has its price.
 //!
 //! STAND-IN(#563): the conditions of a shop, perks, blessings and what lies in the shop do not count,
-//! nobody learns from a trade, and the goods come back only with a new game.
+//! and the goods come back only with a new game.
 
 use super::{Holders, Things, bag::Bag};
 use crate::{
@@ -17,7 +17,7 @@ use inventory_rules::{
 };
 
 /// The place of this among the skills.
-const SPEECH: usize = 11;
+pub(super) const SPEECH: usize = 11;
 
 /// A merchant wants to show what they sell.
 #[derive(Message, Debug, Clone, Copy)]

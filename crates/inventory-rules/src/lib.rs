@@ -5,6 +5,7 @@
 pub mod book;
 pub mod container;
 pub mod effect;
+pub mod growth;
 pub mod inventory;
 pub mod item;
 pub mod lock;
