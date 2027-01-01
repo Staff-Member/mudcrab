@@ -31,6 +31,7 @@ const KEY: &str = "ActivateButton_tf";
 const CROSSHAIR: &str = "Crosshair";
 const COMPASS: &str = "CompassShoutMeterHolder.Compass";
 const STRIP: &str = "DirectionRect";
+const SUBTITLE: &str = "SubtitleTextHolder";
 /// What has nothing to show yet. Most of it is only seen for a moment in the game too.
 const HIDDEN: [&str; 21] = [
     "TutorialLockInstance",
@@ -39,7 +40,7 @@ const HIDDEN: [&str; 21] = [
     "CompassShoutMeterHolder.ShoutWarningInstance",
     "CompassShoutMeterHolder.Compass.CompassTemperatureHolderInstance",
     "StealthMeterInstance",
-    "SubtitleTextHolder",
+    SUBTITLE,
     "RolloverInfoInstance",
     "GrayBarInstance",
     "WeightTranslated",
@@ -166,6 +167,14 @@ fn fill(
             .unwrap_or([""; 2]), // silent-ok: nothing is looked at.
     };
     say(layer, &library, lines);
+}
+
+/// Words that somebody says while the player has the control. No words take them away.
+pub fn set_subtitle(screen: &mut Screen, words: &str) {
+    if let Some(layer) = screen.layer_mut(MOVIE) {
+        layer.say(&path(&format!("{SUBTITLE}.textField")), words);
+        layer.set_visible(&path(SUBTITLE), !words.is_empty());
+    }
 }
 
 fn say(layer: &mut Layer, library: &Library, [action, name]: [&str; 2]) {

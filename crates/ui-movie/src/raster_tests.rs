@@ -82,7 +82,7 @@ fn slanted_edges_cover_the_area_under_them() {
         from: [0.0, 0.0],
         edges: corners.map(|to| Edge { bend: None, to }).to_vec(),
     };
-    let cover = raster::cover(&[path.clone()], &Matrix::ONE, [8, 8]);
+    let cover = raster::cover(std::slice::from_ref(&path), &Matrix::ONE, [8, 8]);
     assert!((cover.parts.iter().sum::<f32>() - 32.0).abs() < 1e-3);
     let moved = Matrix([1.0, 0.0, 0.0, 1.0, -4.0, 0.0]);
     let cover = raster::cover(&[path], &moved, [8, 8]);

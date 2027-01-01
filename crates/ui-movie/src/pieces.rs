@@ -69,9 +69,9 @@ impl Extent {
     };
 
     fn add(&mut self, at: Point) {
-        for axis in 0..2 {
-            self.min[axis] = self.min[axis].min(at[axis]);
-            self.max[axis] = self.max[axis].max(at[axis]);
+        for (axis, at) in at.into_iter().enumerate() {
+            self.min[axis] = self.min[axis].min(at);
+            self.max[axis] = self.max[axis].max(at);
         }
     }
 
@@ -84,9 +84,9 @@ impl Extent {
 
     fn grow(&mut self, by: Point) {
         if self.min[0] <= self.max[0] {
-            for axis in 0..2 {
-                self.min[axis] -= by[axis];
-                self.max[axis] += by[axis];
+            for (axis, by) in by.into_iter().enumerate() {
+                self.min[axis] -= by;
+                self.max[axis] += by;
             }
         }
     }

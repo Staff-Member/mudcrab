@@ -9,7 +9,7 @@ use std::sync::Arc;
 use ui::{InterfacePlugin, Library, Screen, ShowsInterface};
 
 /// The movies that the engine opens so far. What they need themselves comes with them.
-const MOVIES: [&str; 1] = [crate::hud::MOVIE];
+const MOVIES: [&str; 2] = [crate::hud::MOVIE, crate::conversation::MOVIE];
 
 type Movies = Result<(Library, Vec<String>)>;
 
@@ -62,18 +62,15 @@ fn take_movies(mut commands: Commands, reading: Option<Res<Reading>>, mut screen
     }
 }
 
+/// The camera of the player, until it has the mark.
+type Unmarked = (
+    With<StreamingCamera>,
+    With<Camera3d>,
+    Without<ShowsInterface>,
+);
+
 /// Gives the mark to the camera of the player, which is made anew with some settings.
-fn show_on_camera(
-    mut commands: Commands,
-    cameras: Query<
-        Entity,
-        (
-            With<StreamingCamera>,
-            With<Camera3d>,
-            Without<ShowsInterface>,
-        ),
-    >,
-) {
+fn show_on_camera(mut commands: Commands, cameras: Query<Entity, Unmarked>) {
     for camera in &cameras {
         commands.entity(camera).insert(ShowsInterface);
     }

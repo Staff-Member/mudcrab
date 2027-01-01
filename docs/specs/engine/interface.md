@@ -34,6 +34,15 @@ The example `picture` of `ui-movie` paints any movie into a PNG file, and lists 
 - The compass moves its strip with the view. How far a whole turn is, is measured on the strip: it shows north twice.
 - Messages use the part `MessageText`, and objectives `ObjectiveLine`. Their timelines bring them in and out.
 
-STAND-IN(#569): the meters, the markers on the compass, the names of found places, subtitles and the detection eye are hidden.
+STAND-IN(#569): the meters, the markers on the compass, the names of found places and the detection eye are hidden.
 They wait for the systems that fill them. The distance between key and words, and the height of a message, are not measured.
 The key is always shown as `E`, also when the player has chosen another.
+
+## Conversations
+
+`conversation/screen.rs` fills `dialoguemenu.swf`. The list has eight rows, and the chosen topic is always in the fifth.
+The arrows of the list show that there is more above or below. A click chooses the topic in a row, and the wheel moves the
+list. The last words, after the player has the control back, are a subtitle of the HUD.
+
+STAND-IN(#569): the list does not slide, the key that leaves has no picture, and topics that were already spoken about look
+like the others. Whether the name of the speaker stands before a subtitle of the HUD is not observed.

@@ -265,6 +265,16 @@ impl Player {
         self.main.root.find_mut(path)
     }
 
+    /// Where something lies on the stage.
+    pub fn place(&self, path: &str) -> Option<[f32; 2]> {
+        let begin = (&self.main.root, Matrix::ONE);
+        let (_, matrix) = path.split('.').try_fold(begin, |(node, matrix), name| {
+            let child = node.child(name)?;
+            Some((child, matrix.after(&child.matrix)))
+        })?;
+        Some([matrix.0[4], matrix.0[5]])
+    }
+
     /// One frame of the movie goes by. Answers whether anything played.
     pub fn advance(&mut self) -> bool {
         let movie = self.movie.clone();
