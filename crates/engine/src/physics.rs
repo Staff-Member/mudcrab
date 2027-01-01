@@ -1530,7 +1530,7 @@ fn validate_physics_fixture(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
-    use rusqlite::{Connection, OptionalExtension, params};
+    use rusqlite::{Connection, params};
 
     #[test]
     fn movement_tuning_preserves_spec_speed_ordering() {

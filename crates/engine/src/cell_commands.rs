@@ -294,7 +294,7 @@ mod tests {
         sky::CameraSpace,
         world::components::StreamingCamera,
     };
-    use rusqlite::{Connection, params};
+    use rusqlite::Connection;
 
     fn database() -> tempfile::TempDir {
         let directory = tempfile::tempdir().unwrap();
