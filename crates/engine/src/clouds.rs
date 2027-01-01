@@ -702,6 +702,10 @@ impl CloudReadiness {
 /// Waits for the model and textures to load or fail. A failure is final and reported apart. Loaded
 /// doesn't mean drawn yet, but the shot's quiet window covers those last few frames. A hidden sky,
 /// as inside a house, has nothing to wait for.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a Bevy system: each argument is a resource or query it reads"
+)]
 fn read_cloud_readiness(
     domes: Query<(Option<&BuiltClouds>, Option<&Visibility>), With<SkyDome>>,
     drawn: Query<&MeshMaterial3d<CloudMaterial>, With<CloudShape>>,
