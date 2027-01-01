@@ -68,7 +68,7 @@ pub(super) fn use_spell(
         // silent-ok: whoever has lost none yet is not among them.
         let left = magicka.map_or(f32::MAX, |magicka| magicka.left());
         let cost = things.spell_cost(form, PLAYER_BASE).unwrap_or(0.0); // silent-ok: as a power.
-        if pressed && left > 0.0 && (lasts || left >= cost) {
+        if pressed && (cost <= 0.0 || left > 0.0 && (lasts || left >= cost)) {
             arms.send(match (spell.delivery, lasts) {
                 (Delivery::Caster, false) => "MRh_SpellSelfStart",
                 (Delivery::Caster, true) => "MRh_SpellSelfConcentrationStart",

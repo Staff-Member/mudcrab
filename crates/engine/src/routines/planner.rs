@@ -49,6 +49,8 @@ const DAYS_OF_MONTHS: [u32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 3
 /// The game begins on Sundas, the 17th of Last Seed.
 const FIRST_MONTH: usize = 7;
 const FIRST_DATE: u32 = 17;
+/// The flag of a package whose owner sells, trains or rents out rooms meanwhile.
+const OFFERS_SERVICES: u32 = 1;
 
 /// A point in an interior cell or a worldspace.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -96,6 +98,8 @@ pub struct Errand {
 #[derive(Debug, Default)]
 pub struct Table {
     pub people: HashMap<u32, Errand>,
+    /// Who offers services meanwhile, such as the goods of a shop.
+    pub serving: HashSet<u32>,
     /// Who is in a cell without having been placed there, or comes back to it.
     pub visitors: HashMap<CellKey, Vec<ReferenceRow>>,
     /// Who has gone to another place since the last list, and where they come out.
@@ -487,6 +491,9 @@ impl Planner {
             if errand.stand.cell() != resident.home.cell() || self.rows.contains_key(&resident.id) {
                 away.push((resident.id, errand.stand));
             }
+            if self.packages[&package].flags & OFFERS_SERVICES != 0 {
+                table.serving.insert(resident.id);
+            }
             table.people.insert(resident.id, errand);
         }
         for fault in facts.take_faults() {
@@ -629,12 +636,16 @@ impl Planner {
     /// STAND-IN(#1321): who comes to the end of a chain begins again at its start, also where the
     /// game ends the patrol there. Waiting times of markers and their gestures are left out.
     fn patrol(&self, first: Stand) -> Arc<Patrol> {
+        // A place without a marker is that of one person only, and there is no chain.
+        if first.reference == 0 {
+            return Arc::new(Patrol::new(&[first]));
+        }
         if let Some(patrol) = self.patrols.borrow().get(&first.reference) {
             return patrol.clone();
         }
         let mut markers = vec![first];
         let mut last = first.reference;
-        while last != 0 && markers.len() < MOST_MARKERS {
+        while markers.len() < MOST_MARKERS {
             let records = self.facts.records();
             let next = known(records.link(last, None)).and_then(|link| link.linked);
             let Some(next) = next.filter(|next| markers.iter().all(|it| it.reference != *next))

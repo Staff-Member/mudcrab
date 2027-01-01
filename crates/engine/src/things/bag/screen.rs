@@ -131,7 +131,12 @@ pub(super) fn draw(
     fill_state(layer, &things, &holders, &view);
     fill_health(layer, vitals.as_deref());
     let keys = match shows.craft {
-        Some(_) => vec![["E".to_owned(), things.word("sCreate").to_owned()]],
+        Some(_) => {
+            let create = ["E", things.word("sCreate")];
+            [create, ["Tab", "$Exit"]]
+                .map(|key| key.map(str::to_owned))
+                .to_vec()
+        }
         None => keys_of(&things, &view, view.shelves.contains(&None)),
     };
     fill_bar(layer, &library, &things, &holders, keys);
@@ -232,13 +237,23 @@ fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
         Kind::Armor => things.players_armor(std::iter::once(stack.form)),
         _ => None,
     };
-    let strength = match item.strength {
+    let strength = match (item.strength, item.kind) {
         // silent-ok: without the skills the plain number is the best one.
-        Some(Strength::Damage(plain)) => Some(("WeaponDamageValue", own.unwrap_or(plain))),
-        Some(Strength::Armor(plain)) => Some(("ApparelArmorValue", own.unwrap_or(plain))),
-        None => None,
+        (Some(Strength::Damage(plain)), _) => {
+            Some(("WeaponDamageValue", Some(own.unwrap_or(plain))))
+        }
+        (Some(Strength::Armor(plain)), _) => {
+            Some(("ApparelArmorValue", Some(own.unwrap_or(plain))))
+        }
+        // The card still has the number of the one before.
+        (None, Kind::Weapon | Kind::Ammo) => Some(("WeaponDamageValue", None)),
+        (None, Kind::Armor) => Some(("ApparelArmorValue", None)),
+        (None, _) => None,
     };
-    let strength = strength.map(|(field, value)| (field, number(value.round())));
+    let strength = strength.map(|(field, value)| {
+        let words = value.map(|value| number(value.round()));
+        (field, words.unwrap_or_default()) // silent-ok: nothing is known, so nothing is said.
+    });
     let texts = [
         ("ItemText.ItemTextField", called(things, &stack)),
         ("ItemWeightText", number(item.weight)),

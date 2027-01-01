@@ -98,8 +98,9 @@ impl Item {
                 b"ZNAM" => put = long(field, 0).filter(|sound| *sound != 0),
                 b"DNAM" if kind == Kind::Armor => armor = long(field, 0),
                 // The older field has flags before the kind.
-                b"BOD2" => body = long(field, 0).zip(long(field, 4)),
-                b"BODT" => body = long(field, 0).zip(long(field, 8)),
+                b"BOD2" => body = long(field, 0).map(|places| (places, long(field, 4))),
+                // Its oldest form does not say how heavy it is.
+                b"BODT" => body = long(field, 0).map(|places| (places, long(field, 8))),
                 b"DNAM" if kind == Kind::Weapon => looks = field.first().copied(),
                 b"ENIT" => potion = potion.or(Some(field)),
                 _ => {}
@@ -143,7 +144,7 @@ impl Item {
             Kind::Armor => Places::of_body(body.map_or(0, |(places, _)| places)),
             _ => Places::default(),
         };
-        let is_heavy = body.and_then(|(_, kind)| match kind {
+        let is_heavy = body.and_then(|(_, kind)| match kind? {
             0 => Some(false),
             1 => Some(true),
             _ => None,
@@ -268,6 +269,8 @@ mod tests {
         let clothes = read(b"ARMO", &[(b"BODT", bytes(&[0x2, 0, 2]))]).unwrap();
         assert_eq!(clothes.places, Places::of_body(0x2));
         assert_eq!(clothes.is_heavy, None);
+        let old = read(b"ARMO", &[(b"BODT", bytes(&[0x2, 0]))]).unwrap();
+        assert_eq!((old.places, old.is_heavy), (Places::of_body(0x2), None));
     }
 
     #[test]

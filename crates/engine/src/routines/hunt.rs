@@ -1,8 +1,8 @@
 //! Somebody goes after somebody else instead of following their day.
 
 use super::{
-    Ask, Doing, Routines, SearchFailure, Seated, Sliding, Stand, TURN, Tells, Walking, place_of,
-    to_game, to_render,
+    Ask, Doing, Routines, SearchFailure, Seated, Sliding, Stand, TURN, Tells, Vanishes, Walking,
+    place_of, to_game, to_render,
 };
 use crate::{
     actor_behavior::Lives,
@@ -135,7 +135,7 @@ pub(super) fn begin(
         drive.speed = 0.0;
         commands
             .entity(hunter)
-            .remove::<(Walking, Doing, Seated, Sliding, Tells)>();
+            .remove::<(Walking, Doing, Seated, Sliding, Tells, Vanishes)>();
     }
 }
 
@@ -174,6 +174,9 @@ pub(super) fn hunt(
             drive.speed = 0.0;
             hunts.search = None;
             hunts.asked = None;
+            if walks {
+                commands.entity(entity).remove::<Walking>();
+            }
             continue;
         };
         let to = (goal - at.translation()).with_y(0.0);

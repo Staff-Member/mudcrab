@@ -19,12 +19,12 @@ mod pockets;
 mod shop;
 mod skills;
 
-pub use bag::Bag;
-pub use bag::BagPlugin;
+pub use bag::{Bag, BagPlugin};
 pub use law::{Justice, Offence};
 pub use levels::LevelGained;
 pub(crate) use perks::Perks;
-use picks::{Picks, PicksPlugin};
+pub use picks::Picks;
+use picks::PicksPlugin;
 pub use pockets::PicksPocket;
 pub use shop::WantsTrade;
 pub use skills::{Learned, Learns};
@@ -155,6 +155,7 @@ fn is_bed(marks: u32) -> bool {
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
 const WORDS: &[(&str, &str)] = &[
+    ("sActivate", "Activate"),
     (
         "sNoSleepHostileActorsNear",
         "You cannot sleep with enemies nearby.",
@@ -441,7 +442,13 @@ impl Plugin for ThingsPlugin {
             .add_saved(
                 "things",
                 |world| world.resource::<Holders>().clone(),
-                |world, holders| *world.resource_mut::<Holders>() = holders,
+                |world, holders| {
+                    *world.resource_mut::<Holders>() = holders;
+                    // The lock that was being picked belongs to the game before.
+                    if let Some(mut picks) = world.get_resource_mut::<Picks>() {
+                        picks.stop();
+                    }
+                },
             )
             .add_systems(
                 Update,
@@ -451,7 +458,10 @@ impl Plugin for ThingsPlugin {
                         begin.run_if(resource_added::<Things>),
                         follow_scripts,
                         spend_arrows,
-                        weigh.run_if(resource_changed::<Holders>),
+                        weigh.run_if(
+                            resource_changed::<Holders>
+                                .or_else(resource_exists_and_changed::<Learned>),
+                        ),
                         (
                             drops::fall,
                             drops::show,
@@ -576,7 +586,14 @@ impl Things {
             let Some(row) = records.first("form_id", own)? else {
                 continue;
             };
-            let model = model(&decode(row.get("data")?)?);
+            let data = match decode(row.get("data")?) {
+                Ok(data) => data,
+                Err(error) => {
+                    warn!("the own model of the weapon {weapon:08X} cannot be read: {error}");
+                    continue;
+                }
+            };
+            let model = model(&data);
             if let (Some(models), Some(model)) = (things.models.get_mut(&weapon), model) {
                 models[1] = model;
             }
@@ -1255,9 +1272,7 @@ impl Things {
             return Some(cost);
         };
         let (skills, _) = self.fight_skills(base)?;
-        let at = skill
-            .checked_sub(6)
-            .and_then(|at| usize::try_from(at).ok())?;
+        let at = skill.checked_sub(6)? as usize;
         Some(rules.with_skill(cost, *skills.get(at)?, base == PLAYER))
     }
 
@@ -1322,7 +1337,9 @@ impl Things {
             (arrow.is_bolt == (hold == Hold::Crossbow)).then_some((form, arrow))
         };
         let held = holders.player.stacks().iter().map(|stack| stack.form);
-        holders.worn.forms().chain(held).find_map(fits)
+        let worn = holders.worn.forms();
+        let worn = worn.filter(|form| holders.player.count(*form) > 0);
+        worn.chain(held).find_map(fits)
     }
 
     /// How a projectile flies, and its model.
@@ -1339,7 +1356,8 @@ impl Things {
         words.collect::<Vec<_>>().join(" ")
     }
 
-    /// What a potion or a meal changes in whoever takes it. `None` for other things.
+    /// What a potion or a meal changes in whoever takes it. `None` for other things, and for one
+    /// that would do nothing, so that it is not wasted.
     ///
     /// STAND-IN(#1321): effects that end with their time, as more strength for a minute, do
     /// nothing, and poison cannot be put on a weapon.
@@ -1349,7 +1367,8 @@ impl Things {
         }
         let effects = item.effects.iter();
         let changes = effects.filter_map(|effect| self.magic.get(&effect.kind)?.change(effect));
-        Some(changes.collect())
+        let changes = changes.collect::<Vec<_>>();
+        (!changes.is_empty()).then_some(changes)
     }
 
     /// What a weapon in the hands of the player does before anything protects from it. `None` are
@@ -1576,6 +1595,11 @@ pub struct Locks<'w> {
 }
 
 impl Locks<'_> {
+    /// Whether it is known what each lock needs. Until then a locked door stays shut.
+    pub fn are_known(&self) -> bool {
+        self.things.is_some()
+    }
+
     /// Whether a door or a container can be opened now. Uses the key and says what happened. Without
     /// the key the player can try a lockpick.
     pub fn open(&mut self, reference: u32) -> bool {
@@ -1663,13 +1687,21 @@ impl Holders {
 pub struct ArrowShot(pub u32);
 
 /// Takes away what the player shot, whoever it belongs to.
-fn spend_arrows(mut shots: MessageReader<ArrowShot>, mut holders: ResMut<Holders>) {
+fn spend_arrows(
+    mut shots: MessageReader<ArrowShot>,
+    mut holders: ResMut<Holders>,
+    mut moved: MessageWriter<PlayerMoved>,
+) {
+    let holders = &mut *holders;
     for ArrowShot(form) in shots.read() {
         let mut stacks = holders.player.stacks().iter();
         let Some(stack) = stacks.find(|stack| stack.form == *form).copied() else {
             continue;
         };
         holders.player.take(stack.form, 1, stack.owner);
+        holders.worn.keep(&holders.player);
+        let gone = ItemsMoved::between(Some(PLAYER_REFERENCE), None, stack.form, 1);
+        moved.write(PlayerMoved(gone));
     }
 }
 
@@ -1693,8 +1725,10 @@ fn weigh(
 /// Each message is taken out, so this can run wherever the things have to be counted right.
 pub(crate) fn follow_scripts(
     things: Res<Things>,
+    mut commands: Commands,
     mut holders: ResMut<Holders>,
     mut moved: ResMut<Messages<ScriptMoved>>,
+    references: Query<(Entity, &FormId)>,
 ) {
     if moved.is_empty() {
         return;
@@ -1703,6 +1737,13 @@ pub(crate) fn follow_scripts(
         // A script can also name a thing that lies somewhere.
         let lies = things.placed.get(&moved.item);
         let form = lies.map_or(moved.item, |lies| lies.base);
+        // What a script gives away lies there no longer.
+        if lies.is_some() && moved.from.is_none() && holders.taken.insert(moved.item) {
+            let here = references.iter().filter(|(_, id)| id.0 == moved.item);
+            for (entity, _) in here {
+                commands.entity(entity).insert(Taken).remove::<Usable>();
+            }
+        }
         if let Some(from) = moved.from.and_then(|from| holders.of(&things, from)) {
             from.remove(form, moved.count);
         }

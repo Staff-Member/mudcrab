@@ -37,8 +37,10 @@ fn condition_item(field: &[u8]) -> Option<ConditionItem> {
                 ..Default::default()
             },
         ],
+        // silent-ok: a record that is cut short asks about the subject.
         run_on: RunOn::from_number(long(field, 20).unwrap_or_default()),
         reference: long(field, 24).filter(|id| *id != 0).map(FormId),
+        // silent-ok: nearly no condition has one.
         run_on_argument: long(field, 28).unwrap_or_default().cast_signed(),
     })
 }

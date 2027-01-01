@@ -67,12 +67,19 @@ impl Spell {
         };
         // Whether an effect has conditions.
         let mut conditional = Vec::new();
+        let (mut kind, mut is_known) = (None, false);
         for (tag, field) in fields {
             match tag {
                 b"FULL" => spell.name = text(field),
-                b"EFIT" => conditional.push(false),
+                // One that cannot be read is not among the effects.
+                b"EFID" => kind = Some((tag, field)),
+                b"EFIT" => {
+                    let own = kind.take().into_iter().chain([(tag, field)]);
+                    is_known = !effects(own).is_empty();
+                    conditional.extend(is_known.then_some(false));
+                }
                 b"CTDA" => {
-                    if let Some(last) = conditional.last_mut() {
+                    if let Some(last) = conditional.last_mut().filter(|_| is_known) {
                         *last = true;
                     }
                 }
@@ -122,7 +129,7 @@ impl Spell {
         rules: &Rules,
     ) -> (f32, Option<u32>) {
         let costs = self.effects.iter().filter_map(|effect| {
-            let kind = kinds(effect.kind)?;
+            let kind = kinds(effect.kind).filter(|kind| !kind.is_free())?;
             let lasts = self.casting == Casting::Lasting;
             Some((rules.effect_cost(kind.base_cost, effect, lasts), kind.skill))
         });

@@ -64,15 +64,9 @@ pub fn scripts_have_unfinished_work(world: &World) -> bool {
     host.is_some_and(|host| host.0.has_unfinished_work())
 }
 
-fn take_scripts(world: &mut World) -> SavedScripts {
-    world
-        .non_send::<PapyrusHostResource>()
-        .0
-        .saved()
-        .unwrap_or_else(|error| {
-            error!(target: "papyrus", "the saved game begins the scripts anew: {error}");
-            SavedScripts::default()
-        })
+fn take_scripts(world: &mut World) -> Result<SavedScripts, String> {
+    let host = &world.non_send::<PapyrusHostResource>().0;
+    host.saved().map_err(|error| error.to_string())
 }
 
 fn put_scripts(world: &mut World, saved: SavedScripts) {
@@ -138,7 +132,7 @@ impl Plugin for PapyrusScriptsPlugin {
 /// install exactly the systems the plugin installs.
 pub fn install(app: &mut App, host: PapyrusHost) {
     app.insert_non_send(PapyrusHostResource(host))
-        .add_saved("scripts", take_scripts, put_scripts)
+        .try_add_saved("scripts", take_scripts, put_scripts)
         .init_resource::<ReferenceEntities>()
         .add_message::<crate::conditions::StoryDispatch>()
         .add_message::<crate::conditions::StoryEvent>()
@@ -158,9 +152,10 @@ pub fn install(app: &mut App, host: PapyrusHost) {
             Update,
             (
                 note_player,
-                begin_script_frame,
                 note_items,
+                // What scripts change after this is newer.
                 note_crimes,
+                begin_script_frame,
                 dispatch_story,
                 attach_scripts,
                 activate_scripted_reference,
@@ -186,6 +181,8 @@ fn note_player(world: &mut World) {
 }
 
 fn note_items(host: NonSend<PapyrusHostResource>, mut moved: MessageReader<PlayerMoved>) {
+    // What was promised before has been paid by now.
+    host.0.world().owed_gold = 0;
     for PlayerMoved(moved) in moved.read() {
         host.0.note_items(*moved);
     }
@@ -199,8 +196,10 @@ fn note_crimes(
     let (Some(things), Some(holders)) = (things, holders) else {
         return;
     };
-    if things.is_added() {
-        host.0.world().law_by_person = things.law_by_person();
+    // A loaded game does not have them.
+    let laws = things.law_by_person();
+    if !Arc::ptr_eq(&host.0.world().law_by_person, &laws) {
+        host.0.world().law_by_person = laws;
     }
     if holders.is_changed() {
         host.0.world().crimes.clone_from(&holders.crimes);

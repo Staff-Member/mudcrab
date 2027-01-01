@@ -145,6 +145,11 @@ pub(super) fn come(
         };
         let answer = answer(law, crimes.of(faction), resisted.0.contains(&faction));
         if answer == Answer::Nothing {
+            // Their faction has got its gold, and others may still want theirs.
+            if comes && !around.somebody_talks() {
+                commands.entity(entity).remove::<(Arrests, Hunts)>();
+                alarm(&mut conditions, id.0, false);
+            }
             continue;
         }
         let sees = || {
@@ -331,8 +336,10 @@ pub(super) fn lead(
         return;
     };
     commands.queue(move |world: &mut World| {
-        if let Err(error) = travel_through(world, LoadDoor::unplaced(place, "")) {
-            warn!("the player cannot be led away: {error}");
+        if let Err(error) = travel_through(world, LoadDoor::unplaced(place.clone(), "")) {
+            // Until it works nobody has escaped.
+            warn_once!("the player cannot be led away yet: {error}");
+            world.resource_mut::<Led>().0 = Some(place);
         }
     });
 }

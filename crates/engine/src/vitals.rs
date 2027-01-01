@@ -209,11 +209,15 @@ impl Plugin for VitalsPlugin {
                 },
             )
         };
-        app.init_resource::<Vitals>()
+        app.init_resource::<Breath>()
+            .init_resource::<Vitals>()
             .add_saved(
                 "vitals",
                 |world| world.resource::<Vitals>().clone(),
-                |world, vitals: Vitals| world.insert_resource(vitals),
+                |world, vitals: Vitals| {
+                    world.insert_resource(vitals);
+                    world.insert_resource(Breath::default());
+                },
             )
             .add_console_command(change(
                 "DamageActorValue",
@@ -259,11 +263,19 @@ fn change_player(world: &mut World, vital: Vital, amount: f32) -> Result<String,
 fn renew(
     mut gained: MessageReader<LevelGained>,
     mut rests: MessageReader<HourPasses>,
+    things: Option<Res<Things>>,
     mut vitals: ResMut<Vitals>,
 ) {
-    if gained.read().count() + rests.read().count() > 0 {
+    let rests = rests.read().count() > 0;
+    if gained.read().count() > 0 || rests {
         // Whoever is not listed has lost nothing.
-        vitals.0.remove(&PLAYER_REFERENCE);
+        let before = vitals.0.remove(&PLAYER_REFERENCE);
+        // What goes on for some time goes on, and an hour is longer than all of it.
+        if let (Some(before), Some(things), false) = (before, things, rests)
+            && let Some(body) = vitals.body(&things, PLAYER_REFERENCE, PLAYER_BASE)
+        {
+            body.lasting = before.lasting;
+        }
     }
 }
 
@@ -278,13 +290,18 @@ fn pass(things: Res<Things>, mut vitals: ResMut<Vitals>, time: Res<Time<Virtual>
 const BREATH: f32 = 35.0;
 const DROWNS: f32 = 0.08;
 
+/// Seconds that the player has been under water.
+#[derive(Resource, Default)]
+struct Breath(f32);
+
 fn breathe(
     things: Res<Things>,
     swimming: Option<Res<Swimming>>,
     time: Res<Time<Virtual>>,
     mut vitals: ResMut<Vitals>,
-    mut held: Local<f32>,
+    mut held: ResMut<Breath>,
 ) {
+    let held = &mut held.0;
     if !swimming.is_some_and(|swimming| swimming.is_under()) {
         *held = 0.0;
         return;

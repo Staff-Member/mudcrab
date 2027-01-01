@@ -248,7 +248,24 @@ pub fn load_order(database: &Path) -> Result<Vec<String>> {
     world_data::assets::load_order(&*world_data::tables::open(database)?)
 }
 
+/// What people were about at one moment.
+#[derive(Debug, Clone, Default)]
+pub struct Duties(Option<Arc<Table>>);
+
+impl Duties {
+    /// Whether somebody offers services now. `None` for those without a daily routine.
+    pub fn serves(&self, person: u32) -> Option<bool> {
+        let table = self.0.as_ref()?;
+        let has_errand = table.people.contains_key(&person);
+        has_errand.then(|| table.serving.contains(&person))
+    }
+}
+
 impl Routines {
+    pub fn duties(&self) -> Duties {
+        Duties(self.table.clone())
+    }
+
     /// Whether the places of the people are known, or never will be.
     pub fn is_ready(&self) -> bool {
         self.table.is_some() || self.ended
@@ -681,8 +698,8 @@ fn walk(
         [sits, slides.and_then(|sliding| sliding.leaves)]
     };
     let mut taken: HashSet<_> = seats.iter().flat_map(taken).flatten().collect();
-    // silent-ok: unloaded physics and worlds without open leaves use the planned way.
     let solid = (!leaves.is_empty())
+        // silent-ok: unloaded physics and worlds without open leaves use the planned way.
         .then(|| physics.single().ok())
         .flatten();
     for (entity, mut walking, mut place, global, mut drive, speeds, doing) in &mut walkers {
@@ -826,6 +843,20 @@ mod tests {
             runs: false,
             seat,
         }
+    }
+
+    #[test]
+    fn only_who_has_an_errand_offers_services_or_does_not() {
+        let people = [(1, errand(HERE, 0.0, None)), (2, errand(HERE, 9.0, None))].into();
+        let table = Table {
+            people,
+            serving: [2].into(),
+            ..Table::default()
+        };
+        let duties = Duties(Some(Arc::new(table)));
+        let serve = [1, 2, 3].map(|person| duties.serves(person));
+        assert_eq!(serve, [Some(false), Some(true), None]);
+        assert_eq!(Duties::default().serves(1), None);
     }
 
     fn chair() -> Use {

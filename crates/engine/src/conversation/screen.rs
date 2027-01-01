@@ -107,10 +107,12 @@ pub(super) fn read_mouse(
     if conversation.talk.is_none() || others_have_input(console.as_deref(), menu.as_deref()) {
         return;
     }
-    if turned != 0 {
+    // A click means the list as it is on the screen, before the wheel moves it.
+    if let Some(row) = pointer.clicked(MOVIE, &ROWS) {
+        clicks.write(RowClicked(row));
+    } else if turned != 0 {
         conversation.mark(turned);
     }
-    clicks.write_batch(pointer.clicked(MOVIE, &ROWS).map(RowClicked));
 }
 
 pub(super) fn choose_clicked(

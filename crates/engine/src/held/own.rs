@@ -76,9 +76,11 @@ fn raise(
     things: Res<Things>,
     models: Option<Res<Models>>,
     arms: Query<(), With<Arms>>,
+    rules: Query<(), With<OwnArms>>,
     cameras: Query<Entity, (With<StreamingCamera>, With<Camera3d>)>,
 ) {
-    if !arms.is_empty() {
+    // The bones are bound to the rules as soon as the model is there, so the rules come first.
+    if !arms.is_empty() || rules.is_empty() {
         return;
     }
     let Some(models) = models else {

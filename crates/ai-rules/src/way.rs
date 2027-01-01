@@ -238,6 +238,7 @@ pub fn nearest<'a>(
 /// triangle, so that the line from each point to the next lies on the ground. `radius` is how far the walker stays from corners, where
 /// there is room. `None` if there is no way, or none that a search of a fair size finds.
 pub fn find(maps: &dyn Maps, from: Spot, to: Spot, radius: f32) -> Option<Vec<Point>> {
+    // silent-ok: whoever asks here only wants to know whether there is a way.
     search(maps, from, to, radius).ok()
 }
 

@@ -144,12 +144,16 @@ impl Layer {
         self.change().detach(path)
     }
 
+    /// What nobody sees waits, so that no message is over before it was seen.
     fn advance(&mut self, seconds: f32) {
+        if !self.is_visible {
+            return;
+        }
         let each = 1.0 / self.player.movie().frames_per_second.max(1.0);
         self.waited = (self.waited + seconds).min(each * f32::from(MOST_FRAMES));
         while self.waited >= each {
             self.waited -= each;
-            self.has_changed |= self.player.advance() && self.is_visible;
+            self.has_changed |= self.player.advance();
         }
     }
 }
