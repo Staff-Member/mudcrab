@@ -134,6 +134,9 @@ impl MaterialExtension for ObjectAtlas {
     }
 }
 
+/// A worldspace, and the texture and normal map of a surface with its own.
+type SurfaceKey = (u32, Option<AssetId<Image>>, Option<String>);
+
 #[derive(Resource, Default)]
 struct Atlases {
     pack: PathBuf,
@@ -142,9 +145,7 @@ struct Atlases {
     /// Normal maps of textures that shapes use instead of the atlas, by pack path. `None` after a
     /// failure.
     own_normals: HashMap<String, Option<Handle<Image>>>,
-    /// By worldspace and, for shapes with a texture of their own, that texture.
-    /// By worldspace, and by the texture and normal map of a surface with its own.
-    materials: HashMap<(u32, Option<AssetId<Image>>, Option<String>), Handle<ObjectMaterial>>,
+    materials: HashMap<SurfaceKey, Handle<ObjectMaterial>>,
     /// Worlds whose `skyrim` lighting is missing and already logged.
     unlit: HashSet<u32>,
     /// Weather values already logged as missing: the world, the row and the day part.
@@ -329,7 +330,7 @@ fn queue_object_atlases(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn apply_object_atlases(
     mut commands: Commands,
     roots: Query<(Entity, &LodObjectRoot), With<PendingObjectAtlas>>,

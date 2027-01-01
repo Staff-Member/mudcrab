@@ -590,7 +590,7 @@ fn fail_model(
 }
 
 /// Admit primitives gradually; expensive hierarchy work is shared by every species and cell.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn attach_grass_primitives(
     mut commands: Commands,
     batches: Query<

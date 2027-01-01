@@ -185,6 +185,7 @@ fn begin_script_frame(
 }
 
 /// Attach scripts to every reference the streamer just spawned.
+#[allow(clippy::type_complexity)]
 fn attach_scripts(
     mut host: NonSendMut<PapyrusHostResource>,
     // A copy for looks only shares its FormID with the real object and must not run its scripts.

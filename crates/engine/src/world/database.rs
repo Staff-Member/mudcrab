@@ -2359,7 +2359,7 @@ fn land_files(connection: &Connection, worldspace_id: u32) -> Result<Vec<PlacedL
                 .collect::<Result<Vec<_>>>()?;
             Ok(PlacedLand {
                 path,
-                corner: anchor * LodTier::Tier4.side_cells() as i32,
+                corner: anchor * LodTier::Tier4.side_cells(),
                 cells,
             })
         })
