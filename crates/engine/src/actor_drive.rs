@@ -100,6 +100,21 @@ impl ActorDrive {
     }
 }
 
+/// Visit each placed actor's requested speed and the speed available to translation.
+/// Share the same transform and readiness requirements as the movement system.
+pub fn visit_drive_speeds(world: &mut World, mut visit: impl FnMut(u32, Option<f32>, Option<f32>)) {
+    let mut drives = world.query::<(
+        &crate::world::components::FormId,
+        &ActorDrive,
+        Has<Transform>,
+        Has<PendingAssetProfile>,
+    )>();
+    for (id, drive, has_transform, pending) in drives.iter(world) {
+        let speed = drive.animation_speed();
+        visit(id.0, speed, speed.filter(|_| has_transform && !pending));
+    }
+}
+
 /// The gait for `speed`.
 ///
 /// Idle covers zero and every non-finite or negative speed. Between [`MovementTuning::walk_below`]
@@ -698,6 +713,7 @@ mod tests {
             .world_mut()
             .spawn((
                 ActorDrive::new(200.0),
+                crate::world::components::FormId(42),
                 authored,
                 crate::world::components::WorldTransform(authored.to_matrix()),
                 PendingAssetProfile::test_actor(),
@@ -714,6 +730,16 @@ mod tests {
                 Transform::from_xyz(-2.0, 6.0, 4.0),
             ))
             .id();
+        let reading = |world: &mut World| {
+            let mut value = None;
+            visit_drive_speeds(world, |id, target, current| {
+                if id == 42 {
+                    value = Some((target, current));
+                }
+            });
+            value
+        };
+        assert_eq!(reading(app.world_mut()), Some((Some(200.0), None)));
         let pending = app.world().get::<PendingAssetProfile>(actor).unwrap();
         assert!(
             !pending.instance_spawned_for_test(),
@@ -754,6 +780,7 @@ mod tests {
         app.world_mut()
             .entity_mut(actor)
             .remove::<PendingAssetProfile>();
+        assert_eq!(reading(app.world_mut()), Some((Some(200.0), Some(200.0))));
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(Duration::from_secs(1));
