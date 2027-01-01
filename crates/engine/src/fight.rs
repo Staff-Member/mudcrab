@@ -8,6 +8,7 @@
 
 mod cast;
 mod chase;
+mod crime;
 mod shoot;
 pub mod sneak;
 mod watch;
@@ -16,12 +17,13 @@ use crate::{
     actor_behavior::{Behaving, Lives, OwnArms},
     actor_drive::ActorDrive,
     actors::Actor,
+    conditions::RuntimeConditions,
     door_crossing::DoorCrossing,
     papyrus_host::PLAYER_REFERENCE,
     physics::{PlayerBody, PlayerInput, WalkState},
     routines::{Hunts, RoutineSet},
     streaming::PendingAssetProfile,
-    things::{Holders, Things},
+    things::{Holders, Offence, Things},
     vitals::{PLAYER_BASE, Vital, Vitals},
     world::components::{FormId, StreamingCamera},
 };
@@ -197,6 +199,8 @@ impl Plugin for FightPlugin {
             .init_resource::<sneak::PlayerPosture>()
             .add_message::<Struck>()
             .add_message::<cast::SpellHits>()
+            .add_message::<Offence>()
+            .init_resource::<RuntimeConditions>()
             .add_systems(
                 Update,
                 (
@@ -215,6 +219,7 @@ impl Plugin for FightPlugin {
                     (watch::watch, sneak::look_out).chain(),
                     name_foe,
                     hold_off,
+                    (crime::strike, crime::kill, crime::judge, crime::publish).chain(),
                     (stand_firm, suffer, chase::chase, fight).chain(),
                     fall_down,
                     lie,

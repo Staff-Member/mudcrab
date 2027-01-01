@@ -216,6 +216,7 @@ impl Game {
             .add_message::<ObjectiveNotice>()
             .add_message::<ScriptMoved>()
             .add_message::<Learns>()
+            .add_message::<Offence>()
             .init_resource::<Learned>()
             .add_plugins((BagPlugin, PicksPlugin))
             .add_systems(
@@ -279,6 +280,39 @@ fn a_taken_thing_is_gone_also_when_its_cell_comes_again() {
     game.app.update();
     game.app.update();
     assert_eq!(shows(&game, again), Visibility::Hidden);
+}
+
+/// The offences that were not read yet.
+fn offences(game: &mut Game) -> Vec<Offence> {
+    let messages = game.app.world_mut().resource_mut::<Messages<Offence>>();
+    messages.iter_current_update_messages().copied().collect()
+}
+
+#[test]
+fn only_the_things_of_others_are_stolen() {
+    let things = things();
+    assert!(things.is_of_others(Some(OWNER)));
+    assert!(!things.is_of_others(Some(PLAYER)) && !things.is_of_others(None));
+    let theft = things.theft(OWNER, &[(SWORD, 2)]);
+    assert_eq!(theft.crime, inventory_rules::crime::Crime::Theft(10));
+    assert_eq!(theft.against, OWNER);
+
+    let (mut game, _) = Game::before(1);
+    game.app
+        .world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyE);
+    game.app.update();
+    assert_eq!(offences(&mut game), [theft]);
+
+    let (mut game, _) = Game::before(8);
+    game.app
+        .world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyE);
+    game.app.update();
+    assert_eq!(game.holders().player.count(SWORD), 1);
+    assert_eq!(offences(&mut game), [], "a wild plant belongs to nobody");
 }
 
 #[test]

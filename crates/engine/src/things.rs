@@ -3,14 +3,14 @@
 //! E takes a thing that the player looks at, and opens a container. What was taken stays away, and
 //! what a container holds stays as it was left, also in a saved game.
 //!
-//! STAND-IN(#563): a taken book cannot be read yet, a lock opens with its key only, and
-//! nobody minds a theft. The dead keep the looks of clothes that were taken from them. A picked
+//! STAND-IN(#563): a taken book cannot be read yet, and a lock opens with its key only. The dead keep the looks of clothes that were taken from them. A picked
 //! plant still looks as before.
 
 mod bag;
 mod commands;
 mod craft;
 mod drops;
+mod law;
 mod levels;
 mod pages;
 mod perks;
@@ -20,6 +20,7 @@ mod skills;
 
 pub use bag::Bag;
 pub use bag::BagPlugin;
+pub use law::Offence;
 pub use levels::LevelGained;
 use picks::{Picks, PicksPlugin};
 pub use shop::WantsTrade;
@@ -59,6 +60,7 @@ use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use inventory_rules::{
     book::{Book, Teaches},
     container::Container,
+    crime::{Law, Record},
     effect::{Change, Effect, MagicEffect},
     growth::{CARRIES, Course, GAINS, Growth},
     inventory::Inventory,
@@ -223,6 +225,8 @@ const WORDS: &[(&str, &str)] = &[
     ("sStealFrom", "Steal from"),
     ("sUnlock", "Unlock"),
     ("sAddItemtoInventory", "Added"),
+    ("sAddCrimeGold", " bounty added to "),
+    ("sRemoveCrimeGold", " bounty removed from "),
     ("sRemoveItemfromInventory", "Removed"),
     ("sOpenWithKey", "Unlocked with %s."),
     (
@@ -255,6 +259,8 @@ pub struct Things {
     /// What a race gives to all of its people.
     gifts: HashMap<u32, Vec<u32>>,
     factions: HashMap<u32, Faction>,
+    /// How factions answer crimes, and what they are called.
+    laws: HashMap<u32, (Law, String)>,
     /// How skills grow, and their names, by their place among the skills.
     courses: HashMap<usize, Course>,
     skill_names: HashMap<usize, String>,
@@ -331,6 +337,8 @@ pub struct Holders {
     learned: BTreeSet<u32>,
     /// What the player put down.
     drops: drops::Drops,
+    /// The crimes of the player.
+    pub crimes: Record,
 }
 
 /// What the player took or put away, for the scripts.
@@ -398,6 +406,7 @@ impl Plugin for ThingsPlugin {
             .add_message::<ScriptMoved>()
             .add_message::<WantsTrade>()
             .add_message::<Learns>()
+            .add_message::<Offence>()
             .init_resource::<Learned>()
             .add_saved(
                 "skills",
@@ -621,6 +630,12 @@ impl Things {
         })?;
         each("FACT", &mut |id, record| {
             things.factions.insert(id, Faction::read(fields(record)));
+            let name = fields(record).find(|(tag, _)| *tag == b"FULL");
+            let name = name.map_or_else(String::new, |(_, name)| {
+                let name = String::from_utf8_lossy(name);
+                name.trim_end_matches('\0').to_owned()
+            });
+            things.laws.insert(id, (Law::read(fields(record)), name));
             let shop = Shop::read(fields(record));
             things.shops.extend(shop.map(|shop| (id, shop)));
         })?;
@@ -1444,7 +1459,7 @@ impl Things {
                 let name = format!("{}\n{}", container.name, self.word(lock.level_name()));
                 return Some((self.word("sUnlock").to_owned(), name));
             }
-            let action = if lies.owner.is_some() {
+            let action = if self.is_of_others(lies.owner) {
                 "sStealFrom"
             } else {
                 "sSearch"
@@ -1467,7 +1482,7 @@ impl Things {
             return (!holders.picked.contains(&reference)).then_some(prompt);
         }
         let item = self.items.get(&lies.base)?;
-        let action = if lies.owner.is_some() {
+        let action = if self.is_of_others(lies.owner) {
             "sSteal"
         } else {
             "sTake"
@@ -1768,6 +1783,7 @@ fn use_thing(
     (mut bag, mut pages): (ResMut<bag::Bag>, ResMut<pages::Pages>),
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
     (mut learns, mut sleeps): (MessageWriter<Learns>, MessageWriter<GoesToBed>),
+    mut offences: MessageWriter<Offence>,
 ) {
     let uses = keyboard.just_pressed(KeyCode::KeyE) && input.moves_player();
     let from_page = pages.bypass_change_detection().taken();
@@ -1851,8 +1867,10 @@ fn use_thing(
         (vec![(lies.base, lies.count)], sound)
     };
     hear.write_batch(sound.map(Hear::near));
+    let owner = lies.owner.filter(|_| things.is_of_others(lies.owner));
+    offences.write_batch(owner.map(|owner| things.theft(owner, &got)));
     for (form, count) in got {
-        holders.player.add(form, count, lies.owner);
+        holders.player.add(form, count, owner);
         if let Some(item) = things.item(form) {
             let number = match count {
                 1 => String::new(),

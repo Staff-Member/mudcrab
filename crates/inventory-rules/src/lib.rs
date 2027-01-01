@@ -4,6 +4,7 @@
 
 pub mod book;
 pub mod container;
+pub mod crime;
 pub mod effect;
 pub mod growth;
 pub mod inventory;

@@ -30,6 +30,8 @@ pub struct Person {
     /// A list that only the dead have.
     pub death_list: Option<u32>,
     factions: Vec<u32>,
+    /// The faction that hears of crimes against them.
+    law: Option<u32>,
     spells: Vec<u32>,
     /// The color of the skin.
     skin: Option<[f32; 3]>,
@@ -93,6 +95,7 @@ impl Person {
                     let skills = data.first_chunk().copied();
                     person.own = three(data, [36, 38, 40]).zip(skills);
                 }
+                b"CRIF" => person.law = long(data, 0).filter(|id| *id != 0),
                 b"SNAM" => person.factions.extend(long(data, 0)),
                 b"SPLO" => person.spells.extend(long(data, 0)),
                 b"QNAM" => {
@@ -184,6 +187,12 @@ pub fn factions(world: &impl World, id: u32) -> &[u32] {
     world
         .person(giver)
         .map_or(&[], |person| &person.factions[..])
+}
+
+/// The faction that hears of crimes against somebody. It comes with their factions.
+pub fn law(world: &impl World, id: u32) -> Option<u32> {
+    let giver = giver(world, id, USE_FACTIONS, pick(world, id));
+    world.person(giver)?.law
 }
 
 /// The field `AIDT` of somebody, which says how ready for a fight they are.

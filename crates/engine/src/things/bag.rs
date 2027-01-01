@@ -6,7 +6,7 @@ mod screen;
 mod shelves;
 
 use super::{
-    Holders, Learns, PlayerMoved, Things,
+    Holders, Learns, Offence, PlayerMoved, Things,
     craft::Made,
     pages::{Pages, PagesPlugin},
     shop::{Deal, SPEECH},
@@ -145,6 +145,16 @@ impl Shows {
         }
     }
 
+    /// Whose container the player robs. Shops and benches are none.
+    fn robs(&self, things: &Things, holders: &Holders) -> Option<u32> {
+        if self.deal.is_some() || self.craft.is_some() {
+            return None;
+        }
+        let (reference, ..) = self.container.as_ref()?;
+        let owner = things.lies(holders, *reference)?.owner;
+        owner.filter(|_| things.is_of_others(owner))
+    }
+
     /// Moves `count` of a stack to the other side. What the player puts away stays the property of
     /// whom it was stolen from.
     fn give(
@@ -247,7 +257,7 @@ fn keys(
     ),
     mut vitals: Option<ResMut<Vitals>>,
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
-    mut learns: MessageWriter<Learns>,
+    (mut learns, mut offences): (MessageWriter<Learns>, MessageWriter<Offence>),
     mut notices: MessageWriter<ObjectiveNotice>,
     mut pages: ResMut<Pages>,
 ) {
@@ -312,6 +322,10 @@ fn keys(
             let list = shows.list(false, &holders);
             // silent-ok: a container that has gone is empty.
             let stacks = list.map(|list| listed(&things, list)).unwrap_or_default();
+            let owner = shows.robs(&things, &holders);
+            let got: Vec<_> = (stacks.iter().map(|stack| (stack.form, stack.count))).collect();
+            let owner = owner.filter(|_| !got.is_empty());
+            offences.write_batch(owner.map(|owner| things.theft(owner, &got)));
             for stack in &stacks {
                 moved.write_batch(shows.give(&mut holders, false, *stack, stack.count));
             }
@@ -424,6 +438,9 @@ fn keys(
                     #[allow(clippy::cast_precision_loss, reason = "it is only practice")]
                     learns.write(Learns::Use(SPEECH, price as f32));
                 }
+                let owner = shows.robs(&things, &holders).filter(|_| !own);
+                let theft = owner.map(|owner| things.theft(owner, &[(stack.form, count)]));
+                offences.write_batch(theft);
                 moved.write_batch(shows.give(&mut holders, own, stack, count));
                 let item = things.item(stack.form);
                 let sound = item.and_then(|item| if own { item.put } else { item.taken });
