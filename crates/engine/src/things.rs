@@ -4,7 +4,8 @@
 //! what a container holds stays as it was left, until the game ends: saving comes later.
 //!
 //! STAND-IN(#563): a taken book cannot be read yet, a lock opens with its key only, and
-//! nobody minds a theft. The dead keep the looks of clothes that were taken from them. Plants are not picked.
+//! nobody minds a theft. The dead keep the looks of clothes that were taken from them. A picked
+//! plant still looks as before.
 
 mod bag;
 
@@ -34,8 +35,9 @@ use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use inventory_rules::{
     container::Container,
     inventory::Inventory,
-    item::Item,
+    item::{Item, Kind},
     person::{self, Person},
+    plant::Plant,
 };
 use shared::{leveled::LeveledList, records::ArchivedRecordData};
 use std::{
@@ -54,6 +56,9 @@ const SLACK: f32 = 12.0;
 const PLAYER_LEVEL: u16 = 1;
 /// The record of the player.
 const PLAYER: u32 = 0x7;
+/// Where the data of a race has what its people carry.
+const CARRIED_WEIGHT: usize = 48;
+const LOCKPICK: u32 = 0xA;
 
 /// A thing or a container in its place.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -88,7 +93,12 @@ impl Lock {
 
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 15] = [
+const WORDS: [(&str, &str); 17] = [
+    (
+        "sOverEncumbered",
+        "You are carrying too much to be able to run.",
+    ),
+    ("sHarvest", "Harvest"),
     ("sTake", "Take"),
     ("sSteal", "Steal"),
     ("sSearch", "Search"),
@@ -116,6 +126,7 @@ pub struct Things {
     containers: HashMap<u32, Container>,
     lists: HashMap<u32, LeveledList>,
     people: HashMap<u32, Person>,
+    plants: HashMap<u32, Plant>,
     people_lists: HashMap<u32, LeveledList>,
     outfits: HashMap<u32, Vec<u32>>,
     /// By their references.
@@ -123,8 +134,9 @@ pub struct Things {
     /// Also those of doors.
     locks: HashMap<u32, Lock>,
     words: HashMap<&'static str, String>,
-    /// What the player has at the start.
+    /// What the player has at the start, and how much they can carry and still run.
     start: Inventory,
+    limit: Option<f32>,
 }
 
 #[derive(Resource)]
@@ -138,6 +150,8 @@ pub struct Holders {
     containers: HashMap<u32, Inventory>,
     /// The references of things that are no longer where they were.
     taken: HashSet<u32>,
+    /// The references of plants that gave what they had.
+    picked: HashSet<u32>,
     /// The references whose locks were opened.
     unlocked: HashSet<u32>,
 }
@@ -153,6 +167,10 @@ pub struct ScriptMoved(pub ItemsMoved);
 /// What the player can take or open.
 #[derive(Component, Debug)]
 struct Usable;
+
+/// Whether the player carries too much to run.
+#[derive(Resource, Debug, Default, PartialEq, Eq)]
+pub struct Overloaded(pub bool);
 
 /// The usable thing that the player looks at, and what E does with it.
 #[derive(Resource, Debug, Default, PartialEq)]
@@ -195,6 +213,7 @@ impl Plugin for ThingsPlugin {
         app.insert_resource(Reading(reading))
             .init_resource::<ThingTarget>()
             .init_resource::<Holders>()
+            .init_resource::<Overloaded>()
             .add_message::<ObjectiveNotice>()
             .add_message::<PlayerMoved>()
             .add_message::<ScriptMoved>()
@@ -206,6 +225,7 @@ impl Plugin for ThingsPlugin {
                     (
                         begin.run_if(resource_added::<Things>),
                         follow_scripts,
+                        weigh.run_if(resource_changed::<Holders>),
                         mark,
                         keep_taken_away,
                         look,
@@ -272,6 +292,13 @@ impl Things {
             let list = LeveledList::read(fields(record), |id| globals.get(&id).copied());
             things.lists.insert(id, list);
         })?;
+        for kind in ["FLOR", "TREE"] {
+            each(kind, &mut |id, record| {
+                things
+                    .plants
+                    .extend(Plant::read(fields(record)).map(|plant| (id, plant)));
+            })?;
+        }
         each("LVLN", &mut |id, record| {
             let list = LeveledList::read(fields(record), |id| globals.get(&id).copied());
             things.people_lists.insert(id, list);
@@ -290,7 +317,18 @@ impl Things {
         })?;
         // silent-ok: a world without the record of the player gives nothing.
         if let Some(row) = records.first("form_id", PLAYER)? {
-            let player = Container::read(fields(&decode(row.get("data")?)?));
+            let record = decode(row.get("data")?)?;
+            let player = Container::read(fields(&record));
+            let race = number(&record, b"RNAM");
+            let race = race
+                .map(|race| records.first("form_id", race))
+                .transpose()?;
+            if let Some(row) = race.flatten() {
+                let race = decode(row.get("data")?)?;
+                let (_, data) = fields(&race).find(|(tag, _)| *tag == b"DATA").unzip();
+                let limit = data.and_then(|data| data.get(CARRIED_WEIGHT..)?.first_chunk());
+                things.limit = limit.map(|bytes| f32::from_le_bytes(*bytes));
+            }
             let lists = |id| things.lists.get(&id).cloned();
             things.start = player.fill(PLAYER, PLAYER_LEVEL, None, lists);
         }
@@ -341,6 +379,7 @@ impl Things {
             let known = |base: &u32| {
                 self.items.contains_key(base)
                     || self.containers.contains_key(base)
+                    || self.plants.contains_key(base)
                     || (flags & ACTOR_STARTS_DEAD != 0 && self.people.contains_key(base))
             };
             let Some(base) = base.filter(known) else {
@@ -378,6 +417,14 @@ impl Things {
     /// Whether a placed form is a container or somebody dead.
     fn holds(&self, base: u32) -> bool {
         self.containers.contains_key(&base) || self.people.contains_key(&base)
+    }
+
+    /// What one thing weighs. Arrows and lockpicks have a weight in their records, which counts in
+    /// the survival mode only.
+    fn weight(&self, form: u32) -> f32 {
+        let item = self.items.get(&form);
+        let item = item.filter(|item| item.kind != Kind::Ammo && form != LOCKPICK);
+        item.map_or(0.0, |item| item.weight)
     }
 
     fn item(&self, form: u32) -> Option<&Item> {
@@ -427,6 +474,11 @@ impl Things {
         if self.people.contains_key(&lies.base) {
             let name = person::name(self, lies.base).to_owned();
             return Some((self.word("sSearch").to_owned(), name));
+        }
+        if let Some(plant) = self.plants.get(&lies.base) {
+            let action = plant.action.as_deref().unwrap_or(self.word("sHarvest"));
+            let prompt = (action.to_owned(), plant.name.clone());
+            return (!holders.picked.contains(&reference)).then_some(prompt);
         }
         let item = self.items.get(&lies.base)?;
         let action = if lies.owner.is_some() {
@@ -560,6 +612,20 @@ impl Holders {
         }
         let held = self.containers.entry(holder);
         Some(held.or_insert_with(|| things.fill(holder)))
+    }
+}
+
+/// STAND-IN(#563): the limit is that of the race. Effects, perks and stamina do not change it yet.
+fn weigh(
+    things: Res<Things>,
+    holders: Res<Holders>,
+    mut overloaded: ResMut<Overloaded>,
+    mut notices: MessageWriter<ObjectiveNotice>,
+) {
+    let held = holders.player.weight(|form| things.weight(form));
+    let too_much = things.limit.is_some_and(|limit| held > limit);
+    if overloaded.set_if_neq(Overloaded(too_much)) && too_much {
+        notices.write(say(things.word("sOverEncumbered").to_owned()));
     }
 }
 
@@ -729,29 +795,41 @@ fn use_thing(
         hear.write_batch(opens.map(Hear::near));
         return;
     }
-    holders.player.add(lies.base, lies.count, lies.owner);
-    holders.taken.insert(looked.reference);
-    commands
-        .entity(looked.entity)
-        .insert((Taken, Visibility::Hidden));
-    let item = things.item(lies.base);
-    let sound = item.and_then(|item| item.taken);
-    if let Some(item) = item {
-        let count = match lies.count {
-            1 => String::new(),
-            count => format!(" ({count})"),
-        };
-        let added = things.word("sAddItemtoInventory");
-        notices.write(say(format!("{}{count} {added}", item.name)));
-    }
+    let (got, sound) = if let Some(plant) = things.plants.get(&lies.base) {
+        if !holders.picked.insert(looked.reference) {
+            return;
+        }
+        let lists = |id| things.lists.get(&id).cloned();
+        let got = plant.pick(looked.reference, PLAYER_LEVEL, lists);
+        (got, plant.sound)
+    } else {
+        holders.taken.insert(looked.reference);
+        commands
+            .entity(looked.entity)
+            .insert((Taken, Visibility::Hidden));
+        let item = things.item(lies.base);
+        let sound = item.and_then(|item| item.taken);
+        (vec![(lies.base, lies.count)], sound)
+    };
     hear.write_batch(sound.map(Hear::near));
-    moved.write(PlayerMoved(ItemsMoved {
-        from: None,
-        to: Some(PLAYER_REFERENCE),
-        item: lies.base,
-        count: lies.count,
-    }));
-    info!("took {} x {:08X}", lies.count, lies.base);
+    for (form, count) in got {
+        holders.player.add(form, count, lies.owner);
+        if let Some(item) = things.item(form) {
+            let number = match count {
+                1 => String::new(),
+                count => format!(" ({count})"),
+            };
+            let added = things.word("sAddItemtoInventory");
+            notices.write(say(format!("{}{number} {added}", item.name)));
+        }
+        moved.write(PlayerMoved(ItemsMoved {
+            from: None,
+            to: Some(PLAYER_REFERENCE),
+            item: form,
+            count,
+        }));
+        info!("took {count} x {form:08X}");
+    }
 }
 
 #[cfg(test)]

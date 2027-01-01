@@ -41,6 +41,9 @@ fn things() -> Things {
         .unwrap();
     let name = |name: &str| (b"FULL", format!("{name}\0").into_bytes());
     let weight = 2.0_f32.to_bits();
+    // Whoever plays can carry two swords.
+    let mut race = vec![0; 48];
+    race.extend(5.0_f32.to_le_bytes());
     let records = [
         (
             SWORD,
@@ -73,6 +76,13 @@ fn things() -> Things {
             ]),
         ),
         (0x81, "OTFT", blob(&[(b"INAM", bytes(&[LIST]))])),
+        (
+            0x90,
+            "FLOR",
+            blob(&[name("Nest"), (b"PFIG", bytes(&[SWORD]))]),
+        ),
+        (7, "NPC_", blob(&[(b"RNAM", bytes(&[0xA0]))])),
+        (0xA0, "RACE", blob(&[(b"DATA", race)])),
         (0x60, "KEYM", blob(&[name("Small Key")])),
         (
             0x70,
@@ -103,6 +113,7 @@ fn things() -> Things {
         (4, 0x50, 2, None),
         (5, 0x999, 2, None),
         (6, 0x80, 2, None),
+        (8, 0x90, 2, None),
     ] {
         database
             .execute(
@@ -156,6 +167,7 @@ impl Game {
             .insert_resource(things())
             .init_resource::<ThingTarget>()
             .init_resource::<Holders>()
+            .init_resource::<Overloaded>()
             .add_message::<Hear>()
             .add_message::<PlayerMoved>()
             .add_message::<ObjectiveNotice>()
@@ -163,7 +175,15 @@ impl Game {
             .add_plugins(BagPlugin)
             .add_systems(
                 Update,
-                (follow_scripts, mark, keep_taken_away, look, use_thing).chain(),
+                (
+                    follow_scripts,
+                    weigh,
+                    mark,
+                    keep_taken_away,
+                    look,
+                    use_thing,
+                )
+                    .chain(),
             );
         app.world_mut()
             .spawn((StreamingCamera, GlobalTransform::default()));
@@ -217,6 +237,22 @@ fn a_taken_thing_is_gone_also_when_its_cell_comes_again() {
 }
 
 #[test]
+fn a_plant_gives_once_and_stays() {
+    let (mut game, plant) = Game::before(8);
+    let prompt = |game: &Game| {
+        let target = game.app.world().resource::<ThingTarget>();
+        target.prompt().map(|lines| lines.map(str::to_owned))
+    };
+    assert_eq!(prompt(&game).unwrap(), ["Harvest", "Nest"]);
+    game.press(KeyCode::KeyE);
+    game.press(KeyCode::KeyE);
+    assert_eq!(game.holders().player.count(SWORD), 1);
+    assert_eq!(prompt(&game), None);
+    let shows = game.app.world().get::<Visibility>(plant).unwrap();
+    assert_eq!(*shows, Visibility::Inherited);
+}
+
+#[test]
 fn a_chest_keeps_what_is_left_and_what_is_put_in() {
     let (mut game, _) = Game::before(2);
     game.press(KeyCode::KeyE);
@@ -252,6 +288,12 @@ fn scripts_and_the_player_move_the_same_things() {
     // The player gets the two swords that lie as reference 1.
     give(&mut game, None, Some(PLAYER_REFERENCE), 1, 2);
     assert_eq!(game.holders().player.count(SWORD), 2);
+    let overloaded = |game: &Game| game.app.world().resource::<Overloaded>().0;
+    assert!(!overloaded(&game));
+    give(&mut game, None, Some(PLAYER_REFERENCE), SWORD, 1);
+    assert!(overloaded(&game));
+    give(&mut game, Some(PLAYER_REFERENCE), None, SWORD, 1);
+    assert!(!overloaded(&game));
     give(&mut game, Some(PLAYER_REFERENCE), Some(2), SWORD, 1);
     assert_eq!(game.holders().player.count(SWORD), 1);
     assert_eq!(game.holders().containers[&2].count(SWORD), 2, "on top");

@@ -278,9 +278,12 @@ fn draw(
         Some((_, name, _)) if !shows.own => name.as_str(),
         _ => "Inventory",
     };
-    let weight = |form| things.item(form).map_or(0.0, |item| item.weight);
     let gold = holders.player.count(inventory_rules::inventory::GOLD);
-    let held = holders.player.weight(weight);
+    let held = holders.player.weight(|form| things.weight(form));
+    let limit = match things.limit {
+        Some(limit) => format!("/{limit:.0}"),
+        None => String::new(),
+    };
     commands.entity(panel).with_children(|parent| {
         parent.spawn(label(title, 22.0, TEXT));
         if stacks.is_empty() {
@@ -310,7 +313,7 @@ fn draw(
                 .spawn((line, BackgroundColor(color)))
                 .with_children(|line| {
                     line.spawn(label(format!("{}{count}{stolen}", item.name), 17.0, TEXT));
-                    let worth = format!("{}   {:.1}", item.value, item.weight);
+                    let worth = format!("{}   {:.1}", item.value, things.weight(stack.form));
                     line.spawn(label(worth, 15.0, TEXT_MUTED));
                 });
         }
@@ -319,7 +322,7 @@ fn draw(
             parent.spawn(label(format!("{below} more below"), 13.0, TEXT_MUTED));
         }
         parent.spawn(label(
-            format!("Gold {gold}    Weight {held:.1}"),
+            format!("Gold {gold}    Weight {held:.0}{limit}"),
             14.0,
             TEXT_MUTED,
         ));
