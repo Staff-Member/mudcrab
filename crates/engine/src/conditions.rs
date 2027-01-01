@@ -17,6 +17,8 @@ pub use story::StoryDispatch;
 mod scheduler;
 pub use scheduler::{StoryEvent, StoryHistory, StorySchedule};
 mod inputs;
+mod motion;
+pub use motion::{CombatFocus, PathingAngles};
 mod scenario;
 pub use scenario::{
     ActorObservation, ActorPair, CameraObservation, ConditionScenario, InteractionObservations,

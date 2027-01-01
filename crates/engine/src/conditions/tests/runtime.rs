@@ -4307,3 +4307,223 @@ mod additional_context {
         assert!(check(&live, 681, 18).is_err());
     }
 }
+
+mod motion_snapshots {
+    use super::*;
+    use crate::actor_drive::ActorDrive;
+    use crate::physics::{WalkIntent, WalkState};
+    use crate::streaming::PendingAssetProfile;
+    use crate::world::components::FormId as PlacedId;
+    use bevy::prelude::Vec3;
+
+    /// Recreate a single observed actor as components and compare its readings
+    /// to the console scenario for every relevant call in the converted records.
+    #[test]
+    #[ignore = "needs a converted pack and a matching activity observation file"]
+    fn replay_recorded_motion() {
+        use condition_rules::Facts;
+        let path = std::env::var("MUDCRAB_CONDITION_PACK").unwrap();
+        let records = open_records(std::path::Path::new(&path)).unwrap();
+        let subject = std::env::var("MUDCRAB_CONDITION_SUBJECT").unwrap();
+        let actor = FormId(u32::from_str_radix(&subject, 16).unwrap());
+        let raw =
+            std::fs::read_to_string(std::env::var("MUDCRAB_CONDITION_SCENARIO_FILE").unwrap())
+                .unwrap();
+        let args: Vec<_> = raw.split_whitespace().collect();
+        let scenario = scenario::console_scenario(&args).unwrap().unwrap();
+        let mut world = World::new();
+        let target = scenario
+            .opponents
+            .get(&actor)
+            .map(|id| world.spawn(PlacedId(id.0)).id());
+        assert!(target.is_some() || scenario.no_opponent.contains(&actor));
+        let r = &scenario.inputs.activity().unwrap().references[&actor];
+        let mut entity = world.spawn((
+            CombatFocus(target),
+            PathingAngles {
+                target_offset: r.target_offset,
+                target_angle: r.target_angle,
+                current_angle: r.current_angle,
+            },
+        ));
+        if actor.0 == PLAYER_REFERENCE {
+            entity.insert(PlayerBody);
+        } else {
+            entity.insert(PlacedId(actor.0));
+        }
+        let captured = Moment::now(&mut world);
+        let live = EngineFacts::new(&records, None, None).with_providers(&captured.providers);
+        let direct = EngineFacts::new(&records, None, None).with_scenario(scenario);
+        let scope = Scope {
+            subject: Some(actor),
+            target: Some(FormId(PLAYER_REFERENCE)),
+            ..Scope::default()
+        };
+        let (mut angles, mut targets) = (0, 0);
+        for owner in records.ids(Table::Items) {
+            for row in records.conditions(owner).unwrap() {
+                let test = crate::conditions::item(&row);
+                let call = || Call { item: &test, scope };
+                if test.run_on == RunOn::CombatTarget {
+                    assert_eq!(live.run_on(call()).unwrap(), direct.run_on(call()).unwrap());
+                    targets += 1;
+                } else if test.run_on == RunOn::Subject && matches!(test.function, 620 | 622 | 684)
+                {
+                    assert_eq!(
+                        Functions(&live).function(call()).unwrap(),
+                        Functions(&direct).function(call()).unwrap()
+                    );
+                    angles += 1;
+                }
+            }
+        }
+        assert!(angles > 0 && targets > 0);
+        println!(
+            "motion replay matched {angles} angle readings and {targets} combat target bindings"
+        );
+    }
+
+    #[test]
+    fn player_walk_distinguishes_intent_from_actual_motion() {
+        let sources = sources();
+        let mut world = World::new();
+        world.insert_resource(MoveMode::Walk);
+        world.insert_resource(WalkIntent {
+            wish_dir: Vec3::NEG_Z,
+            target_speed: 120.0,
+            ..Default::default()
+        });
+        let mut state = WalkState::default();
+        state.horizontal_velocity = Vec3::new(3.0, 0.0, -4.0);
+        world.spawn((PlayerBody, state));
+        let read =
+            |m: &Moment, f| read_input(&sources, m, Some(FormId(PLAYER_REFERENCE)), &item(f));
+        let moving = Moment::now(&mut world);
+        world.resource_mut::<WalkIntent>().wish_dir = Vec3::ZERO;
+        let braking = Moment::now(&mut world);
+        assert_eq!(read(&moving, 621), Ok(120.0));
+        assert_eq!(read(&moving, 683), Ok(5.0));
+        assert_eq!(read(&braking, 621), Ok(0.0));
+        assert_eq!(read(&braking, 683), Ok(5.0));
+        world.insert_resource(MoveMode::Noclip);
+        assert!(read(&Moment::now(&mut world), 683).is_err());
+        world.insert_resource(MoveMode::Walk);
+        world.spawn(PlayerBody);
+        assert!(read(&Moment::now(&mut world), 621).is_err());
+    }
+
+    #[test]
+    fn a_drive_only_supplies_current_speed_when_translation_is_active() {
+        let sources = sources();
+        let mut world = World::new();
+        let id = world
+            .spawn((
+                PlacedId(INSIDE),
+                ActorDrive::new(23.0),
+                Transform::default(),
+                PendingAssetProfile::test_actor(),
+            ))
+            .id();
+        let ask = |m: &Moment, f| read_input(&sources, m, Some(FormId(INSIDE)), &item(f));
+        let pending = Moment::now(&mut world);
+        world.entity_mut(id).remove::<PendingAssetProfile>();
+        let active = Moment::now(&mut world);
+        assert_eq!(ask(&pending, 621), Ok(23.0));
+        assert!(ask(&pending, 683).is_err());
+        assert_eq!(ask(&active, 683), Ok(23.0));
+        world.entity_mut(id).insert(ActorDrive::new(f32::NAN));
+        assert!(ask(&Moment::now(&mut world), 621).is_err());
+        world.entity_mut(id).insert(ActorDrive::new(0.0));
+        assert_eq!(ask(&Moment::now(&mut world), 683), Ok(0.0));
+        world.spawn((PlacedId(INSIDE), ActorDrive::new(3.0)));
+        assert!(ask(&Moment::now(&mut world), 621).is_err());
+    }
+
+    #[test]
+    fn pathing_angles_keep_axes_and_explicit_overrides_separate() {
+        let sources = sources();
+        let mut world = World::new();
+        let reading = PathingAngles {
+            target_offset: [None, Some(f32::NAN), Some(-25.0)],
+            target_angle: [None, None, Some(90.0)],
+            current_angle: [None, None, Some(45.0)],
+        };
+        world.spawn((PlacedId(INSIDE), reading));
+        let ask = |m: &Moment, f, axis: u8| {
+            let mut test = item(f);
+            test.parameters[0].raw = Some(axis.into());
+            read_input(&sources, m, Some(FormId(INSIDE)), &test)
+        };
+        let first = Moment::now(&mut world);
+        assert_eq!(ask(&first, 620, b'Z'), Ok(-25.0));
+        assert_eq!(ask(&first, 622, b'Z'), Ok(90.0));
+        assert_eq!(ask(&first, 684, b'Z'), Ok(45.0));
+        assert!(ask(&first, 619, b'Z').is_err());
+        assert!(ask(&first, 620, b'X').is_err());
+        assert!(ask(&first, 620, b'Y').is_err());
+        world.spawn((PlacedId(INSIDE), reading));
+        assert!(ask(&Moment::now(&mut world), 620, b'Z').is_err());
+        let mut runtime = RuntimeConditions::default();
+        runtime
+            .inputs_mut()
+            .activity_mut()
+            .references
+            .entry(FormId(INSIDE))
+            .or_default()
+            .target_offset[2] = Some(0.0);
+        world.insert_resource(runtime);
+        assert_eq!(ask(&Moment::now(&mut world), 620, b'Z'), Ok(0.0));
+    }
+
+    #[test]
+    fn combat_focus_distinguishes_empty_stale_duplicate_and_selected() {
+        let sources = sources();
+        let mut world = World::new();
+        let target = world.spawn(PlacedId(OUTSIDE)).id();
+        let actor = world
+            .spawn((PlacedId(INSIDE), CombatFocus(Some(target))))
+            .id();
+        let player = world.spawn((PlayerBody, CombatFocus(Some(actor)))).id();
+        let mut test = item(72);
+        test.run_on = RunOn::CombatTarget;
+        let resolve = |moment: &Moment, subject| {
+            sources.facts(moment).run_on(Call {
+                item: &test,
+                scope: Scope {
+                    subject: Some(FormId(subject)),
+                    ..Scope::default()
+                },
+            })
+        };
+        let first = Moment::now(&mut world);
+        world.despawn(target);
+        let mut runtime = RuntimeConditions::default();
+        let c = runtime.inputs_mut().activity_mut();
+        c.set_opponent(FormId(INSIDE), Some(FormId(OUTSIDE)));
+        c.combat_keywords.insert((FormId(INSIDE), FormId(7)), true);
+        world.insert_resource(runtime);
+        let stale = Moment::now(&mut world);
+        assert_eq!(resolve(&first, INSIDE), Ok(Some(FormId(OUTSIDE))));
+        assert_eq!(resolve(&first, PLAYER_REFERENCE), Ok(Some(FormId(INSIDE))));
+        assert!(resolve(&stale, INSIDE).is_err());
+        assert!(
+            stale
+                .providers
+                .inputs
+                .activity()
+                .unwrap()
+                .combat_keywords
+                .is_empty()
+        );
+        world.entity_mut(actor).insert(CombatFocus(None));
+        let empty = Moment::now(&mut world);
+        assert_eq!(resolve(&empty, INSIDE), Ok(None));
+        world.entity_mut(actor).insert(CombatFocus(Some(player)));
+        assert_eq!(
+            resolve(&Moment::now(&mut world), INSIDE),
+            Ok(Some(FormId(PLAYER_REFERENCE)))
+        );
+        world.spawn((PlacedId(INSIDE), CombatFocus(None)));
+        assert!(resolve(&Moment::now(&mut world), INSIDE).is_err());
+    }
+}
