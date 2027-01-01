@@ -84,7 +84,8 @@ pub fn create_tint_buffer(
     let points = if has_map {
         (GRASS_TINT_SIDE * GRASS_TINT_SIDE) as usize
     } else {
-        1
+        // The graphics card wants room for the head and one point, in steps of 16 bytes.
+        4
     };
     let empty = vec![0; GRASS_TINT_HEAD + points * size_of::<u32>()];
     commands.insert_resource(GrassTintBuffer {
@@ -354,6 +355,28 @@ mod tests {
         );
         let thin = mixed([([point * 0.1, point * 0.1], red)].into_iter());
         assert!((thin.w - 0.095).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_buffer_is_never_smaller_than_the_shader_asks_for() {
+        for (colour, size) in [(false, 32), (true, 16 + 4 * 512 * 512)] {
+            let mut config = EngineConfig {
+                grass: true,
+                ..default()
+            };
+            config.far_view.grass_colour = colour;
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+                .init_asset::<ShaderBuffer>()
+                .insert_resource(config)
+                .add_systems(Startup, create_tint_buffer);
+            app.update();
+            let tint = app.world().resource::<GrassTintBuffer>();
+            assert_eq!(tint.has_map, colour);
+            let buffers = app.world().resource::<Assets<ShaderBuffer>>();
+            let data = buffers.get(&tint.handle).unwrap().data.as_ref().unwrap();
+            assert_eq!(data.len(), size);
+        }
     }
 
     #[test]
