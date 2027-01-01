@@ -78,7 +78,7 @@ qualification remains required.
 | Taylor's command autofill recommendation | Merged in #123; retained, including short names and first-token completion. |
 | Taylor's click, highlight, and reference-ID recommendation | Implemented locally here; CPU execution and native visual qualification still pending. |
 | Screenshot and local diagnostic bundle, with path sanitation | Merged in [#243](https://github.com/Mudcrab-Team/mudcrab/pull/243); no duplicate reporting implementation. |
-| Existing debug actions exposed as commands | `ToggleCollision` (`tcl`) and `ToggleCollisionGeometry` (`tcg`) exist. Debug tankard spawn/pickup/drop remain key-only (`T`/`E`), an unfulfilled part of the original issue. |
+| Existing debug actions exposed as commands | `ToggleCollision` (`tcl`) and `ToggleCollisionGeometry` (`tcg`) exist. Debug tankard spawn/pickup/drop remain key-only (`Y`/`E`), an unfulfilled part of the original issue. |
 | Cell travel | `CenterOnExterior` (`coe`) and `CenterOnCell` (`coc`) merged in [#124](https://github.com/Mudcrab-Team/mudcrab/pull/124). Active [#454](https://github.com/Mudcrab-Team/mudcrab/pull/454) owns travel guards; travel into and out of interiors and between worldspaces goes through the door crossing. COC markers and safe walk-mode arrival remain separate qualification/work. |
 | Condition lists | `ConditionCoverage` and `EvaluateConditions` show what the condition evaluator answers; see [conditions](conditions.md). They are not Skyrim commands. |
 | Dialogue | `Topics` lists what an actor can talk about, or its answer to a topic; see [dialogue](dialogue.md). It is not a Skyrim command. |

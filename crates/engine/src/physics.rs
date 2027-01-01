@@ -6779,7 +6779,7 @@ fn tankard_spawn_input(
     context: ReadRapierContext,
     mut commands: Commands,
 ) {
-    if *capture != CursorCapture::Captured || !keyboard.just_pressed(KeyCode::KeyT) {
+    if *capture != CursorCapture::Captured || !keyboard.just_pressed(KeyCode::KeyY) {
         return;
     }
     let (Ok(camera), Ok(context)) = (camera.single(), context.single()) else {
@@ -7101,7 +7101,7 @@ fn toggle_move_mode_effect(
 
 // ---------------------------------------------------------------------------
 // Console commands for the debug keys, under Skyrim's names. Each runs the same
-// effect as its key. The `T` (tankard) and `E` (grab) keys have no console
+// effect as its key. The `Y` (tankard) and `E` (grab) keys have no console
 // command: Skyrim has neither.
 // ---------------------------------------------------------------------------
 
@@ -7762,7 +7762,7 @@ mod gate_tests {
         };
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyT);
+            .press(KeyCode::KeyY);
         let ground_hit = app
             .world_mut()
             .run_system_once(

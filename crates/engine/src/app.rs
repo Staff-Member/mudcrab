@@ -1020,6 +1020,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             app.add_plugins((
                 crate::conversation::ConversationPlugin,
                 crate::journal::JournalPlugin,
+                crate::waiting::WaitingPlugin,
                 crate::objectives::ObjectivesPlugin,
             ));
             app.add_plugins(crate::saving::SavingPlugin);

@@ -255,7 +255,12 @@ impl GameClock {
 
     /// Advance smoothly using double precision, including a clean midnight wrap.
     pub fn advance(&mut self, seconds: f64) {
-        let hour = self.hour + seconds * self.timescale / 3600.0;
+        self.pass(seconds * self.timescale / 3600.0);
+    }
+
+    /// Lets hours of the game pass at once.
+    pub fn pass(&mut self, hours: f64) {
+        let hour = self.hour + hours;
         self.days += (hour / 24.0).floor();
         self.hour = hour.rem_euclid(24.0);
     }

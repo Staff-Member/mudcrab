@@ -130,7 +130,13 @@ fn level_name(level: u8) -> &'static str {
 
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 60] = [
+const WORDS: [(&str, &str); 63] = [
+    (
+        "sNoWaitHostileActorsNear",
+        "You cannot wait when enemies are nearby.",
+    ),
+    ("sOk", "OK"),
+    ("sCancel", "Cancel"),
     (
         "sLackRequiredToCreate",
         "You lack the required components to create this item",

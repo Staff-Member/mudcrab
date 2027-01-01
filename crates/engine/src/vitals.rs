@@ -221,6 +221,7 @@ impl Plugin for VitalsPlugin {
                 1.0,
             ))
             .add_message::<LevelGained>()
+            .add_message::<PlayerRests>()
             .add_systems(
                 Update,
                 (renew, pass.run_if(resource_exists::<Things>)).chain(),
@@ -243,9 +244,17 @@ fn change_player(world: &mut World, vital: Vital, amount: f32) -> Result<String,
     })
 }
 
-/// A new level gives the player full strength, as it is from now on.
-fn renew(mut gained: MessageReader<LevelGained>, mut vitals: ResMut<Vitals>) {
-    if gained.read().count() > 0 {
+/// The player waited for an hour.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct PlayerRests;
+
+/// A new level or an hour of rest gives the player full strength, as it is from now on.
+fn renew(
+    mut gained: MessageReader<LevelGained>,
+    mut rests: MessageReader<PlayerRests>,
+    mut vitals: ResMut<Vitals>,
+) {
+    if gained.read().count() + rests.read().count() > 0 {
         // Whoever is not listed has lost nothing.
         vitals.0.remove(&PLAYER_REFERENCE);
     }

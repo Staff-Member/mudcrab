@@ -143,6 +143,7 @@ mod vendored_shadow_shader;
 pub mod visibility_optimization;
 pub mod visual_profile;
 pub mod vitals;
+pub mod waiting;
 mod water_depth;
 pub mod weather;
 pub mod weather_sky;

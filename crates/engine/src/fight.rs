@@ -110,6 +110,11 @@ pub struct Foe {
 }
 
 impl Foe {
+    /// Whether the player fights somebody.
+    pub fn is_there(&self) -> bool {
+        self.who.is_some()
+    }
+
     /// The name and the part of the health that is left.
     pub fn shown(&self, vitals: &Vitals) -> Option<(&str, f32)> {
         // Whoever is whole again is no longer among the hurt.
