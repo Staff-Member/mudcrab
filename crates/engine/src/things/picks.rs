@@ -342,10 +342,12 @@ fn hold(
                 // Most locks are in the dark.
                 (
                     PointLight {
-                        intensity: 400_000.0,
+                        intensity: crate::lights::retail_intensity(1.0),
                         range: 4.0 * AWAY,
                         ..default()
                     },
+                    // It fades as the lamps of the game do. Otherwise it is far too bright so near.
+                    bevy::pbr::RetailPointFalloff,
                     Transform::from_xyz(-6.0, 9.0, 16.0),
                 ),
             ],
