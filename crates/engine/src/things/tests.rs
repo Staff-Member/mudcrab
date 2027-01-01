@@ -343,7 +343,7 @@ fn a_soup_heals_and_a_sword_goes_into_the_hand() {
     holders.player.add(SWORD, 1, None);
     let soup = things.item(SOUP).unwrap();
     assert!(soup.is_food && soup.used == Some(0x99));
-    assert_eq!(things.describe(soup), "Restore 20 points.");
+    assert_eq!(things.describe(&soup.effects), "Restore 20 points.");
     game.press(KeyCode::KeyI);
     // The sword comes before the soup.
     game.press(KeyCode::KeyD);
