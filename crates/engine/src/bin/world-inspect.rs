@@ -558,6 +558,14 @@ fn load_lod_chunks(
     let Some(table) = tables.optional("lod_chunks") else {
         return Ok(Vec::new());
     };
+    // A table of another shape is an error also where no row shows it.
+    table.columns([
+        "tier",
+        "anchor_x",
+        "anchor_y",
+        "payload_path",
+        "content_hash",
+    ])?;
     let mut rows = table
         .rows_where("worldspace_id", worldspace)?
         .map(|row| {

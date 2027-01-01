@@ -2445,6 +2445,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("skyrim_world.db");
         let conn = Connection::open(&path).unwrap();
+        // A file without any table.
+        conn.execute_batch("PRAGMA user_version=1").unwrap();
         let legacy = MovementTuning::from_world_database(&path).unwrap();
         assert_eq!(legacy.run_speed, 300.0);
         assert!(legacy.record_speeds.is_none());

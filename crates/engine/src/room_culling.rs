@@ -3713,7 +3713,7 @@ mod tests {
         // A second endpoint pair belongs to the same physical marker.
         db.execute_batch(
             "ALTER TABLE room_portals RENAME TO single_pairs;
-             CREATE VIEW room_portals AS SELECT * FROM single_pairs UNION ALL
+             CREATE TABLE room_portals AS SELECT * FROM single_pairs UNION ALL
              SELECT 10,7,1000,-200,0,0,0,0,4,6,2,3,0,0;",
         )
         .unwrap();
