@@ -301,6 +301,10 @@ impl Blend {
         let mut left = vec![1.0; bones];
         for taker in takers {
             taker.bones.resize(bones, 0.0);
+            // One that plays nothing takes nothing away.
+            if taker.generator.is_none() {
+                continue;
+            }
             for (left, taken) in left.iter_mut().zip(&taker.bones) {
                 *left = f32::max(*left - taken, 0.0);
             }

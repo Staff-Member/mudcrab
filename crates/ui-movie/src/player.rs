@@ -62,6 +62,17 @@ impl Node {
         }
     }
 
+    /// Forgets what later frames did to it, before the frames up to an earlier one place it anew.
+    fn begin_again(&mut self) {
+        (self.cuts_to, self.turned) = (None, 0.0);
+        if self.is_taken {
+            return;
+        }
+        (self.matrix, self.tint) = (Matrix::ONE, Tint::NONE);
+        (self.blend, self.is_visible) = (BlendMode::Normal, true);
+        self.filters.clear();
+    }
+
     fn follow(&mut self, place: &Place) {
         if let Some(name) = &place.name {
             self.name = Some(name.clone());
@@ -360,7 +371,8 @@ impl Player {
     /// Lets a clip stand between two labels, at `part` of the way from the first to the second.
     /// `false` if it stands there already or has no such labels.
     pub fn go_between(&mut self, path: &str, [from, to]: [&str; 2], part: f32) -> bool {
-        let now = self.find(path).and_then(Node::frame);
+        let stands = self.find(path).filter(|node| !node.plays());
+        let now = stands.and_then(Node::frame);
         self.jump_to(path, false, |timeline| {
             let (from, to) = (timeline.frame(from)?, timeline.frame(to)?);
             let way = (to as f32 - from as f32) * part.clamp(0.0, 1.0);
@@ -486,6 +498,7 @@ fn change(library: &Library, node: &mut Node, frame: &Frame) {
                     node.name.clone_from(&old.name);
                     (node.matrix, node.tint) = (old.matrix, old.tint);
                     (node.cuts_to, node.blend) = (old.cuts_to, old.blend);
+                    (node.is_visible, node.turned) = (old.is_visible, old.turned);
                     node.filters.clone_from(&old.filters);
                 }
                 clip.children.insert(depth, node);
@@ -512,14 +525,17 @@ fn show(library: &Library, node: &mut Node, timeline: &Timeline, frame: usize) {
         let Some(clip) = &mut node.clip else { return };
         let mut goal = None;
         for command in &frame.commands {
-            match command {
-                Command::Play => clip.plays = true,
-                Command::Stop => clip.plays = false,
-                Command::Next => goal = Some(at + 1),
-                Command::Previous => goal = at.checked_sub(1),
-                Command::GoTo(frame) => goal = Some(usize::from(*frame)),
-                Command::GoToLabel(label) => goal = timeline.frame(label),
-            }
+            let to = match command {
+                Command::Play | Command::Stop => {
+                    clip.plays = matches!(command, Command::Play);
+                    continue;
+                }
+                Command::Next => Some(at + 1),
+                Command::Previous => at.checked_sub(1),
+                Command::GoTo(frame) => Some(usize::from(*frame)),
+                Command::GoToLabel(label) => timeline.frame(label),
+            };
+            goal = to;
             if goal.is_some() {
                 // Going somewhere stops there unless the script says to play after it.
                 clip.plays = false;
@@ -569,6 +585,10 @@ fn place_up_to(library: &Library, node: &mut Node, timeline: &Timeline, from: us
             let wanted = wanted.and_then(|part| library.part(&movie, part));
             *depth > 0x7FFF || wanted.is_some_and(|what| node.what.is(&what))
         });
+        let placed = clip.children.iter_mut();
+        placed
+            .filter(|(depth, _)| **depth <= 0x7FFF)
+            .for_each(|(_, node)| node.begin_again());
     }
     for frame in &timeline.frames[..to] {
         change_back(library, node, frame, &there);

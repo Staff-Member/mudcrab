@@ -408,6 +408,12 @@ fn reaches(to: Vec3, ahead: Vec3, reach: f32, width: f32) -> bool {
     to.length() - WIDTH <= reach && to.angle_between(ahead) <= width * PI / 180.0
 }
 
+/// How far up or down a blow reaches from the feet of whoever strikes, to the feet or the middle of
+/// the other one.
+const HEIGHTS: std::ops::Range<f32> = -130.0..300.0;
+/// From how far above the feet a blow comes, and where it goes.
+const CHEST: f32 = 90.0;
+
 /// How far somebody is from where a blow goes, in parts of a half turn.
 fn aside(to: Vec3, ahead: Vec3) -> f32 {
     to.with_y(0.0).angle_between(ahead.with_y(0.0)) / PI
@@ -550,6 +556,7 @@ fn strike_other(
 fn others_strike(
     fighters: Query<(Entity, &Actor, &Fighter, &Behaving, &GlobalTransform), Standing>,
     places: Query<(&GlobalTransform, Has<PlayerBody>)>,
+    (physics, parents): (ReadRapierContext, Query<&ChildOf>),
     (things, holders): (Res<Things>, Res<Holders>),
     (hands, view): (Res<Hands>, View),
     mut struck: MessageWriter<Struck>,
@@ -573,7 +580,25 @@ fn others_strike(
         let attack = fighter.attack.as_ref();
         let width = attack.map_or(USUAL_WIDTH, |attack| attack.width.max(1.0));
         let to = to.translation() - at.translation();
-        if !reaches(to, at.forward().as_vec3(), reach + WIDTH, width) {
+        if !HEIGHTS.contains(&to.y) || !reaches(to, at.forward().as_vec3(), reach + WIDTH, width) {
+            continue;
+        }
+        // No blow goes through a wall or a floor. The place of the player is that of the middle.
+        let from = at.translation() + Vec3::Y * CHEST;
+        let way = if is_player { to } else { to + Vec3::Y * CHEST } - Vec3::Y * CHEST;
+        let is_between = |thing: Entity| {
+            let mut of = std::iter::once(thing).chain(parents.iter_ancestors(thing));
+            !of.any(|of| of == by || of == fighter.foe)
+        };
+        let filter = QueryFilter::default()
+            .exclude_sensors()
+            .predicate(&is_between);
+        // silent-ok: without solid things nothing is between.
+        if let (Ok(solid), Ok(ahead)) = (physics.single(), Dir3::new(way))
+            && solid
+                .cast_ray(from, *ahead, way.length(), true, filter)
+                .is_some()
+        {
             continue;
         }
         let skill = weapon.and_then(|weapon| skills.get(weapon.skill?.checked_sub(6)?));
@@ -1027,6 +1052,8 @@ fn end(mut commands: Commands, time: Res<Time>, vitals: Res<Vitals>, mut passed:
 }
 
 fn live_on(world: &mut World) {
+    // A game that is still to be loaded would take away what comes now.
+    crate::saving::forget_load(world);
     world.resource_mut::<Vitals>().heal(PLAYER_REFERENCE);
 }
 

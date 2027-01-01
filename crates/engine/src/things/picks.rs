@@ -112,6 +112,17 @@ impl Picks {
         open.picking.turned = 1.0;
     }
 
+    /// Whether the keys are for the lock. They still are in the frame after it was left.
+    pub fn has_keys(&self) -> bool {
+        self.is_open() || self.closing
+    }
+
+    /// Leaves the lock as it is.
+    pub(super) fn stop(&mut self) {
+        self.wants = None;
+        self.closing |= self.open.take().is_some();
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }

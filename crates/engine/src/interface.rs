@@ -66,6 +66,10 @@ impl Pointer<'_, '_> {
     }
 }
 
+/// The movies can be opened from now on. What was to be shown before has to be drawn again.
+#[derive(Resource)]
+pub struct MoviesAreHere;
+
 type Movies = Result<(Library, Vec<String>)>;
 
 #[derive(Resource)]
@@ -114,6 +118,7 @@ fn take_movies(mut commands: Commands, reading: Option<Res<Reading>>, mut screen
                 warn!("a part of the game's interface is missing: {problem}");
             }
             screen.set_library(Arc::new(library));
+            commands.insert_resource(MoviesAreHere);
         }
         Err(error) => warn!("the game's interface is not shown: {error:#}"),
     }

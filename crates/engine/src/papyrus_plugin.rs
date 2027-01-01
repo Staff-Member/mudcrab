@@ -64,15 +64,9 @@ pub fn scripts_have_unfinished_work(world: &World) -> bool {
     host.is_some_and(|host| host.0.has_unfinished_work())
 }
 
-fn take_scripts(world: &mut World) -> SavedScripts {
-    world
-        .non_send::<PapyrusHostResource>()
-        .0
-        .saved()
-        .unwrap_or_else(|error| {
-            error!(target: "papyrus", "the saved game begins the scripts anew: {error}");
-            SavedScripts::default()
-        })
+fn take_scripts(world: &mut World) -> Result<SavedScripts, String> {
+    let host = &world.non_send::<PapyrusHostResource>().0;
+    host.saved().map_err(|error| error.to_string())
 }
 
 fn put_scripts(world: &mut World, saved: SavedScripts) {
@@ -138,7 +132,7 @@ impl Plugin for PapyrusScriptsPlugin {
 /// install exactly the systems the plugin installs.
 pub fn install(app: &mut App, host: PapyrusHost) {
     app.insert_non_send(PapyrusHostResource(host))
-        .add_saved("scripts", take_scripts, put_scripts)
+        .try_add_saved("scripts", take_scripts, put_scripts)
         .init_resource::<ReferenceEntities>()
         .add_message::<crate::conditions::StoryDispatch>()
         .add_message::<crate::conditions::StoryEvent>()

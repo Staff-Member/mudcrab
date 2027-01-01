@@ -116,6 +116,17 @@ pub trait AppSavingExt {
     ) -> &mut Self
     where
         T: Serialize + DeserializeOwned + Default + 'static;
+
+    /// The same for something that cannot always be taken. Then the game is not saved, and the
+    /// file from before stays.
+    fn try_add_saved<T>(
+        &mut self,
+        name: &'static str,
+        take: impl Fn(&mut World) -> Result<T, String> + Send + Sync + 'static,
+        put: fn(&mut World, T),
+    ) -> &mut Self
+    where
+        T: Serialize + DeserializeOwned + Default + 'static;
 }
 
 impl AppSavingExt for App {
@@ -123,6 +134,18 @@ impl AppSavingExt for App {
         &mut self,
         name: &'static str,
         take: fn(&mut World) -> T,
+        put: fn(&mut World, T),
+    ) -> &mut Self
+    where
+        T: Serialize + DeserializeOwned + Default + 'static,
+    {
+        self.try_add_saved(name, move |world| Ok(take(world)), put)
+    }
+
+    fn try_add_saved<T>(
+        &mut self,
+        name: &'static str,
+        take: impl Fn(&mut World) -> Result<T, String> + Send + Sync + 'static,
         put: fn(&mut World, T),
     ) -> &mut Self
     where
@@ -138,7 +161,8 @@ impl AppSavingExt for App {
         let part = Part {
             name,
             take: Box::new(move |world| {
-                let value = serde_json::to_value(take(world)).map_err(|error| error.to_string())?;
+                let value =
+                    serde_json::to_value(take(world)?).map_err(|error| error.to_string())?;
                 // A number that is none can be written and not read. Better no game than a broken one.
                 drop(read(Some(value.clone()))?);
                 Ok(value)
@@ -333,6 +357,12 @@ fn save_after_travel(
 }
 
 /// Loads the game that was saved last. Answers `false` if there is none.
+pub fn forget_load(world: &mut World) {
+    if let Some(mut wishes) = world.get_resource_mut::<Wishes>() {
+        wishes.load = None;
+    }
+}
+
 pub fn load_newest(world: &mut World) -> bool {
     let newest = world.get_resource_mut::<Folder>().and_then(|mut folder| {
         if let Err(error) = folder.finish() {
@@ -386,12 +416,18 @@ fn carry_out(world: &mut World) {
     }
     let talks = (world.get_resource::<Conversation>())
         .is_some_and(|conversation| conversation.speaker().is_some());
+    // The answer of the thread belongs to this game and can change it. It comes in a moment.
+    let ends = (world.get_resource::<Conversation>()).is_some_and(Conversation::says_farewell);
+    if ends && !talks {
+        return;
+    }
     if let Some(slot) = world.resource_mut::<Wishes>().load.take() {
         if talks {
             return say(world, "sCantQuickLoad");
         }
         // A save that still waits belongs to the game that ends now.
-        world.resource_mut::<Wishes>().save = None;
+        let mut wishes = world.resource_mut::<Wishes>();
+        (wishes.save, wishes.waited) = (None, 0.0);
         if let Err((notice, error)) = load(world, &slot) {
             warn!("the game is not loaded: {error}");
             say(world, notice);
@@ -406,7 +442,7 @@ fn carry_out(world: &mut World) {
     };
     if is_dead || talks {
         if slot != Slot::Automatic {
-            wishes.save = None;
+            (wishes.save, wishes.waited) = (None, 0.0);
             say(world, "sCantSaveNow");
         }
         return;

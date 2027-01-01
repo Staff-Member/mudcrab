@@ -118,6 +118,9 @@ fn of_shape(shape: &Shape, matrix: &Matrix, extent: &mut Extent) {
     }
 }
 
+/// The corners around a letter, in parts of its height.
+const CORNERS: [Point; 4] = [[-0.3, -1.3], [1.3, -1.3], [-0.3, 0.5], [1.3, 0.5]];
+
 fn of_field(
     library: &Library,
     what: &Found,
@@ -129,7 +132,7 @@ fn of_field(
     for letter in text::lay_out(library, &what.movie, field, words) {
         let (height, [x, y]) = (letter.height.max(letter.width), letter.at);
         let mut own = Extent::NONE;
-        for corner in [[-0.3, -1.3], [1.3, -1.3], [-0.3, 0.5], [1.3, 0.5]] {
+        for corner in CORNERS {
             own.add(matrix.apply([x + corner[0] * height, y + corner[1] * height]));
         }
         extent.join(&own);
@@ -149,8 +152,9 @@ fn of_part(library: &Library, what: &Found, matrix: &Matrix, extent: &mut Extent
             let matrix = matrix.after(inner);
             for letter in text::letters_of(library, &what.movie, lines) {
                 let (height, [x, y]) = (letter.height.max(letter.width), letter.at);
-                extent.add(matrix.apply([x - 0.3 * height, y - 1.3 * height]));
-                extent.add(matrix.apply([x + 1.3 * height, y + 0.5 * height]));
+                for [right, down] in CORNERS {
+                    extent.add(matrix.apply([x + right * height, y + down * height]));
+                }
             }
         }
         Some(Part::Button(button)) => {
@@ -333,7 +337,11 @@ fn piece<'a>(
     }
     let extent = extent(library, &draws, view);
     let low: [f32; 2] = extent.min.map(|at| (at - AROUND).floor());
-    let at = low.map(|at| at.clamp(-1e6, 1e6) as i32);
+    // Nothing is painted that is far outside of the screen.
+    let at = [0, 1].map(|axis| {
+        let nearest = -(screen[axis] as i32);
+        (low[axis].clamp(-1e6, 1e6) as i32).max(nearest)
+    });
     let far: [f32; 2] = extent.max.map(|at| (at + AROUND).ceil());
     let far = far.map(|at| at.clamp(-1e6, 1e6) as i32);
     let seen =
@@ -341,7 +349,6 @@ fn piece<'a>(
     if !seen {
         return None;
     }
-    // Nothing is painted that is far outside of the screen.
     let size = [0, 1].map(|axis| {
         let most = 2 * screen[axis];
         ((far[axis] - at[axis]) as usize).min(most)
@@ -382,6 +389,21 @@ fn end(draws: &[Draw<'_>], from: usize) -> usize {
     draws.len() - 1
 }
 
+/// Where the mask ends that begins with the first of these. There can be masks in it.
+fn mask_end(draws: &[Draw<'_>]) -> usize {
+    let mut open = 0;
+    let end = draws.iter().position(|draw| {
+        match draw {
+            Draw::Mask => open += 1,
+            Draw::MaskEnds => open -= 1,
+            _ => {}
+        }
+        open == 0
+    });
+    // silent-ok: a mask without an end is empty.
+    end.unwrap_or(0)
+}
+
 /// Splits the draws of a movie that is shown through `view` on a screen of this size.
 pub fn split<'a>(
     library: &Library,
@@ -398,9 +420,7 @@ pub fn split<'a>(
         let plain = |tint, blend| Look { tint, blend, cut };
         let (found, next) = match &draws[index] {
             Draw::Mask if cut.is_none() && !hidden => {
-                let mut inner = draws[index..].iter();
-                let inner = inner.position(|draw| matches!(draw, Draw::MaskEnds));
-                let last = index + inner.unwrap_or(0);
+                let last = index + mask_end(&draws[index..]);
                 let mask = draws[index + 1..last.max(index + 1)].to_vec();
                 let look = Look {
                     tint: Tint::NONE,

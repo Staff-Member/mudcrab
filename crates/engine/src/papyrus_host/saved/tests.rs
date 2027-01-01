@@ -1,5 +1,9 @@
 use super::*;
-use crate::papyrus_host::{HostConfig, MemoryForms, QuestState};
+use crate::{
+    conditions::StoryMember,
+    papyrus_host::{HostConfig, MemoryForms, QuestState},
+};
+use condition_rules::FormId;
 use std::rc::Rc;
 use tempfile::TempDir;
 
@@ -134,6 +138,14 @@ fn what_scripts_did_to_the_world_comes_back() {
         world.globals.insert(STONE, 2.5);
         world.objectives.insert((QUEST, 10), Default::default());
         world.change_actor_value(CHEST, 24, Some(50.0), 5.0);
+        world.change_actor_value(CHEST, 25, Some(f32::INFINITY), f32::NEG_INFINITY);
+        let members = [
+            (1, StoryMember::Reference(FormId(CHEST))),
+            (2, StoryMember::EmptyReference),
+            (3, StoryMember::Form(FormId(STONE))),
+            (4, StoryMember::Number(0.5)),
+        ];
+        world.story_events.insert(QUEST, members.into());
         let quest = QuestState {
             running: true,
             stage: 20,
@@ -153,7 +165,45 @@ fn what_scripts_did_to_the_world_comes_back() {
     assert_eq!(before.objectives, now.objectives);
     assert_eq!(before.quests, now.quests);
     assert_eq!(now.actor_base(CHEST, 24), Some(50.0));
+    assert_eq!(now.actor_modifier(CHEST, 24), 5.0);
+    assert_eq!(now.actor_base(CHEST, 25), Some(f32::INFINITY));
+    assert_eq!(now.actor_modifier(CHEST, 25), f32::NEG_INFINITY);
+    assert_eq!(before.story_events, now.story_events);
     assert!(now.has_attached(CHEST));
+}
+
+#[test]
+fn a_quest_whose_last_functions_are_lost_is_over_in_the_saved_game() {
+    let folder = scripts();
+    let host = host(&folder);
+    let register: Function = host.runtime().get("register_update").unwrap();
+    for form in [CHEST, QUEST] {
+        let object = host.new_object(form, "Keeper", &[], "Form").unwrap();
+        let timer = (host.runtime().clone(), object, 10.0, false);
+        register.call::<()>(timer).unwrap();
+    }
+    {
+        let mut world = host.world();
+        world.quests.insert(QUEST, QuestState::default());
+        world.shutting_down.insert(QUEST);
+        world.waiting_stops.insert(QUEST);
+        world.aliases.insert((QUEST, 3), Some(CHEST));
+        world.aliases.insert((CHEST, 3), Some(STONE));
+    }
+    let other = again(&folder, &host);
+    assert_eq!(
+        other.world().aliases,
+        HashMap::from([((CHEST, 3), Some(STONE))])
+    );
+    other.advance(11.0);
+    let count = |form| {
+        let object = other.script_object(form, "Keeper").unwrap();
+        object.raw_get::<i64>("::count_var").unwrap()
+    };
+    assert_eq!((count(CHEST), count(QUEST)), (1, 0));
+    // The game that is played goes on, and its function still ends the quest itself.
+    assert!(host.world().waiting_stops.contains(&QUEST));
+    assert_eq!(host.world().aliases.len(), 2);
 }
 
 #[test]

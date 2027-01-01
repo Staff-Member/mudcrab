@@ -13,7 +13,7 @@ use super::{
 use crate::{
     console::ConsoleState,
     conversation::Conversation,
-    interface::Pointer,
+    interface::{MoviesAreHere, Pointer},
     objectives::ObjectiveNotice,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     physics::PlayerInput,
@@ -114,7 +114,11 @@ impl Plugin for BagPlugin {
                 PostUpdate,
                 screen::draw
                     .run_if(resource_exists::<Things>)
-                    .run_if(resource_changed::<Bag>.or_else(resource_changed::<Holders>))
+                    .run_if(
+                        resource_changed::<Bag>
+                            .or_else(resource_changed::<Holders>)
+                            .or_else(resource_added::<MoviesAreHere>),
+                    )
                     .before(ShowInterface),
             );
     }
