@@ -9,6 +9,7 @@ pub mod growth;
 pub mod inventory;
 pub mod item;
 pub mod lock;
+pub mod perk;
 pub mod person;
 pub mod plant;
 pub mod recipe;
