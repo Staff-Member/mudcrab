@@ -143,6 +143,7 @@ fn the_systems_of_the_fight_can_run() {
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<bevy::world_serialization::WorldAsset>()
         .insert_resource(Things::two_people(BASE, 0))
+        .insert_resource(crate::streaming::RenderOrigin(IVec2::ZERO))
         .init_resource::<Vitals>()
         .init_resource::<Holders>()
         .init_resource::<ButtonInput<KeyCode>>()
