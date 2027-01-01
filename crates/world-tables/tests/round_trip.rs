@@ -160,3 +160,39 @@ fn columns_are_read_by_their_place_and_rows_come_sorted() {
     assert!(things.find(&["kind"], &["DOOR".into()]).is_err());
     assert_eq!(things.rows_where("kind", "DOOR").unwrap().count(), 2);
 }
+
+#[test]
+fn a_table_is_found_with_any_capitals() {
+    let connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE DOOR_LINKS (id INTEGER PRIMARY KEY); INSERT INTO DOOR_LINKS VALUES (7)",
+        )
+        .unwrap();
+    let tables = export::in_memory(&connection).unwrap();
+    assert!(tables.has_table("door_links") && tables.has_column("door_links", "id"));
+    assert_eq!(ids(tables.table("door_links").unwrap().rows()), [7]);
+    assert!(!tables.has_table("door_link"));
+}
+
+/// A kind that nobody writes is found when the file is opened, not when its value is read.
+#[test]
+fn a_value_of_an_unknown_kind_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("world.tables");
+    let connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch("CREATE TABLE odd (x); INSERT INTO odd VALUES (7), (1.5), (8), (2.5)")
+        .unwrap();
+    export::export(&connection, &path, [7; 24]).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let kinds = bytes
+        .windows(4)
+        .position(|four| four == [1, 2, 1, 2])
+        .unwrap();
+    for wrong in [0, 9] {
+        let mut bytes = bytes.clone();
+        bytes[kinds + 1] = wrong;
+        assert!(WorldTables::from_bytes(bytes).is_err(), "{wrong}");
+    }
+}
