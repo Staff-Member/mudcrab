@@ -4853,6 +4853,22 @@ pub fn write_packed_world(pack: &Path) -> Result<Option<PackedWorld>> {
     }))
 }
 
+/// Packs the world again after a command changed the database in place. Call it under the lock of the
+/// folder, with the database closed. A folder that was never packed stays as it is.
+pub(crate) fn renew_packed_world(pack: &Path) -> Result<()> {
+    let files = [
+        world_data::packed::FILE_NAME,
+        world_data::records::FILE_NAME,
+        world_data::tables::FILE_NAME,
+    ];
+    if files.iter().any(|name| pack.join(name).exists()) {
+        write_packed_world(pack).wrap_err(
+            "the database is changed, but not packed again. Run `converter pack` on the folder",
+        )?;
+    }
+    Ok(())
+}
+
 /// Publishes ingestion blobs into the persistent cache, repairing corrupt copies.
 fn persist_ingestion_cache(staging_cache: &Path, cache_root: &Path) -> Result<()> {
     #[cfg(test)]

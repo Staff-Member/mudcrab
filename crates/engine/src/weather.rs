@@ -463,9 +463,11 @@ fn turn(
             return;
         }
         // Before anything changes, so that the sky and its clouds stay of one weather.
-        if let Some(Err(error)) =
-            timing_of(catalog).map(|timing| WeatherSky::from_weather(id, next, timing))
-        {
+        let Some(timing) = timing_of(catalog) else {
+            warn!("the sky keeps its look, its climate has no times of the sun");
+            return;
+        };
+        if let Err(error) = WeatherSky::from_weather(id, next, timing) {
             warn!("the sky keeps its look, {id:08X} cannot be shown: {error}");
             return;
         }
@@ -475,8 +477,10 @@ fn turn(
             "the weather turns to {}",
             next.editor_id.as_deref().unwrap_or("one without a name")
         );
+        // A change waits for the one before, so that one is over. What is shown can still be a mix
+        // of it, or lit by a flash.
         sky.turn = catalog
-            .shown_weather()
+            .weather(before)
             .filter(|_| !at_once)
             .map(|from| Turn {
                 from: (before, from.clone()),

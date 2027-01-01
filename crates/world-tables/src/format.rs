@@ -83,7 +83,6 @@ pub(crate) enum Store {
 pub(crate) const KIND_INTEGER: u8 = 1;
 pub(crate) const KIND_REAL: u8 = 2;
 pub(crate) const KIND_TEXT: u8 = 3;
-#[cfg(feature = "sqlite")]
 pub(crate) const KIND_BLOB: u8 = 4;
 
 fn array<const N: usize>(bytes: &[u8], at: usize) -> [u8; N] {
@@ -209,7 +208,16 @@ fn check(bytes: &[u8], end: usize, table: &TableEntry) -> Option<()> {
             Store::Mixed { kinds, at, heap } => {
                 fits(kinds, rows, 1)?;
                 fits(at, rows, 16)?;
-                for row in (0..rows).filter(|row| bytes[kinds + row] >= KIND_TEXT) {
+                let is_present = |row: usize| {
+                    let mark = |present: usize| bytes[present + row / 8] & (1 << (row % 8)) != 0;
+                    column.present.is_none_or(mark)
+                };
+                for row in (0..rows).filter(|row| is_present(*row)) {
+                    match bytes[kinds + row] {
+                        KIND_INTEGER | KIND_REAL => continue,
+                        KIND_TEXT | KIND_BLOB => {}
+                        _ => return None,
+                    }
                     let start = usize::try_from(u64_at(bytes, at + row * 16)).ok()?;
                     let length = usize::try_from(u64_at(bytes, at + row * 16 + 8)).ok()?;
                     fits(heap.checked_add(start)?, length, 1)?;
