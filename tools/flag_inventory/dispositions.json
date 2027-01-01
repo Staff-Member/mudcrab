@@ -156,7 +156,7 @@
         },
         {
           "anchor": "const ACTOR_STARTS_DEAD: u32 = 0x200;",
-          "path": "crates/world-data/src/database.rs"
+          "path": "crates/world-data/src/areas.rs"
         },
         {
           "anchor": "starts_dead: enable_inputs.header_flags & ACTOR_STARTS_DEAD != 0,",
@@ -7791,11 +7791,11 @@
           "path": "crates/converter/src/records/decoder.rs"
         },
         {
-          "anchor": ".prepare(\"SELECT data FROM records WHERE record_type='GMST' ORDER BY load_order, form_id\")",
+          "anchor": ".rows_where(\"record_type\", record_type)?",
           "path": "crates/engine/src/world/environment.rs"
         },
         {
-          "anchor": ".prepare(\"SELECT data FROM records WHERE record_type='GMST'\")",
+          "anchor": "for row in records.rows_where(\"record_type\", \"GMST\")? {",
           "path": "crates/engine/src/physics/carry.rs"
         }
       ],
@@ -39022,7 +39022,7 @@
           "path": "crates/converter/src/material.rs"
         },
         {
-          "anchor": "let joined = if has_sets {",
+          "anchor": "tables.optional(\"texture_sets\").and_then(|sets| {",
           "path": "crates/engine/src/object_materials.rs"
         },
         {
@@ -39058,7 +39058,7 @@
           "path": "crates/converter/src/material.rs"
         },
         {
-          "anchor": "let joined = if has_sets {",
+          "anchor": "tables.optional(\"texture_sets\").and_then(|sets| {",
           "path": "crates/engine/src/object_materials.rs"
         },
         {
@@ -40399,7 +40399,7 @@
           "path": "crates/converter/src/esm/environment.rs"
         },
         {
-          "anchor": "\"SELECT l.worldspace_id,l.grid_x,l.grid_y,l.reference_id,e.data_flags",
+          "anchor": "let members = tables.optional(\"large_references\");",
           "path": "crates/engine/src/world/database.rs"
         }
       ],

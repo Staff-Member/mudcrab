@@ -2878,7 +2878,9 @@ mod tests {
     /// observation tool's `--verify`, so any other script passing one of them
     /// to the engine still fails the audit.
     const SCRIPT_SCOPED_FLAGS: &[(&str, &str)] = &[
-        ("install.sh", "--progress-bar"), // curl
+        ("phase2-acceptance.ps1", "--features"),   // cargo build
+        ("phase2-acceptance.ps1", "--target-dir"), // cargo build
+        ("install.sh", "--progress-bar"),          // curl
         ("stage-release.sh", "--dest"),
         ("stage-release.sh", "--target"),
         // footprint_guard.py owns its own CLI and its test drives that CLI. The

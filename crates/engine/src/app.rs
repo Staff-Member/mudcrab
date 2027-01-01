@@ -56,13 +56,13 @@ use bevy::{
 };
 use color_eyre::Result;
 use color_eyre::eyre::WrapErr;
-use rusqlite::{Connection, OptionalExtension, params};
+#[cfg(any(test, feature = "streaming-fixture"))]
+use rusqlite::{Connection, params};
 use serde::Deserialize;
 use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Resource)]
@@ -226,7 +226,7 @@ struct OpenedWorldCatalogs {
     asset_catalog: Result<AssetCatalog>,
     cell_cache: Result<CellCache>,
     grass_cache: Option<Result<crate::world::grass_cache::GrassCache>>,
-    environment: rusqlite::Result<crate::world::environment::EnvironmentCatalog>,
+    environment: Result<crate::world::environment::EnvironmentCatalog>,
     actor_catalog: ActorCatalog,
     terrain_merge: crate::terrain_merge::TerrainMerge,
     grade_source: Result<SceneGradeSource>,
@@ -234,7 +234,7 @@ struct OpenedWorldCatalogs {
     carry_tuning: Option<Result<crate::physics::carry::CarryTuning>>,
 }
 
-/// Open independent pre-Bevy caches and SQLite catalogs concurrently across worker threads.
+/// Open independent pre-Bevy caches and catalogs concurrently across worker threads.
 fn open_world_catalogs_parallel(
     config: &EngineConfig,
     database_path: &Path,
@@ -1641,9 +1641,18 @@ struct StreamingFixtureDirectory {
 }
 
 impl StreamingFixtureDirectory {
+    /// The world of the fixture is made the way the converter makes one, which the game cannot do.
+    #[cfg(not(any(test, feature = "streaming-fixture")))]
+    fn create(_worldspace_id: u32, _start_grid: (i32, i32)) -> Result<Self> {
+        color_eyre::eyre::bail!(
+            "--streaming-fixture needs a build with `--features streaming-fixture`"
+        )
+    }
+
+    #[cfg(any(test, feature = "streaming-fixture"))]
     fn create(worldspace_id: u32, start_grid: (i32, i32)) -> Result<Self> {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos());
         let path =
             std::env::temp_dir().join(format!("mudcrab-streaming-{}-{suffix}", std::process::id()));
@@ -1653,6 +1662,7 @@ impl StreamingFixtureDirectory {
         Ok(fixture)
     }
 
+    #[cfg(any(test, feature = "streaming-fixture"))]
     fn populate(&self, worldspace_id: u32, start_grid: (i32, i32)) -> Result<()> {
         let database_path = self.path.join("skyrim_world.db");
         let connection = Connection::open(&database_path)?;
@@ -3192,19 +3202,14 @@ fn initial_walk_ground_height(
     {
         return Ok(None);
     }
-    let connection = shared::database::open_read_only(database_path)
+    let tables = world_data::tables::open(database_path)
         .wrap_err_with(|| format!("failed to open {}", database_path.display()))?;
-    let cell_id = connection
-        .query_row(
-            crate::world::database::EXTERIOR_CELL_ID_SQL,
-            params![
-                config.worldspace_id,
-                config.start_grid.0,
-                config.start_grid.1
-            ],
-            |row| row.get::<_, u32>(0),
-        )
-        .optional()?;
+    let cell_id = world_data::areas::exterior_cell_id_at(
+        &tables,
+        config.worldspace_id,
+        config.start_grid.0,
+        config.start_grid.1,
+    )?;
     let Some(terrain) = cell_id.and_then(|cell_id| cache.terrain(cell_id)) else {
         return Ok(None);
     };

@@ -170,13 +170,13 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, futures_lite::future},
 };
 use bevy_rapier3d::prelude::RigidBody;
-use rusqlite::Connection;
 use shared::room_assignment::{DRAWABLE_SPHERE_EXTRA, ModelSphere};
 use std::{
     any::TypeId,
     collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     path::PathBuf,
 };
+use world_data::tables::{Result as TableResult, Row, WorldTables};
 
 // Bound shadow construction across resident interiors and the exclusions carried by any path.
 const MAX_VIEW_OCCLUDERS: usize = 64;
@@ -1067,57 +1067,42 @@ const REQUIRED_TABLES: [&str; 4] = [
 
 /// Whether the database carries the room tables. A database converted before them still loads and
 /// the feature is simply off.
-pub fn room_tables_present(connection: &Connection) -> rusqlite::Result<bool> {
-    let mut statement = connection
-        .prepare_cached("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1")?;
-    for table in REQUIRED_TABLES {
-        if statement.query_row([table], |row| row.get::<_, i64>(0))? == 0 {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+pub fn room_tables_present(tables: &WorldTables) -> bool {
+    REQUIRED_TABLES.iter().all(|table| tables.has_table(table))
 }
 
 /// Reads the room graph of one interior cell. The tables must be present
 /// ([`room_tables_present`]); a roomless cell can still carry authored unbounded occluders.
-pub fn load_room_graph(connection: &Connection, cell_id: u32) -> rusqlite::Result<RoomGraph> {
+pub fn load_room_graph(tables: &WorldTables, cell_id: u32) -> TableResult<RoomGraph> {
     let mut graph = RoomGraph::default();
+    let bounds = tables.table("room_bounds")?;
     let mut room_index: HashMap<u32, usize> = HashMap::new();
     {
-        let mut statement = connection.prepare_cached(
-            "SELECT ref_id,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,half_x,half_y,half_z \
-             FROM room_bounds WHERE cell_id=?1 ORDER BY ref_id",
-        )?;
-        let rows = statement.query_map([cell_id], |row| {
+        let mut found: Vec<_> = bounds.rows_where("cell_id", cell_id)?.collect();
+        sort_by_id(&mut found)?;
+        let rows = found.into_iter().map(|row| -> TableResult<Room> {
             Ok(Room::from_creation(
-                row.get(0)?,
-                [row.get(1)?, row.get(2)?, row.get(3)?],
-                [row.get(4)?, row.get(5)?, row.get(6)?],
-                [row.get(7)?, row.get(8)?, row.get(9)?],
+                row.get("ref_id")?,
+                [row.get("pos_x")?, row.get("pos_y")?, row.get("pos_z")?],
+                [row.get("rot_x")?, row.get("rot_y")?, row.get("rot_z")?],
+                [row.get("half_x")?, row.get("half_y")?, row.get("half_z")?],
             ))
-        })?;
+        });
         for room in rows {
             let room = room?;
             room_index.insert(room.ref_id, graph.rooms.len());
             graph.rooms.push(room);
         }
     }
-    if graph.rooms.is_empty() && !occluder_data::has_occluders(connection, cell_id)? {
+    if graph.rooms.is_empty() && !occluder_data::has_occluders(tables, cell_id)? {
         return Ok(graph);
     }
-    let completeness_present: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='room_graph_cells')",
-        [],
-        |row| row.get(0),
-    )?;
-    let complete: Option<i64> = if completeness_present {
-        connection.query_row(
-            "SELECT (SELECT complete FROM room_graph_cells WHERE cell_id=?1)",
-            [cell_id],
-            |row| row.get(0),
-        )?
-    } else {
-        None
+    let complete: Option<i64> = match tables.optional("room_graph_cells") {
+        Some(cells) => match cells.first("cell_id", cell_id)? {
+            Some(row) => row.get("complete")?,
+            None => None,
+        },
+        None => None,
     };
     graph.incomplete = complete != Some(1)
         || graph.rooms.iter().any(|room| {
@@ -1126,74 +1111,65 @@ pub fn load_room_graph(connection: &Connection, cell_id: u32) -> rusqlite::Resul
                 || !room.half.is_finite()
                 || !room.half.cmpge(Vec3::ZERO).all()
         });
-    let (endpoint_columns, visit_index_column): (bool, bool) = connection.query_row(
-        "SELECT count(*) FILTER (WHERE name IN ('unbounded_a','unbounded_b'))=2,
-                count(*) FILTER (WHERE name='retail_visit_index')=1
-         FROM pragma_table_info('room_portals')",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    let stats_present: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='room_graph_stats')",
-        [],
-        |row| row.get(0),
-    )?;
-    graph.supports_unbounded = complete == Some(1) && endpoint_columns && stats_present && connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM room_graph_stats WHERE name='visibility_version' AND value=2)", [], |row| row.get::<_,bool>(0))?;
+    let doorways = tables.table("room_portals")?;
+    let endpoint_columns = doorways.has_column("unbounded_a") && doorways.has_column("unbounded_b");
+    let stats = tables.optional("room_graph_stats");
+    let stat = |name: &str| -> TableResult<Option<i64>> {
+        match &stats {
+            Some(stats) => match stats.first("name", name)? {
+                Some(row) => row.get("value"),
+                None => Ok(None),
+            },
+            None => Ok(None),
+        }
+    };
+    graph.supports_unbounded =
+        complete == Some(1) && endpoint_columns && stat("visibility_version")? == Some(2);
     {
-        let provenance = if graph.supports_unbounded {
-            "unbounded_a,unbounded_b"
-        } else {
-            "0,0"
-        };
         // A private comparison pack can carry the registration order of one retail load.
         // See docs/research/skyrim-culling-rea-parity.md for the observed portal lists.
         // Accept a complete permutation only. Duplicate physical markers need the legacy walk.
-        let captured_order = graph.supports_unbounded
-            && visit_index_column
-            && connection.query_row(
-                "SELECT count(*)>0 AND count(DISTINCT ref_id)=count(*)
-               AND count(*) FILTER (WHERE typeof(retail_visit_index)='integer')=count(*)
-               AND count(DISTINCT retail_visit_index)=count(*)
-               AND min(retail_visit_index)=0 AND max(retail_visit_index)=count(*)-1
-             FROM room_portals WHERE cell_id=?1",
-                [cell_id],
-                |row| row.get::<_, bool>(0),
-            )?;
-        let order = if captured_order {
-            "retail_visit_index"
-        } else {
-            "ref_id"
-        };
-        let mut statement = connection.prepare_cached(&format!(
-            "SELECT ref_id,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,half_x,half_z,room_a,room_b,{provenance} FROM room_portals WHERE cell_id=?1 ORDER BY {order}"))?;
-        let rows = statement.query_map([cell_id], |row| {
-            let side = |index: usize| -> rusqlite::Result<PortalSide> {
-                let id = row.get::<_, Option<u32>>(index)?;
-                Ok(match id {
+        let mut found: Vec<_> = doorways.rows_where("cell_id", cell_id)?.collect();
+        sort_by_id(&mut found)?;
+        if graph.supports_unbounded
+            && doorways.has_column("retail_visit_index")
+            && let Some(order) = captured_order(&found)?
+        {
+            let mut ordered: Vec<_> = order.into_iter().zip(found).collect();
+            ordered.sort_by_key(|(index, _)| *index);
+            found = ordered.into_iter().map(|(_, row)| row).collect();
+        }
+        let unbounded = graph.supports_unbounded;
+        let rows = found.into_iter().map(|row| -> TableResult<(Portal, bool)> {
+            let side = |room: &str, open: &str| -> TableResult<PortalSide> {
+                Ok(match row.get::<Option<u32>>(room)? {
                     Some(id) => room_index
                         .get(&id)
                         .copied()
                         .map(PortalSide::Room)
                         .unwrap_or(PortalSide::Unknown),
-                    None if row.get_ref(index + 2)? == rusqlite::types::ValueRef::Integer(1) => {
+                    // silent-ok: any other value than 1 leaves the side unknown.
+                    None if unbounded && matches!(row.get::<i64>(open), Ok(1)) => {
                         PortalSide::Unbounded
                     }
                     None => PortalSide::Unknown,
                 })
             };
-            let half: [f32; 2] = [row.get(7)?, row.get(8)?];
+            let half: [f32; 2] = [row.get("half_x")?, row.get("half_z")?];
             Ok((
                 Portal::from_creation(
-                    row.get(0)?,
-                    [row.get(1)?, row.get(2)?, row.get(3)?],
-                    [row.get(4)?, row.get(5)?, row.get(6)?],
+                    row.get("ref_id")?,
+                    [row.get("pos_x")?, row.get("pos_y")?, row.get("pos_z")?],
+                    [row.get("rot_x")?, row.get("rot_y")?, row.get("rot_z")?],
                     half,
-                    [side(9)?, side(10)?],
+                    [
+                        side("room_a", "unbounded_a")?,
+                        side("room_b", "unbounded_b")?,
+                    ],
                 ),
                 half.iter().all(|value| value.is_finite() && *value > 0.0),
             ))
-        })?;
+        });
         for portal in rows {
             let (portal, valid) = portal?;
             graph.incomplete |= !valid || !portal.has_valid_aperture();
@@ -1201,16 +1177,15 @@ pub fn load_room_graph(connection: &Connection, cell_id: u32) -> rusqlite::Resul
         }
     }
     {
-        let mut statement = connection.prepare_cached(
-            "SELECT l.room_ref,l.linked_ref FROM room_links l \
-             JOIN room_bounds b ON b.ref_id=l.room_ref WHERE b.cell_id=?1 \
-             ORDER BY l.room_ref,l.linked_ref",
-        )?;
-        let rows = statement.query_map([cell_id], |row| {
-            Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?))
-        })?;
-        for link in rows {
-            let (room, linked) = link?;
+        let links = tables.table("room_links")?;
+        let mut found = Vec::new();
+        for &room in room_index.keys() {
+            for link in links.rows_where("room_ref", room)? {
+                found.push((room, link.get::<u32>("linked_ref")?));
+            }
+        }
+        found.sort_unstable();
+        for (room, linked) in found {
             // The target is stored as written, even when it is not a room of this cell.
             if let Some(&a) = room_index.get(&room) {
                 if let Some(&b) = room_index.get(&linked) {
@@ -1221,19 +1196,11 @@ pub fn load_room_graph(connection: &Connection, cell_id: u32) -> rusqlite::Resul
             }
         }
     }
-    let assignment_version: Option<i64> = if stats_present {
-        connection.query_row(
-            "SELECT (SELECT value FROM room_graph_stats WHERE name='assignment_version')",
-            [],
-            |row| row.get(0),
-        )?
-    } else {
-        None
-    };
+    let assignment_version = stat("assignment_version")?;
     if let Some(version) = assignment_version {
         if version == 1 && graph.supports_unbounded {
             graph.authored = assignment::load(
-                connection,
+                tables,
                 cell_id,
                 &graph.rooms,
                 &room_index,
@@ -1285,20 +1252,16 @@ pub fn load_room_graph(connection: &Connection, cell_id: u32) -> rusqlite::Resul
     }
     graph.overlaps = implicit;
     {
-        let mut statement = connection.prepare_cached(
-            "SELECT m.reference_id,m.room_ref,m.contained FROM reference_rooms m \
-             JOIN room_bounds b ON b.ref_id=m.room_ref WHERE b.cell_id=?1 \
-             ORDER BY m.reference_id,m.room_ref",
-        )?;
-        let rows = statement.query_map([cell_id], |row| {
-            Ok((
-                row.get::<_, u32>(0)?,
-                row.get::<_, u32>(1)?,
-                row.get::<_, i64>(2)? != 0,
-            ))
-        })?;
-        for row in rows {
-            let (reference, room, contained) = row?;
+        let members = tables.table("reference_rooms")?;
+        let mut found = Vec::new();
+        for &room in room_index.keys() {
+            for row in members.rows_where("room_ref", room)? {
+                let contained = row.get::<i64>("contained")? != 0;
+                found.push((row.get::<u32>("reference_id")?, room, contained));
+            }
+        }
+        found.sort_unstable();
+        for (reference, room, contained) in found {
             let Some(&room) = room_index.get(&room) else {
                 continue;
             };
@@ -1310,24 +1273,49 @@ pub fn load_room_graph(connection: &Connection, cell_id: u32) -> rusqlite::Resul
             }
         }
     }
-    if graph.supports_unbounded {
-        let references_present: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='references')",
-            [],
-            |row| row.get(0),
-        )?;
-        if references_present {
-            let mut statement =
-                connection.prepare_cached("SELECT id FROM \"references\" WHERE cell_id=?1")?;
-            for id in statement.query_map([cell_id], |row| row.get::<_, u32>(0))? {
-                graph.membership.entry(id?).or_default();
-            }
+    if graph.supports_unbounded
+        && let Some(references) = tables.optional("references")
+    {
+        for row in references.rows_where("cell_id", cell_id)? {
+            graph.membership.entry(row.get("id")?).or_default();
         }
     }
-    for occluder in occluder_data::load(connection, cell_id, &graph, &room_index)? {
+    for occluder in occluder_data::load(tables, cell_id, &graph, &room_index)? {
         graph.add_occluder(occluder);
     }
     Ok(graph)
+}
+
+/// Puts placed things in the order of their references.
+fn sort_by_id(rows: &mut Vec<Row<'_>>) -> TableResult<()> {
+    let mut ordered = rows
+        .drain(..)
+        .map(|row| Ok((row.get::<u32>("ref_id")?, row)))
+        .collect::<TableResult<Vec<_>>>()?;
+    ordered.sort_by_key(|(id, _)| *id);
+    rows.extend(ordered.into_iter().map(|(_, row)| row));
+    Ok(())
+}
+
+/// The place of each portal in the registration order of the recorded load, if they are a complete
+/// permutation of portals that differ.
+fn captured_order(portals: &[Row<'_>]) -> TableResult<Option<Vec<usize>>> {
+    let (mut ids, mut seen) = (HashSet::new(), vec![false; portals.len()]);
+    let mut order = Vec::with_capacity(portals.len());
+    for portal in portals {
+        // silent-ok: a place that is no whole number means that no order was captured.
+        let place = portal.get::<i64>("retail_visit_index").ok();
+        let place = place.and_then(|place| usize::try_from(place).ok());
+        let Some(place) = place.filter(|&place| seen.get(place) == Some(&false)) else {
+            return Ok(None);
+        };
+        seen[place] = true;
+        order.push(place);
+        if !ids.insert(portal.get::<u32>("ref_id")?) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(order))
 }
 
 /// Whether the database has the room tables, once known.
@@ -1572,12 +1560,12 @@ fn request_room_graphs(
 }
 
 fn read_graph(path: &std::path::Path, cell_id: u32) -> LoadResult {
-    let connection = shared::database::open_read_only(path)
-        .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
-    if !room_tables_present(&connection).map_err(|error| error.to_string())? {
+    let tables = world_data::tables::open(path)
+        .map_err(|error| format!("cannot open {}: {error:#}", path.display()))?;
+    if !room_tables_present(&tables) {
         return Ok(None);
     }
-    load_room_graph(&connection, cell_id)
+    load_room_graph(&tables, cell_id)
         .map(Some)
         .map_err(|error| error.to_string())
 }
@@ -2006,6 +1994,7 @@ mod tests {
         mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
         transform::TransformPlugin,
     };
+    use rusqlite::Connection;
 
     fn reached_rooms(graph: &RoomGraph, camera: Vec3, clip: Mat4) -> Option<Vec<bool>> {
         graph
@@ -2096,7 +2085,7 @@ mod tests {
         )
         .unwrap();
         let order = || {
-            load_room_graph(&db, 7)
+            load_room_graph(&crate::test_tables(&db), 7)
                 .unwrap()
                 .portals
                 .into_iter()
@@ -2163,7 +2152,7 @@ mod tests {
                  INSERT INTO room_reference_rules VALUES(1,7,'auto',NULL),(2,7,'auto',NULL);
                  INSERT INTO room_model_bounds VALUES(99,0,0,0,1);"
             ).unwrap();
-            let graph = load_room_graph(&connection, 7).unwrap();
+            let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
             assert!(graph.rooms.is_empty());
             assert_eq!(graph.occluders.len(), 1);
             assert_eq!(graph.occluders[&PortalSide::Unbounded].len(), 1);
@@ -2211,7 +2200,7 @@ mod tests {
                     rusqlite::params![shape, scale],
                 )
                 .unwrap();
-            let graph = load_room_graph(&connection, 7).unwrap();
+            let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
             let view = graph
                 .visibility_volumes(Vec3::ZERO, Vec3::ZERO, clip)
                 .unwrap();
@@ -2235,7 +2224,7 @@ mod tests {
     #[test]
     fn a_roomless_cell_keeps_meshes_visible_when_its_shadow_budget_overflows() {
         let connection = occluder_database();
-        let single = load_room_graph(&connection, 7).unwrap();
+        let single = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         let insert_off_axis_planes = |first_id, last_id| {
             connection
                 .execute(
@@ -2249,7 +2238,7 @@ mod tests {
                 .unwrap();
         };
         insert_off_axis_planes(501, 500 + MAX_VIEW_OCCLUDERS - 1);
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         let bounds = MeshBounds::transformed(
             &Aabb::from_min_max(-Vec3::splat(0.2), Vec3::splat(0.2)),
             bevy::math::Affine3A::from_translation(Vec3::new(0.0, 0.0, -40.0)),
@@ -2279,7 +2268,7 @@ mod tests {
         );
 
         insert_off_axis_planes(500 + MAX_VIEW_OCCLUDERS, 5499);
-        let visible = load_room_graph(&connection, 7)
+        let visible = load_room_graph(&crate::test_tables(&connection), 7)
             .unwrap()
             .visibility_volumes(Vec3::ZERO, Vec3::ZERO, clip_from_local())
             .unwrap();
@@ -2297,7 +2286,7 @@ mod tests {
             )
             .unwrap();
         assert!(
-            load_room_graph(&connection, 7)
+            load_room_graph(&crate::test_tables(&connection), 7)
                 .unwrap()
                 .occluders
                 .is_empty()
@@ -2308,7 +2297,7 @@ mod tests {
                  UPDATE room_occluders SET cell_id=7 WHERE ref_id=500;",
             )
             .unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         assert_eq!(
             graph
                 .occluders
@@ -2342,7 +2331,7 @@ mod tests {
             let connection = occluder_database();
             connection.execute_batch(change).unwrap();
             assert!(
-                load_room_graph(&connection, 7)
+                load_room_graph(&crate::test_tables(&connection), 7)
                     .unwrap()
                     .occluders
                     .is_empty(),
@@ -2372,12 +2361,18 @@ mod tests {
                  INSERT INTO room_occluder_links VALUES(500,1,501,1),(501,3,500,1);"
             ).unwrap();
             assert_eq!(
-                load_room_graph(&db, 7).unwrap().occluders[&PortalSide::Unbounded].len(),
+                load_room_graph(&crate::test_tables(&db), 7)
+                    .unwrap()
+                    .occluders[&PortalSide::Unbounded]
+                    .len(),
                 2
             );
             db.execute_batch(change).unwrap();
             assert!(
-                load_room_graph(&db, 7).unwrap().occluders.is_empty(),
+                load_room_graph(&crate::test_tables(&db), 7)
+                    .unwrap()
+                    .occluders
+                    .is_empty(),
                 "{change}"
             );
         }
@@ -2392,7 +2387,11 @@ mod tests {
             "UPDATE room_bounds SET flags=256; UPDATE room_occluders SET target_ref=1;",
         )
         .unwrap();
-        let occluders = || load_room_graph(&db, 7).unwrap().occluders;
+        let occluders = || {
+            load_room_graph(&crate::test_tables(&db), 7)
+                .unwrap()
+                .occluders
+        };
         assert!(occluders().is_empty());
         db.execute_batch("INSERT INTO room_reference_rules VALUES(500,7,'target',1)")
             .unwrap();
@@ -2446,7 +2445,7 @@ mod tests {
         let warnings = OccluderWarnings::default();
         let subscriber = Registry::default().with(warnings.clone());
         let graph = tracing::subscriber::with_default(subscriber, || {
-            load_room_graph(&connection, 7).unwrap()
+            load_room_graph(&crate::test_tables(&connection), 7).unwrap()
         });
         assert_eq!(*warnings.0.lock().unwrap(), ["3"]);
         assert_eq!(
@@ -2466,7 +2465,7 @@ mod tests {
         connection
             .execute_batch("ALTER TABLE room_occluders RENAME COLUMN half_x TO missing_half_x")
             .unwrap();
-        assert!(load_room_graph(&connection, 7).is_err());
+        assert!(load_room_graph(&crate::test_tables(&connection), 7).is_err());
     }
 
     #[test]
@@ -2481,7 +2480,7 @@ mod tests {
              UPDATE room_occluders SET pos_x=100,pos_y=0;",
             )
             .unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         assert_eq!(graph.occluders.len(), 1);
         assert_eq!(graph.occluders[&PortalSide::Room(0)].len(), 1);
         connection
@@ -2490,7 +2489,7 @@ mod tests {
             UPDATE room_occluders SET target_ref=2;",
             )
             .unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         assert_eq!(graph.occluders.len(), 1);
         assert_eq!(graph.occluders[&PortalSide::Room(0)].len(), 1);
         insert_room(&connection, 3, 7, [100.0, 0.0, 0.0]);
@@ -2498,7 +2497,7 @@ mod tests {
             .execute_batch("UPDATE room_bounds SET flags=256 WHERE ref_id=3")
             .unwrap();
         assert!(
-            load_room_graph(&connection, 7)
+            load_room_graph(&crate::test_tables(&connection), 7)
                 .unwrap()
                 .occluders
                 .is_empty()
@@ -2514,7 +2513,7 @@ mod tests {
             [],
         )
         .unwrap();
-        let graph = load_room_graph(&db, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&db), 7).unwrap();
         assert!(graph.incomplete);
         assert!(reached_rooms(&graph, Vec3::ZERO, clip_from_local()).is_none());
     }
@@ -2524,13 +2523,21 @@ mod tests {
         let db = authored_database();
         insert_room(&db, 1, 7, [0.0; 3]);
         db.execute("DROP TABLE room_model_bounds", []).unwrap();
-        assert!(load_room_graph(&db, 7).unwrap().incomplete);
+        assert!(
+            load_room_graph(&crate::test_tables(&db), 7)
+                .unwrap()
+                .incomplete
+        );
         db.execute(
             "DELETE FROM room_graph_stats WHERE name='assignment_version'",
             [],
         )
         .unwrap();
-        assert!(!load_room_graph(&db, 7).unwrap().incomplete);
+        assert!(
+            !load_room_graph(&crate::test_tables(&db), 7)
+                .unwrap()
+                .incomplete
+        );
     }
 
     #[test]
@@ -2546,7 +2553,7 @@ mod tests {
              INSERT INTO room_portals VALUES(10,7,150,0,0,0,0,0,4,6,2,3,0,0);",
             )
             .unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         assert!(graph.authored.is_some());
         assert_eq!(graph.rooms_containing(Vec3::new(100.0, 0.0, 0.0)), [0]);
         assert!(graph.rooms_containing(Vec3::new(50.0, 0.0, 0.0)).is_empty());
@@ -2568,7 +2575,7 @@ mod tests {
              INSERT INTO room_reference_rules VALUES(2,7,'target',2);",
             )
             .unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         let mut scene = scene();
         scene
             .app
@@ -2697,7 +2704,7 @@ mod tests {
         let root = {
             let mut state = world.resource_mut::<RoomCullingState>();
             let loaded = state.graphs.get_mut(&7).unwrap();
-            loaded.graph = load_room_graph(&connection, 7).unwrap();
+            loaded.graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
             loaded.root
         };
         let inverse_bindposes = world
@@ -2798,7 +2805,7 @@ mod tests {
                 [id, cell, id + 2],
             )
             .unwrap();
-            let graph = load_room_graph(&db, cell).unwrap();
+            let graph = load_room_graph(&crate::test_tables(&db), cell).unwrap();
             let world = app.world_mut();
             let root = world
                 .spawn((StreamedCellRoot, CellRef(cell), GlobalTransform::IDENTITY))
@@ -2871,7 +2878,7 @@ mod tests {
              INSERT INTO room_model_bounds VALUES(99,9998,0,-5,0.1);",
             )
             .unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         let mut scene = scene();
         scene
             .app
@@ -2945,7 +2952,7 @@ mod tests {
              INSERT INTO room_reference_rules VALUES(2,7,'target',1);
              INSERT INTO room_model_bounds VALUES(99,0,0,25,0.1);"
         ).unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         let mut scene = scene();
         let root = {
             let mut state = scene.app.world_mut().resource_mut::<RoomCullingState>();
@@ -3029,7 +3036,7 @@ mod tests {
             INSERT INTO room_model_bounds VALUES(99,0,0,-5,0.1);",
         )
         .unwrap();
-        let graph = load_room_graph(&db, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&db), 7).unwrap();
         let mut scene = scene();
         let root = scene.app.world().resource::<RoomCullingState>().graphs[&7].root;
         scene
@@ -3116,7 +3123,7 @@ mod tests {
              INSERT INTO room_model_bounds VALUES(99,9998,0,-5,0.1);",
             )
             .unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         let mut scene = scene();
         scene
             .app
@@ -3187,7 +3194,7 @@ mod tests {
              INSERT INTO reference_rooms VALUES(2,1,1);",
             )
             .unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         let mut scene = scene();
         scene
             .app
@@ -3278,17 +3285,17 @@ mod tests {
     #[test]
     fn a_database_without_the_tables_has_the_feature_off() {
         let connection = Connection::open_in_memory().unwrap();
-        assert!(!room_tables_present(&connection).unwrap());
+        assert!(!room_tables_present(&crate::test_tables(&connection)));
         // One table is not enough.
         connection
             .execute_batch("CREATE TABLE room_bounds (ref_id INTEGER);")
             .unwrap();
-        assert!(!room_tables_present(&connection).unwrap());
+        assert!(!room_tables_present(&crate::test_tables(&connection)));
     }
 
     #[test]
     fn a_database_with_the_tables_is_detected() {
-        assert!(room_tables_present(&database()).unwrap());
+        assert!(room_tables_present(&crate::test_tables(&database())));
     }
 
     #[test]
@@ -3307,7 +3314,7 @@ mod tests {
              INSERT INTO room_portals VALUES(10,7,0,0,0,0,0,0,4,6,1,NULL,0,1);",
             )
             .unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         assert!(graph.supports_unbounded);
         assert!(!graph.incomplete);
         assert_eq!(
@@ -3325,7 +3332,7 @@ mod tests {
             connection
                 .execute("UPDATE room_portals SET unbounded_b=?1", [flag])
                 .unwrap();
-            let graph = load_room_graph(&connection, 7).unwrap();
+            let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
             assert_eq!(graph.portals[0].rooms[1], PortalSide::Unknown);
             assert!(graph.incomplete);
             assert!(reached_rooms(&graph, Vec3::ZERO, clip_from_local()).is_none());
@@ -3335,7 +3342,7 @@ mod tests {
         connection
             .execute("UPDATE room_portals SET room_b=999,unbounded_b=1", [])
             .unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         assert_eq!(graph.portals[0].rooms[1], PortalSide::Unknown);
         assert!(graph.incomplete);
         assert!(reached_rooms(&graph, Vec3::ZERO, clip_from_local()).is_none());
@@ -3358,14 +3365,14 @@ mod tests {
             )
             .unwrap();
         let camera = Vec3::ZERO;
-        let incomplete = load_room_graph(&connection, 7).unwrap();
+        let incomplete = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         assert!(reached_rooms(&incomplete, camera, clip_from_local()).is_none());
-        let complete = load_room_graph(&connection, 8).unwrap();
+        let complete = load_room_graph(&crate::test_tables(&connection), 8).unwrap();
         assert!(reached_rooms(&complete, camera, clip_from_local()).is_some());
         connection
             .execute("DROP TABLE room_graph_cells", [])
             .unwrap();
-        let legacy = load_room_graph(&connection, 8).unwrap();
+        let legacy = load_room_graph(&crate::test_tables(&connection), 8).unwrap();
         assert!(reached_rooms(&legacy, camera, clip_from_local()).is_none());
     }
 
@@ -3387,7 +3394,7 @@ mod tests {
         )
         .unwrap();
         let draws_mesh = || {
-            let graph = load_room_graph(&connection, 7).unwrap();
+            let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
             graph
                 .visibility_volumes(Vec3::ZERO, Vec3::ZERO, clip_from_local())
                 .is_none_or(|visible| graph.mesh_is_drawn(500, &visible, Some(&bounds), None))
@@ -3432,7 +3439,7 @@ mod tests {
                     half,
                 )
                 .unwrap();
-            let graph = load_room_graph(&connection, 7).unwrap();
+            let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
             let portal = &graph.portals[0];
             assert!(portal.corners.iter().all(|point| point.is_finite()));
             graph
@@ -3450,7 +3457,7 @@ mod tests {
     fn a_cell_without_rooms_loads_as_an_empty_graph() {
         let connection = database();
         insert_room(&connection, 1, 7, [0.0; 3]);
-        let graph = load_room_graph(&connection, 99).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 99).unwrap();
         assert!(graph.rooms.is_empty() && graph.portals.is_empty() && graph.membership.is_empty());
         // And an empty graph never hides anything.
         assert!(reached_rooms(&graph, Vec3::ZERO, Mat4::IDENTITY).is_none());
@@ -3484,7 +3491,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         assert_eq!(graph.rooms.len(), 2);
         // Creation (100, 200, 50) is runtime (100, 50, -200); half-extents (10, 20, 5) become
         // (10, 5, 20).
@@ -3636,13 +3643,13 @@ mod tests {
             connection
                 .execute("INSERT INTO room_links VALUES (2,?1)", [target])
                 .unwrap();
-            let graph = load_room_graph(&connection, 7).unwrap();
+            let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
             assert!(reached_rooms(&graph, Vec3::ZERO, clip_from_local()).is_none());
             // An unresolved connection in an unreached room does not disable useful culling.
             connection
                 .execute("UPDATE room_portals SET pos_x=1000", [])
                 .unwrap();
-            let graph = load_room_graph(&connection, 7).unwrap();
+            let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
             assert_eq!(
                 reached_rooms(&graph, Vec3::ZERO, clip_from_local()).unwrap(),
                 vec![true, false]
@@ -3673,7 +3680,7 @@ mod tests {
         for id in 1..=3 {
             insert_room(&db, id, 7, [0.0, 30.0 * (id - 1) as f32, 0.0]);
         }
-        let mut graph = load_room_graph(&db, 7).unwrap();
+        let mut graph = load_room_graph(&crate::test_tables(&db), 7).unwrap();
         let gate = doorway(10, Vec3::new(0.0, 0.0, -45.0), 2.0, [1, 2]);
         graph.portals.push(gate.clone());
         assert!(!reached_rooms(&graph, Vec3::ZERO, clip_from_local()).unwrap()[1]);
@@ -3695,7 +3702,7 @@ mod tests {
         .unwrap();
         let reach = || {
             reached_rooms(
-                &load_room_graph(&db, 7).unwrap(),
+                &load_room_graph(&crate::test_tables(&db), 7).unwrap(),
                 Vec3::ZERO,
                 clip_from_local(),
             )
@@ -3706,7 +3713,7 @@ mod tests {
         // A second endpoint pair belongs to the same physical marker.
         db.execute_batch(
             "ALTER TABLE room_portals RENAME TO single_pairs;
-             CREATE VIEW room_portals AS SELECT * FROM single_pairs UNION ALL
+             CREATE TABLE room_portals AS SELECT * FROM single_pairs UNION ALL
              SELECT 10,7,1000,-200,0,0,0,0,4,6,2,3,0,0;",
         )
         .unwrap();
@@ -3756,7 +3763,7 @@ mod tests {
         insert_room(&db, 1, 7, [0.0; 3]);
         insert_room(&db, 2, 7, [0.0, 30.0, 0.0]);
         insert_room(&db, 3, 7, [0.0, 60.0, 0.0]);
-        let mut graph = load_room_graph(&db, 7).unwrap();
+        let mut graph = load_room_graph(&crate::test_tables(&db), 7).unwrap();
         assert!(graph.authored.is_some());
         let entrance = doorway(10, Vec3::new(0.0, 0.0, -20.0), 1.0, [0, 1]);
         let bounds = MeshBounds::transformed(
@@ -3807,7 +3814,7 @@ mod tests {
         insert_room(&db, 1, 7, [0.0; 3]);
         insert_room(&db, 2, 7, [0.0, 30.0, 0.0]);
         insert_room(&db, 3, 7, [0.0, 60.0, 0.0]);
-        let mut graph = load_room_graph(&db, 7).unwrap();
+        let mut graph = load_room_graph(&crate::test_tables(&db), 7).unwrap();
         graph.portals = vec![
             doorway(10, Vec3::new(3.0, 0.0, -3.0), 0.5, [0, 1]),
             doorway(11, Vec3::new(-3.0, 0.0, -6.0), 0.5, [1, 2]),
@@ -4037,7 +4044,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        let mut graph = load_room_graph(&connection, 7).unwrap();
+        let mut graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         let projection = Mat4::perspective_infinite_reverse_rh(60_f32.to_radians(), 1.0, 0.1);
         for (toward_portal, reached) in [(-0.02, true), (0.02, false)] {
             let forward = Vec3::new(-1.0, 0.0, toward_portal).normalize();
@@ -4115,7 +4122,7 @@ mod tests {
                     )
                     .unwrap();
             }
-            let graph = load_room_graph(&connection, 7).unwrap();
+            let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
             assert!(
                 graph.incomplete,
                 "invalid_room={invalid_room}: invalid geometry overrides the completeness row"
@@ -4125,7 +4132,11 @@ mod tests {
                     .visibility_volumes(Vec3::ZERO, Vec3::ZERO, clip_from_local())
                     .is_none()
             );
-            assert!(!load_room_graph(&connection, 8).unwrap().incomplete);
+            assert!(
+                !load_room_graph(&crate::test_tables(&connection), 8)
+                    .unwrap()
+                    .incomplete
+            );
         }
     }
 
@@ -4146,7 +4157,7 @@ mod tests {
                 rusqlite::params![x, width, height],
             )
             .unwrap();
-            let graph = load_room_graph(&db, 7).unwrap();
+            let graph = load_room_graph(&crate::test_tables(&db), 7).unwrap();
             assert!(graph.incomplete);
             assert!(reached_rooms(&graph, Vec3::ZERO, clip_from_local()).is_none());
         }
@@ -4226,7 +4237,7 @@ mod tests {
              INSERT INTO room_model_bounds VALUES(78,0,0,-80,1);",
             )
             .unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         let view = graph
             .visibility_volumes(Vec3::ZERO, Vec3::ZERO, clip_from_local())
             .unwrap();
@@ -4646,7 +4657,7 @@ mod tests {
         world.resource_mut::<RoomCullingState>().insert_graph(
             7,
             loaded,
-            load_room_graph(&db, 7).unwrap(),
+            load_room_graph(&crate::test_tables(&db), 7).unwrap(),
         );
         let mut camera = world.entity_mut(scene.camera);
         let [width, height] = capture.dimensions_pixels;
@@ -4695,7 +4706,7 @@ mod tests {
                 world.resource_mut::<RoomCullingState>().insert_graph(
                     7,
                     loaded,
-                    load_room_graph(&db, 7).unwrap(),
+                    load_room_graph(&crate::test_tables(&db), 7).unwrap(),
                 );
             }
             for entity in drawables {
@@ -4739,7 +4750,7 @@ mod tests {
             INSERT INTO room_reference_rules VALUES(1,7,'target',1),(2,7,'target',2);",
         )
         .unwrap();
-        let mut graph = load_room_graph(&db, 7).unwrap();
+        let mut graph = load_room_graph(&crate::test_tables(&db), 7).unwrap();
         // A doorway above the view keeps the two starting-room outcomes distinguishable.
         graph.portals = vec![side_doorway(10, Vec3::Y * 45.0, 2.0, [0, 1])];
         for mesh in [scene.near, scene.far] {
@@ -4789,14 +4800,14 @@ mod tests {
              INSERT INTO room_reference_rules VALUES(1,7,'target',1),(2,7,'target',2);
              INSERT INTO reference_rooms VALUES(1,1,1),(2,2,1);",
         ).unwrap();
-        let unique = load_room_graph(&db, 7).unwrap();
+        let unique = load_room_graph(&crate::test_tables(&db), 7).unwrap();
         db.execute_batch(
             "CREATE TABLE portal_rows AS SELECT * FROM room_portals;
             DROP TABLE room_portals; ALTER TABLE portal_rows RENAME TO room_portals;
             INSERT INTO room_portals SELECT * FROM room_portals;",
         )
         .unwrap();
-        let multirow = load_room_graph(&db, 7).unwrap();
+        let multirow = load_room_graph(&crate::test_tables(&db), 7).unwrap();
         db.execute(
             "DELETE FROM room_graph_stats WHERE name='assignment_version'",
             [],
@@ -4804,7 +4815,7 @@ mod tests {
         .unwrap();
         db.execute("DELETE FROM room_portals WHERE rowid=2", [])
             .unwrap();
-        let legacy = load_room_graph(&db, 7).unwrap();
+        let legacy = load_room_graph(&crate::test_tables(&db), 7).unwrap();
 
         let mut scene = scene();
         scene.app.world_mut().despawn(scene.camera);
@@ -5017,7 +5028,7 @@ mod tests {
         for (id, y) in [(1, 0.0), (2, 60.0), (3, 120.0)] {
             insert_room(&db, id, 7, [0.0, y, 0.0]);
         }
-        let mut graph = load_room_graph(&db, 7).unwrap();
+        let mut graph = load_room_graph(&crate::test_tables(&db), 7).unwrap();
         // Three separate apertures reach B before its first scan. All miss B's only exit.
         graph.portals = vec![
             doorway(1, Vec3::new(-5.0, 0.0, -40.0), 0.5, [0, 1]),
@@ -5041,7 +5052,7 @@ mod tests {
         for id in 1..=5_u16 {
             insert_room(&db, u32::from(id), 7, [0.0, f32::from(id - 1) * 40.0, 0.0]);
         }
-        let mut graph = load_room_graph(&db, 7).unwrap();
+        let mut graph = load_room_graph(&crate::test_tables(&db), 7).unwrap();
         // A queues B, C, B in that order. B sends its left path to D on the first
         // visit. C then sends a right path to B before B's second slot is served.
         graph.portals = vec![
@@ -5100,7 +5111,7 @@ mod tests {
                     rusqlite::params![id, x, depth, width, from, to],
                 ).unwrap();
             }
-            let mut graph = load_room_graph(&connection, 7).unwrap();
+            let mut graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
             let visible = graph
                 .visibility_volumes(Vec3::ZERO, Vec3::ZERO, clip_from_local())
                 .unwrap();
@@ -6500,7 +6511,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        let graph = load_room_graph(&connection, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
         // 1-2 has a doorway, 2-3 touches with none.
         assert_eq!(graph.overlaps, vec![(1, 2)]);
         // Through the doorway a narrow rectangle shows; the pair keeps that narrowing.

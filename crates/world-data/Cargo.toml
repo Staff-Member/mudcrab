@@ -6,17 +6,31 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# The converter packs its database. The game reads only what was packed.
+default = ["sqlite"]
+sqlite = ["dep:rusqlite", "shared/sqlite", "world-tables/sqlite"]
+
 # Keep this crate free of Bevy, so that the converter can use it.
 [dependencies]
-shared = { path = "../shared" }
+shared = { path = "../shared", default-features = false }
+world-tables = { path = "../world-tables" }
 color-eyre.workspace = true
 memmap2.workspace = true
 rkyv.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, optional = true }
 tracing = "0.1.44"
 
 [dev-dependencies]
 tempfile = "3.20"
+
+[[example]]
+name = "compare_areas"
+required-features = ["sqlite"]
+
+[[example]]
+name = "write_tables"
+required-features = ["sqlite"]
 
 [lints]
 workspace = true

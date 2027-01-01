@@ -14,7 +14,7 @@
 //! catalog picks the actor from the `records` table ([`shared::leveled`]) and draws its row. A row
 //! with a race and no body gets one from the same table where it can ([`late_bodies`]).
 
-use super::actor_scale::{ActorHeightQuery, NpcHeightInputs, has_records_table};
+use super::actor_scale::{ActorHeightQuery, NpcHeightInputs, has_records_table, records_of};
 use crate::actor_skin_tone::{ActorSkinTextures, ActorSkinTone, SkinTextureSet};
 use crate::actors::{
     Actor, ActorHead, ActorHeadSource, ActorOutfit, ActorPart, ActorParts, ActorResolution,
@@ -25,13 +25,13 @@ use crate::movement_speeds::{
 };
 use bevy::prelude::*;
 use retail_rules::scale::NpcHeights;
-use rusqlite::Connection;
 use shared::leveled::{
     LeveledList, NpcTemplate, TemplatePick, USE_INVENTORY, USE_STATS, USE_TRAITS, pick_template,
 };
 use shared::records::ArchivedRecordData;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use world_data::tables::{Result as TableResult, WorldTables};
 
 mod late_bodies;
 
@@ -229,35 +229,37 @@ impl ActorCatalog {
     /// Reads both tables. A missing or differently shaped table is not an error: the catalog is
     /// optional, so the engine behaves exactly as it did before it existed.
     pub fn open(path: &Path) -> Self {
-        let connection = match shared::database::open_read_only(path) {
-            Ok(connection) => connection,
+        let tables = match world_data::tables::open(path) {
+            Ok(tables) => tables,
             Err(error) => {
                 let mut catalog = Self::default();
                 catalog.startup_diagnostics.info(format!(
-                    "actors: cannot open the world database ({error}); no actors spawn"
+                    "actors: cannot open the world database ({error:#}); no actors spawn"
                 ));
                 return catalog;
             }
         };
         let assets_root = path.parent().unwrap_or_else(|| Path::new(""));
-        Self::from_connection_with_assets_root(&connection, assets_root)
+        Self::read(&tables, Some(assets_root.into()))
     }
 
     /// Reads both tables without an assets root, so composed-body existence is always false and
     /// every spawn plan falls back to the catalog's body part.
-    pub fn from_connection(connection: &Connection) -> Self {
-        Self::read(connection, None)
+    #[cfg(test)]
+    pub fn from_connection(connection: &rusqlite::Connection) -> Self {
+        Self::read(&crate::test_tables(connection), None)
     }
 
     /// Reads both tables with the converted-assets root used to test for the composed body file.
+    #[cfg(test)]
     pub fn from_connection_with_assets_root(
-        connection: &Connection,
+        connection: &rusqlite::Connection,
         assets_root: impl Into<PathBuf>,
     ) -> Self {
-        Self::read(connection, Some(assets_root.into()))
+        Self::read(&crate::test_tables(connection), Some(assets_root.into()))
     }
 
-    fn read(connection: &Connection, assets_root: Option<PathBuf>) -> Self {
+    fn read(tables: &WorldTables, assets_root: Option<PathBuf>) -> Self {
         let mut startup_diagnostics = super::startup_diagnostics::StartupDiagnostics::default();
         let mut idle_catalog = assets_root
             .as_ref()
@@ -295,21 +297,16 @@ impl ActorCatalog {
             .map(|root| Self::read_outfits(root, &mut startup_diagnostics))
             .unwrap_or_default();
         let mut race_sources = HashMap::new();
-        if let Ok(mut statement) = connection
-            .prepare("SELECT race_id,sex,skeleton_nif,project_hkx FROM race_animation_sources")
-            && let Ok(rows) = statement.query_map([], |row| {
-                Ok((
-                    row.get::<_, u32>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
+        let rows = tables.table("race_animation_sources").and_then(|races| {
+            races.read("race_id, sex, skeleton_nif, project_hkx", |row| {
+                let read = || -> TableResult<((u32, String), (String, String))> {
+                    Ok(((row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?)))
+                };
+                Ok(read().ok()) // silent-ok: a race without a skeleton has no animations.
             })
-        {
-            for (race, sex, skeleton, project) in rows.flatten() {
-                race_sources.insert((race, sex), (skeleton, project));
-            }
-        }
+        });
+        // silent-ok: data from before this table has no animations either.
+        race_sources.extend(rows.into_iter().flatten().flatten());
         let human_animated = race_sources
             .iter()
             .filter(|(_, (_, project))| is_human_character_path(project))
@@ -329,31 +326,21 @@ impl ActorCatalog {
         let mut models = HashMap::new();
         // The skin tone and weight columns arrived after the table, without a schema bump: a
         // database converted before them is read without those values.
-        let has_weight = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('actor_models') WHERE name='weight')",
-                [],
-                |row| row.get::<_, bool>(0),
-            )
-            .unwrap_or(false);
-        let weight_column = if has_weight {
-            "weight"
+        let has = |column: &str| tables.has_column("actor_models", column);
+        let weight = if has("weight") { "weight" } else { "NULL" };
+        let tones = ["skin_tone_r", "skin_tone_g", "skin_tone_b"];
+        let tones = if tones.into_iter().all(has) {
+            tones
         } else {
-            "NULL AS weight"
+            ["NULL"; 3]
         };
-        let toned = format!(
-            "SELECT id, race_id, sex, skin_armo_id, head_model, head_source, resolution, \
-             skin_tone_r, skin_tone_g, skin_tone_b, {weight_column} FROM actor_models"
+        let columns = format!(
+            "id, race_id, sex, skin_armo_id, head_model, head_source, resolution, {}, {weight}",
+            tones.join(", ")
         );
-        let untoned = format!(
-            "SELECT id, race_id, sex, skin_armo_id, head_model, head_source, resolution, \
-             NULL, NULL, NULL, {weight_column} FROM actor_models"
-        );
-        match connection
-            .prepare(&toned)
-            .or_else(|_| connection.prepare(&untoned))
-        {
-            Ok(mut statement) => match statement.query_map([], |row| {
+        let read = tables.table("actor_models").and_then(|actors| {
+            actors.read(&columns, |row| {
+                let read = || -> TableResult<(Option<ActorModel>, Option<String>)> {
                 let base_form_id: u32 = row.get(0)?;
                 let race_id: u32 = row.get(1)?;
                 let sex: String = row.get(2)?;
@@ -362,9 +349,9 @@ impl ActorCatalog {
                 let head_source: Option<String> = row.get(5)?;
                 let resolution: String = row.get(6)?;
                 let skin_tone = match (
-                    row.get::<_, Option<f64>>(7)?,
-                    row.get::<_, Option<f64>>(8)?,
-                    row.get::<_, Option<f64>>(9)?,
+                    row.get::<Option<f64>>(7)?,
+                    row.get::<Option<f64>>(8)?,
+                    row.get::<Option<f64>>(9)?,
                 ) {
                     (Some(red), Some(green), Some(blue)) => {
                         ActorSkinTone::new([red as f32, green as f32, blue as f32])
@@ -372,7 +359,7 @@ impl ActorCatalog {
                     _ => None,
                 };
                 let weight = row
-                    .get::<_, Option<f64>>(10)?
+                    .get::<Option<f64>>(10)?
                     .map(|weight| weight as f32)
                     .filter(|weight| weight.is_finite() && (0.0..=100.0).contains(weight));
                 let (Some(sex), Some(resolution)) =
@@ -395,23 +382,21 @@ impl ActorCatalog {
                     heights: NpcHeights::default(),
                     template: None,
                 }), None))
-            }) {
-                Ok(rows) => {
-                    for (model, message) in rows.flatten() {
-                        if let Some(message) = message {
-                            startup_diagnostics.debug(message);
-                        }
-                        if let Some(model) = model {
-                            models.insert(model.base_form_id, model);
-                        }
+                };
+                Ok(read().ok()) // silent-ok: a row that cannot be read is no actor.
+            })
+        });
+        match read {
+            Ok(rows) => {
+                for (model, message) in rows.into_iter().flatten() {
+                    if let Some(message) = message {
+                        startup_diagnostics.debug(message);
+                    }
+                    if let Some(model) = model {
+                        models.insert(model.base_form_id, model);
                     }
                 }
-                Err(error) => {
-                    startup_diagnostics.info(format!(
-                        "actors: no usable `actor_models` table ({error}); no actors spawn"
-                    ));
-                }
-            },
+            }
             Err(error) => {
                 startup_diagnostics.info(format!(
                     "actors: no usable `actor_models` table ({error}); no actors spawn"
@@ -419,45 +404,31 @@ impl ActorCatalog {
             }
         }
 
-        match connection.prepare("SELECT npc_id, slot, model_path FROM actor_model_parts") {
-            Ok(mut statement) => match statement.query_map([], |row| {
-                Ok((
-                    row.get::<_, u32>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            }) {
-                Ok(rows) => {
-                    for (base_form_id, slot, model_path) in rows.flatten() {
-                        let Some(slot) = ActorSlot::parse(&slot) else {
-                            startup_diagnostics.debug(format!(
+        let parts = tables.table("actor_model_parts").and_then(|parts| {
+            parts.read("npc_id, slot, model_path", |row| {
+                let read = || -> TableResult<(u32, String, String)> {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                };
+                Ok(read().ok()) // silent-ok: a row that cannot be read is no part.
+            })
+        });
+        match parts {
+            Ok(rows) => {
+                for (base_form_id, slot, model_path) in rows.into_iter().flatten() {
+                    let Some(slot) = ActorSlot::parse(&slot) else {
+                        startup_diagnostics.debug(format!(
                                 "actors: skipping unknown part slot `{slot}` for NPC_ {base_form_id:08X}"
                             ));
-                            continue;
-                        };
-                        let Some(model) = models.get_mut(&base_form_id) else {
-                            continue;
-                        };
-                        if let Some(part) = ActorPart::new(slot, model_path) {
-                            model.parts.push(part);
-                        }
+                        continue;
+                    };
+                    let Some(model) = models.get_mut(&base_form_id) else {
+                        continue;
+                    };
+                    if let Some(part) = ActorPart::new(slot, model_path) {
+                        model.parts.push(part);
                     }
                 }
-                Err(error) => {
-                    startup_diagnostics.info(format!(
-                        "actors: no usable `actor_model_parts` table ({error}); no actors spawn"
-                    ));
-                    return Self {
-                        models: HashMap::new(),
-                        assets_root,
-                        idle_catalog,
-                        human_animated,
-                        outfits,
-                        movement: ActorMovementCatalog::default(),
-                        startup_diagnostics,
-                    };
-                }
-            },
+            }
             Err(error) => {
                 startup_diagnostics.info(format!(
                     "actors: no usable `actor_model_parts` table ({error}); no actors spawn"
@@ -477,7 +448,7 @@ impl ActorCatalog {
         for model in models.values_mut() {
             model.parts.sort_by_key(|part| part.slot.index());
         }
-        if let Err(error) = read_skin_textures(connection, &mut models, |path| {
+        if let Err(error) = read_skin_textures(tables, &mut models, |path| {
             assets_root
                 .as_ref()
                 .is_some_and(|root| root.join(path).is_file())
@@ -488,7 +459,7 @@ impl ActorCatalog {
         }
 
         if let Err(error) = late_bodies::resolve(
-            connection,
+            tables,
             &mut models,
             &mut outfits,
             &mut idle_catalog,
@@ -505,7 +476,7 @@ impl ActorCatalog {
         }
 
         let movement =
-            read_actor_heights_and_movement(connection, &mut models, &mut startup_diagnostics);
+            read_actor_heights_and_movement(tables, &mut models, &mut startup_diagnostics);
 
         Self {
             models,
@@ -798,36 +769,43 @@ impl ActorCatalog {
 /// Gives each model the skin texture sets of its body and hands parts. The feet use the body's set
 /// in every retail race. The plain human sets are left out: the converted models carry them.
 fn read_skin_textures(
-    connection: &Connection,
+    tables: &WorldTables,
     models: &mut HashMap<u32, ActorModel>,
     exists: impl Fn(&str) -> bool,
-) -> rusqlite::Result<()> {
+) -> TableResult<()> {
     let mut sets: HashMap<u32, Option<SkinTextureSet>> = HashMap::new();
-    let mut statement = connection.prepare(
-        "SELECT p.npc_id, p.slot, t.id, t.diffuse_path, t.normal_path, t.specular_path \
-         FROM actor_model_parts p JOIN texture_sets t ON t.id = p.skin_texture_set_id \
-         WHERE p.slot IN ('body', 'hands')",
-    )?;
-    let mut rows = statement.query([])?;
-    while let Some(row) = rows.next()? {
-        let set = match sets.entry(row.get(2)?) {
+    let textures = tables.table("texture_sets")?;
+    let worn =
+        tables
+            .table("actor_model_parts")?
+            .read("npc_id, slot, skin_texture_set_id", |row| {
+                let slot: String = row.get(1)?;
+                Ok((row.get::<u32>(0)?, slot, row.get::<Option<u32>>(2)?))
+            })?;
+    for (npc, slot, set) in worn {
+        let Some(id) = set.filter(|_| matches!(slot.as_str(), "body" | "hands")) else {
+            continue;
+        };
+        let set = match sets.entry(id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let path = |column| row.get::<_, Option<String>>(column);
+                let Some(row) = textures.first("id", id)? else {
+                    continue;
+                };
                 let set = SkinTextureSet::from_record(
-                    path(3)?.as_deref(),
-                    path(4)?.as_deref(),
-                    path(5)?.as_deref(),
+                    row.get("diffuse_path")?,
+                    row.get("normal_path")?,
+                    row.get("specular_path")?,
                     &exists,
                 );
                 entry.insert(set.filter(|set| !set.is_plain_human()))
             }
         };
-        let (Some(set), Some(model)) = (set, models.get_mut(&row.get(0)?)) else {
+        let (Some(set), Some(model)) = (set, models.get_mut(&npc)) else {
             continue;
         };
         let skin = model.skin_textures.get_or_insert_default();
-        match row.get::<_, String>(1)?.as_str() {
+        match slot.as_str() {
             "body" => skin.body = Some(set.clone()),
             _ => skin.hands = Some(set.clone()),
         }
@@ -893,50 +871,27 @@ fn fields(record: &ArchivedRecordData) -> impl Iterator<Item = (&[u8], &[u8])> {
 /// Reads the actor records in a single pass, for leveled templates, height scaling and movement
 /// speeds. Gives each model its template and heights, and returns the speeds.
 fn read_actor_heights_and_movement(
-    connection: &Connection,
+    tables: &WorldTables,
     models: &mut HashMap<u32, ActorModel>,
     diagnostics: &mut super::startup_diagnostics::StartupDiagnostics,
 ) -> ActorMovementCatalog {
     if models.is_empty() {
         return ActorMovementCatalog::default();
     }
-    let has_records = has_records_table(connection, Some(diagnostics));
+    let has_records = has_records_table(tables, Some(diagnostics));
     let movement_defaults = if models.values().any(|model| model.resolution.is_resolved()) {
-        check_movement_prerequisites(connection, Some(diagnostics))
+        check_movement_prerequisites(tables, Some(diagnostics))
     } else {
         None
     };
     if !has_records {
         return ActorMovementCatalog::default();
     }
-    let mut statement = match connection.prepare(
-        "SELECT form_id, record_type, data FROM records \
-         WHERE record_type IN ('NPC_','RACE','LVLN','GLOB')",
-    ) {
-        Ok(statement) => statement,
+    let rows = match records_of(tables, &["NPC_", "RACE", "LVLN", "GLOB"]) {
+        Ok(rows) => rows,
         Err(error) => {
             diagnostics.debug(format!(
                 "actors: cannot read NPC_ and RACE records ({error}); no height scale"
-            ));
-            if movement_defaults.is_some() {
-                diagnostics.warn(format!(
-                    "actors: cannot read NPC_ records for movement speeds ({error:#}); no record speeds"
-                ));
-            }
-            return ActorMovementCatalog::default();
-        }
-    };
-    let rows = match statement.query_map([], |row| {
-        Ok((
-            row.get::<_, u32>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, Vec<u8>>(2)?,
-        ))
-    }) {
-        Ok(rows) => rows,
-        Err(error) => {
-            diagnostics.warn(format!(
-                "actors: failed to query NPC_ and RACE records ({error}); no height scale"
             ));
             if movement_defaults.is_some() {
                 diagnostics.warn(format!(
@@ -966,7 +921,7 @@ fn read_actor_heights_and_movement(
             }
         };
         aligned.clear();
-        aligned.extend_from_slice(&data);
+        aligned.extend_from_slice(data);
         let parsed = rkyv::from_bytes::<ArchivedRecordData, rkyv::rancor::Error>(&aligned);
         if record_type == "NPC_" {
             match &parsed {
@@ -991,7 +946,7 @@ fn read_actor_heights_and_movement(
             ));
             continue;
         };
-        match record_type.as_str() {
+        match record_type {
             "RACE" => height_inputs.insert_race(form_id, &record, Some(diagnostics)),
             "LVLN" => {
                 templates.lists.insert(form_id, record);
@@ -1033,7 +988,7 @@ fn read_actor_heights_and_movement(
     resolved_actors.sort_by_key(|(id, _)| *id);
     match movement_defaults {
         Some(defaults) => ActorMovementCatalog::resolve_with_table(
-            connection,
+            tables,
             &resolved_actors,
             &defaults,
             &speed_table,
@@ -1046,7 +1001,7 @@ fn read_actor_heights_and_movement(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::params;
+    use rusqlite::{Connection, params};
 
     /// The documented DDL, verbatim (db-schema.md §18).
     const DDL: &str = "
@@ -1500,7 +1455,7 @@ mod tests {
             }
         }
         let mut models = ActorCatalog::from_connection(&connection).models;
-        read_skin_textures(&connection, &mut models, |_| true).unwrap();
+        read_skin_textures(&crate::test_tables(&connection), &mut models, |_| true).unwrap();
         let skin = |npc| models[&npc].skin_textures.clone();
 
         let khajiit = skin(1).unwrap();
@@ -1517,7 +1472,7 @@ mod tests {
         );
 
         let mut missing = ActorCatalog::from_connection(&connection).models;
-        read_skin_textures(&connection, &mut missing, |_| false).unwrap();
+        read_skin_textures(&crate::test_tables(&connection), &mut missing, |_| false).unwrap();
         assert_eq!(missing[&1].skin_textures, None);
     }
 
@@ -2195,8 +2150,10 @@ mod tests {
             },
         ];
         let separate_heights = read_npc_heights(&connection, &queries);
-        let separate_movement =
-            ActorMovementCatalog::read(&connection, [(256, 13), (512, 13), (513, 13)]);
+        let separate_movement = ActorMovementCatalog::read(
+            &crate::test_tables(&connection),
+            [(256, 13), (512, 13), (513, 13)],
+        );
 
         for id in [256_u32, 512, 513] {
             assert_eq!(catalog.get(id).unwrap().heights, separate_heights[&id]);

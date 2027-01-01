@@ -15,11 +15,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::RangeInclusive;
+#[cfg(feature = "sqlite")]
 use std::path::Path;
 
-use color_eyre::eyre::{Context, Result, bail, ensure};
-use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OptionalExtension};
+#[cfg(feature = "sqlite")]
+use color_eyre::eyre::bail;
+use color_eyre::eyre::{Context, Result, ensure};
+#[cfg(feature = "sqlite")]
+use rusqlite::{Connection, OptionalExtension, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -244,6 +247,7 @@ impl DataExtensions {
 
     /// Base-layout convenience loader for readers that need all declared freshness anchors.
     /// Empty, rejected-only and unanchored registries do not consult the database.
+    #[cfg(feature = "sqlite")]
     pub fn load(root: &Path) -> Result<Self> {
         let path = root.join("conversion-manifest.json");
         let text = std::fs::read_to_string(&path)
@@ -308,6 +312,7 @@ impl DataExtensions {
 
 /// The schemas of `connection` that can hold dataset objects: `main` and every attached database,
 /// never `temp`. Callers may attach a core database to a derived-payload database, or vice versa.
+#[cfg(feature = "sqlite")]
 fn dataset_schemas(connection: &Connection) -> Result<Vec<String>> {
     let mut statement = connection.prepare("PRAGMA database_list")?;
     let names = statement
@@ -324,6 +329,7 @@ fn dataset_schemas(connection: &Connection) -> Result<Vec<String>> {
 /// base table (or the other way round). For a table, a *view* of that name in any schema (including
 /// `temp`) is refused the same way: a view would answer unqualified queries while the extension
 /// hasher reads the real table.
+#[cfg(feature = "sqlite")]
 pub fn locate_object(connection: &Connection, kind: &str, name: &str) -> Result<Option<String>> {
     let kinds: &[&str] = if kind == "table" {
         &["table", "view"]
@@ -374,6 +380,7 @@ pub fn locate_object(connection: &Connection, kind: &str, name: &str) -> Result<
 /// The core build identity a data set's extensions are derived from, if the database has one. The
 /// `lod_build` table is found in whichever one schema of `connection` has it.
 /// An absent table or no row means no identity; schema, value-type and read errors are propagated.
+#[cfg(feature = "sqlite")]
 pub fn core_build_identity(connection: &Connection) -> Result<Option<String>> {
     let Some(schema) = locate_object(connection, "table", "lod_build")? else {
         return Ok(None);
@@ -492,6 +499,7 @@ impl ExtensionHasher {
     /// Adds every row and the column declarations of `table`.
     /// Canonical sorting retains encoded rows in memory until `finish`; text/blob bytes use
     /// two hex characters per byte, plus one range per row. This is not a streaming API.
+    #[cfg(feature = "sqlite")]
     pub fn add_table(&mut self, connection: &Connection, table: &str) -> Result<()> {
         ensure!(
             !table.is_empty() && !table.chars().any(char::is_control),
@@ -542,6 +550,7 @@ impl ExtensionHasher {
     }
 
     /// Adds an index's stored `CREATE INDEX` statement.
+    #[cfg(feature = "sqlite")]
     pub fn add_index(&mut self, connection: &Connection, index: &str) -> Result<()> {
         ensure!(
             !index.is_empty() && !index.chars().any(char::is_control),
@@ -688,7 +697,7 @@ fn escape_pointer(segment: &str) -> String {
 }
 
 /// Hashes the database parts of an entry (tables and indexes) without filesystem content.
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 fn hash_database_extension(
     connection: &Connection,
     id: &str,
@@ -736,6 +745,7 @@ fn push_real(value: f64, out: &mut String) {
     let _ = write!(out, "f{:016x}", value.to_bits());
 }
 
+#[cfg(feature = "sqlite")]
 fn encode_sql(value: ValueRef<'_>, out: &mut String) {
     use fmt::Write;
     match value {
@@ -821,7 +831,7 @@ fn encode_json_into(value: &serde_json::Value, out: &mut String) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
     const OTHER_ID: &str = "example.other";

@@ -49,7 +49,8 @@ fn retail_portal_fixture_comparison() {
     assert!(source_database.is_absolute() && Path::is_file(&source_database));
     let connection =
         shared::database::open_read_only(&source_database).expect("open converted source database");
-    let graph = load_room_graph(&connection, cell).expect("load full cell room graph");
+    let graph =
+        load_room_graph(&crate::test_tables(&connection), cell).expect("load full cell room graph");
     assert!(!graph.incomplete);
     assert!(
         graph
@@ -227,7 +228,7 @@ fn gallows_rock_seam_replay() {
     let poses: Vec<SeamPose> =
         serde_json::from_str(include_str!("../../tests/fixtures/gallows-rock-seam.json")).unwrap();
     let db = shared::database::open_read_only(database).unwrap();
-    let graph = load_room_graph(&db, 86643).unwrap();
+    let graph = load_room_graph(&crate::test_tables(&db), 86643).unwrap();
     assert!(graph.supports_unbounded && graph.authored.as_ref().unwrap().complete);
     assert!(!poses.is_empty());
     let mut differences = Vec::new();

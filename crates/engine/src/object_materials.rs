@@ -38,11 +38,11 @@ use bevy::{
     prelude::*,
     render::render_resource::TextureFormat,
 };
-use rusqlite::Connection;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
+use world_data::tables::{Picked, Result as TableResult, WorldTables};
 
 /// What one MODS entry asks for. `shape_name` is not kept: retail never reads it (RF-TEX-002).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,90 +123,71 @@ pub(crate) struct ObjectTextureCatalog {
 }
 
 impl ObjectTextureCatalog {
-    pub(crate) fn read(connection: &Connection) -> rusqlite::Result<Self> {
-        let has_table = |name: &str| -> rusqlite::Result<bool> {
-            connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-                [name],
-                |row| row.get(0),
-            )
-        };
-        if !has_table("base_texture_swaps")? {
+    pub(crate) fn read(tables: &WorldTables) -> TableResult<Self> {
+        let Some(swaps) = tables.optional("base_texture_swaps") else {
             return Ok(Self {
                 shortfall: Some(NO_SWAP_TABLE),
                 ..Self::default()
             });
-        }
-        let has_sets = has_table("texture_sets")?;
-        // Join `texture_sets` in one scan instead of issuing one lookup per swap row.
+        };
         // An older or reduced `texture_sets` table (a column missing) must not stop the catalog
-        // from loading: its entries fall back to the swap-only query and report no usable table.
-        let joined = if has_sets {
-            // silent-ok: a reduced or older texture_sets schema falls back to the swap-only query.
-            connection
-                .prepare(
-                    "SELECT b.base_id, b.shape_index, b.texture_set_id, b.disposition,
-                            t.id, t.diffuse_path, t.normal_path, t.glow_path, t.height_path,
-                            t.environment_path, t.mask_path, t.specular_path, t.detail_path
-                     FROM base_texture_swaps b
-                     LEFT JOIN texture_sets t ON t.id = b.texture_set_id
-                     ORDER BY b.base_id, b.position",
-                )
-                .ok()
-        } else {
-            None
+        // from loading: its entries then report no usable table.
+        let slots = |row: &Picked<'_, '_>| -> TableResult<[Option<String>; 8]> {
+            Ok([
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+            ])
         };
-        let (mut statement, joined_sets) = match joined {
-            Some(statement) => (statement, true),
-            None => (
-                connection.prepare(
-                    "SELECT base_id,shape_index,texture_set_id,disposition
-                     FROM base_texture_swaps ORDER BY base_id,position",
-                )?,
-                false,
-            ),
-        };
+        let sets: Option<HashMap<u32, Option<[Option<String>; 8]>>> =
+            tables.optional("texture_sets").and_then(|sets| {
+                let columns = "id, diffuse_path, normal_path, glow_path, height_path, \
+                               environment_path, mask_path, specular_path, detail_path";
+                // silent-ok: each swap of a set that cannot be read reports it.
+                let sets = sets.read(columns, |row| Ok((row.get(0)?, slots(row).ok())));
+                sets.ok().map(|sets| sets.into_iter().collect()) // silent-ok: as above.
+            });
         let mut bases: HashMap<u32, Vec<TextureSwap>> = HashMap::new();
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            let base = row.get::<_, u32>(0)?;
-            let index = row.get::<_, i32>(1)?;
-            let texture_set = row.get::<_, u32>(2)?;
-            let disposition = row.get::<_, String>(3)?;
-            let kind = match disposition.as_str() {
+        for row in swaps.rows_by(&["base_id", "position"])? {
+            let base: u32 = row.get("base_id")?;
+            let texture_set: u32 = row.get("texture_set_id")?;
+            let kind = match row.get("disposition")? {
                 "null_texture_set" => SwapKind::Hide,
-                "texture_set" if !joined_sets => {
-                    SwapKind::Missing("no usable texture_sets table".into())
-                }
-                "texture_set" => {
-                    if row.get::<_, Option<u32>>(4)?.is_some() {
-                        match (5..13)
-                            .map(|column| row.get::<_, Option<String>>(column))
-                            .collect::<rusqlite::Result<Vec<_>>>()
-                        {
-                            Ok(slots) => set_kind(&slots),
-                            Err(_) => SwapKind::Missing("texture set row absent".into()),
-                        }
-                    } else {
-                        SwapKind::Missing("texture set row absent".into())
-                    }
-                }
+                "texture_set" => match &sets {
+                    None => SwapKind::Missing("no usable texture_sets table".into()),
+                    Some(sets) => match sets.get(&texture_set) {
+                        Some(Some(slots)) => set_kind(slots),
+                        _ => SwapKind::Missing("texture set row absent".into()),
+                    },
+                },
                 other => SwapKind::Missing(other.to_owned()),
             };
             bases.entry(base).or_default().push(TextureSwap {
-                index,
+                index: row.get("shape_index")?,
                 texture_set,
                 kind,
             });
         }
         // A database from before the swaps of every model base lists `STAT` bases only.
-        let only_statics = has_table("formid_map")?
-            && connection.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM base_texture_swaps b
-                 JOIN formid_map f ON f.form_id=b.base_id WHERE f.record_type<>'STAT')",
-                [],
-                |row| row.get::<_, bool>(0),
-            )?;
+        let only_statics = match tables.optional("formid_map") {
+            None => false,
+            Some(forms) => {
+                let mut others = false;
+                for &base in bases.keys() {
+                    for form in forms.rows_where("form_id", base)? {
+                        others |= form
+                            .get::<Option<&str>>("record_type")?
+                            .is_some_and(|kind| kind != "STAT");
+                    }
+                }
+                !others
+            }
+        };
         Ok(Self {
             shortfall: (only_statics && !bases.is_empty()).then_some(STATIC_SWAPS_ONLY),
             bases: bases

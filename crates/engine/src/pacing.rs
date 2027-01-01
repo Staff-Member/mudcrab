@@ -22,7 +22,6 @@ use crate::{
 };
 use bevy::{math::DVec3, prelude::*};
 use color_eyre::{Result, eyre::WrapErr};
-use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use std::time::Instant;
 
@@ -543,15 +542,9 @@ pub(crate) fn cell_centre_ground_height(
     database_path: &std::path::Path,
     cache: &CellCache,
 ) -> Result<Option<f32>> {
-    let connection = shared::database::open_read_only(database_path)
+    let tables = world_data::tables::open(database_path)
         .wrap_err_with(|| format!("failed to open {}", database_path.display()))?;
-    let cell_id = connection
-        .query_row(
-            crate::world::database::EXTERIOR_CELL_ID_SQL,
-            params![worldspace_id, grid.0, grid.1],
-            |row| row.get::<_, u32>(0),
-        )
-        .optional()?;
+    let cell_id = world_data::areas::exterior_cell_id_at(&tables, worldspace_id, grid.0, grid.1)?;
     Ok(cell_id.and_then(|cell_id| cache.centre_height(cell_id)))
 }
 

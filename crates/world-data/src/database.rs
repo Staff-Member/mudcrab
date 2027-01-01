@@ -2,43 +2,14 @@
 //! [`crate::packed`].
 
 use crate::areas::{
-    CellKey, CellPayload, DoorLinkRow, EXTERIOR_CELL_ID_SQL, LargeReferenceRows, LightRow,
-    NoExteriorCell, ReferenceLightRow, ReferenceRow,
+    ACTOR_STARTS_DEAD, CellKey, CellPayload, DOOR_LINK_COLUMN_NAMES, DoorLinkRow,
+    LargeReferenceRows, LightRow, NoExteriorCell, ReferenceLightRow, ReferenceRow,
+    WorldDatabaseFeatures, large_reference_in_bucket,
 };
 use color_eyre::{Result, eyre::WrapErr};
 use rusqlite::{Connection, OptionalExtension, params};
 use shared::initial_enable::{EnableStateError, EnableStateResolver, InitialEnableInputs};
 use std::collections::{BTreeSet, HashSet};
-
-/// The edge of an exterior cell in Creation units.
-const CELL_SIZE: f32 = 4096.0;
-
-/// Which door-link contract the worker may read. Core packs discover the optional table;
-/// legacy extension packs require a valid declaration and may explicitly disable the reader.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DoorLinksAccess {
-    /// Upstream core output; older core packs may have no door table.
-    #[default]
-    Core,
-    /// A validated legacy extension declaration requires a complete door table.
-    LegacyExtension,
-    /// A stale or unsupported legacy declaration must not be read as core data.
-    Disabled,
-}
-
-/// Dataset capabilities used by the world database worker (`crate::extensions`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WorldDatabaseFeatures {
-    /// Ownership and validation policy for the promoted `door_links` table.
-    pub door_links: DoorLinksAccess,
-}
-
-impl WorldDatabaseFeatures {
-    /// Whether a reference may read its `door_links` row.
-    pub fn reads_doors(self) -> bool {
-        self.door_links != DoorLinksAccess::Disabled
-    }
-}
 
 /// The reference columns [`map_reference`] reads, in order: the placement itself and the base
 /// object's model and bounds. Every table this query can be missing is joined on after them, so the
@@ -125,9 +96,6 @@ const REFERENCE_ENABLE_START: usize = 37;
 /// `REFR` record header flag `0x10000`, "Never Fades": the light keeps full strength at any
 /// distance (`RF-LIGHT-CPU-007`).
 const REFERENCE_NEVER_FADES: u32 = 0x0001_0000;
-/// `ACHR` record header flag: the actor is placed as a corpse.
-pub const ACTOR_STARTS_DEAD: u32 = 0x200;
-
 /// The `lights` row of the reference's base record: one `LIGH` record can be placed many times,
 /// each reference lighting the space at its own radius.
 const LIGHT_JOIN: &str = " LEFT JOIN lights l ON l.id=r.base_form_id";
@@ -243,19 +211,29 @@ pub fn has_lights(connection: &Connection) -> Result<bool> {
     Ok(count > 0)
 }
 
-/// Every `door_links` column [`DOOR_COLUMNS`] and [`DOOR_JOIN`] read.
-const DOOR_LINK_COLUMN_NAMES: [&str; 10] = [
-    "ref_id",
-    "destination_ref_id",
-    "destination_cell_id",
-    "destination_worldspace_id",
-    "pos_x",
-    "pos_y",
-    "pos_z",
-    "rot_x",
-    "rot_y",
-    "rot_z",
-];
+pub const EXTERIOR_CELL_ID_SQL: &str = "SELECT c.id FROM cells c
+     LEFT JOIN land l ON l.cell_id=c.id
+     WHERE c.worldspace_id=?1 AND c.grid_x=?2 AND c.grid_y=?3
+     ORDER BY (l.cell_id IS NOT NULL) DESC, c.id DESC
+     LIMIT 1";
+
+/// Resolves the winning exterior `CELL` FormID for `(worldspace_id, grid_x, grid_y)` on an open
+/// read-only connection, preferring rows with terrain when multiple `CELL` records share a grid.
+pub fn exterior_cell_id_at(
+    connection: &Connection,
+    worldspace_id: u32,
+    grid_x: i32,
+    grid_y: i32,
+) -> rusqlite::Result<Option<u32>> {
+    use rusqlite::OptionalExtension as _;
+    connection
+        .query_row(
+            EXTERIOR_CELL_ID_SQL,
+            params![worldspace_id, grid_x, grid_y],
+            |row| row.get::<_, u32>(0),
+        )
+        .optional()
+}
 
 /// Whether the database carries a `door_links` table with every column the reference query reads.
 /// It is optional: a database converted before doors were exported still loads, and no reference
@@ -604,22 +582,6 @@ impl ReferenceQuery {
             cell_xclc_warnings: HashSet::new(),
         })
     }
-}
-
-/// Check the winning placement before converting to grid coordinates or doing cell arithmetic.
-pub fn large_reference_in_bucket(reference: &ReferenceRow, x: i32, y: i32) -> bool {
-    reference
-        .position
-        .iter()
-        .chain(&reference.rotation)
-        .all(|value| value.is_finite())
-        && reference.scale.is_finite()
-        && [(x, reference.position[0]), (y, reference.position[1])]
-            .into_iter()
-            .all(|(grid, position)| {
-                let min = f64::from(grid) * f64::from(CELL_SIZE);
-                (min..min + f64::from(CELL_SIZE)).contains(&f64::from(position))
-            })
 }
 
 pub fn load_large_references(

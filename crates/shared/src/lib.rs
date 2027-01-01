@@ -8,6 +8,7 @@ pub mod billboard;
 pub mod collision;
 pub mod coordinates;
 pub mod creature_idle;
+#[cfg(feature = "sqlite")]
 pub mod database;
 pub mod extensions;
 pub mod form_key;

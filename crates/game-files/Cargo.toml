@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-shared = { path = "../shared/" }
+shared = { path = "../shared/", default-features = false }
 color-eyre.workspace = true
 flate2 = "1.1.9"
 lz4_flex.workspace = true

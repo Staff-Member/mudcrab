@@ -129,12 +129,7 @@ pub fn sources(config: &crate::config::EngineConfig) -> Result<Option<TextureSou
 /// The plugins the pack was converted from, in load order.
 fn plugins(pack: &Path) -> Result<Vec<String>> {
     let path = pack.join("skyrim_world.db");
-    let read = || -> rusqlite::Result<Vec<String>> {
-        shared::database::open_read_only(&path)?
-            .prepare("SELECT name FROM plugins ORDER BY priority")?
-            .query_map([], |row| row.get(0))?
-            .collect()
-    };
+    let read = || world_data::assets::load_order(&*world_data::tables::open(&path)?);
     read().wrap_err_with(|| format!("cannot read the load order in {}", path.display()))
 }
 

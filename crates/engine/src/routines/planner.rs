@@ -20,8 +20,7 @@ use std::{
     sync::Arc,
 };
 use world_data::{
-    areas::{CellKey, ReferenceRow},
-    database::ACTOR_STARTS_DEAD,
+    areas::{ACTOR_STARTS_DEAD, CellKey, ReferenceRow},
     packed::Areas,
 };
 

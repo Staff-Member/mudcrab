@@ -1,8 +1,10 @@
 //! Execute the real publication and query builders; never maintain a second DDL/SQL copy.
 use super::*;
 use converter::{config::RecordReader, esm::inhouse};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs, path::Path, process::Command};
+use world_data::database::{EXTERIOR_CELL_ID_SQL, ReferenceQuery};
 
 fn schema(connection: &Connection) -> Value {
     let objects = connection
