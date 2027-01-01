@@ -154,7 +154,9 @@ fn vertex(input: Vertex) -> Varyings {
 #endif
     let origin = grass.world_from_cell * vec4(xy.x,height,-xy.y,1.0);
     let distance = length((origin.xyz-view.world_position).xz);
-    let fraction = select(clamp((grass.fade.y-distance)/max(grass.fade.y-grass.fade.x,1.0),0.0,1.0),1.0,grass.fade.w != 0.0);
+    let even = select(clamp((grass.fade.y-distance)/max(grass.fade.y-grass.fade.x,1.0),0.0,1.0),1.0,grass.fade.w != 0.0);
+    // `GrassFade::share` in grass.rs.
+    let fraction = select(even,even*even,grass.growth.y != 0.0);
     let size = grass.growth.x * tuft_size(fraction,f32(input.packed.w & 262143u),grass.absolute_grid.w);
     p *= size;
     // xEdit GRAS.DATA flags: vertex lighting=1, uniform scaling=2, fit slope=4.

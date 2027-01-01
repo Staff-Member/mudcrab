@@ -3,6 +3,7 @@
     mesh_functions,
     mesh_view_bindings as view_bindings,
     pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions,
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
     retail::retail_output,
     view_transformations::position_world_to_clip,
@@ -46,6 +47,9 @@ struct ObjectFragment {
 #endif
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
     @location(6) @interpolate(flat) instance_index: u32,
+#endif
+#ifdef VISIBILITY_RANGE_DITHER
+    @location(7) @interpolate(flat) visibility_range_dither: i32,
 #endif
     @location(8) red: vec3<f32>,
     @location(9) green: vec3<f32>,
@@ -149,6 +153,10 @@ fn vertex(in: ObjectVertex) -> ObjectFragment {
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
     out.instance_index = in.instance_index;
 #endif
+#ifdef VISIBILITY_RANGE_DITHER
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
+        in.instance_index, world[3]);
+#endif
     return out;
 }
 
@@ -159,6 +167,10 @@ fn decode_object_atlas(rgb: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fragment(in: ObjectFragment, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+#ifdef VISIBILITY_RANGE_DITHER
+    // The depth prepass leaves out the same pixels (`fade_in.rs`).
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+#endif
     let retail = lighting.profile.x > 0.5;
     var mesh: VertexOutput;
     mesh.world_position = in.world_position;

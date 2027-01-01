@@ -8,10 +8,8 @@ use crate::{
         EngineConfig, LOD_LAND_DROP_AMOUNT, LodFadeSettings, TerrainBlock, TerrainLodDistances,
     },
     profiling::ProfilingState,
-    render::{
-        DEFAULT_WATER_DEEP_COLOR, WATER_LAYER, WaterExtension, WaterMaterial,
-        WaterReflectionTexture, water_deep_color,
-    },
+    fade_in::{Arriving, GroundArriving},
+    render::{WATER_LAYER, WaterMaterial, WaterReflectionTexture},
     retail_lighting::LightUnits,
     swap_bridge::{SwapDrawn, SwapPrepared, SwapWaiting},
     terrain_lod_noise::{
@@ -20,8 +18,9 @@ use crate::{
     },
     visual_profile::VisualProfile,
     world::{
+        cache::CellCache,
         components::{CELL_SIZE, StreamingCamera, WaterSurface},
-        database::{CellKey, LodChunkMetadata, LodChunkQuery, WorldDatabase},
+        database::{AssetCatalog, CellKey, LodChunkMetadata, LodChunkQuery, WorldDatabase},
         environment::EnvironmentCatalog,
         water::FlatWaterBody,
     },
@@ -239,6 +238,10 @@ pub(crate) struct LodStreaming {
     pub(super) overlap: LodOverlap,
     /// The cells behind `overlap`. Absolute cells, so a render-origin rebase does not change them.
     lowered_cells: HashSet<IVec2>,
+    /// The loaded cells whose own ground replaces the distant land.
+    near_solid: HashSet<IVec2>,
+    /// The cells whose real ground blends in over the distant land.
+    arriving_land: HashSet<IVec2>,
     applied_overlap: Option<LodOverlap>,
     overlap_admitted: HashSet<Entity>,
     /// The worldspace's LOD origin, in cells, taken from its chunks. LOD blocks align to it
@@ -252,7 +255,8 @@ pub(crate) struct LodStreaming {
     terrain_batch_refused: HashSet<Entity>,
     terrain_batch_pending_cpu_chunks: usize,
     terrain_batch_completion_report: Option<(u64, u64, u64)>,
-    lod_water_material: Option<(bool, bool, Handle<WaterMaterial>)>,
+    /// The material of distant water by the two reflection settings and the type of the water.
+    lod_water_materials: HashMap<(bool, bool, Option<u32>), Handle<WaterMaterial>>,
 }
 
 impl Default for LodStreaming {
@@ -281,6 +285,8 @@ impl Default for LodStreaming {
             land_fades: LandFades::default(),
             overlap: LodOverlap::EMPTY,
             lowered_cells: HashSet::new(),
+            near_solid: HashSet::new(),
+            arriving_land: HashSet::new(),
             applied_overlap: None,
             overlap_admitted: HashSet::new(),
             grid_origin: IVec2::ZERO,
@@ -291,7 +297,7 @@ impl Default for LodStreaming {
             terrain_batch_refused: HashSet::new(),
             terrain_batch_pending_cpu_chunks: 0,
             terrain_batch_completion_report: None,
-            lod_water_material: None,
+            lod_water_materials: HashMap::new(),
         }
     }
 }
@@ -1194,41 +1200,72 @@ pub(super) struct LodWaterMaterials<'w, 's> {
     profile: Option<Res<'w, VisualProfile>>,
     materials: Option<ResMut<'w, Assets<WaterMaterial>>>,
     reflection: Option<Res<'w, WaterReflectionTexture>>,
+    catalog: Option<Res<'w, AssetCatalog>>,
+    cells: Option<Res<'w, CellCache>>,
     transforms: Query<'w, 's, &'static Transform>,
     parents: Query<'w, 's, &'static ChildOf>,
 }
 
 impl LodWaterMaterials<'_, '_> {
-    fn material_handle(&mut self, streaming: &mut LodStreaming) -> Option<Handle<WaterMaterial>> {
-        let (use_reflections, use_cubemap) = self.config.as_deref().map_or((true, true), |c| {
+    /// The water type of a cell, or `None` for a cell without water.
+    fn type_at(&self, worldspace_id: u32, cell: IVec2) -> Option<Option<u32>> {
+        let cells = self.cells.as_deref()?;
+        self.catalog
+            .as_deref()?
+            .exterior_cells(worldspace_id, cell)
+            .find_map(|id| cells.water_type(id))
+    }
+
+    /// The type of most of the water in a block, which is drawn as one surface.
+    fn most_common_type(&self, worldspace_id: u32, origin: IVec2, side: i32) -> Option<u32> {
+        let mut counts: HashMap<Option<u32>, usize> = HashMap::new();
+        for y in 0..side {
+            for x in 0..side {
+                if let Some(kind) = self.type_at(worldspace_id, origin + IVec2::new(x, y)) {
+                    *counts.entry(kind).or_default() += 1;
+                }
+            }
+        }
+        // Equal counts go to one fixed type, so the colour does not change between runs.
+        let (kind, _) = counts.into_iter().max_by_key(|(kind, count)| (*count, *kind))?;
+        kind
+    }
+
+    /// Distant water looks like the near water of its type, without the waves.
+    fn material_handle(
+        &mut self,
+        streaming: &mut LodStreaming,
+        water_type: Option<u32>,
+    ) -> Option<Handle<WaterMaterial>> {
+        let (reflections, cubemap) = self.config.as_deref().map_or((true, true), |c| {
             (c.use_water_reflections, c.use_cube_map_reflections)
         });
-        if let Some((cached_refl, cached_cube, handle)) = &streaming.lod_water_material
-            && *cached_refl == use_reflections
-            && *cached_cube == use_cubemap
-        {
+        let key = (reflections, cubemap, water_type);
+        if let Some(handle) = streaming.lod_water_materials.get(&key) {
             return Some(handle.clone());
         }
         let materials = self.materials.as_deref_mut()?;
-        let reflection = self.reflection.as_deref().map(|r| r.0.clone());
         let units = self
             .profile
             .as_deref()
             .map_or(LightUnits::Mudcrab, |profile| LightUnits::of(*profile));
-        let handle = materials.add(WaterMaterial {
-            base: StandardMaterial {
-                base_color: water_deep_color(DEFAULT_WATER_DEEP_COLOR, [255, 255, 255], units),
-                metallic: 0.15,
-                perceptual_roughness: 0.06,
-                reflectance: 0.9,
-                alpha_mode: AlphaMode::Opaque,
-                // STAND-IN(#1236): opaque without blending/transmission until RF-S9-A4-11 is captured.
-                specular_transmission: 0.0,
-                ..default()
-            },
-            extension: WaterExtension::for_lod(reflection, use_reflections, use_cubemap, units),
-        });
-        streaming.lod_water_material = Some((use_reflections, use_cubemap, handle.clone()));
+        let catalog = self.catalog.as_deref();
+        let colors = water_type.and_then(|kind| catalog?.water_colors(kind));
+        let noise = water_type.and_then(|kind| catalog?.water_noise(kind));
+        let reflection = self.reflection.as_deref().map(|image| image.0.clone());
+        let mut material = super::water_material(
+            colors,
+            reflection.unwrap_or_default(),
+            None,
+            None,
+            [None, None, None],
+            noise.map(|noise| (noise, [None, None, None])),
+            false,
+            units,
+        );
+        material.extension = material.extension.into_lod(reflections, cubemap);
+        let handle = materials.add(material);
+        streaming.lod_water_materials.insert(key, handle.clone());
         Some(handle)
     }
 }
@@ -2084,6 +2121,7 @@ type NearTerrainQuadrantItem<'a> = (
     Has<SwapWaiting>,
     Has<SwapPrepared>,
     Has<SwapDrawn>,
+    Has<GroundArriving>,
 );
 type NearMergedTerrainItem<'a> = (
     Entity,
@@ -2963,8 +3001,13 @@ fn collect_lod_water_nodes(
     if discovered.is_empty() {
         return;
     }
-    let material_handle = water.material_handle(streaming);
+    let side = key.tier.side_cells();
     for (node, segment_cell) in discovered {
+        let water_type = match segment_cell {
+            Some(cell) => water.type_at(key.worldspace_id, cell).flatten(),
+            None => water.most_common_type(key.worldspace_id, block_origin, side),
+        };
+        let material_handle = water.material_handle(streaming, water_type);
         // silent-ok: a node without a transform sits at its parent.
         let local = water.transforms.get(node).copied().unwrap_or_default();
         let combined = match water.parents.get(node) {
@@ -3092,6 +3135,7 @@ type ReadyNearWaterQuery<'w, 's> = Query<
         With<WaterSurface>,
         Without<super::PendingWaterProfile>,
         Without<LodWaterSurface>,
+        Without<Arriving>,
     ),
 >;
 
@@ -3317,6 +3361,20 @@ fn cell_bounds(cells: &HashSet<IVec2>) -> Option<(IVec2, IVec2)> {
     })
 }
 
+/// Marks `marked` in a bit field that starts at `min`: bit `column` of `[row / 4][row % 4]`.
+fn cell_bits(min: IVec2, max: IVec2, marked: impl Fn(IVec2) -> bool) -> [UVec4; 8] {
+    let mut bits = [UVec4::ZERO; 8];
+    let last = (max - min).min(IVec2::splat(LOD_OVERLAP_SIDE - 1));
+    for row in 0..=last.y {
+        for column in 0..=last.x {
+            if marked(min + IVec2::new(column, row)) {
+                bits[row as usize / 4][row as usize % 4] |= 1 << column;
+            }
+        }
+    }
+    bits
+}
+
 /// What the LOD land vertex shader reads for these lowered cells.
 fn overlap_for_cells(cells: &HashSet<IVec2>, origin: IVec2) -> LodOverlap {
     let bounds = cell_bounds(cells);
@@ -3325,14 +3383,7 @@ fn overlap_for_cells(cells: &HashSet<IVec2>, origin: IVec2) -> LodOverlap {
         ..LodOverlap::EMPTY
     };
     if let Some((min, max)) = bounds {
-        let last = (max - min).min(IVec2::splat(LOD_OVERLAP_SIDE - 1));
-        for row in 0..=last.y {
-            for column in 0..=last.x {
-                if !cells.contains(&(min + IVec2::new(column, row))) {
-                    overlap.holes[row as usize / 4][row as usize % 4] |= 1 << column;
-                }
-            }
-        }
+        overlap.holes = cell_bits(min, max, |cell| !cells.contains(&cell));
     }
     overlap
 }
@@ -3357,6 +3408,7 @@ pub(super) struct TerrainOverlapInputs<'w, 's> {
     origin: Res<'w, RenderOrigin>,
     space: Option<Res<'w, ActiveSpace>>,
     full_streaming: Option<Res<'w, StreamingWorld>>,
+    far_ground: Option<Res<'w, super::far_ground::FarGround>>,
     camera: Query<
         'w,
         's,
@@ -3397,9 +3449,11 @@ pub(super) fn shrink_terrain_lod_overlap(
     mut lod: ResMut<LodStreaming>,
     upload: LodOverlapUpload,
 ) {
-    let allowed = inputs
-        .survey(&lod.overlap_admitted, CulledPatches::Wait)
-        .lowered(&lod.land_fades, &inputs.config.lod_fade);
+    let allowed = inputs.with_far_ground(
+        &inputs
+            .survey(&lod.overlap_admitted, CulledPatches::Wait)
+            .lowered(&lod.land_fades, &inputs.config.lod_fade),
+    );
     let cells = allowed.intersection(&lod.lowered_cells).copied().collect();
     publish_lowered_cells(&mut lod, cells, inputs.origin.0, upload);
 }
@@ -3419,12 +3473,23 @@ pub(super) fn update_terrain_lod_overlap(
     lod.land_fades
         .advance(worldspace_id, &survey.drawn_land, fade, time.delta_secs());
     metrics.pending_land_fades = lod.land_fades.pending(fade);
-    let cells = survey.lowered(&lod.land_fades, fade);
+    let near = survey.lowered(&lod.land_fades, fade);
+    let cells = inputs.with_far_ground(&near);
+    lod.near_solid = near;
+    lod.arriving_land = survey.arriving;
+    if let Some(far) = &inputs.far_ground {
+        lod.arriving_land.extend(far.arriving());
+    }
     lod.overlap_admitted = survey.admitted;
     publish_lowered_cells(&mut lod, cells, inputs.origin.0, upload);
 }
 
 impl LodStreaming {
+    /// Whether the ground of a loaded cell is drawn and fully blended in.
+    pub(super) fn near_land_is_solid(&self, cell: IVec2) -> bool {
+        self.near_solid.contains(&cell)
+    }
+
     /// Whether the distant land is lowered under every cell of the grid around `centre`, so none of
     /// it can show through the near land.
     pub(crate) fn land_is_lowered_around(&self, centre: IVec2, radius: i32) -> bool {
@@ -3453,6 +3518,8 @@ struct OverlapSurvey {
     grid: Option<LoadedGrid>,
     /// The cells that Mudcrab's streaming allows ([`streamed_cells`]).
     streamed: HashSet<IVec2>,
+    /// The cells whose own ground is not solid yet.
+    arriving: HashSet<IVec2>,
 }
 
 impl OverlapSurvey {
@@ -3487,7 +3554,11 @@ fn publish_lowered_cells(
     origin: IVec2,
     mut upload: LodOverlapUpload,
 ) {
-    let overlap = overlap_for_cells(&cells, origin);
+    let mut overlap = overlap_for_cells(&cells, origin);
+    if let Some((min, max)) = cell_bounds(&lod.arriving_land) {
+        overlap.arriving_rect = overlap_rect_for_bounds(Some((min, max)), origin);
+        overlap.arriving = cell_bits(min, max, |cell| lod.arriving_land.contains(&cell));
+    }
     lod.lowered_cells = cells;
     lod.overlap = overlap;
     if lod.applied_overlap != Some(overlap) && upload.write(overlap) {
@@ -3496,6 +3567,14 @@ fn publish_lowered_cells(
 }
 
 impl TerrainOverlapInputs<'_, '_> {
+    /// Adds the cells beyond the loaded ones that draw their real ground.
+    fn with_far_ground(&self, near: &HashSet<IVec2>) -> HashSet<IVec2> {
+        match &self.far_ground {
+            Some(far) => near.union(far.solid()).copied().collect(),
+            None => near.clone(),
+        }
+    }
+
     /// The loaded grid as it may be lowered now. `latched` are patches that an earlier pass
     /// admitted.
     fn survey(&self, latched: &HashSet<Entity>, culled: CulledPatches) -> OverlapSurvey {
@@ -3508,6 +3587,7 @@ impl TerrainOverlapInputs<'_, '_> {
             quadrant_patches,
             merged_patches,
             hidden_terrain,
+            far_ground: _,
         } = self;
         let interior = space
             .as_deref()
@@ -3531,6 +3611,7 @@ impl TerrainOverlapInputs<'_, '_> {
             drawn_land: HashSet::new(),
             grid: None,
             streamed: HashSet::new(),
+            arriving: HashSet::new(),
         };
         if let Some(centre) = centre {
             let worldspace_id =
@@ -3542,7 +3623,7 @@ impl TerrainOverlapInputs<'_, '_> {
             let any_unadmitted_waiting_prepared = culled == CulledPatches::LowerWhenPrepared
                 && (quadrant_patches
                     .iter()
-                    .any(|(entity, _, ready, waiting, prepared, drawn)| {
+                    .any(|(entity, _, ready, waiting, prepared, drawn, _)| {
                         needs_visibility_check(entity, ready, waiting, prepared, drawn)
                     })
                     || merged_patches.iter().any(
@@ -3586,12 +3667,16 @@ impl TerrainOverlapInputs<'_, '_> {
             let mut has_terrain = HashSet::new();
             let mut quadrant_mask: HashMap<IVec2, u8> = HashMap::new();
             let mut drawn_quadrants = HashSet::new();
-            for (entity, coverage, ready, waiting, prepared, drawn) in quadrant_patches {
+            for (entity, coverage, ready, waiting, prepared, drawn, arriving) in quadrant_patches {
                 if coverage.tier.is_some() || coverage.quadrant >= 4 {
                     continue;
                 }
                 has_terrain.insert(coverage.grid);
-                if admit_for_overlap(entity, ready, waiting, prepared, drawn) {
+                if arriving {
+                    survey.arriving.insert(coverage.grid);
+                }
+                // The distant land shows through ground that is not solid yet.
+                if !arriving && admit_for_overlap(entity, ready, waiting, prepared, drawn) {
                     *quadrant_mask.entry(coverage.grid).or_default() |= 1 << coverage.quadrant;
                     drawn_quadrants.insert(coverage.grid);
                 }
@@ -5929,6 +6014,27 @@ mod tests {
     }
 
     #[test]
+    fn distant_land_steps_back_only_where_real_ground_blends_in() {
+        let origin = IVec2::new(3, -2);
+        let mut lod = LodStreaming {
+            arriving_land: [IVec2::new(4, 0), IVec2::new(5, 1)].into_iter().collect(),
+            ..default()
+        };
+        let mut world = World::new();
+        let mut state = bevy::ecs::system::SystemState::<LodOverlapUpload>::new(&mut world);
+        let upload = state.get_mut(&mut world).expect("the upload needs nothing");
+        publish_lowered_cells(&mut lod, HashSet::from([IVec2::ZERO]), origin, upload);
+        let bounds = Some((IVec2::new(4, 0), IVec2::new(5, 1)));
+        assert_eq!(
+            lod.overlap.arriving_rect,
+            overlap_rect_for_bounds(bounds, origin)
+        );
+        assert_eq!(lod.overlap.arriving[0], UVec4::new(0b01, 0b10, 0, 0));
+        assert_eq!(lod.overlap.arriving[1..], [UVec4::ZERO; 7]);
+        assert_eq!(lod.lowered_cells, HashSet::from([IVec2::ZERO]));
+    }
+
+    #[test]
     fn one_late_cell_leaves_a_hole_instead_of_holding_its_neighbours_up() {
         let set = |cells: &[(i32, i32)]| -> HashSet<IVec2> {
             cells.iter().copied().map(IVec2::from).collect()
@@ -7708,6 +7814,7 @@ mod tests {
                     holes: std::array::from_fn(|row| {
                         UVec4::from_array(std::array::from_fn(|i| word(4 + row * 4 + i)))
                     }),
+                    ..LodOverlap::EMPTY
                 };
             }
         }

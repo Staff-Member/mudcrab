@@ -307,6 +307,21 @@ object path (`streaming/lod_objects.rs`) works as follows.
   drops the roots but does not read or hash the rows again.
 - **Not yet.** Fade and scene-name validation of object chunk GLBs remain unimplemented.
 
+### Roads beyond the loaded cells
+
+The game's data marks no road piece as having a distant version, so side roads used to end at the
+loaded cells. `streaming/far_roads.rs` builds them while the game runs; the pack needs no conversion.
+
+- One background query finds every placement whose model lies in `landscape\roads\`.
+- Each road model is loaded once, hidden, through the normal model path with its texture swaps. The
+  far meshes borrow its materials, so road mods and the snow variant look the same near and far.
+- The pieces of a cell are merged into one mesh per surface on a worker thread, up to 16 cells
+  from the camera. Points that the tier-4 land would cover are raised to 8 units above it.
+- The meshes cast no shadow and carry `LodObjectCell`, so the hand-over above hides them 1,200 ms
+  after the cell's own models are ready and shows them again when the cell unloads.
+
+Mudcrab adds this; retail draws nothing there.
+
 ### Blending near objects in
 
 A cell's placed objects and the promoted large references do not switch on. `fade_in.rs` holds each

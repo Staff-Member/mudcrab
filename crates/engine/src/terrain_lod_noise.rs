@@ -35,12 +35,18 @@ pub(crate) struct LodOverlap {
     /// The cells inside the rectangle that must not be lowered: bit `column` of row `row / 4`,
     /// `row % 4`, counted from the south-west corner.
     pub holes: [UVec4; 8],
+    /// The bounds of the cells whose real ground blends in, in the form of `rect`.
+    pub arriving_rect: Vec4,
+    /// The cells of `arriving_rect` whose real ground blends in, in the form of `holes`.
+    pub arriving: [UVec4; 8],
 }
 
 impl LodOverlap {
     pub const EMPTY: Self = Self {
         rect: LodOverlapBuffer::EMPTY_RECT,
         holes: [UVec4::ZERO; 8],
+        arriving_rect: LodOverlapBuffer::EMPTY_RECT,
+        arriving: [UVec4::ZERO; 8],
     };
 }
 

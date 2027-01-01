@@ -1,4 +1,4 @@
-#import engine::terrain_blend::{LodOverlap, TerrainLodSettings, lod_block_normal, lod_clip_z_bias, lod_land_drop, lod_overlap_cell, noisy_land_colour}
+#import engine::terrain_blend::{ARRIVING_LAND_DEPTH_SCALE, LodOverlap, TerrainLodSettings, lod_block_normal, lod_clip_z_bias, lod_land_drop, lod_overlap_cell, noisy_land_colour}
 
 #import bevy_pbr::{
     forward_io::{Vertex, VertexOutput, FragmentOutput},
@@ -11,6 +11,7 @@
         STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
     },
     pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions,
     pbr_functions::{
         alpha_discard, apply_pbr_lighting, calculate_tbn_mikktspace,
         main_pass_post_lighting_processing,
@@ -36,6 +37,18 @@ fn over_undrawn_land(creation_xy: vec2<f32>) -> bool {
     return false;
 }
 
+// Whether the point lies in a cell whose real ground blends in.
+fn in_arriving_cell(creation_xy: vec2<f32>) -> bool {
+    let rect = lod_overlap.arriving_rect;
+    let delta = abs(creation_xy - rect.xy);
+    if delta.x > rect.z + 15.0 || delta.y > rect.w + 15.0 {
+        return false;
+    }
+    let column = u32(lod_overlap_cell(creation_xy.x, rect.x, rect.z, 0.0));
+    let row = u32(lod_overlap_cell(creation_xy.y, rect.y, rect.w, 0.0));
+    return ((lod_overlap.arriving[row / 4u][row % 4u] >> column) & 1u) != 0u;
+}
+
 @vertex
 fn vertex(in: Vertex) -> VertexOutput {
     var out: VertexOutput;
@@ -58,6 +71,9 @@ fn vertex(in: Vertex) -> VertexOutput {
     }
     var clip = position_world_to_clip(out.world_position.xyz);
     clip.z = lod_clip_z_bias(clip.z, clip.w);
+    if in_arriving_cell(creation_xy) {
+        clip.z *= ARRIVING_LAND_DEPTH_SCALE;
+    }
     out.position = clip;
 #endif
 #ifdef VERTEX_UVS_A
@@ -93,6 +109,10 @@ fn vertex(in: Vertex) -> VertexOutput {
 // (RF-S9-A1-8).
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+#ifdef VISIBILITY_RANGE_DITHER
+    // The depth prepass leaves out the same pixels (`fade_in.rs`).
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+#endif
     var input = pbr_input_from_standard_material(in, is_front);
     let retail = (input.material.flags & STANDARD_MATERIAL_FLAGS_RETAIL_LIGHTING_BIT) != 0u;
 #ifdef VERTEX_UVS_A

@@ -1502,38 +1502,16 @@ impl WaterExtension {
         self
     }
 
-    /// Builds the LOD water material from `[Water]` INI flags (`bUseWaterReflections`,
-    /// `bUseCubeMapReflections`).
-    ///
-    /// STAND-IN(#1236): uses near-water default colours and factors until the LOD water constants
-    /// are captured.
-    pub fn for_lod(
-        reflection: Option<Handle<Image>>,
-        reflections: bool,
-        cubemap: bool,
-        units: LightUnits,
-    ) -> Self {
-        let mut ext = Self {
-            reflection: if reflections { reflection } else { None },
-            ..Self::default()
-        };
-        ext.settings.fresnel_reflectivity = Vec4::new(
-            DEFAULT_WATER_FRESNEL,
-            DEFAULT_WATER_REFLECTIVITY,
-            if reflections || cubemap { 1.0 } else { 0.0 },
-            crate::world::database::DEFAULT_WATER_REFLECTION_MAGNITUDE,
-        );
-        let sky = cubemap.then(|| {
-            let sky = crate::sky::SkyUniform::new(&crate::sky::SkyPalette::default());
-            if units.is_retail() {
-                sky.with_default_retail_sky_scale()
-            } else {
-                sky
-            }
-        });
-        ext.with_light_units(units)
-            .with_sky(sky.as_ref())
-            .with_lod_mode(reflections, cubemap)
+    /// Makes the water of a near cell that cell's distant water, with the `[Water]` INI flags
+    /// `bUseWaterReflections` and `bUseCubeMapReflections`.
+    pub(crate) fn into_lod(mut self, reflections: bool, cubemap: bool) -> Self {
+        if !reflections {
+            self.reflection = None;
+        }
+        if !cubemap {
+            self = self.with_sky(None);
+        }
+        self.with_lod_mode(reflections, cubemap)
     }
 
     /// x = opacity 0..1, y/z = above-water fog near and far, w = fog amount, as the shader reads them.
@@ -5258,8 +5236,10 @@ mod water_body_tests {
     }
 
     #[test]
-    fn for_lod_initializes_sky_participation_only_when_cubemap_enabled() {
-        assert!(WaterExtension::for_lod(None, true, true, LightUnits::Mudcrab).reflects_sky());
-        assert!(!WaterExtension::for_lod(None, true, false, LightUnits::Mudcrab).reflects_sky());
+    fn distant_water_reflects_the_sky_only_with_cube_map_reflections() {
+        let sky = crate::sky::SkyUniform::new(&crate::sky::SkyPalette::default());
+        let near = WaterExtension::default().with_sky(Some(&sky));
+        assert!(near.clone().into_lod(true, true).reflects_sky());
+        assert!(!near.into_lod(true, false).reflects_sky());
     }
 }

@@ -18,7 +18,8 @@ use crate::{
 use bevy::{
     asset::LoadState,
     ecs::schedule::common_conditions::any_with_component,
-    image::{ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
+    gltf::GltfMaterialExtras,
+    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     material::OpaqueRendererMethod,
     mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef},
     pbr::{
@@ -32,7 +33,7 @@ use bevy::{
     },
     shader::ShaderRef,
 };
-use shared::lod::object_normal_atlas_path;
+use shared::lod::{OBJECT_NORMAL_EXTRA, is_object_normal_path, object_normal_atlas_path};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -140,7 +141,11 @@ struct Atlases {
     pack: PathBuf,
     normals: HashMap<u32, Option<Handle<Image>>>,
     missing_basis: HashSet<u32>,
-    materials: HashMap<u32, Handle<ObjectMaterial>>,
+    /// Normal maps of textures that shapes use instead of the atlas, by pack path. `None` after a
+    /// failure.
+    own_normals: HashMap<String, Option<Handle<Image>>>,
+    /// By worldspace and, for shapes with a texture of their own, that texture.
+    materials: HashMap<(u32, Option<AssetId<Image>>), Handle<ObjectMaterial>>,
     /// Worlds whose `skyrim` lighting is missing and already logged.
     unlit: HashSet<u32>,
     /// Weather values already logged as missing: the world, the row and the day part.
@@ -158,6 +163,76 @@ pub(super) fn atlas_sampler() -> ImageSampler {
         anisotropy_clamp: 16,
         ..ImageSamplerDescriptor::linear()
     })
+}
+
+/// Mountains repeat their own rock texture, as the full models do.
+fn own_texture_sampler() -> ImageSampler {
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        anisotropy_clamp: 16,
+        ..ImageSamplerDescriptor::linear()
+    })
+}
+
+/// The normal map that the converter names for a texture other than the atlas.
+fn own_normal_path(extras: &GltfMaterialExtras) -> Option<String> {
+    let extras: serde_json::Value = serde_json::from_str(&extras.value).ok()?;
+    extras[OBJECT_NORMAL_EXTRA]
+        .as_str()
+        .filter(|path| is_object_normal_path(path))
+        .map(str::to_owned)
+}
+
+/// How far the normal map of a piece's own texture is.
+enum OwnNormal {
+    Ready(Handle<Image>),
+    Loading,
+    Unusable,
+}
+
+fn own_normal(
+    normals: &mut HashMap<String, Option<Handle<Image>>>,
+    path: &str,
+    assets: &AssetServer,
+    images: &Assets<Image>,
+) -> OwnNormal {
+    let slot = normals.entry(path.to_owned()).or_insert_with(|| {
+        Some(
+            assets
+                .load_builder()
+                .with_settings(|settings: &mut ImageLoaderSettings| {
+                    settings.is_srgb = false;
+                    settings.sampler = own_texture_sampler();
+                })
+                .load(path.to_owned()),
+        )
+    });
+    let Some(handle) = slot.clone() else {
+        return OwnNormal::Unusable;
+    };
+    if let LoadState::Failed(error) = assets.load_state(handle.id()) {
+        warn!(path, %error, "object LOD: cannot load the normal map of a repeating texture");
+        *slot = None;
+        return OwnNormal::Unusable;
+    }
+    let Some(image) = images.get(handle.id()) else {
+        return OwnNormal::Loading;
+    };
+    if let Err(mismatch) = crate::texture_binding::check_image(
+        image,
+        crate::texture_binding::TextureSlotExpectation::FLAT_2D_LINEAR,
+    ) {
+        crate::texture_binding::report_mismatch(
+            path,
+            "object_lod.own_normal",
+            &crate::texture_binding::texture_path_label(&handle),
+            &mismatch,
+        );
+        *slot = None;
+        return OwnNormal::Unusable;
+    }
+    OwnNormal::Ready(handle)
 }
 
 pub(super) fn build(app: &mut App) {
@@ -251,7 +326,11 @@ fn apply_object_atlases(
     mut commands: Commands,
     roots: Query<(Entity, &LodObjectRoot), With<PendingObjectAtlas>>,
     children: Query<&Children>,
-    pieces: Query<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>,
+    pieces: Query<(
+        &Mesh3d,
+        &MeshMaterial3d<StandardMaterial>,
+        Option<&GltfMaterialExtras>,
+    )>,
     config: Res<EngineConfig>,
     assets: Res<AssetServer>,
     meshes: Res<Assets<Mesh>>,
@@ -266,7 +345,7 @@ fn apply_object_atlases(
             ..default()
         };
     }
-    for (entity, root) in &roots {
+    'roots: for (entity, root) in &roots {
         let world = root.key.worldspace_id;
         let normal = atlases.normals.entry(world).or_insert_with(|| {
             load_normal(&config.assets_dir, &assets, world)
@@ -302,8 +381,25 @@ fn apply_object_atlases(
             commands.entity(entity).remove::<PendingObjectAtlas>();
             continue;
         }
+        // A chunk changes its materials in one step, so it waits for every normal map it needs.
+        let mut own_normals = HashMap::new();
         for piece in children.iter_descendants(entity) {
-            let Ok((mesh, material)) = pieces.get(piece) else {
+            let Ok((_, _, Some(extras))) = pieces.get(piece) else {
+                continue;
+            };
+            let Some(path) = own_normal_path(extras) else {
+                continue;
+            };
+            match own_normal(&mut atlases.own_normals, &path, &assets, &images) {
+                OwnNormal::Loading => continue 'roots,
+                OwnNormal::Unusable => {}
+                OwnNormal::Ready(normal) => {
+                    own_normals.insert(path, normal);
+                }
+            }
+        }
+        for piece in children.iter_descendants(entity) {
+            let Ok((mesh, material, extras)) = pieces.get(piece) else {
                 continue;
             };
             let Some(mesh) = meshes.get(&mesh.0) else {
@@ -318,22 +414,39 @@ fn apply_object_atlases(
             let Some(base) = standard.get(&material.0) else {
                 continue;
             };
-            let handle = atlases.materials.entry(world).or_insert_with(|| {
-                if let Some(texture) = &base.base_color_texture
-                    && let Some(mut diffuse) = images.get_mut(texture)
-                {
-                    // The glTF sampler has clamp and mip filters, but glTF has no
-                    // anisotropy field. Apply the same descriptor as the normal slot.
-                    diffuse.sampler = atlas_sampler();
-                }
-                atlas_materials.add(ExtendedMaterial {
-                    base: object_atlas_base(base),
-                    extension: ObjectAtlas {
-                        normal: Some(image.clone()),
-                        lighting: ObjectLighting::for_profile(config.visual_profile),
-                    },
-                })
-            });
+            let own = extras.and_then(own_normal_path);
+            let normal = match &own {
+                Some(path) => own_normals.get(path),
+                None => Some(&image),
+            };
+            // Without its normal map a repeating texture keeps the plain material.
+            let Some(normal) = normal else {
+                continue;
+            };
+            let texture = own
+                .as_ref()
+                .and(base.base_color_texture.as_ref())
+                .map(Handle::id);
+            let handle = atlases
+                .materials
+                .entry((world, texture))
+                .or_insert_with(|| {
+                    if own.is_none()
+                        && let Some(texture) = &base.base_color_texture
+                        && let Some(mut diffuse) = images.get_mut(texture)
+                    {
+                        // The glTF sampler has clamp and mip filters, but glTF has no
+                        // anisotropy field. Apply the same descriptor as the normal slot.
+                        diffuse.sampler = atlas_sampler();
+                    }
+                    atlas_materials.add(ExtendedMaterial {
+                        base: object_atlas_base(base),
+                        extension: ObjectAtlas {
+                            normal: Some(normal.clone()),
+                            lighting: ObjectLighting::for_profile(config.visual_profile),
+                        },
+                    })
+                });
             commands
                 .entity(piece)
                 .remove::<MeshMaterial3d<StandardMaterial>>()
@@ -383,7 +496,7 @@ fn update_object_lighting(
     } = &mut *atlases;
     let (Some(clock), Some(catalog)) = (clock, catalog) else {
         if skyrim {
-            for world in handles.keys() {
+            for (world, _) in handles.keys() {
                 warn_unlit(
                     &config,
                     unlit,
@@ -394,7 +507,7 @@ fn update_object_lighting(
         }
         return;
     };
-    for (world, handle) in handles.iter() {
+    for ((world, _), handle) in handles.iter() {
         let mut gaps = Vec::new();
         let lighting = if skyrim {
             object_lighting(&catalog, &config, clock.hour, *world, &mut gaps)
@@ -1138,6 +1251,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_repeating_texture_names_its_normal_map_in_the_extras() {
+        let extras = |value: &str| GltfMaterialExtras {
+            value: value.to_owned(),
+        };
+        assert_eq!(
+            own_normal_path(&extras(
+                r#"{"objectNormalTexture":"textures/a/rock_n.ktx2"}"#
+            ))
+            .as_deref(),
+            Some("textures/a/rock_n.ktx2")
+        );
+        for other in [
+            "{}",
+            "no json",
+            r#"{"objectNormalTexture":"../rock_n.ktx2"}"#,
+        ] {
+            assert_eq!(own_normal_path(&extras(other)), None, "{other}");
+        }
+        let ImageSampler::Descriptor(sampler) = own_texture_sampler() else {
+            panic!("the repeating textures have a fixed sampler");
+        };
+        assert!(matches!(sampler.address_mode_u, ImageAddressMode::Repeat));
+        assert!(matches!(sampler.address_mode_v, ImageAddressMode::Repeat));
+    }
+
     /// Builds an app with the lighting system, one world material and the given profile.
     fn lighting_app(
         profile: VisualProfile,
@@ -1178,7 +1317,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<Atlases>()
             .materials
-            .insert(WORLD, handle.clone());
+            .insert((WORLD, None), handle.clone());
         (app, handle)
     }
 

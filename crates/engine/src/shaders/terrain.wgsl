@@ -3,6 +3,7 @@
 
 #import bevy_pbr::{
     pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
     forward_io::{Vertex, VertexOutput, FragmentOutput},
     mesh_functions,
@@ -200,6 +201,8 @@ fn fragment(in: TerrainVertexOutput, @builtin(front_facing) is_front: bool) -> F
 #endif
 #ifdef VISIBILITY_RANGE_DITHER
     standard_in.visibility_range_dither = in.visibility_range_dither;
+    // The depth prepass leaves out the same pixels (`fade_in.rs`).
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
 #endif
     var pbr_input = pbr_input_from_standard_material(standard_in, is_front);
     var weights = array<f32, 6>(

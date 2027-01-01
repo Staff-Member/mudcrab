@@ -313,7 +313,7 @@ struct GrassUniform {
     tuning_surface: Vec4,
     tuning_color: Vec4,
     tuning_specular: Vec4,
-    /// `x`: how far the batch has grown since it arrived, 0 to 1.
+    /// `x`: how far the batch has grown since it arrived, 0 to 1. `y`: [`GrassFade::steep`].
     growth: Vec4,
 }
 
@@ -749,6 +749,7 @@ fn update_grass_uniforms(
         primitive.uniform.world_from_cell = transform.to_matrix();
         primitive.uniform.model = primitive.model;
         primitive.uniform.growth.x = (primitive.uniform.growth.x + growth).min(1.0);
+        primitive.uniform.growth.y = f32::from(fade.steep);
         if let Some(tuning) = &tuning {
             let [light, surface, color, specular] = tuning.effective.as_uniforms();
             primitive.uniform.tuning_light = light;
@@ -1672,9 +1673,12 @@ fn visible_instance_count(data: &GrassPrimitive, eye_world: Vec3) -> usize {
         &data.instances,
         data.slot_count,
         eye,
-        data.uniform.fade.x,
-        data.uniform.fade.y,
-        true,
+        &GrassFade {
+            enabled: true,
+            start: data.uniform.fade.x,
+            end: data.uniform.fade.y,
+            steep: data.uniform.growth.y != 0.0,
+        },
     )
 }
 
@@ -1841,6 +1845,7 @@ mod tests {
                 enabled: true,
                 start: 1000.0,
                 end: 2000.0,
+                steep: false,
             })
             .insert_resource(GrassModels::default())
             .insert_resource(GrassRenderMetrics::default())
@@ -1901,6 +1906,7 @@ mod tests {
                 enabled: true,
                 start: 1000.0,
                 end: 2000.0,
+                steep: false,
             })
             .insert_resource(GrassModels::default())
             .insert_resource(GrassRenderMetrics::default())
@@ -2048,6 +2054,7 @@ mod tests {
             enabled: false,
             start: 1000.0,
             end: 2000.0,
+            steep: false,
         })
         .init_resource::<GrassModels>()
         .init_resource::<GrassRenderMetrics>()
@@ -2205,6 +2212,7 @@ mod tests {
             enabled: false,
             start: 1000.0,
             end: 2000.0,
+            steep: false,
         })
         .init_resource::<GrassModels>()
         .init_resource::<GrassRenderMetrics>()
@@ -2248,6 +2256,7 @@ mod tests {
                 enabled: false,
                 start: 1000.0,
                 end: 2000.0,
+                steep: false,
             });
             if camera_phase_first {
                 app.add_systems(
@@ -2311,6 +2320,7 @@ mod tests {
             enabled: false,
             start: 1000.0,
             end: 2000.0,
+            steep: false,
         })
         .init_resource::<GrassModels>()
         .init_resource::<GrassRenderMetrics>()
@@ -2819,6 +2829,7 @@ mod tests {
                 enabled: true,
                 start: 1000.0,
                 end: 2000.0,
+                steep: false,
             })
             .add_plugins(GrassRenderPlugin)
             .add_systems(PostUpdate, admit_batch.in_set(GrassStreaming));
@@ -3311,6 +3322,7 @@ mod tests {
                 enabled: true,
                 start: 1000.0,
                 end: 2000.0,
+                steep: false,
             })
             .init_resource::<GrassModels>()
             .init_resource::<GrassRenderMetrics>()
@@ -3552,6 +3564,7 @@ mod tests {
                 enabled: true,
                 start: 1000.0,
                 end: 2000.0,
+                steep: false,
             })
             .init_resource::<GrassModels>()
             .init_resource::<GrassRenderMetrics>()
@@ -3638,6 +3651,7 @@ mod tests {
             enabled: true,
             start: 1000.0,
             end: 2000.0,
+            steep: false,
         })
         .insert_resource(GrassModels(HashMap::from([(failed_path.clone(), failed)])))
         .insert_resource(metrics)

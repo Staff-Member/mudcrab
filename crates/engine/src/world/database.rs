@@ -1,4 +1,4 @@
-use bevy::prelude::Resource;
+use bevy::prelude::{IVec2, Resource};
 use color_eyre::{Result, eyre::WrapErr};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
 use rusqlite::{Connection, params};
@@ -27,7 +27,8 @@ pub use world_data::{
 pub(crate) use world_data::{
     areas::{EXTERIOR_CELL_ID_SQL, NoExteriorCell},
     database::{
-        ReferenceQuery, has_door_links, large_reference_in_bucket, load_cell, load_large_references,
+        ReferenceQuery, decode_cell_land_hide_flags, has_door_links, large_reference_in_bucket,
+        load_cell, load_large_references, load_placed_models,
     },
 };
 
@@ -218,6 +219,7 @@ pub struct WorldDatabase {
     lod_worker: Option<thread::JoinHandle<()>>,
     lod_worker_stopped: Arc<AtomicBool>,
     lod_tree_disconnect_warned: AtomicBool,
+    source: (std::path::PathBuf, WorldDatabaseFeatures),
 }
 
 /// A water's above-water fog, read from its WATR `DNAM` in the record bytes (`waters.data`), so it
@@ -470,6 +472,8 @@ pub struct AssetCatalog {
     /// The cells whose pack holds a per-cell flow map (RF-WATER-036), read from the pack's
     /// `textures/water/<plugin>/` folder when the catalog opens.
     water_flow_maps: std::collections::HashSet<(i32, i32)>,
+    /// The cells at each grid square of each world, sorted.
+    exterior_cells: Vec<((u32, i32, i32), u32)>,
     /// The game's own flow maps count as well as those of the pack.
     game_textures: Option<crate::game_textures::GameTextureNames>,
     startup_diagnostics: super::startup_diagnostics::StartupDiagnostics,
@@ -494,6 +498,43 @@ fn read_flow_map_cells(pack: &Path) -> std::collections::HashSet<(i32, i32)> {
         .filter_map(std::result::Result::ok)
         .filter_map(|entry| flow_map_cell(&entry.file_name().to_string_lossy()))
         .collect()
+}
+
+/// The cells at each grid square of each world. The index of the table answers this alone.
+fn read_exterior_cells(connection: &Connection) -> Result<Vec<((u32, i32, i32), u32)>> {
+    // The small databases of some tests have no cells.
+    if !connection.table_exists(None, "cells")? {
+        return Ok(Vec::new());
+    }
+    let mut cells: Vec<_> = connection
+        .prepare(
+            "SELECT worldspace_id,grid_x,grid_y,id FROM cells
+             WHERE worldspace_id IS NOT NULL AND grid_x IS NOT NULL AND grid_y IS NOT NULL",
+        )?
+        .query_map([], |row| {
+            Ok(((row.get(0)?, row.get(1)?, row.get(2)?), row.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    cells.sort_unstable();
+    Ok(cells)
+}
+
+/// The cells whose record hides a part of their ground.
+fn read_cut_ground(connection: &Connection, worldspace_id: u32) -> Result<HashSet<IVec2>> {
+    let mut statement = connection.prepare(
+        "SELECT id,grid_x,grid_y,data FROM cells
+         WHERE worldspace_id=?1 AND grid_x IS NOT NULL AND grid_y IS NOT NULL",
+    )?;
+    let mut rows = statement.query(params![worldspace_id])?;
+    let mut warnings = HashSet::new();
+    let mut cut = HashSet::new();
+    while let Some(row) = rows.next()? {
+        let data = row.get_ref(3)?.as_blob_or_null()?;
+        if decode_cell_land_hide_flags(row.get(0)?, data, &mut warnings) & 0x0F != 0 {
+            cut.insert(IVec2::new(row.get(1)?, row.get(2)?));
+        }
+    }
+    Ok(cut)
 }
 
 /// The cell a flow map file name `flow.<x>.<y>.ktx2` belongs to.
@@ -734,6 +775,7 @@ impl AssetCatalog {
             water_colors_schema_present: has_color_columns,
             partial_waters,
             water_flow_maps: path.parent().map(read_flow_map_cells).unwrap_or_default(),
+            exterior_cells: read_exterior_cells(&connection)?,
             game_textures: None,
             startup_diagnostics,
         })
@@ -785,6 +827,20 @@ impl AssetCatalog {
     /// The noise normal maps and their scales of water `form_id`, when its record bytes give them.
     pub fn water_noise(&self, form_id: u32) -> Option<&WaterNoise> {
         self.water_noise.get(&form_id)
+    }
+
+    /// The cells at a grid square of a world. Some squares have a second record without land.
+    pub(crate) fn exterior_cells(
+        &self,
+        worldspace_id: u32,
+        grid: IVec2,
+    ) -> impl Iterator<Item = u32> {
+        let key = (worldspace_id, grid.x, grid.y);
+        let first = self.exterior_cells.partition_point(|(cell, _)| *cell < key);
+        self.exterior_cells[first..]
+            .iter()
+            .take_while(move |(cell, _)| *cell == key)
+            .map(|(_, id)| *id)
     }
 
     pub fn water_colors(&self, form_id: u32) -> Option<WaterColors> {
@@ -862,6 +918,7 @@ impl WorldDatabase {
                 lod_worker: None,
                 lod_worker_stopped: Arc::new(AtomicBool::new(true)),
                 lod_tree_disconnect_warned: AtomicBool::new(false),
+                source: Default::default(),
             },
             request_rx,
             response_tx,
@@ -892,6 +949,7 @@ impl WorldDatabase {
                 lod_worker: None,
                 lod_worker_stopped: Arc::new(AtomicBool::new(true)),
                 lod_tree_disconnect_warned: AtomicBool::new(false),
+                source: Default::default(),
             },
             request_rx,
             lod_object_tx,
@@ -922,6 +980,7 @@ impl WorldDatabase {
                 lod_worker: None,
                 lod_worker_stopped: Arc::new(AtomicBool::new(true)),
                 lod_tree_disconnect_warned: AtomicBool::new(false),
+                source: Default::default(),
             },
             request_rx,
             lod_tree_tx,
@@ -947,6 +1006,7 @@ impl WorldDatabase {
         }
         let path = path.to_owned();
         let lod_path = path.clone();
+        let source = (path.clone(), features);
         let (request_tx, request_rx) = bounded(128);
         let (lod_request_tx, lod_request_rx) = bounded(128);
         // Responses must not block shutdown if the main world stops polling.
@@ -1009,7 +1069,34 @@ impl WorldDatabase {
             lod_worker: Some(lod_worker),
             lod_worker_stopped,
             lod_tree_disconnect_warned: AtomicBool::new(false),
+            source,
         })
+    }
+
+    /// A read of every exterior placement whose model lies in `folder`, and of the finest distant
+    /// land files with the cells each covers, on a connection of its own.
+    /// It covers a whole worldspace, so it must run on a task and not hold up a database worker.
+    pub(crate) fn placed_models_reader(
+        &self,
+        worldspace_id: u32,
+        folder: &'static str,
+    ) -> impl FnOnce() -> Result<PlacedModels> + Send + 'static {
+        let (path, features) = self.source.clone();
+        move || {
+            let connection = shared::database::open_read_only(&path)?;
+            let mut query = ReferenceQuery::for_connection(&connection, features)?;
+            let placements = load_placed_models(&connection, &mut query, worldspace_id, folder)?;
+            Ok((placements, land_files(&connection, worldspace_id)?))
+        }
+    }
+
+    /// A read of the cells of a worldspace that hide a part of their ground, for a task.
+    pub(crate) fn cut_ground_reader(
+        &self,
+        worldspace_id: u32,
+    ) -> impl FnOnce() -> Result<HashSet<IVec2>> + Send + 'static {
+        let path = self.source.0.clone();
+        move || read_cut_ground(&shared::database::open_read_only(&path)?, worldspace_id)
     }
 
     pub fn request(&self, request: DatabaseRequest) -> Result<()> {
@@ -2130,6 +2217,43 @@ fn large_reference_index(
     Ok(index)
 }
 
+/// Placements, and distant land files with the cells each covers.
+pub(crate) type PlacedModels = (Vec<ReferenceRow>, Vec<(String, Vec<IVec2>)>);
+
+/// The tier-4 terrain chunks of a worldspace. A pack without terrain LOD has none.
+fn land_files(connection: &Connection, worldspace_id: u32) -> Result<Vec<(String, Vec<IVec2>)>> {
+    let has_land: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='lod_chunks')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_land {
+        return Ok(Vec::new());
+    }
+    let rows = connection
+        .prepare(
+            "SELECT payload_path,source_cells FROM lod_chunks WHERE worldspace_id=?1 AND tier=4",
+        )?
+        .query_map([worldspace_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(path, cells)| {
+            let cells = cells
+                .split(';')
+                .map(|cell| {
+                    let (x, y) = cell
+                        .split_once(',')
+                        .ok_or_else(|| color_eyre::eyre::eyre!("{path}: bad cell {cell:?}"))?;
+                    Ok(IVec2::new(x.parse()?, y.parse()?))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok((path, cells))
+        })
+        .collect()
+}
+
 /// Archived WATR records for tests, shaped as the converter writes `waters.data`.
 #[cfg(test)]
 pub(crate) mod water_fixtures {
@@ -2414,6 +2538,25 @@ pub(crate) mod tests {
             )
             .unwrap();
         rnam_cell(60, 2, -3)
+    }
+
+    #[test]
+    fn placed_models_are_found_by_folder_and_worldspace() {
+        let connection = Connection::open_in_memory().unwrap();
+        fixture(&connection);
+        connection
+            .execute_batch(
+                "INSERT INTO statics VALUES(21,'Landscape/Roads/Bend.nif',-1,-2,-3,1,2,3,1,0);
+                 INSERT INTO \"references\" VALUES(32,10,21,8200,-12200,50,0,0,0,1);
+                 INSERT INTO exterior_spatial VALUES(32,8200,8200,-12200,-12200,50,50,10,60);
+                 INSERT INTO \"references\" VALUES(33,10,21,8200,-12200,50,0,0,0,1);
+                 INSERT INTO exterior_spatial VALUES(33,8200,8200,-12200,-12200,50,50,10,61);",
+            )
+            .unwrap();
+        let mut query =
+            ReferenceQuery::for_connection(&connection, WorldDatabaseFeatures::default()).unwrap();
+        let rows = load_placed_models(&connection, &mut query, 60, "landscape\\roads\\").unwrap();
+        assert_eq!(rows.iter().map(|row| row.form_id).collect::<Vec<_>>(), [32]);
     }
 
     fn large_reference_rows(connection: &Connection, key: CellKey) -> LargeReferenceRows {
@@ -5530,6 +5673,7 @@ pub(crate) mod tests {
             lod_worker: None,
             lod_worker_stopped: Arc::new(AtomicBool::new(true)),
             lod_tree_disconnect_warned: AtomicBool::new(false),
+            source: Default::default(),
         };
 
         isolated

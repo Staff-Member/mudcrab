@@ -61,6 +61,10 @@ pub struct RenderingSettings {
     pub grass: bool,
     /// Requested cell ring, applied on next start and clamped by explicit terrain limits.
     pub grass_radius: i32,
+    /// See [`EngineConfig::distant_grass_radius`] and [`EngineConfig::detailed_ground_radius`].
+    /// Both apply on the next start.
+    pub distant_grass_radius: i32,
+    pub detailed_ground_radius: i32,
     pub point_lights: bool,
     pub point_light_budget: usize,
     pub point_light_shadows: bool,
@@ -170,6 +174,8 @@ impl Default for RenderingSettings {
             version: 2,
             grass: config.grass,
             grass_radius: config.grass_radius,
+            distant_grass_radius: config.distant_grass_radius,
+            detailed_ground_radius: config.detailed_ground_radius,
             // Retail lights every placed LIGH reference and has no INI key to turn them off (#955).
             point_lights: config.lights,
             point_light_budget: crate::lights::ENABLED_LIGHT_BUDGET,
@@ -383,6 +389,9 @@ pub static SETTING_SPECS: &[SettingSpec] = &[
     // Keep menu coverage at the default window under G4's per-cell budgets.
     // Larger deliberate launch radii remain available through the CLI.
     number!(Graphics, "Grass (applies on next start)", "Grass radius", grass_radius; 1.0, 2.0, 1.0),
+    number!(Graphics, "Distance (applies on next start)", "Distant grass (cells, 0 is Skyrim's)", distant_grass_radius; 0.0, 8.0, 1.0)
+        .when(|s| s.grass),
+    number!(Graphics, "Distance (applies on next start)", "Detailed ground (cells, 0 is Skyrim's)", detailed_ground_radius; 0.0, 8.0, 1.0),
     toggle!("Sun and ambient light", "Sun lighting", sun),
     number!(Graphics, "Sun and ambient light", "Sun illuminance (lux)", sun_illuminance; 0.0, 100_000.0, 1000.0)
         .when(|s| s.sun),
@@ -740,6 +749,8 @@ impl RenderingSettings {
     fn take_launch_values(&mut self, config: &EngineConfig) {
         self.grass = config.grass || config.grass_disabled_by_terrain;
         self.grass_radius = config.grass_radius;
+        self.distant_grass_radius = config.distant_grass_radius;
+        self.detailed_ground_radius = config.detailed_ground_radius;
         self.color_grade = config.color_grade.index();
         self.visual_preset =
             usize::from(config.visual_preset == crate::color_pipeline::SceneVisualPreset::CoolGray);
@@ -814,6 +825,12 @@ impl RenderingSettings {
             match flag.as_str() {
                 "--grass" | "--no-grass" | "ini:grass" => self.grass = source.grass,
                 "--grass-radius" | "ini:grass-radius" => self.grass_radius = source.grass_radius,
+                "--distant-grass-radius" => {
+                    self.distant_grass_radius = source.distant_grass_radius;
+                }
+                "--detailed-ground-radius" => {
+                    self.detailed_ground_radius = source.detailed_ground_radius;
+                }
                 "--lights" | "--no-lights" => self.point_lights = source.point_lights,
                 "ini:fov" => self.horizontal_fov_degrees = source.horizontal_fov_degrees,
                 "--stream-radius" => {
@@ -1227,6 +1244,13 @@ pub(crate) fn prepare_settings_at(
     // apply_config deliberately leaves the active grass state and radius alone.
     config.grass = settings.grass;
     config.grass_radius = settings.grass_radius;
+    let cells = 0..=crate::config::MAX_DETAILED_GROUND_RADIUS;
+    config.distant_grass_radius = settings
+        .distant_grass_radius
+        .clamp(*cells.start(), *cells.end());
+    config.detailed_ground_radius = settings
+        .detailed_ground_radius
+        .clamp(*cells.start(), *cells.end());
     config.grass_disabled_by_terrain = false;
     config.disable_grass_outside_explicit_terrain();
     config.discard_inactive_grass_imports();
@@ -1665,10 +1689,7 @@ pub(crate) fn apply_render_settings(
     if config.grass
         && let Some(fade) = grass_fade.as_deref_mut()
     {
-        let (start, end) = config.effective_grass_fade();
-        fade.enabled = config.grass_enable_fade;
-        fade.start = start;
-        fade.end = end;
+        *fade = crate::grass::GrassFade::of(&config);
     }
     let shot_driven = config.shots.is_some() || config.matched_route.is_some();
     for (entity, mut exposure, mut tone_map, mut msaa, mut projection, camera) in
@@ -2177,7 +2198,8 @@ mod tests {
     /// Menu radius changes keep the existing grass fade inside the newly generated ring.
     #[test]
     fn g3_interactive_radius_updates_grass_fade_with_its_generated_ring() {
-        let mut config = launch(&["--grass", "--stream-radius", "3"].map(String::from));
+        let arguments = ["--grass", "--stream-radius", "3", "--distant-grass-radius", "0"];
+        let mut config = launch(&arguments.map(String::from));
         let (start, end) = config.effective_grass_fade();
         let (settings, file) = prepare_settings_at(&mut config, None);
         let (mut app, _, _) = msaa_settings_app(config, settings, file);
@@ -2185,6 +2207,7 @@ mod tests {
             enabled: true,
             start,
             end,
+            steep: false,
         });
         for (radius, expected_start, expected_end) in [(2, 3584.0, 4096.0), (3, 7000.0, 8000.0)] {
             {

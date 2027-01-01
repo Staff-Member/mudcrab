@@ -625,6 +625,12 @@ pub struct EngineConfig {
     pub grass_disabled_by_terrain: bool,
     /// Radius in exterior cells, clamped below the terrain stream radius.
     pub grass_radius: i32,
+    /// Cells around the camera that draw their real ground, also beyond the loaded ones. Skyrim
+    /// draws it for the loaded cells only, which 0 restores.
+    pub detailed_ground_radius: i32,
+    /// Cells around the camera with grass, thinning out from Skyrim's fade start on. 0 restores
+    /// Skyrim's own distance.
+    pub distant_grass_radius: i32,
     /// Species batches admitted to the renderer each frame. Zero is unlimited.
     pub grass_uploads_per_frame: usize,
     pub grass_density_multiplier: f32,
@@ -964,12 +970,14 @@ impl Default for EngineConfig {
             grass: true,
             grass_disabled_by_terrain: false,
             grass_radius: grass.cell_radius,
+            detailed_ground_radius: 4,
+            distant_grass_radius: 4,
             grass_uploads_per_frame: 64,
             grass_density_multiplier: 1.0,
             grass_min_spacing: grass.min_grass_size as f32,
             grass_fade_start: grass.start_fade_distance as f32,
             grass_fade_end: (grass.start_fade_distance + grass.fade_range) as f32,
-            grass_cache_mib: 64,
+            grass_cache_mib: 256,
             grass_max_types_per_texture: grass.max_grass_types_per_texture as usize,
             grass_texture_threshold: grass.texture_pct_threshold as f32,
             grass_enable_fade: grass.enable_grass_fade,
@@ -1124,6 +1132,10 @@ Streaming:
   --route <file>                        follow a route file's waypoints at its speed (a JSON file; see scripts/routes)
 
 Grass (enabled by default with a valid cache):
+  --detailed-ground-radius <cells>     draw the real ground out to this cell (default: 4, maximum: 8);
+                                       0 is Skyrim's own: the loaded cells only
+  --distant-grass-radius <cells>       thin the grass out to this cell (default: 4, maximum: 8);
+                                       0 is Skyrim's own distance
   --grass                              force authored grass on for this session
   --no-grass                           force grass off for this session (last switch wins)
   --grass-tuning <path>                hot-reload appearance TOML (or MUDCRAB_GRASS_TUNING)
@@ -1134,7 +1146,7 @@ Grass (enabled by default with a valid cache):
   --grass-min-spacing <units>          candidate spacing (default: 20)
   --grass-fade-start <units>           fade start distance (default: 7000)
   --grass-fade-end <units>             fade end distance (default: 8000)
-  --grass-cache-mib <MiB>              generated CPU cache; 0 is unlimited (default: 64)
+  --grass-cache-mib <MiB>              generated CPU cache; 0 is unlimited (default: 256)
 
 Benchmark and profiling:
   --benchmark-only                      run the synthetic benchmark; opens no world database
@@ -1595,6 +1607,30 @@ impl EngineConfig {
         (self.grass_fade_start * (end / self.grass_fade_end), end)
     }
 
+    /// Cells around the camera with grass: Skyrim's own ring, or further where real ground is drawn.
+    pub fn grass_reach(&self) -> i32 {
+        let near = self.effective_grass_radius();
+        if !self.grass_enable_fade {
+            return near;
+        }
+        let ground = if self.detailed_ground_radius > self.stream_radius {
+            self.detailed_ground_radius
+        } else {
+            self.stream_radius.saturating_sub(1)
+        };
+        near.max(self.distant_grass_radius.min(ground))
+    }
+
+    /// The fade that fills [`Self::grass_reach`]. It starts where Skyrim's own fade starts.
+    pub fn grass_reach_fade(&self) -> (f32, f32) {
+        if self.grass_reach() <= self.effective_grass_radius() {
+            return self.effective_grass_fade();
+        }
+        let end = self.grass_reach() as f32 * shared::grass::GRASS_CELL_SIZE;
+        let start = self.grass_fade_start * (end / self.grass_fade_end).min(1.0);
+        (start, end)
+    }
+
     /// Whether the window opens minimised and behind the others (`--start-minimized`).
     pub fn starts_minimized(&self) -> bool {
         self.start_minimized
@@ -1899,6 +1935,14 @@ impl EngineConfig {
                         args.next(),
                     )?));
                     config.grass_tuning_info = true;
+                }
+                "--detailed-ground-radius" => {
+                    config.detailed_ground_radius =
+                        detail_radius("--detailed-ground-radius", args.next())?;
+                }
+                "--distant-grass-radius" => {
+                    config.distant_grass_radius =
+                        detail_radius("--distant-grass-radius", args.next())?;
                 }
                 "--grass-radius"
                 | "--grass-uploads-per-frame"
@@ -2589,6 +2633,18 @@ impl EngineConfig {
 /// streamer measures that ring as `2 * unload_radius + 1` cells across in an `i32`, which this
 /// keeps from overflowing.
 pub const MAX_STREAM_RADIUS: i32 = (i32::MAX - 3) / 2;
+
+/// The finest distant land ends a little further out, and only it lines up with the cells.
+pub const MAX_DETAILED_GROUND_RADIUS: i32 = 8;
+
+fn detail_radius(flag: &'static str, value: Option<String>) -> Result<i32, ConfigError> {
+    const EXPECTED: &str = "a whole number of cells from 0 to 8";
+    let raw = take_raw(flag, EXPECTED, value)?;
+    raw.parse::<i32>()
+        .ok()
+        .filter(|cells| (0..=MAX_DETAILED_GROUND_RADIUS).contains(cells))
+        .ok_or_else(|| ConfigError::invalid_value(flag, Some(raw), EXPECTED))
+}
 
 /// What `--stream-radius` takes, with [`MAX_STREAM_RADIUS`] spelled out; a test holds the two
 /// equal.
@@ -3366,6 +3422,21 @@ mod tests {
         let (start, end) = EngineConfig::default().effective_grass_fade();
         assert!((start - 3584.0).abs() < 0.001);
         assert_eq!(end, 4096.0);
+    }
+
+    #[test]
+    fn distant_grass_needs_real_ground_and_zero_is_skyrims_own_distance() {
+        let config = |flags: &[&str]| run_config(&[&["--grass"], flags].concat());
+        let wide = config(&[]);
+        assert_eq!(wide.grass_reach(), 4);
+        assert_eq!(wide.grass_reach_fade(), (7000.0, 16384.0));
+        let grass = ["--distant-grass-radius", "6"];
+        assert_eq!(config(&grass).grass_reach(), 4);
+        let ground = ["--detailed-ground-radius", "6"];
+        assert_eq!(config(&[grass, ground].concat()).grass_reach(), 6);
+        let own = config(&["--distant-grass-radius", "0"]);
+        assert_eq!(own.grass_reach(), own.effective_grass_radius());
+        assert_eq!(own.grass_reach_fade(), own.effective_grass_fade());
     }
 
     #[test]

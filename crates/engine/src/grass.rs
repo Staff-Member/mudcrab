@@ -9,7 +9,7 @@ use crate::{
     config::EngineConfig,
     grass_render::GrassRenderPlugin,
     profiling::ProfilingState,
-    streaming::{ActiveSpace, RenderOrigin},
+    streaming::{ActiveSpace, RenderOrigin, far_ground::FarGroundCell},
     world::{
         cache::TerrainSnapshot,
         components::{CELL_SIZE, CellRef, ExteriorCellGrid, StreamedCellRoot, StreamingCamera},
@@ -174,11 +174,9 @@ pub(crate) fn submitted_instance_count(
     instances: &[GrassInstance],
     slots: u32,
     eye_in_cell: Vec3,
-    fade_start: f32,
-    fade_end: f32,
-    enabled: bool,
+    fade: &GrassFade,
 ) -> usize {
-    if !enabled {
+    if !fade.enabled {
         return instances.len();
     }
     let closest = Vec3::new(
@@ -187,8 +185,7 @@ pub(crate) fn submitted_instance_count(
         eye_in_cell.z.clamp(-4096.0, 0.0),
     );
     let distance = eye_in_cell.distance(closest);
-    let fraction = ((fade_end - distance) / (fade_end - fade_start).max(1.0)).clamp(0.0, 1.0);
-    let limit = drawn_slots(fraction, slots).ceil() as u32;
+    let limit = drawn_slots(fade.share(distance), slots).ceil() as u32;
     instances.partition_point(|instance| instance.candidate_slot() < limit)
 }
 
@@ -214,11 +211,36 @@ impl GrassBatch {
     }
 }
 
-#[derive(Resource, Clone, Copy)]
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct GrassFade {
     pub enabled: bool,
     pub start: f32,
     pub end: f32,
+    /// Thin out faster at first. Grass beyond Skyrim's distance covers a wide ring of tufts that
+    /// are only a few pixels high, and an even thinning draws too many of them.
+    pub steep: bool,
+}
+
+impl GrassFade {
+    /// The fade that fills [`EngineConfig::grass_reach`].
+    pub(crate) fn of(config: &EngineConfig) -> Self {
+        let (start, end) = config.grass_reach_fade();
+        Self {
+            enabled: config.grass_enable_fade,
+            start,
+            end,
+            steep: config.grass_reach() > config.effective_grass_radius(),
+        }
+    }
+
+    /// The share of the grass that stands at this distance, as in `grass.wgsl`.
+    pub(crate) fn share(&self, distance: f32) -> f32 {
+        if !self.enabled {
+            return 1.0;
+        }
+        let share = ((self.end - distance) / (self.end - self.start).max(1.0)).clamp(0.0, 1.0);
+        if self.steep { share * share } else { share }
+    }
 }
 
 /// Renderer lifecycle systems run after worker results have been admitted.
@@ -237,13 +259,8 @@ impl Plugin for GrassPlugin {
             }
             return;
         }
-        let (start, end) = config.effective_grass_fade();
-        let enabled = config.grass_enable_fade;
-        app.insert_resource(GrassFade {
-            enabled,
-            start,
-            end,
-        })
+        let fade = GrassFade::of(config);
+        app.insert_resource(fade)
         .init_resource::<GrassState>()
         .init_resource::<GrassMetrics>()
         .add_systems(PostUpdate, stream_grass.in_set(GrassStreaming))
@@ -377,6 +394,8 @@ fn stream_grass(
     space: Option<Res<ActiveSpace>>,
     camera: Query<&Transform, With<StreamingCamera>>,
     cells: Query<(Entity, &CellRef, &ExteriorCellGrid, &GrassTerrain), With<StreamedCellRoot>>,
+    far_cells: Query<(Entity, &FarGroundCell, &GrassTerrain), Without<StreamedCellRoot>>,
+    planted: Query<(), With<GrassBatch>>,
     mut state: ResMut<GrassState>,
     mut metrics: ResMut<GrassMetrics>,
     mut profiler: ResMut<ProfilingState>,
@@ -385,7 +404,7 @@ fn stream_grass(
     let Ok(camera) = camera.single() else {
         return;
     };
-    let radius = config.effective_grass_radius();
+    let radius = config.grass_reach();
     let absolute = Vec2::new(
         camera.translation.x + origin.0.x as f32 * CELL_SIZE,
         -camera.translation.z + origin.0.y as f32 * CELL_SIZE,
@@ -429,16 +448,30 @@ fn stream_grass(
                     .is_some_and(|cell| u32::from(cell.worldspace_id) == active_worldspace)
         })
     };
+    let away = |grid: IVec2| grid.x.abs_diff(center.x).max(grid.y.abs_diff(center.y));
     let mut wanted: Vec<_> = if no_grass {
         Vec::new()
     } else {
-        cells
+        // A cell that is about to be unloaded hands its grass to the ground that stays.
+        let loaded = config.stream_radius.max(0) as u32;
+        let far: HashMap<_, _> = far_cells
+            .iter()
+            .filter(|(_, cell, _)| matches_space(cell.id) && away(cell.grid) <= radius as u32)
+            .map(|(root, cell, terrain)| (cell.id, (root, cell.grid, terrain)))
+            .collect();
+        let near: HashMap<_, _> = cells
             .iter()
             .filter(|(_, id, grid, _)| {
                 matches_space(id.0)
-                    && grid.0.x.abs_diff(center.x).max(grid.0.y.abs_diff(center.y)) <= radius as u32
+                    && away(grid.0) <= radius as u32
+                    && (away(grid.0) <= loaded || !far.contains_key(&id.0))
             })
-            .map(|(root, id, grid, terrain)| (id.0, root, grid.0, terrain.clone()))
+            .map(|(root, id, grid, terrain)| (id.0, (root, grid.0, terrain)))
+            .collect();
+        far.iter()
+            .filter(|(id, _)| !near.contains_key(id))
+            .chain(&near)
+            .map(|(&id, &(root, grid, terrain))| (id, root, grid, terrain.clone()))
             .collect()
     };
     wanted.sort_by_key(|(id, _, grid, _)| {
@@ -475,7 +508,19 @@ fn stream_grass(
         .map(|(&id, _)| id)
         .collect();
     for id in retiring {
-        if let Some(attached) = state.attached.remove(&id) {
+        if let Some(mut attached) = state.attached.remove(&id) {
+            // The same ground under another root: the grass stays and only changes its parent.
+            if let Some((root, _)) = desired.get(&id)
+                && state.pool.contains_key(&id)
+                && attached.entities.iter().all(|&entity| planted.contains(entity))
+            {
+                for &entity in &attached.entities {
+                    commands.entity(entity).insert(ChildOf(*root));
+                }
+                attached.root = *root;
+                state.attached.insert(id, attached);
+                continue;
+            }
             for entity in attached.entities {
                 commands.entity(entity).try_despawn();
             }
@@ -1431,6 +1476,24 @@ mod submission_count_tests {
     use super::*;
     use bytemuck::Zeroable;
 
+    #[test]
+    fn distant_grass_thins_out_faster_and_ends_at_the_same_place() {
+        let near = GrassFade {
+            enabled: true,
+            start: 7000.0,
+            end: 17000.0,
+            steep: false,
+        };
+        let far = GrassFade {
+            steep: true,
+            ..near
+        };
+        assert_eq!((near.share(12000.0), far.share(12000.0)), (0.5, 0.25));
+        for distance in [0.0, 7000.0, 17000.0, 20000.0] {
+            assert_eq!(near.share(distance), far.share(distance));
+        }
+    }
+
     /// Equal ranks survive together, and shot evidence shares the renderer's conservative prefix.
     #[test]
     fn conservative_prefix_preserves_rank_collisions() {
@@ -1446,9 +1509,12 @@ mod submission_count_tests {
                 &instances,
                 4,
                 Vec3::new(-7500.0, 0.0, 0.0),
-                7000.0,
-                8000.0,
-                true
+                &GrassFade {
+                    enabled: true,
+                    start: 7000.0,
+                    end: 8000.0,
+                    steep: false,
+                }
             ),
             2
         );
@@ -1457,9 +1523,12 @@ mod submission_count_tests {
                 &instances,
                 4,
                 Vec3::new(-9000.0, 0.0, 0.0),
-                7000.0,
-                8000.0,
-                true
+                &GrassFade {
+                    enabled: true,
+                    start: 7000.0,
+                    end: 8000.0,
+                    steep: false,
+                }
             ),
             0
         );
@@ -1468,9 +1537,12 @@ mod submission_count_tests {
                 &instances,
                 4,
                 Vec3::new(-9000.0, 0.0, 0.0),
-                7000.0,
-                8000.0,
-                false
+                &GrassFade {
+                    enabled: false,
+                    start: 7000.0,
+                    end: 8000.0,
+                    steep: false,
+                }
             ),
             3
         );

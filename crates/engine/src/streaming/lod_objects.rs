@@ -39,6 +39,7 @@ use super::{
 };
 use crate::{
     config::{EngineConfig, TerrainLodDistances},
+    fade_in::{Arriving, FadesIn, Leaving},
     world::{
         components::{CELL_SIZE, StreamingCamera},
         database::{
@@ -133,6 +134,8 @@ struct ObjectRoot {
 struct RetiringRoot {
     root: ObjectRoot,
     since: Instant,
+    /// Every replacement is ready, and they blend in over it. It stays solid until they are.
+    replaced: bool,
 }
 
 /// An engineering limit for a scene that never attaches or a stalled commit budget.
@@ -446,6 +449,7 @@ impl LodObjects {
                     RetiringRoot {
                         root: *root,
                         since: now,
+                        replaced: false,
                     },
                 );
             } else {
@@ -463,27 +467,40 @@ impl LodObjects {
         self.wanted = wanted;
     }
 
-    /// Remove outgoing roots and show their replacements in the same visibility pass. A wanted
-    /// chunk that has no root yet (for example, it is waiting for budget) still blocks retirement.
+    /// Show the replacements of an outgoing root together, over the root, and let the root blend
+    /// out once all of them are solid: no moment shows neither. A wanted chunk that has no root yet
+    /// (for example, it is waiting for budget) still blocks the change.
     fn switch_ready_blocks(
         &mut self,
         commands: &mut Commands,
         ready: &HashSet<ChunkKey>,
+        arriving: impl Fn(Entity) -> bool,
         now: Instant,
     ) {
         self.retiring.retain(|&outgoing, retiring| {
-            let waiting = self.wanted.iter().any(|&incoming| {
-                overlaps(outgoing, incoming)
-                    && !ready.contains(&incoming)
-                    && !self.roots.get(&incoming).is_some_and(|root| root.visible)
-            });
+            let mut missing = false;
+            let mut blending = false;
+            for &incoming in &self.wanted {
+                if !overlaps(outgoing, incoming) {
+                    continue;
+                }
+                match self.roots.get(&incoming) {
+                    Some(root) if root.visible => blending |= arriving(root.entity),
+                    _ if ready.contains(&incoming) => blending = true,
+                    _ => missing = true,
+                }
+            }
+            retiring.replaced = !missing;
+            let waiting = missing || blending;
             if waiting && now.duration_since(retiring.since) < HANDOVER_TIMEOUT {
                 return true;
             }
             if waiting {
                 warn!(?outgoing, "object LOD hand-over timed out");
             }
-            commands.entity(retiring.root.entity).try_despawn();
+            commands
+                .entity(retiring.root.entity)
+                .try_insert(Leaving::default());
             false
         });
         for (&incoming, root) in &mut self.roots {
@@ -491,10 +508,12 @@ impl LodObjects {
                 && ready.contains(&incoming)
                 && !self
                     .retiring
-                    .keys()
-                    .any(|&outgoing| overlaps(outgoing, incoming))
+                    .iter()
+                    .any(|(&outgoing, retiring)| !retiring.replaced && overlaps(outgoing, incoming))
             {
-                commands.entity(root.entity).insert(Visibility::Inherited);
+                commands
+                    .entity(root.entity)
+                    .insert((Visibility::Inherited, Arriving));
                 root.visible = true;
             }
         }
@@ -697,6 +716,7 @@ fn object_root_bundle(
     LodChunkGridOrigin,
     Transform,
     Visibility,
+    FadesIn,
 ) {
     let (grid_x, grid_y) = chunk_min_grid(chunk.key, chunk.origin);
     (
@@ -712,6 +732,7 @@ fn object_root_bundle(
             -((grid_y - i64::from(render_origin.y)) as f32) * CELL_SIZE,
         ),
         Visibility::Hidden,
+        FadesIn,
     )
 }
 
@@ -915,6 +936,7 @@ pub(super) fn update_object_visibility(
     mut commands: Commands,
     assets: Res<AssetServer>,
     scenes: Query<(&WorldAssetRoot, Has<ObjectSceneReady>)>,
+    arriving: Query<(), With<Arriving>>,
     mut objects: ResMut<LodObjects>,
 ) {
     let now = Instant::now();
@@ -952,7 +974,7 @@ pub(super) fn update_object_visibility(
         objects.roots.remove(&key);
         objects.failed_scenes.insert(key);
     }
-    objects.switch_ready_blocks(&mut commands, &ready, now);
+    objects.switch_ready_blocks(&mut commands, &ready, |root| arriving.contains(root), now);
 }
 
 /// A number in a node name, or `None` for a name that is not an object cell piece.
@@ -2688,7 +2710,7 @@ mod tests {
         let first = transition_root(&mut world, now, false);
         objects.roots.insert(children[0], first);
         let mut ready = HashSet::from([children[0]]);
-        objects.switch_ready_blocks(&mut world.commands(), &ready, now);
+        objects.switch_ready_blocks(&mut world.commands(), &ready, |_| false, now);
         world.flush();
         assert_eq!(world.get(first.entity), Some(&Visibility::Hidden));
         assert_eq!(world.get(old.entity), Some(&Visibility::Inherited));
@@ -2696,15 +2718,24 @@ mod tests {
         let second = transition_root(&mut world, now, false);
         objects.roots.insert(children[1], second);
         ready.insert(children[1]);
-        objects.switch_ready_blocks(&mut world.commands(), &ready, now);
+        objects.switch_ready_blocks(&mut world.commands(), &ready, |_| false, now);
         world.flush();
-        assert!(world.get_entity(old.entity).is_err());
         assert_eq!(world.get(first.entity), Some(&Visibility::Inherited));
         assert_eq!(world.get(second.entity), Some(&Visibility::Inherited));
+        assert!(world.get::<Arriving>(second.entity).is_some());
+        // The parent stays solid while one child still blends in over it.
+        let blending = |root| root == second.entity;
+        objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), blending, now);
+        world.flush();
+        assert!(world.get::<Leaving>(old.entity).is_none());
+        objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), |_| false, now);
+        world.flush();
+        assert!(world.get::<Leaving>(old.entity).is_some());
+        assert_eq!(objects.retiring(), 0);
     }
 
     #[test]
-    fn merge_reveals_the_parent_in_the_same_pass_that_removes_the_children() {
+    fn merge_reveals_the_parent_before_the_children_leave() {
         let mut world = World::new();
         let mut objects = LodObjects::default();
         let now = Instant::now();
@@ -2721,16 +2752,25 @@ mod tests {
         objects.select(&mut world.commands(), HashSet::from([parent]), now);
         let replacement = transition_root(&mut world, now, false);
         objects.roots.insert(parent, replacement);
-        objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), now);
+        objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), |_| false, now);
         world.flush();
         assert_eq!(world.get(replacement.entity), Some(&Visibility::Hidden));
         for old in outgoing {
             assert_eq!(world.get(old), Some(&Visibility::Inherited));
         }
-        objects.switch_ready_blocks(&mut world.commands(), &HashSet::from([parent]), now);
+        objects.switch_ready_blocks(
+            &mut world.commands(),
+            &HashSet::from([parent]),
+            |_| false,
+            now,
+        );
         world.flush();
         assert_eq!(world.get(replacement.entity), Some(&Visibility::Inherited));
-        assert!(outgoing.iter().all(|&old| world.get_entity(old).is_err()));
+        let leaving = |world: &World, old| world.get::<Leaving>(old).is_some();
+        assert!(outgoing.iter().all(|&old| !leaving(&world, old)));
+        objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), |_| false, now);
+        world.flush();
+        assert!(outgoing.iter().all(|&old| leaving(&world, old)));
     }
 
     #[test]
@@ -2744,24 +2784,25 @@ mod tests {
             let old = transition_root(&mut world, now, true);
             objects.roots.insert(parent, old);
             objects.select(&mut world.commands(), HashSet::from([replacement]), now);
-            objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), now);
+            objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), |_| false, now);
             world.flush();
-            assert!(world.get_entity(old.entity).is_ok());
+            assert!(world.get::<Leaving>(old.entity).is_none());
 
             if failed {
                 objects.failed_scenes.insert(replacement);
             }
-            objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), now);
+            objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), |_| false, now);
             world.flush();
-            assert!(world.get_entity(old.entity).is_ok());
+            assert!(world.get::<Leaving>(old.entity).is_none());
 
             objects.switch_ready_blocks(
                 &mut world.commands(),
                 &HashSet::new(),
+                |_| false,
                 now + HANDOVER_TIMEOUT,
             );
             world.flush();
-            assert!(world.get_entity(old.entity).is_err());
+            assert!(world.get::<Leaving>(old.entity).is_some());
         }
     }
 

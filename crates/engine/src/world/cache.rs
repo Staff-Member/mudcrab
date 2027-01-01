@@ -104,6 +104,15 @@ impl CellCache {
         })
     }
 
+    /// The water type of a cell, and whether the cell has water at all.
+    pub(crate) fn water_type(&self, cell_id: u32) -> Option<Option<u32>> {
+        // SAFETY: as in `terrain`.
+        let archived = unsafe { rkyv::access_unchecked::<shared::ArchivedCellCache>(&self.mmap) };
+        let cell = archived.cells.get(*self.index.get(&cell_id)?)?;
+        cell.water_height.as_ref()?;
+        Some(cell.water_type_form_id.as_ref().copied().map(Into::into))
+    }
+
     /// Whether the cache holds a LAND for `cell_id`, without reading it.
     pub fn has_terrain(&self, cell_id: u32) -> bool {
         self.index.contains_key(&cell_id)

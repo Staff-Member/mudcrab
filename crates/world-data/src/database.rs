@@ -689,6 +689,36 @@ pub fn load_large_references(
     })
 }
 
+/// The exterior placements of a worldspace whose base record's model lies in `folder`.
+pub fn load_placed_models(
+    connection: &Connection,
+    query: &mut ReferenceQuery,
+    worldspace_id: u32,
+    folder: &str,
+) -> Result<Vec<ReferenceRow>> {
+    // The cross join fixes the order: few references pass the folder, so few look up their world.
+    let sql = format!(
+        "SELECT {} FROM \"references\" r CROSS JOIN exterior_spatial x ON x.id=r.id{} \
+         WHERE x.worldspace_id=?1 AND r.base_form_id IN (SELECT id FROM statics \
+         WHERE instr(lower(replace(model_path,'/','\\')),?2)=1)",
+        query.columns, query.joins,
+    );
+    let rows = connection
+        .prepare(&sql)?
+        .query_map(params![worldspace_id, folder], map_reference)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut references = Vec::with_capacity(rows.len());
+    for (mut reference, inputs) in rows {
+        if let Some(enabled) =
+            resolve_reference_enable(connection, query, reference.form_id, inputs)?
+        {
+            reference.initially_enabled = enabled;
+            references.push(reference);
+        }
+    }
+    Ok(references)
+}
+
 pub fn load_cell(
     connection: &Connection,
     query: &mut ReferenceQuery,

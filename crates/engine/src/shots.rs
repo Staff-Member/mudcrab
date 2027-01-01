@@ -1022,7 +1022,7 @@ fn grass_capture_counts(
     let (sp, cp) = shot.pitch.to_radians().sin_cos();
     let tx = (shot.hfov.to_radians() * 0.5).tan();
     let ty = tx / run.file.aspect();
-    let (start, end) = config.effective_grass_fade();
+    let fade = crate::grass::GrassFade::of(config);
     let mut species = std::collections::BTreeMap::<u32, [u64; 5]>::new();
     for batch in batches {
         let counts = species.entry(batch.grass_id).or_default();
@@ -1037,9 +1037,7 @@ fn grass_capture_counts(
                 &batch.instances,
                 batch.slot_count,
                 local_eye,
-                start,
-                end,
-                config.grass_enable_fade,
+                &fade,
             ) as u64;
         }
         for instance in batch.instances.iter() {
@@ -1061,12 +1059,7 @@ fn grass_capture_counts(
                 counts[3] += 1;
             }
             let distance = dx.hypot(dy);
-            let fraction = if config.grass_enable_fade {
-                ((end - distance) / (end - start).max(1.0)).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            if batch.draws_at(instance, fraction) {
+            if batch.draws_at(instance, fade.share(distance)) {
                 counts[2] += 1;
             }
         }
