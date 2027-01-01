@@ -120,7 +120,7 @@ fn a_value_that_does_not_fit_is_an_error_that_names_it() {
 fn a_damaged_file_is_refused_when_it_is_opened() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("world.tables");
-    export::export(&database(), &path).unwrap();
+    export::export(&database(), &path, [7; 24]).unwrap();
     assert!(WorldTables::open(&path).unwrap().has_column("things", "x"));
     assert!(!directory.path().join("world.partial").exists());
     let bytes = std::fs::read(&path).unwrap();
@@ -130,4 +130,33 @@ fn a_damaged_file_is_refused_when_it_is_opened() {
     other[8] = 99;
     let error = WorldTables::from_bytes(other).unwrap_err().to_string();
     assert!(error.contains("version 99"), "{error}");
+}
+
+#[test]
+fn columns_are_read_by_their_place_and_rows_come_sorted() {
+    let tables = export::in_memory(&database()).unwrap();
+    let things = tables.table("things").unwrap();
+    let rows = things.rows_by(&["cell", "id"]).unwrap();
+    let read = things
+        .read_rows(rows, "cell, NULL, id", |row| {
+            Ok((
+                row.get::<Option<u32>>(0)?,
+                row.get::<Option<u32>>(1)?,
+                row.get::<u32>(2)?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(
+        read,
+        [
+            (None, None, 20),
+            (Some(4), None, 4_000_000_000),
+            (Some(5), None, 10),
+            (Some(5), None, 30)
+        ]
+    );
+    assert!(things.read("id, missing", |row| row.get::<u32>(0)).is_err());
+    // `kind` is no key of its own.
+    assert!(things.find(&["kind"], &["DOOR".into()]).is_err());
+    assert_eq!(things.rows_where("kind", "DOOR").unwrap().count(), 2);
 }

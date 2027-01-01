@@ -2,9 +2,9 @@
 
 use super::{CellVisibility, MeshBounds, Portal, PortalSide, Room};
 use bevy::{math::Affine3A, prelude::*};
-use rusqlite::Connection;
 use shared::room_assignment::{JoinedRoom, ModelSphere, joined_masters};
 use std::collections::{HashMap, HashSet};
+use world_data::tables::{Result as TableResult, WorldTables};
 
 #[derive(Debug, Clone)]
 enum Rule {
@@ -253,41 +253,47 @@ pub(super) fn master_side(
 }
 
 pub(super) fn load(
-    conn: &Connection,
+    tables: &WorldTables,
     cell: u32,
     rooms: &[Room],
     indices: &HashMap<u32, usize>,
     portals: &mut [Portal],
-) -> rusqlite::Result<Option<Assignments>> {
-    let supported: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='room_reference_rules') AND EXISTS(SELECT 1 FROM sqlite_master WHERE name='room_model_bounds') AND EXISTS(SELECT 1 FROM sqlite_master WHERE name='room_graph_cells') AND EXISTS(SELECT 1 FROM pragma_table_info('room_links') WHERE name='link_index')",
-        [], |row| row.get(0),
-    )?;
-    if !supported {
+) -> TableResult<Option<Assignments>> {
+    let (Some(assigned), Some(spheres), Some(cells)) = (
+        tables.optional("room_reference_rules"),
+        tables.optional("room_model_bounds"),
+        tables.optional("room_graph_cells"),
+    ) else {
+        return Ok(None);
+    };
+    if !tables.has_column("room_links", "link_index") {
         return Ok(None);
     }
-    let complete: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM room_graph_cells WHERE cell_id=?1 AND complete=1)",
-        [cell],
-        |row| row.get(0),
-    )?;
-    let mut ordered = conn.prepare_cached(
-        "SELECT linked_ref FROM room_links WHERE room_ref=?1 ORDER BY link_index,linked_ref",
-    )?;
-    let mut flags = conn.prepare_cached("SELECT flags FROM room_bounds WHERE ref_id=?1")?;
+    let (links, bounds) = (tables.table("room_links")?, tables.table("room_bounds")?);
+    let complete = cells
+        .rows_where("cell_id", cell)?
+        .any(|row| matches!(row.get::<Option<i64>>("complete"), Ok(Some(1))));
     let authored = rooms
         .iter()
         .map(|room| {
-            let flags: u32 = flags.query_row([room.ref_id], |row| row.get(0))?;
+            let flags: u32 = bounds.only("ref_id", room.ref_id)?.get("flags")?;
+            let mut ordered = links
+                .rows_where("room_ref", room.ref_id)?
+                .map(|row| {
+                    Ok((
+                        row.get::<Option<i64>>("link_index")?,
+                        row.get::<u32>("linked_ref")?,
+                    ))
+                })
+                .collect::<TableResult<Vec<_>>>()?;
+            ordered.sort_unstable();
             Ok(JoinedRoom {
                 ref_id: room.ref_id,
                 master: ((flags >> 8) & 255) != 0,
-                links: ordered
-                    .query_map([room.ref_id], |row| row.get(0))?
-                    .collect::<rusqlite::Result<_>>()?,
+                links: ordered.into_iter().map(|(_, linked)| linked).collect(),
             })
         })
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<TableResult<Vec<_>>>()?;
     let masters = joined_masters(&authored);
     let mut joined = vec![Vec::new(); rooms.len()];
     for (index, master) in masters.iter().enumerate() {
@@ -304,51 +310,68 @@ pub(super) fn load(
             }
         }
     }
-    let mut statement = conn.prepare_cached(
-        "SELECT p.reference_id,p.assignment,p.target_ref,r.pos_x,r.pos_y,r.pos_z,r.rot_x,r.rot_y,r.rot_z,r.scale,b.center_x,b.center_y,b.center_z,b.radius
-         FROM room_reference_rules p JOIN \"references\" r ON r.id=p.reference_id
-         LEFT JOIN room_model_bounds b ON b.base_form_id=r.base_form_id WHERE p.cell_id=?1",
-    )?;
-    let rules = statement
-        .query_map([cell], |row| {
-            let kind: String = row.get(1)?;
-            let rule = match kind.as_str() {
-                "auto" => Rule::Automatic,
-                "none" => Rule::None,
-                "target" => Rule::Target(
-                    row.get::<_, Option<u32>>(2)?
-                        .map(|id| master_side(id, indices, &masters))
-                        .unwrap_or(PortalSide::Unknown),
-                ),
-                _ => Rule::Unknown,
-            };
-            let position = [row.get(3)?, row.get(4)?, row.get(5)?];
-            let rotation = [row.get(6)?, row.get(7)?, row.get(8)?];
-            let placed = Affine3A::from_scale_rotation_translation(
-                Vec3::splat(row.get(9)?),
-                Quat::from_array(shared::coordinates::creation_euler_to_runtime_quaternion(
-                    rotation,
-                )),
-                Vec3::from_array(shared::coordinates::creation_to_runtime_vector(position)),
-            );
-            let sphere = match row.get::<_, Option<f32>>(13)? {
+    let references = tables.table("references")?;
+    let mut rules = HashMap::new();
+    for row in assigned.rows_where("cell_id", cell)? {
+        let id: u32 = row.get("reference_id")?;
+        let Some(reference) = references.first("id", id)? else {
+            continue;
+        };
+        let rule = match row.get("assignment")? {
+            "auto" => Rule::Automatic,
+            "none" => Rule::None,
+            "target" => Rule::Target(
+                row.get::<Option<u32>>("target_ref")?
+                    .map(|id| master_side(id, indices, &masters))
+                    .unwrap_or(PortalSide::Unknown),
+            ),
+            _ => Rule::Unknown,
+        };
+        let three = |names: [&str; 3]| -> TableResult<[f32; 3]> {
+            Ok([
+                reference.get(names[0])?,
+                reference.get(names[1])?,
+                reference.get(names[2])?,
+            ])
+        };
+        let position = three(["pos_x", "pos_y", "pos_z"])?;
+        let rotation = three(["rot_x", "rot_y", "rot_z"])?;
+        let placed = Affine3A::from_scale_rotation_translation(
+            Vec3::splat(reference.get("scale")?),
+            Quat::from_array(shared::coordinates::creation_euler_to_runtime_quaternion(
+                rotation,
+            )),
+            Vec3::from_array(shared::coordinates::creation_to_runtime_vector(position)),
+        );
+        let base: Option<u32> = reference.get("base_form_id")?;
+        let sphere = match base {
+            Some(base) => spheres.first("base_form_id", base)?,
+            None => None,
+        };
+        let sphere = match sphere {
+            Some(sphere) => match sphere.get::<Option<f32>>("radius")? {
                 Some(radius) => Some(ModelSphere {
-                    center: [row.get(10)?, row.get(11)?, row.get(12)?],
+                    center: [
+                        sphere.get("center_x")?,
+                        sphere.get("center_y")?,
+                        sphere.get("center_z")?,
+                    ],
                     radius,
                 }),
                 None => None,
-            }
-            .filter(|sphere| sphere.valid() && sphere.radius > 0.0);
-            Ok((
-                row.get(0)?,
-                ReferenceRule {
-                    rule,
-                    sphere,
-                    placed,
-                },
-            ))
-        })?
-        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+            },
+            None => None,
+        }
+        .filter(|sphere| sphere.valid() && sphere.radius > 0.0);
+        rules.insert(
+            id,
+            ReferenceRule {
+                rule,
+                sphere,
+                placed,
+            },
+        );
+    }
     Ok(Some(Assignments {
         complete,
         masters,
@@ -366,7 +389,7 @@ mod tests {
     fn gallows_rock_seam_model_owners() {
         let database = std::env::var_os("MUDCRAB_SEAM_DATABASE").unwrap();
         let db = shared::database::open_read_only(database).unwrap();
-        let graph = super::super::load_room_graph(&db, 86643).unwrap();
+        let graph = super::super::load_room_graph(&crate::test_tables(&db), 86643).unwrap();
         let authored = graph.authored.as_ref().unwrap();
         let owner = graph
             .rooms

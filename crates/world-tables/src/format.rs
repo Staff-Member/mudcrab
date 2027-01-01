@@ -8,9 +8,12 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const MAGIC: [u8; 8] = *b"MCWORLD\0";
 /// Raise this with every change of the layout.
-pub(crate) const VERSION: u32 = 1;
-/// The magic, the version, four unused bytes, and the start and length of the contents.
-pub(crate) const HEADER: usize = 32;
+pub(crate) const VERSION: u32 = 2;
+/// The magic, the version, four unused bytes, the start and length of the contents, and the mark of
+/// the source.
+pub(crate) const HEADER: usize = 56;
+/// Where the mark of the source is.
+pub(crate) const SOURCE: usize = 32;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Contents {
@@ -80,6 +83,7 @@ pub(crate) enum Store {
 pub(crate) const KIND_INTEGER: u8 = 1;
 pub(crate) const KIND_REAL: u8 = 2;
 pub(crate) const KIND_TEXT: u8 = 3;
+#[cfg(feature = "sqlite")]
 pub(crate) const KIND_BLOB: u8 = 4;
 
 fn array<const N: usize>(bytes: &[u8], at: usize) -> [u8; N] {

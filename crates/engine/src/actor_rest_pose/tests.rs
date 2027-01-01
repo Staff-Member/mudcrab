@@ -1,5 +1,6 @@
 use super::*;
 use crate::actors::{ActorResolution, ActorSex};
+use rusqlite::Connection;
 use shared::records::ArchivedSubRecord;
 use std::f32::consts::FRAC_PI_2;
 
@@ -133,7 +134,7 @@ fn only_actors_that_start_dead_have_a_pose() {
             )
             .unwrap();
     }
-    let poses = RestPoses::read(&connection).unwrap();
+    let poses = RestPoses::read(&crate::test_tables(&connection)).unwrap();
     assert_eq!(poses.corpses.into_keys().collect::<Vec<_>>(), [CORPSE]);
     assert_eq!(poses.skeletons[&7], "actors/bear/x.nif");
 
@@ -141,7 +142,7 @@ fn only_actors_that_start_dead_have_a_pose() {
     connection
         .execute_batch("DROP TABLE race_animation_sources")
         .unwrap();
-    let poses = RestPoses::read(&connection).unwrap();
+    let poses = RestPoses::read(&crate::test_tables(&connection)).unwrap();
     assert!(poses.corpses.contains_key(&CORPSE) && poses.skeletons.is_empty());
 }
 

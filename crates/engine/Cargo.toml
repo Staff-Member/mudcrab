@@ -6,12 +6,16 @@ license.workspace = true
 
 [features]
 collision-measure = []
+# The world that `--streaming-fixture` makes for itself, the way the converter makes one. For checks only:
+# it brings SQLite back into the build.
+streaming-fixture = ["dep:rusqlite", "world-data/sqlite"]
 # Opt-in Tracy zones: Bevy's per-system spans plus `perf_span!`. See docs/contributing/native-profiling.md.
 tracy = ["bevy/trace_tracy", "dep:tracy-client"]
 
 [dependencies]
-shared = { path = "../shared" }
-world-data = { path = "../world-data" }
+# Without SQLite: the game reads packed files only. `tests/no_sqlite.rs` keeps it so.
+shared = { path = "../shared", default-features = false }
+world-data = { path = "../world-data", default-features = false }
 ai-rules = { path = "../ai-rules" }
 animation-rules = { path = "../animation-rules" }
 game-files = { path = "../game-files" }
@@ -23,8 +27,8 @@ wgpu = { version = "=29.0.4", default-features = false }
 bytemuck = { version = "1", features = ["derive"] }
 bevy_rapier3d = { version = "0.36.0", default-features = false, features = ["dim3", "debug-render-3d"] }
 mlua.workspace = true
-rusqlite.workspace = true
 rkyv.workspace = true
+rusqlite = { workspace = true, optional = true }
 memmap2.workspace = true
 color-eyre.workspace = true
 crossbeam-channel.workspace = true
@@ -57,6 +61,11 @@ windows = { version = "0.62.2", features = ["Win32_Media_MediaFoundation", "Win3
 windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+# Tests write small worlds as databases, and pack them in memory.
+rusqlite.workspace = true
+world-data = { path = "../world-data" }
+world-tables = { path = "../world-tables", features = ["sqlite"] }
+shared = { path = "../shared" }
 flate2 = "1"
 tempfile = "3.20"
 # Used only by examples/model_inspector_export (the inspector GIF encoder), not by the engine.

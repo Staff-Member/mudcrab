@@ -41,7 +41,6 @@ use color_eyre::{
     Result,
     eyre::{WrapErr, bail, ensure},
 };
-use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -341,17 +340,12 @@ impl RouteGround {
         database_path: &Path,
         cache: &CellCache,
     ) -> Result<Self> {
-        let connection = shared::database::open_read_only(database_path)
+        let tables = world_data::tables::open(database_path)
             .wrap_err_with(|| format!("failed to open {}", database_path.display()))?;
         let mut cells = HashMap::new();
         for grid in route_cells(plan) {
-            let cell_id = connection
-                .query_row(
-                    crate::world::database::EXTERIOR_CELL_ID_SQL,
-                    params![worldspace_id, grid.0, grid.1],
-                    |row| row.get::<_, u32>(0),
-                )
-                .optional()?;
+            let cell_id =
+                world_data::areas::exterior_cell_id_at(&tables, worldspace_id, grid.0, grid.1)?;
             if let Some(terrain) = cell_id.and_then(|cell_id| cache.terrain(cell_id))
                 && usize::from(terrain.width) == TERRAIN_SAMPLES
                 && usize::from(terrain.height) == TERRAIN_SAMPLES

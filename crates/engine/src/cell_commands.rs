@@ -12,7 +12,8 @@
 //! ([`crate::door_crossing`]), which switches the space behind black.
 
 use bevy::prelude::*;
-use rusqlite::{Connection, OptionalExtension, params};
+use std::sync::Arc;
+use world_data::tables::{Result as TableResult, WorldTables};
 
 use crate::{
     config::EngineConfig,
@@ -38,8 +39,8 @@ fn center_on_exterior_command() -> ConsoleCommand {
         help: "move the player to exterior cell x y of the current worldspace",
         handler: Box::new(|world, args| {
             let (grid_x, grid_y) = parse_grid_args(args)?;
-            let (worldspace_id, connection) = open_world(world)?;
-            let cell_id = find_exterior_cell(&connection, worldspace_id, grid_x, grid_y)?
+            let (worldspace_id, tables) = open_world(world)?;
+            let cell_id = find_exterior_cell(&tables, worldspace_id, grid_x, grid_y)?
                 .ok_or_else(|| format!("no exterior cell at {grid_x} {grid_y}"))?;
             teleport_to_cell(world, cell_id, grid_x, grid_y, worldspace_id)?;
             Ok(format!("moved to exterior cell {grid_x} {grid_y}"))
@@ -55,11 +56,11 @@ fn center_on_cell_command() -> ConsoleCommand {
         help: "move the player to a cell by editor id",
         handler: Box::new(|world, args| {
             let name = parse_cell_name(args)?;
-            let (worldspace_id, connection) = open_world(world)?;
-            let cell = find_cell_by_editor_id(&connection, name, worldspace_id)?
+            let (worldspace_id, tables) = open_world(world)?;
+            let cell = find_cell_by_editor_id(&tables, name, worldspace_id)?
                 .ok_or_else(|| format!("no cell named {name}"))?;
             let Some(worldspace_id) = cell.worldspace_id else {
-                let destination = interior_arrival(&connection, cell.id)?.ok_or_else(|| {
+                let destination = interior_arrival(&tables, cell.id)?.ok_or_else(|| {
                     format!("no load door leads into {name}, so it has no known place to stand")
                 })?;
                 travel_through(world, LoadDoor::unplaced(destination, name))?;
@@ -71,7 +72,7 @@ fn center_on_cell_command() -> ConsoleCommand {
             // Read the height from the cell streaming would load at that square, which is the
             // named cell unless the database holds two cells for it.
             let cell_id =
-                find_exterior_cell(&connection, worldspace_id, grid_x, grid_y)?.unwrap_or(cell.id);
+                find_exterior_cell(&tables, worldspace_id, grid_x, grid_y)?.unwrap_or(cell.id);
             teleport_to_cell(world, cell_id, grid_x, grid_y, worldspace_id)?;
             Ok(format!("moved to {name} (exterior cell {grid_x} {grid_y})"))
         }),
@@ -112,86 +113,91 @@ pub struct CellRow {
 /// a grid, then one that is not an exterior without a grid (no place to go), then the lowest id,
 /// so the answer is stable.
 pub fn find_cell_by_editor_id(
-    connection: &Connection,
+    tables: &WorldTables,
     name: &str,
     streaming_worldspace: u32,
 ) -> Result<Option<CellRow>, String> {
-    connection
-        .query_row(
-            "SELECT id, worldspace_id, grid_x, grid_y FROM cells \
-             WHERE interior_name = ?1 COLLATE NOCASE \
-             ORDER BY (worldspace_id IS ?2 AND grid_x IS NOT NULL AND grid_y IS NOT NULL) DESC, \
-                      worldspace_id IS ?2 DESC, \
-                      (worldspace_id IS NOT NULL AND (grid_x IS NULL OR grid_y IS NULL)), id LIMIT 1",
-            params![name, streaming_worldspace],
-            |row| {
-                let grid_x: Option<i32> = row.get(2)?;
-                let grid_y: Option<i32> = row.get(3)?;
-                Ok(CellRow {
-                    id: row.get(0)?,
-                    worldspace_id: row.get(1)?,
-                    grid: grid_x.zip(grid_y),
-                })
-            },
-        )
-        .optional()
-        .map_err(|e| format!("world database query failed: {e}"))
+    let read = || -> TableResult<_> {
+        let cells = tables.table("cells")?;
+        let found = cells.read("interior_name, id, worldspace_id, grid_x, grid_y", |row| {
+            if !row
+                .get::<Option<&str>>(0)?
+                .is_some_and(|known| known.eq_ignore_ascii_case(name))
+            {
+                return Ok(None);
+            }
+            let (x, y): (Option<i32>, Option<i32>) = (row.get(3)?, row.get(4)?);
+            Ok(Some(CellRow {
+                id: row.get(1)?,
+                worldspace_id: row.get(2)?,
+                grid: x.zip(y),
+            }))
+        })?;
+        Ok(found.into_iter().flatten().min_by_key(|cell| {
+            let here = cell.worldspace_id == Some(streaming_worldspace);
+            (
+                !(here && cell.grid.is_some()),
+                !here,
+                cell.worldspace_id.is_some() && cell.grid.is_none(),
+                cell.id,
+            )
+        }))
+    };
+    read().map_err(|e| format!("world database query failed: {e}"))
 }
 
 /// The exterior cell at this grid square of this worldspace, using the streaming plugin's query.
 pub fn find_exterior_cell(
-    connection: &Connection,
+    tables: &WorldTables,
     worldspace_id: u32,
     grid_x: i32,
     grid_y: i32,
 ) -> Result<Option<u32>, String> {
-    connection
-        .query_row(
-            crate::world::database::EXTERIOR_CELL_ID_SQL,
-            params![worldspace_id, grid_x, grid_y],
-            |row| row.get(0),
-        )
-        .optional()
+    world_data::areas::exterior_cell_id_at(tables, worldspace_id, grid_x, grid_y)
         .map_err(|e| format!("world database query failed: {e}"))
 }
 
 /// Where the player arrives in this interior: the arrival point of a load door that leads into it,
 /// the door with the lowest id for a stable answer.
 pub fn interior_arrival(
-    connection: &Connection,
+    tables: &WorldTables,
     cell_id: u32,
 ) -> Result<Option<DoorDestination>, String> {
-    connection
-        .query_row(
-            "SELECT destination_ref_id, pos_x, pos_y, pos_z, rot_x, rot_y, rot_z FROM door_links \
-             WHERE destination_cell_id = ?1 ORDER BY ref_id LIMIT 1",
-            params![cell_id],
-            |row| {
-                Ok(DoorDestination::interior(
-                    cell_id,
-                    row.get(0)?,
-                    [row.get(1)?, row.get(2)?, row.get(3)?],
-                    [row.get(4)?, row.get(5)?, row.get(6)?],
-                ))
-            },
-        )
-        .optional()
-        .map_err(|e| format!("world database query failed: {e}"))
+    let read = || -> TableResult<_> {
+        let links = tables.table("door_links")?;
+        let mut first: Option<(u32, _)> = None;
+        for row in links.rows_where("destination_cell_id", cell_id)? {
+            let door: u32 = row.get("ref_id")?;
+            if first.is_none_or(|(known, _)| door < known) {
+                first = Some((door, row));
+            }
+        }
+        let Some((_, row)) = first else {
+            return Ok(None);
+        };
+        Ok(Some(DoorDestination::interior(
+            cell_id,
+            row.get("destination_ref_id")?,
+            [row.get("pos_x")?, row.get("pos_y")?, row.get("pos_z")?],
+            [row.get("rot_x")?, row.get("rot_y")?, row.get("rot_z")?],
+        )))
+    };
+    read().map_err(|e| format!("world database query failed: {e}"))
 }
 
 /// The worldspace the player is in, or left to enter an interior, and the world database.
-fn open_world(world: &World) -> Result<(u32, Connection), String> {
+fn open_world(world: &World) -> Result<(u32, Arc<WorldTables>), String> {
     let config = world
         .get_resource::<EngineConfig>()
         .ok_or("no world is loaded in this run")?;
     let path = config.assets_dir.join("skyrim_world.db");
-    let connection = shared::database::open_read_only(&path)
-        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let tables = world_data::tables::open(&path)
+        .map_err(|e| format!("cannot open {}: {e:#}", path.display()))?;
     let configured = config.worldspace_id;
     let worldspace_id = world
         .get_resource::<ActiveSpace>()
         .map_or(configured, |space| space.exterior_worldspace(configured));
-    Ok((worldspace_id, connection))
+    Ok((worldspace_id, tables))
 }
 
 /// Render-space feet position for the centre of grid square `grid` at `ground`.
@@ -288,6 +294,7 @@ mod tests {
         sky::CameraSpace,
         world::components::StreamingCamera,
     };
+    use rusqlite::{Connection, params};
 
     fn database() -> tempfile::TempDir {
         let directory = tempfile::tempdir().unwrap();
@@ -363,7 +370,7 @@ mod tests {
     fn editor_id_lookup_ignores_case_and_reports_unknown_names() {
         let directory = database();
         let connection = connection(&directory);
-        let row = find_cell_by_editor_id(&connection, "rIvErWoOd", 60)
+        let row = find_cell_by_editor_id(&crate::test_tables(&connection), "rIvErWoOd", 60)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -375,28 +382,31 @@ mod tests {
             }
         );
         assert_eq!(
-            find_cell_by_editor_id(&connection, "riverwood", 61)
+            find_cell_by_editor_id(&crate::test_tables(&connection), "riverwood", 61)
                 .unwrap()
                 .map(|row| row.id),
             Some(0),
             "the other worldspace's Riverwood when that one streams"
         );
         assert_eq!(
-            find_cell_by_editor_id(&connection, "Nowhere", 60).unwrap(),
+            find_cell_by_editor_id(&crate::test_tables(&connection), "Nowhere", 60).unwrap(),
             None
         );
         assert_eq!(
-            find_exterior_cell(&connection, 60, 5, -12).unwrap(),
+            find_exterior_cell(&crate::test_tables(&connection), 60, 5, -12).unwrap(),
             Some(2)
         );
-        assert_eq!(find_exterior_cell(&connection, 60, 99, 99).unwrap(), None);
+        assert_eq!(
+            find_exterior_cell(&crate::test_tables(&connection), 60, 99, 99).unwrap(),
+            None
+        );
     }
 
     #[test]
     fn a_shared_name_prefers_the_streaming_worldspaces_cell_with_a_grid() {
         let directory = database();
         let connection = connection(&directory);
-        let row = find_cell_by_editor_id(&connection, "SharedName", 60)
+        let row = find_cell_by_editor_id(&crate::test_tables(&connection), "SharedName", 60)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -410,13 +420,18 @@ mod tests {
     fn an_interior_is_entered_where_its_lowest_load_door_leads() {
         let directory = database();
         let connection = connection(&directory);
-        let arrival = interior_arrival(&connection, 9).unwrap().unwrap();
+        let arrival = interior_arrival(&crate::test_tables(&connection), 9)
+            .unwrap()
+            .unwrap();
         assert_eq!(arrival.destination_ref_id, 30);
         assert_eq!(arrival.interior_cell_id, Some(9));
         assert_eq!(arrival.worldspace_id, None);
         assert_eq!(arrival.arrival_position, [10.0, 20.0, 30.0]);
         assert_eq!(arrival.arrival_rotation, [0.0, 0.0, 1.5]);
-        assert_eq!(interior_arrival(&connection, 3).unwrap(), None);
+        assert_eq!(
+            interior_arrival(&crate::test_tables(&connection), 3).unwrap(),
+            None
+        );
     }
 
     /// Expected values are written out from the engine's convention: the origin cell's centre is

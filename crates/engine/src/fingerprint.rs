@@ -235,7 +235,7 @@ impl RunFingerprint {
 /// than a made-up one.
 fn opened_world_database_schema(config: &EngineConfig) -> Option<u32> {
     let path = config.assets_dir.join("skyrim_world.db");
-    match shared::world_assets::validate_world_database(&path) {
+    match world_data::assets::validate_world_database(&path) {
         Ok(version) => Some(version),
         Err(error) => {
             warn!(%error, "could not read the world database schema for the run fingerprint");

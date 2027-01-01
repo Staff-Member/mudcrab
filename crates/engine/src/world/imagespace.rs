@@ -8,10 +8,10 @@ use color_eyre::{
     Result,
     eyre::{WrapErr, bail, ensure, eyre},
 };
-use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use shared::records::ArchivedRecordData;
 use std::path::Path;
+use world_data::{assets::plugins_with_priority, tables::WorldTables};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -123,24 +123,19 @@ struct Record {
 
 /// Load one explicitly selected IMGS, optionally following a WTHR authored slot.
 ///
-/// `db_path` names the SQLite file, not the converted asset directory. Unrelated
+/// `db_path` names the world database, whose packed tables lie beside it, not the converted asset directory. Unrelated
 /// records are never decoded, so unsupported records elsewhere do not block use.
 pub fn load_image_space(
     db_path: &Path,
     selection: ImageSpaceSelection,
 ) -> Result<LoadedImageSpace> {
-    shared::world_assets::validate_world_database(db_path)?;
-    let connection = shared::database::open_read_only(db_path)
+    world_data::assets::validate_world_database(db_path)?;
+    let tables = world_data::tables::open(db_path)
         .wrap_err_with(|| format!("failed to open image-space database {}", db_path.display()))?;
-    // Keep weather links, the selected record, and winner metadata in one read
-    // snapshot if another process publishes changes while this lookup runs.
-    let snapshot = connection
-        .unchecked_transaction()
-        .wrap_err("cannot start image-space read snapshot")?;
     let (form_id, source_weather) = match selection {
         ImageSpaceSelection::Direct(form_id) => (form_id, None),
         ImageSpaceSelection::Weather { form_id, slot } => {
-            let weather = read_record(&snapshot, form_id, "WTHR")?;
+            let weather = read_record(&tables, form_id, "WTHR")?;
             let links = required_block(&weather, b"IMSP", 16)?;
             let offset = slot.index() * 4;
             let image_space_id = u32::from_le_bytes(links[offset..offset + 4].try_into()?);
@@ -149,7 +144,7 @@ pub fn load_image_space(
                 "WTHR {form_id:08X} has no image space for authored {} slot",
                 slot.name()
             );
-            ensure_identity_weather_link(&snapshot, &weather, image_space_id)?;
+            ensure_identity_weather_link(&tables, &weather, image_space_id)?;
             let source = ImageSpaceWeatherSource {
                 form_id,
                 editor_id: editor_id(&weather)?,
@@ -159,7 +154,7 @@ pub fn load_image_space(
             (image_space_id, Some(source))
         }
     };
-    let record = read_record(&snapshot, form_id, "IMGS")?;
+    let record = read_record(&tables, form_id, "IMGS")?;
     if block(&record, b"ENAM")?.is_some() {
         bail!(
             "IMGS {form_id:08X} uses unsupported legacy ENAM image-space layout; it is not HNAM/CNAM/TNAM"
@@ -199,7 +194,7 @@ pub fn load_image_space(
 }
 
 fn ensure_identity_weather_link(
-    connection: &Connection,
+    tables: &WorldTables,
     weather: &Record,
     image_space_id: u32,
 ) -> Result<()> {
@@ -212,8 +207,8 @@ fn ensure_identity_weather_link(
     let candidates_are_identity =
         weather.form_id >> 24 == 0 && image_space_id >> 24 == 0 && weather.load_order <= 1;
     let identities_match = candidates_are_identity
-        && origin_priority(connection, weather.form_id)? == Some(0)
-        && origin_priority(connection, image_space_id)? == Some(0);
+        && origin_priority(tables, weather.form_id)? == Some(0)
+        && origin_priority(tables, image_space_id)? == Some(0);
     ensure!(
         identities_match,
         "WTHR {:08X} at winning priority {} has unverified IMSP link normalization for {image_space_id:08X}; older archives may store file-relative IDs. Authored weather lookup currently requires slot-zero base-plugin forms and winner priority 0 or 1 with matching origin metadata; select the canonical IMGS directly for other cases",
@@ -223,16 +218,23 @@ fn ensure_identity_weather_link(
     Ok(())
 }
 
-fn origin_priority(connection: &Connection, form_id: u32) -> Result<Option<u32>> {
-    let mut statement = connection
-        .prepare(
-            "SELECT p.priority FROM formid_map f JOIN plugins p \
-             ON p.name=f.plugin_name COLLATE NOCASE WHERE f.form_id=?1",
-        )
-        .wrap_err("cannot verify IMSP link origins; select the canonical IMGS directly")?;
-    let priorities = statement
-        .query_map([form_id], |row| row.get::<_, u32>(0))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+fn origin_priority(tables: &WorldTables, form_id: u32) -> Result<Option<u32>> {
+    let read = || -> world_data::tables::Result<Vec<u32>> {
+        let forms = tables.table("formid_map")?;
+        let plugins = tables.table("plugins")?;
+        let mut priorities = Vec::new();
+        for form in forms.rows_where("form_id", form_id)? {
+            let origin: &str = form.get("plugin_name")?;
+            for plugin in plugins.rows() {
+                if plugin.get::<&str>("name")?.eq_ignore_ascii_case(origin) {
+                    priorities.push(plugin.get("priority")?);
+                }
+            }
+        }
+        Ok(priorities)
+    };
+    let priorities =
+        read().wrap_err("cannot verify IMSP link origins; select the canonical IMGS directly")?;
     ensure!(
         priorities.len() <= 1,
         "record {form_id:08X} has ambiguous origin metadata for IMSP lookup; select the canonical IMGS directly"
@@ -240,15 +242,18 @@ fn origin_priority(connection: &Connection, form_id: u32) -> Result<Option<u32>>
     Ok(priorities.into_iter().next())
 }
 
-fn read_record(connection: &Connection, form_id: u32, expected_type: &str) -> Result<Record> {
-    let row: Option<(String, u32, Vec<u8>)> = connection
-        .query_row(
-            "SELECT record_type,load_order,data FROM records WHERE form_id=?1",
-            [form_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()
-        .wrap_err_with(|| format!("cannot read canonical record {form_id:08X}"))?;
+fn read_record(tables: &WorldTables, form_id: u32, expected_type: &str) -> Result<Record> {
+    let read = || -> world_data::tables::Result<Option<(&str, u32, &[u8])>> {
+        let Some(row) = tables.table("records")?.first("form_id", form_id)? else {
+            return Ok(None);
+        };
+        Ok(Some((
+            row.get("record_type")?,
+            row.get("load_order")?,
+            row.get("data")?,
+        )))
+    };
+    let row = read().wrap_err_with(|| format!("cannot read canonical record {form_id:08X}"))?;
     let (record_type, load_order, bytes) = row.ok_or_else(|| {
         eyre!("selected {expected_type} {form_id:08X} is absent from canonical records")
     })?;
@@ -256,18 +261,14 @@ fn read_record(connection: &Connection, form_id: u32, expected_type: &str) -> Re
         record_type == expected_type,
         "record {form_id:08X} is {record_type}, expected {expected_type}"
     );
-    // SQLite returns a Vec<u8> without an archive-alignment guarantee. Copy into
-    // aligned storage before checked rkyv validation/deserialization.
+    // The data of a column can start anywhere in the file. Copy it into aligned storage before
+    // checked rkyv validation/deserialization.
     let mut aligned = rkyv::util::AlignedVec::<16>::with_capacity(bytes.len());
-    aligned.extend_from_slice(&bytes);
+    aligned.extend_from_slice(bytes);
     let data = rkyv::from_bytes::<ArchivedRecordData, rkyv::rancor::Error>(&aligned)
         .wrap_err_with(|| format!("invalid canonical archive for {expected_type} {form_id:08X}"))?;
-    let mut query = connection
-        .prepare("SELECT name FROM plugins WHERE priority=?1")
+    let plugins = plugins_with_priority(tables, load_order)
         .wrap_err("cannot resolve winning plugin metadata")?;
-    let plugins = query
-        .query_map([load_order], |row| row.get::<_, String>(0))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
     ensure!(
         plugins.len() <= 1,
         "record {form_id:08X} winning priority {load_order} matches multiple plugins"
@@ -346,6 +347,7 @@ fn editor_id(record: &Record) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
     use shared::records::ArchivedSubRecord;
     use tempfile::TempDir;
 

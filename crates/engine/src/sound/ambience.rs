@@ -24,12 +24,12 @@ use game_files::{
     plugin::{Plugins, Record, fields},
     sounds::{SoundFiles, Sounds},
 };
-use rusqlite::{Connection, OpenFlags};
 use shared::coordinates::creation_to_runtime_vector;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt::{self, Display},
 };
+use world_data::tables::{Result as TableResult, WorldTables};
 
 /// Seconds between two looks at what should sound.
 const LOOK: f32 = 0.25;
@@ -145,9 +145,9 @@ impl Library {
                 warn!("the sound record {id:08X} is not understood: {error:#}");
             }
         }
-        let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        library.read_places(&connection)?;
-        match Land::open(connection) {
+        let tables = world_data::tables::open(&database)?;
+        library.read_places(&tables)?;
+        match Land::open(tables) {
             Ok(land) => library.land = land,
             Err(error) => warn!("all land sounds like dirt: {error:#}"),
         }
@@ -241,81 +241,115 @@ impl Library {
         Ok(())
     }
 
-    fn read_places(&mut self, connection: &Connection) -> Result<()> {
-        let cell = |id: u32, world: Option<u32>, x: Option<i32>, y: Option<i32>| match world {
-            Some(world) => Some(Cell::Square(world, x?, y?)),
-            None => Some(Cell::Building(id)),
-        };
-        let mut rows = connection.prepare(
-            "SELECT c.id, c.worldspace_id, c.grid_x, c.grid_y, e.acoustic_space_id
-             FROM cells c JOIN cell_environment e ON e.cell_id = c.id
-             WHERE e.acoustic_space_id IS NOT NULL",
-        )?;
-        let mut rows = rows.query([])?;
-        while let Some(row) = rows.next()? {
-            if let Some(cell) = cell(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?) {
-                self.cells.entry(cell).or_default().0 = row.get(4)?;
+    fn read_places(&mut self, tables: &WorldTables) -> TableResult<()> {
+        // A cell of a world without a square is nowhere.
+        let cells: HashMap<u32, Cell> = tables
+            .table("cells")?
+            .read("id, worldspace_id, grid_x, grid_y", |row| {
+                let id: u32 = row.get(0)?;
+                let world: Option<u32> = row.get(1)?;
+                let (x, y): (Option<i32>, Option<i32>) = (row.get(2)?, row.get(3)?);
+                Ok(match world {
+                    Some(world) => x.zip(y).map(|(x, y)| (id, Cell::Square(world, x, y))),
+                    None => Some((id, Cell::Building(id))),
+                })
+            })?
+            .into_iter()
+            .flatten()
+            .collect();
+        for (id, room, music) in tables.table("cell_environment")?.read(
+            "cell_id, acoustic_space_id, music_id",
+            |row| {
+                let music: Option<u32> = row.get(2)?;
+                Ok((
+                    row.get::<u32>(0)?,
+                    row.get::<Option<u32>>(1)?,
+                    music.filter(|id| *id != 0),
+                ))
+            },
+        )? {
+            let Some(&cell) = cells.get(&id) else {
+                continue;
+            };
+            if room.is_some() {
+                self.cells.entry(cell).or_default().0 = room;
+            }
+            if let Some(music) = music {
+                self.cell_music.insert(cell, music);
             }
         }
-        let mut rows = connection.prepare(
-            "SELECT c.id, c.worldspace_id, c.grid_x, c.grid_y, r.region_id
-             FROM cells c JOIN cell_regions r ON r.cell_id = c.id",
-        )?;
-        let mut rows = rows.query([])?;
-        while let Some(row) = rows.next()? {
-            let region = row.get(4)?;
+        for (id, region) in tables
+            .table("cell_regions")?
+            .read("cell_id, region_id", |row| {
+                Ok((row.get::<u32>(0)?, row.get::<u32>(1)?))
+            })?
+        {
             if self.regions.contains_key(&region)
-                && let Some(cell) = cell(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)
+                && let Some(&cell) = cells.get(&id)
             {
                 self.cells.entry(cell).or_default().1.push(region);
             }
         }
-        let mut rows = connection.prepare(
-            "SELECT c.id, c.worldspace_id, c.grid_x, c.grid_y, e.music_id
-             FROM cells c JOIN cell_environment e ON e.cell_id = c.id
-             WHERE e.music_id IS NOT NULL AND e.music_id != 0",
-        )?;
-        let mut rows = rows.query([])?;
-        while let Some(row) = rows.next()? {
-            if let Some(cell) = cell(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?) {
-                self.cell_music.insert(cell, row.get(4)?);
+        for (world, music) in tables
+            .table("worldspace_environment")?
+            .read("worldspace_id, music_id", |row| {
+                Ok((row.get(0)?, row.get::<Option<u32>>(1)?))
+            })?
+        {
+            if let Some(music) = music.filter(|id| *id != 0) {
+                self.world_music.insert(world, music);
             }
-        }
-        let mut rows = connection.prepare(
-            "SELECT worldspace_id, music_id FROM worldspace_environment
-             WHERE music_id IS NOT NULL AND music_id != 0",
-        )?;
-        let mut rows = rows.query([])?;
-        while let Some(row) = rows.next()? {
-            self.world_music.insert(row.get(0)?, row.get(1)?);
         }
         // STAND-IN(#891): a reference that scripts let appear or that hangs on another one is
         // taken as its record has it.
-        let mut rows = connection.prepare(
-            "SELECT r.cell_id, r.worldspace_id, r.pos_x, r.pos_y, r.pos_z, r.id, r.base_form_id
-             FROM \"references\" r JOIN records s ON s.form_id = r.base_form_id
-             WHERE s.record_type = 'SOUN' AND r.header_flags & ?1 = 0",
-        )?;
-        let mut rows = rows.query([DISABLED])?;
-        while let Some(row) = rows.next()? {
-            let at: [f32; 3] = [row.get(2)?, row.get(3)?, row.get(4)?];
-            let cell = match row.get(1)? {
+        let markers: HashSet<u32> = tables
+            .table("records")?
+            .rows_where("record_type", "SOUN")?
+            .map(|row| row.get("form_id"))
+            .collect::<TableResult<_>>()?;
+        let references = tables.table("references")?;
+        let columns = [
+            "id",
+            "base_form_id",
+            "header_flags",
+            "worldspace_id",
+            "cell_id",
+            "pos_x",
+            "pos_y",
+            "pos_z",
+        ];
+        let [id, base, flags, world, cell, x, y, z] = references.columns(columns)?;
+        for row in references.rows() {
+            let Some(sound) = row
+                .at::<Option<u32>>(base)?
+                .filter(|base| markers.contains(base))
+            else {
+                continue;
+            };
+            if row
+                .at::<Option<u32>>(flags)?
+                .is_none_or(|flags| flags & DISABLED != 0)
+            {
+                continue;
+            }
+            let at: [f32; 3] = [row.at(x)?, row.at(y)?, row.at(z)?];
+            let cell = match row.at(world)? {
                 Some(world) => square(world, at),
-                None => Cell::Building(row.get(0)?),
+                None => Cell::Building(row.at(cell)?),
             };
             self.placed.entry(cell).or_default().push(Placed {
-                reference: row.get(5)?,
-                sound: row.get(6)?,
+                reference: row.at(id)?,
+                sound,
                 at,
             });
         }
-        let mut rows = connection.prepare(
-            "SELECT r.id, r.base_form_id
-             FROM door_links d JOIN \"references\" r ON r.id = d.ref_id",
-        )?;
-        let mut rows = rows.query([])?;
-        while let Some(row) = rows.next()? {
-            self.gates.insert(row.get(0)?, row.get(1)?);
+        for door in tables
+            .table("door_links")?
+            .read("ref_id", |row| row.get::<u32>(0))?
+        {
+            if let Some(row) = references.first("id", door)? {
+                self.gates.insert(door, row.at(base)?);
+            }
         }
         Ok(())
     }

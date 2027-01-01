@@ -12,7 +12,7 @@
           "path": "crates/converter/src/esm/exporter.rs"
         },
         {
-          "anchor": "SELECT record_type,load_order,data FROM records WHERE form_id=?1",
+          "anchor": "fn read_record(tables: &WorldTables, form_id: u32, expected_type: &str)",
           "path": "crates/engine/src/world/imagespace.rs"
         }
       ],
@@ -259,7 +259,7 @@
           "path": "crates/converter/src/esm/exporter.rs"
         },
         {
-          "anchor": "SELECT record_type,load_order,data FROM records WHERE form_id=?1",
+          "anchor": "fn read_record(tables: &WorldTables, form_id: u32, expected_type: &str)",
           "path": "crates/engine/src/world/imagespace.rs"
         }
       ],
@@ -466,7 +466,7 @@
           "path": "crates/converter/src/esm/exporter.rs"
         },
         {
-          "anchor": "load_race_movement_type(conn, run_link",
+          "anchor": "load_race_movement_type(tables, run_link",
           "path": "crates/engine/src/physics.rs"
         }
       ],
@@ -482,7 +482,7 @@
       ],
       "sink": [
         {
-          "anchor": "load_race_movement_type(conn, run_link",
+          "anchor": "load_race_movement_type(tables, run_link",
           "path": "crates/engine/src/physics.rs"
         }
       ],
@@ -508,7 +508,7 @@
           "path": "crates/converter/src/esm/exporter.rs"
         },
         {
-          "anchor": "load_race_movement_type(conn, walk_link",
+          "anchor": "load_race_movement_type(tables, walk_link",
           "path": "crates/engine/src/physics.rs"
         }
       ],
@@ -524,7 +524,7 @@
       ],
       "sink": [
         {
-          "anchor": "load_race_movement_type(conn, walk_link",
+          "anchor": "load_race_movement_type(tables, walk_link",
           "path": "crates/engine/src/physics.rs"
         }
       ],
@@ -550,11 +550,11 @@
           "path": "crates/converter/src/esm/exporter.rs"
         },
         {
-          "anchor": "SELECT record_type,load_order,data FROM records WHERE form_id=?1",
+          "anchor": "fn read_record(tables: &WorldTables, form_id: u32, expected_type: &str)",
           "path": "crates/engine/src/world/imagespace.rs"
         },
         {
-          "anchor": "SELECT record_type,load_order,data FROM records WHERE form_id=?1",
+          "anchor": ".and_then(|records| records.only(\"form_id\", id))",
           "path": "crates/engine/src/physics.rs"
         }
       ],

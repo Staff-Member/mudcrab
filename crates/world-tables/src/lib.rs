@@ -10,11 +10,13 @@
 #[cfg(feature = "sqlite")]
 pub mod export;
 mod format;
+mod picked;
 mod value;
 
 use format::{Contents, TableEntry};
 use std::{cmp::Ordering, collections::HashMap, fmt, fs::File, io, ops::Range, path::Path};
 
+pub use picked::Picked;
 pub use value::{FromValue, Value};
 
 /// Why the file or a value in it cannot be used.
@@ -64,6 +66,9 @@ impl From<io::Error> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Tells from which data a file was made. Whoever writes the file decides what it holds.
+pub type Source = [u8; 24];
 
 enum Bytes {
     Mapped(memmap2::Mmap),
@@ -117,6 +122,13 @@ impl WorldTables {
         Ok(Self { bytes, tables })
     }
 
+    /// The mark that the writer put into the file.
+    pub fn source(&self) -> Source {
+        let mut source = [0; 24];
+        source.copy_from_slice(&self.bytes[format::SOURCE..format::SOURCE + 24]);
+        source
+    }
+
     pub fn has_table(&self, name: &str) -> bool {
         self.tables.contains_key(name)
     }
@@ -127,19 +139,21 @@ impl WorldTables {
             .is_some_and(|table| table.columns.iter().any(|entry| entry.name == column))
     }
 
+    /// A table that older data may lack.
+    pub fn optional(&self, name: &str) -> Option<Table<'_>> {
+        self.tables.get(name).map(|entry| Table {
+            bytes: &self.bytes,
+            entry,
+        })
+    }
+
     pub fn table_names(&self) -> impl Iterator<Item = &str> {
         self.tables.keys().map(String::as_str)
     }
 
     pub fn table(&self, name: &str) -> Result<Table<'_>> {
-        let entry = self
-            .tables
-            .get(name)
-            .ok_or_else(|| Error::NoTable(name.to_owned()))?;
-        Ok(Table {
-            bytes: &self.bytes,
-            entry,
-        })
+        self.optional(name)
+            .ok_or_else(|| Error::NoTable(name.to_owned()))
     }
 }
 
@@ -165,6 +179,10 @@ impl<'a> Table<'a> {
 
     pub fn column_names(&self) -> impl Iterator<Item = &'a str> {
         self.entry.columns.iter().map(|column| column.name.as_str())
+    }
+
+    pub fn has_column(&self, name: &str) -> bool {
+        self.entry.columns.iter().any(|column| column.name == name)
     }
 
     pub fn column(&self, name: &str) -> Result<ColumnIndex> {
@@ -203,6 +221,22 @@ impl<'a> Table<'a> {
         Ok(self.search(order, &places[..key.len()], key, |_| Ordering::Equal))
     }
 
+    /// The rows whose `column` equals `key`. Where no order begins with the column, the whole table
+    /// is read, so this is for small tables and for columns that are known to have an order.
+    pub fn rows_where(
+        &self,
+        column: &str,
+        key: impl Into<Value<'a>>,
+    ) -> Result<impl Iterator<Item = Row<'a>>> {
+        let (key, place) = (key.into(), self.column(column)?);
+        let found = match self.find(&[column], &[key]) {
+            Ok(rows) => rows,
+            Err(_) => self.rows(), // The filter below finds them.
+        };
+        let table = *self;
+        Ok(found.filter(move |row| table.value(row.row, place).compare(&key) == Ordering::Equal))
+    }
+
     /// The rows whose first `columns` equal `key`, and whose next one is in `from..to`.
     pub fn find_range(
         &self,
@@ -227,7 +261,7 @@ impl<'a> Table<'a> {
 
     /// The first row whose `column` equals `key`.
     pub fn first(&self, column: &str, key: impl Into<Value<'a>>) -> Result<Option<Row<'a>>> {
-        Ok(self.find(&[column], &[key.into()])?.next())
+        Ok(self.rows_where(column, key)?.next())
     }
 
     /// The one row that must be there.
@@ -379,6 +413,10 @@ impl<'a> Row<'a> {
             column: self.table.entry.columns[column.0].name.clone(),
             found: value.describe(),
         })
+    }
+
+    pub fn value_at(&self, column: ColumnIndex) -> Value<'a> {
+        self.table.value(self.row, column)
     }
 
     pub fn value(&self, column: &str) -> Result<Value<'a>> {

@@ -37,9 +37,12 @@ use crate::{
 };
 use bevy::prelude::*;
 use creatures::CREATURES;
-use rusqlite::Connection;
 use shared::records::ArchivedRecordData;
-use std::{collections::HashMap, path::Path, thread::JoinHandle};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    thread::JoinHandle,
+};
 
 /// One order of `XRGD` entries: the biped part number and skeleton bone of each.
 type BoneList = &'static [(u8, &'static str)];
@@ -348,6 +351,8 @@ fn is_list(entries: &[Entry], list: BoneList) -> bool {
 #[derive(Component, Debug, Clone, PartialEq)]
 struct Corpse(Vec<RestPose>);
 
+use world_data::tables::{Result as TableResult, WorldTables};
+
 /// What the pack stores about the placed corpses.
 #[derive(Resource, Debug, Default)]
 struct RestPoses {
@@ -358,47 +363,43 @@ struct RestPoses {
 }
 
 impl RestPoses {
-    fn open(path: &Path) -> rusqlite::Result<Self> {
-        Self::read(&shared::database::open_read_only(path)?)
+    fn open(path: &Path) -> color_eyre::Result<Self> {
+        Ok(Self::read(&*world_data::tables::open(path)?)?)
     }
 
-    fn read(connection: &Connection) -> rusqlite::Result<Self> {
+    fn read(tables: &WorldTables) -> TableResult<Self> {
         // The skeletons of the two sexes lie in directories that sort the same way here. A few races
-        // have none, and an older database lacks the whole table.
-        let known: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
-             WHERE type='table' AND name='race_animation_sources')",
-            [],
-            |row| row.get(0),
-        )?;
-        let skeletons = if known {
-            connection
-                .prepare(
-                    "SELECT race_id, skeleton_nif FROM race_animation_sources \
-                     WHERE skeleton_nif IS NOT NULL ORDER BY sex",
-                )?
-                .query_map([], |row| {
-                    let path: String = row.get(1)?;
-                    Ok((
-                        row.get(0)?,
-                        path.strip_prefix("meshes/").unwrap_or(&path).to_owned(),
-                    ))
-                })?
-                .collect::<rusqlite::Result<_>>()?
-        } else {
-            HashMap::new()
-        };
-        let mut statement = connection.prepare(
-            "SELECT r.id, r.data FROM \"references\" r \
-             JOIN actor_models a ON a.id=r.base_form_id WHERE r.header_flags & ?1",
-        )?;
-        let mut rows = statement.query([ACTOR_STARTS_DEAD])?;
+        // have none, and older data lacks the whole table.
+        let mut skeletons = HashMap::new();
+        if let Some(races) = tables.optional("race_animation_sources") {
+            for row in races.rows_by(&["sex"])? {
+                if let Some(path) = row.get::<Option<&str>>("skeleton_nif")? {
+                    let path = path.strip_prefix("meshes/").unwrap_or(path);
+                    skeletons.insert(row.get("race_id")?, path.to_owned());
+                }
+            }
+        }
+        let actors: HashSet<u32> = tables
+            .table("actor_models")?
+            .read("id", |row| row.get(0))?
+            .into_iter()
+            .collect();
+        let references = tables.table("references")?;
+        let columns = ["id", "base_form_id", "header_flags", "data"];
+        let [id, base, flags, data] = references.columns(columns)?;
         let mut corpses = HashMap::new();
         let mut aligned = rkyv::util::AlignedVec::<16>::new();
-        while let Some(row) = rows.next()? {
+        for row in references.rows() {
+            let dead = row
+                .at::<Option<u32>>(flags)?
+                .is_some_and(|flags| flags & ACTOR_STARTS_DEAD != 0);
+            let base: Option<u32> = if dead { row.at(base)? } else { None };
+            if !base.is_some_and(|base| actors.contains(&base)) {
+                continue;
+            }
             aligned.clear();
-            aligned.extend_from_slice(row.get_ref(1)?.as_blob()?);
-            let reference: u32 = row.get(0)?;
+            aligned.extend_from_slice(row.at(data)?);
+            let reference: u32 = row.at(id)?;
             let record = match rkyv::from_bytes::<ArchivedRecordData, rkyv::rancor::Error>(&aligned)
             {
                 Ok(record) => record,
@@ -444,7 +445,7 @@ impl RestPoses {
 
 /// Reads the poses beside the start of the game: the scan takes about a third of a second.
 #[derive(Resource)]
-struct LoadingRestPoses(Option<JoinHandle<rusqlite::Result<RestPoses>>>);
+struct LoadingRestPoses(Option<JoinHandle<color_eyre::Result<RestPoses>>>);
 
 /// Lays placed corpses down in their authored pose. Register after `EngineConfig` is inserted.
 pub struct ActorRestPosePlugin;

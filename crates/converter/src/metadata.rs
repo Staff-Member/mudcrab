@@ -341,6 +341,7 @@ impl AssetPipeline {
             for name in [
                 world_data::packed::FILE_NAME,
                 world_data::records::FILE_NAME,
+                world_data::tables::FILE_NAME,
             ] {
                 report.artifacts.push(PathBuf::from(name));
             }

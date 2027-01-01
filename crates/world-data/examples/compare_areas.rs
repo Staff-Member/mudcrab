@@ -3,8 +3,8 @@
 use color_eyre::{Result, eyre::ensure};
 use std::{path::PathBuf, time::Instant};
 use world_data::{
-    areas::CellKey,
-    database::{ReferenceQuery, WorldDatabaseFeatures, load_cell, load_large_references},
+    areas::{CellKey, WorldDatabaseFeatures},
+    database::{ReferenceQuery, load_cell, load_large_references},
     packed,
 };
 

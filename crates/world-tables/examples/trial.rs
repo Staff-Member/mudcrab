@@ -8,7 +8,7 @@ fn main() {
     let c = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let t = Instant::now();
     if !std::path::Path::new(&out).exists() {
-        export::export(&c, std::path::Path::new(&out)).unwrap();
+        export::export(&c, std::path::Path::new(&out), [0; 24]).unwrap();
         println!("export {:?}", t.elapsed());
     }
     println!(

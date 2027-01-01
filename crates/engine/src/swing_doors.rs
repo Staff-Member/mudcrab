@@ -29,8 +29,8 @@ use game_files::{
     motion::{Motion, motions},
     source::ArchiveSource,
 };
-use rusqlite::{Connection, OpenFlags};
 use std::{collections::HashMap, fs::File, path::Path, sync::Arc};
+use world_data::tables::{Result as TableResult, WorldTables};
 
 const ARCHIVES: [&str; 2] = ["Skyrim - Meshes0.bsa", "Skyrim - Meshes1.bsa"];
 /// How far the player reaches.
@@ -128,25 +128,51 @@ impl Plugin for SwingDoorPlugin {
     }
 }
 
+/// The doors that lead nowhere: the reference, its model, whether it has a lock and whether it starts
+/// open.
+fn placed_doors(tables: &WorldTables) -> TableResult<Vec<(u32, String, bool, bool)>> {
+    let mut models: HashMap<u32, String> = HashMap::new();
+    let statics = tables.table("statics")?;
+    for door in tables.table("records")?.rows_where("record_type", "DOOR")? {
+        let base: u32 = door.get("form_id")?;
+        let Some(row) = statics.first("id", base)? else {
+            continue;
+        };
+        if let Some(model) = row.get::<Option<&str>>("model_path")? {
+            models.insert(base, model.to_lowercase().replace('\\', "/"));
+        }
+    }
+    let (links, details) = (
+        tables.table("door_links")?,
+        tables.table("reference_details")?,
+    );
+    let mut doors = Vec::new();
+    let placed = tables.table("references")?;
+    for (id, base) in placed.read("id, base_form_id", |row| {
+        Ok((row.get::<u32>(0)?, row.get::<Option<u32>>(1)?))
+    })? {
+        let Some(model) = base.and_then(|base| models.get(&base)) else {
+            continue;
+        };
+        if links.first("ref_id", id)?.is_some() {
+            continue;
+        }
+        let (mut locked, mut open) = (false, false);
+        if let Some(row) = details.first("reference_id", id)? {
+            locked = row.get::<Option<i64>>("lock_level")?.is_some()
+                || row.get::<Option<i64>>("lock_flags")?.is_some();
+            open = row
+                .get::<Option<i64>>("open_by_default")?
+                .is_some_and(|open| open != 0);
+        }
+        doors.push((id, model.clone(), locked, open));
+    }
+    Ok(doors)
+}
+
 impl Facts {
     fn read(data: &Path, database: &Path) -> Result<Self> {
-        let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let mut rows = connection.prepare(
-            "SELECT r.id, s.model_path, d.lock_level IS NOT NULL OR d.lock_flags IS NOT NULL,
-                    COALESCE(d.open_by_default, 0) != 0
-             FROM \"references\" r
-             JOIN records k ON k.form_id = r.base_form_id
-             JOIN statics s ON s.id = r.base_form_id
-             LEFT JOIN door_links l ON l.ref_id = r.id
-             LEFT JOIN reference_details d ON d.reference_id = r.id
-             WHERE k.record_type = 'DOOR' AND l.ref_id IS NULL AND s.model_path IS NOT NULL",
-        )?;
-        let rows = rows
-            .query_map([], |row| {
-                let model = row.get::<_, String>(1)?.to_lowercase().replace('\\', "/");
-                Ok((row.get(0)?, model, row.get(2)?, row.get(3)?))
-            })?
-            .collect::<rusqlite::Result<Vec<(u32, String, bool, bool)>>>()?;
+        let rows = placed_doors(&*world_data::tables::open(database)?)?;
         let mut models: HashMap<String, Option<Arc<Leaves>>> = rows
             .iter()
             .map(|(_, model, ..)| (model.clone(), None))

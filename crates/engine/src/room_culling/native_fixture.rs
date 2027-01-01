@@ -1,5 +1,6 @@
 use super::*;
 use bevy::{camera::primitives::Aabb, math::Affine3A};
+use rusqlite::Connection;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -79,7 +80,7 @@ fn graph(observation: &Observation) -> RoomGraph {
             rusqlite::params![portal.form, portal.center[0], portal.center[1], portal.center[2], portal.half[0], portal.half[1], portal.rooms[0], portal.rooms[1]],
         ).unwrap();
     }
-    let graph = load_room_graph(&connection, 7).unwrap();
+    let graph = load_room_graph(&crate::test_tables(&connection), 7).unwrap();
     assert!(graph.authored.as_ref().is_some_and(|a| a.complete));
     assert!(!graph.incomplete);
     assert!(graph.overlaps.is_empty() && graph.links.is_empty() && graph.occluders.is_empty());
@@ -282,8 +283,14 @@ fn overlapping_starts_match_both_retail_renders() {
                 portal.rooms.map(|id| PortalSide::Room(index(id))),
             ));
         }
-        graph.authored =
-            assignment::load(&connection, 7, &graph.rooms, &indices, &mut graph.portals).unwrap();
+        graph.authored = assignment::load(
+            &crate::test_tables(&connection),
+            7,
+            &graph.rooms,
+            &indices,
+            &mut graph.portals,
+        )
+        .unwrap();
         assert!(graph.authored.as_ref().unwrap().complete);
         assert_eq!(graph.rooms_containing(lookup), capture.starts.map(index));
         let visible = graph.visibility_volumes(eye, lookup, clip).unwrap();
@@ -384,7 +391,7 @@ fn operator_limit_matches_retail_marker_visibility() {
                 .unwrap();
             }
         }
-        let graph = load_room_graph(&db, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&db), 7).unwrap();
         assert!(graph.authored.as_ref().unwrap().complete);
         let room = |id| graph.rooms.iter().position(|r| r.ref_id == id).unwrap();
         if let Some(occluder) = case.occluder {
@@ -506,7 +513,7 @@ fn linked_planes_match_retail_marker_visibility() {
                 }
             }
         }
-        let graph = load_room_graph(&db, 7).unwrap();
+        let graph = load_room_graph(&crate::test_tables(&db), 7).unwrap();
         let eye = runtime(case.eye);
         let [_, right, top, _, near, _] = case.frustum;
         let clip = Mat4::perspective_infinite_reverse_rh(2. * top.atan(), right / top, near)
@@ -570,7 +577,11 @@ fn portal_incidence_order_matches_retail_renders() {
                 rusqlite::params![p.id,x,y,z,w,h,a,b,rank],
             ).unwrap();
         }
-        check_portal_order_meshes(&case, &load_room_graph(&db, 7).unwrap(), &model);
+        check_portal_order_meshes(
+            &case,
+            &load_room_graph(&crate::test_tables(&db), 7).unwrap(),
+            &model,
+        );
         if let Some(root) = std::env::var_os("MUDCRAB_PORTAL_ORDER_DATABASES") {
             let path = std::path::PathBuf::from(root)
                 .join(&case.name)
@@ -578,7 +589,7 @@ fn portal_incidence_order_matches_retail_renders() {
             let converted = shared::database::open_read_only(path).unwrap();
             check_portal_order_meshes(
                 &case,
-                &load_room_graph(&converted, case.cell).unwrap(),
+                &load_room_graph(&crate::test_tables(&converted), case.cell).unwrap(),
                 &model,
             );
         }

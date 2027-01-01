@@ -1,10 +1,10 @@
 //! Writes the tables of an SQLite database as a world table file.
 
 use crate::{
-    Error, Result, Value, WorldTables,
+    Error, Result, Source, Value, WorldTables,
     format::{
         Column, Contents, HEADER, KIND_BLOB, KIND_INTEGER, KIND_REAL, KIND_TEXT, MAGIC, RowOrder,
-        Store, TableEntry, VERSION,
+        SOURCE, Store, TableEntry, VERSION,
     },
 };
 use rusqlite::{Connection, types::ValueRef};
@@ -15,11 +15,10 @@ use std::{
 };
 
 /// Large tables that only the converter reads. The rest of the database goes into the file.
-const CONVERTER_ONLY: [&str; 6] = [
+const CONVERTER_ONLY: [&str; 5] = [
     "inhouse_source_records",
     "inhouse_localized_fields",
     "inhouse_terrain_source_order",
-    "inhouse_terrain_layers",
     "record_overrides",
     "record_diagnostics",
 ];
@@ -35,10 +34,10 @@ fn failed(error: rusqlite::Error) -> Error {
 }
 
 /// Writes `path`. The file appears under its name only when it is complete.
-pub fn export(connection: &Connection, path: &Path) -> Result<()> {
+pub fn export(connection: &Connection, path: &Path, source: Source) -> Result<()> {
     let partial = path.with_extension("partial");
     let mut file = BufWriter::with_capacity(1 << 20, File::create(&partial)?);
-    write(connection, &mut file)?;
+    write(connection, &mut file, source)?;
     file.into_inner()
         .map_err(|error| Error::Io(error.into_error()))?
         .sync_all()?;
@@ -49,7 +48,7 @@ pub fn export(connection: &Connection, path: &Path) -> Result<()> {
 /// The tables of a database without a file between them.
 pub fn in_memory(connection: &Connection) -> Result<WorldTables> {
     let mut bytes = Cursor::new(Vec::new());
-    write(connection, &mut bytes)?;
+    write(connection, &mut bytes, Source::default())?;
     WorldTables::from_bytes(bytes.into_inner())
 }
 
@@ -73,7 +72,7 @@ impl<W: Write> Output<'_, W> {
     }
 }
 
-fn write(connection: &Connection, to: &mut (impl Write + Seek)) -> Result<()> {
+fn write(connection: &Connection, to: &mut (impl Write + Seek), source: Source) -> Result<()> {
     let mut out = Output { to, at: 0 };
     out.put(&[0; HEADER])?;
     let mut tables = Vec::new();
@@ -89,6 +88,7 @@ fn write(connection: &Connection, to: &mut (impl Write + Seek)) -> Result<()> {
     header[8..12].copy_from_slice(&VERSION.to_le_bytes());
     header[16..24].copy_from_slice(&(start as u64).to_le_bytes());
     header[24..32].copy_from_slice(&(contents.len() as u64).to_le_bytes());
+    header[SOURCE..HEADER].copy_from_slice(&source);
     out.to.seek(SeekFrom::Start(0))?;
     out.to.write_all(&header)?;
     out.to.flush()?;
