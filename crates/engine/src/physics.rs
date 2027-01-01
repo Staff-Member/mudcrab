@@ -2015,7 +2015,7 @@ mod tests {
         let (h_nord, feet_nord, eye_nord, body_y_nord) = measure(&mut app);
         assert!((h_nord - 100.8 * 1.03).abs() < 1.0e-3);
         assert!((feet_nord - PLAYER_CONTROLLER_OFFSET).abs() < 0.05);
-        assert!((eye_nord - 140.0 * 1.03).abs() < 0.05);
+        assert!((eye_nord - 118.5 * 1.03).abs() < 0.05);
         let apex_nord = jump_apex(&mut app, body_y_nord);
 
         // Switch Nord (1.03) -> Altmer (1.08)
@@ -2030,7 +2030,7 @@ mod tests {
             (feet_altmer - feet_nord).abs() < 0.05,
             "feet shifted from {feet_nord} to {feet_altmer}"
         );
-        assert!((eye_altmer - 140.0 * 1.08).abs() < 0.05);
+        assert!((eye_altmer - 118.5 * 1.08).abs() < 0.05);
         let apex_altmer = jump_apex(&mut app, body_y_altmer);
         assert!(apex_altmer > apex_nord + 2.0);
         assert!((apex_altmer / apex_nord - (1.08 / 1.03)).abs() < 0.05);

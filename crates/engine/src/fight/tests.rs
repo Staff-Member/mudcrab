@@ -17,6 +17,7 @@ fn app(flags: u32) -> (App, Entity, Entity) {
         .init_resource::<Vitals>()
         .init_resource::<Holders>()
         .init_resource::<Time>()
+        .init_resource::<sneak::Sneaking>()
         .add_systems(Update, (suffer, fall_down).chain());
     let player = app.world_mut().spawn(PlayerBody).id();
     let actor = Actor::new(BASE, 0xA0, ActorSex::Male, ActorResolution::Body);
@@ -104,6 +105,7 @@ fn a_blow_reaches_what_is_near_and_ahead() {
 fn the_systems_of_the_fight_can_run() {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<bevy::world_serialization::WorldAsset>()
         .insert_resource(Things::two_people(BASE, 0))
         .init_resource::<Vitals>()
         .init_resource::<Holders>()

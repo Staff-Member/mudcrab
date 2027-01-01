@@ -318,14 +318,18 @@ struct Walk<'a, L> {
     done: Update,
 }
 
+/// The number that a variable begins with.
+fn start(value: Value) -> f32 {
+    match value {
+        Value::Bool(is) => f32::from(u8::from(is)),
+        Value::Int(number) => number as f32,
+        Value::Real(number) => number,
+        Value::Quad(_) | Value::Pointer => 0.0,
+    }
+}
+
 impl Player {
     pub fn new(rules: &Rules) -> Self {
-        let start = |start| match start {
-            Value::Bool(is) => f32::from(u8::from(is)),
-            Value::Int(number) => number as f32,
-            Value::Real(number) => number,
-            Value::Quad(_) | Value::Pointer => 0.0,
-        };
         let variables = rules.graph.variables.iter();
         Self {
             values: variables.map(|variable| start(variable.start)).collect(),
@@ -386,8 +390,10 @@ impl Player {
         };
         self.generate(&mut walk, rules.graph.root, way);
         self.leave_unreached(&mut walk);
-        if let (Some((_, state)), Some(variable)) = (self.tag, rules.graph.variable("iState")) {
-            self.set(variable, state as f32);
+        if let Some(variable) = rules.graph.variable("iState") {
+            let usual = start(rules.graph.variables[variable as usize].start);
+            let state = self.tag.map_or(usual, |(_, state)| state as f32);
+            self.set(variable, state);
         }
         // What the graph sends reaches the graph too, one update later.
         self.waiting

@@ -366,7 +366,8 @@ mod tests {
     #[test]
     fn the_bone_of_the_camera_comes_to_the_camera() {
         let mut app = App::new();
-        app.add_systems(Update, follow_camera);
+        app.init_resource::<PlayerPosture>()
+            .add_systems(Update, follow_camera);
         let world = app.world_mut();
         let arms = world.spawn((Arms::default(), Transform::default())).id();
         let whole = Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
@@ -377,5 +378,7 @@ mod tests {
         app.update();
         let at = app.world().get::<Transform>(arms).unwrap().translation;
         assert!(at.distance(Vec3::new(0.0, -120.0, 5.0)) < 1e-3, "{at}");
+        let eyes = app.world().resource::<PlayerPosture>().eyes();
+        assert!((eyes + 0.5).abs() < 1e-3, "{eyes}");
     }
 }
