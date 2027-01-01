@@ -1579,11 +1579,17 @@ fn draws_lights(config: &EngineConfig) -> bool {
     config.lights
 }
 
-/// Lets people come into cells that are loaded already.
+/// Seconds between two looks for a moment in which somebody can come unseen.
+const ARRIVALS_LOOK: f32 = 1.0;
+
+/// Lets people come into cells that are loaded already. They wait until nobody sees them appear.
 #[allow(clippy::too_many_arguments)]
 fn admit_arrivals(
     mut commands: Commands,
     mut arrivals: MessageReader<crate::routines::Arrival>,
+    mut waiting: Local<HashMap<u32, crate::routines::Arrival>>,
+    (time, mut next_look): (Res<Time>, Local<f32>),
+    people: Query<&FormId, With<crate::actors::Actor>>,
     routines: Option<Res<crate::routines::Routines>>,
     asset_server: Res<AssetServer>,
     catalog: Res<AssetCatalog>,
@@ -1597,8 +1603,22 @@ fn admit_arrivals(
     let Some(routines) = routines else {
         return;
     };
-    for place in arrivals.read() {
-        let id = place.id;
+    *next_look -= time.delta_secs();
+    if !arrivals.is_empty() {
+        *next_look = 0.0;
+    }
+    waiting.extend(arrivals.read().map(|arrival| (arrival.id, *arrival)));
+    if waiting.is_empty() || *next_look > 0.0 {
+        return;
+    }
+    *next_look = ARRIVALS_LOOK;
+    let present: HashSet<u32> = people.iter().map(|id| id.0).collect();
+    waiting.retain(|id, place| {
+        // Somebody who is here walks there, and somebody else may have other plans by now.
+        if present.contains(id) || !routines.goes_to(*id, &place.goal) {
+            return false;
+        }
+        let id = *id;
         let root = |key| match streaming.cells.get(&key) {
             Some(CellStatus::Resident { root }) => Some((key, *root)),
             _ => None,
@@ -1610,16 +1630,20 @@ fn admit_arrivals(
                 .iter()
                 .all(|camera| camera.translation().distance(place) > 2_500.0)
         };
-        let door = place.door.and_then(|door| Some((root(door.cell())?, door)));
+        // Later nobody saw them come through the door.
+        let door = place
+            .door
+            .take()
+            .and_then(|door| Some((root(door.cell())?, door)));
         let goal = || {
             let root = root(place.goal.cell())?;
             unseen(&place.goal).then_some((root, place.goal))
         };
         let Some(((key, root), stand)) = door.or_else(goal) else {
-            continue;
+            return true;
         };
         let Some(row) = routines.row(id, &stand) else {
-            continue;
+            return false;
         };
         debug!("{id:08X} comes into {key:?}");
         let spawner = ReferenceSpawner {
@@ -1639,7 +1663,8 @@ fn admit_arrivals(
         commands.entity(root).with_children(|parent| {
             spawner.spawn(parent, vec![row]);
         });
-    }
+        false
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

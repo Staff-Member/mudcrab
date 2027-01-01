@@ -517,7 +517,7 @@ pub fn sanitize_standard_material(
     images: &Assets<Image>,
     model: &str,
 ) -> usize {
-    let slots: [(&str, &mut Option<Handle<Image>>); 8] = [
+    let slots: [(&str, &mut Option<Handle<Image>>); 9] = [
         ("base_color", &mut material.base_color_texture),
         ("emissive", &mut material.emissive_texture),
         (
@@ -529,6 +529,7 @@ pub fn sanitize_standard_material(
         ("specular", &mut material.specular_texture),
         ("specular_tint", &mut material.specular_tint_texture),
         ("depth_map", &mut material.depth_map),
+        ("soft_map", &mut material.retail_soft_map),
     ];
     let mut cleared = 0;
     for (slot, handle) in slots {
