@@ -11,7 +11,7 @@ mod bag;
 mod pages;
 mod picks;
 
-pub use bag::BagPlugin;
+pub use bag::{Bag, BagPlugin};
 use picks::{Picks, PicksPlugin};
 
 use crate::{
@@ -1087,6 +1087,11 @@ pub struct Locks<'w> {
 }
 
 impl Locks<'_> {
+    /// Whether it is known what each lock needs. Until then a locked door stays shut.
+    pub fn are_known(&self) -> bool {
+        self.things.is_some()
+    }
+
     /// Whether a door or a container can be opened now. Uses the key and says what happened. Without
     /// the key the player can try a lockpick.
     pub fn open(&mut self, reference: u32) -> bool {
@@ -1197,13 +1202,22 @@ fn weigh(
 /// the scripts.
 fn follow_scripts(
     things: Res<Things>,
+    mut commands: Commands,
     mut holders: ResMut<Holders>,
     mut moved: MessageReader<ScriptMoved>,
+    references: Query<(Entity, &FormId)>,
 ) {
     for ScriptMoved(moved) in moved.read() {
         // A script can also name a thing that lies somewhere.
         let lies = things.placed.get(&moved.item);
         let form = lies.map_or(moved.item, |lies| lies.base);
+        // What a script gives away lies there no longer.
+        if lies.is_some() && moved.from.is_none() && holders.taken.insert(moved.item) {
+            let here = references.iter().filter(|(_, id)| id.0 == moved.item);
+            for (entity, _) in here {
+                commands.entity(entity).insert(Taken).remove::<Usable>();
+            }
+        }
         if let Some(from) = moved.from.and_then(|from| holders.of(&things, from)) {
             from.remove(form, moved.count);
         }

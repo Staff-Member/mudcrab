@@ -187,8 +187,8 @@ pub struct WorldState {
     /// Those of them whose shutdown fragments wait, for example in `Utility.Wait`.
     #[serde(skip)]
     waiting_stops: BTreeSet<u32>,
-    /// The triggering payload lives through the shutdown fragments of this quest.
-    #[serde(skip)]
+    /// What started a quest. It lasts until the quest is over, shutdown fragments included.
+    #[serde(with = "saved::events")]
     pub(crate) story_events: HashMap<u32, HashMap<u16, StoryMember>>,
     #[serde(skip)]
     pending_story: Vec<StoryEvent>,
@@ -232,8 +232,10 @@ pub struct WorldState {
 /// What scripts did to one actor value (Creation Kit wiki, Actor Value, revision 23158).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct ActorValueChange {
+    #[serde(with = "saved::odd")]
     base: Option<f32>,
     /// The permanent modifier. It is added to the base.
+    #[serde(with = "saved::odd")]
     modifier: f32,
 }
 
@@ -276,6 +278,25 @@ impl WorldState {
     pub(crate) fn aliases_expired(&self, quest: u32) -> bool {
         self.quests.get(&quest).is_some_and(|state| !state.running)
             && !self.shutting_down.contains(&quest)
+    }
+
+    /// Drops what a quest had while it ran. An explicit empty entry for an alias would block the next
+    /// ordinary start from inserting its fresh fill.
+    fn forget_quest(&mut self, quest: u32) {
+        self.story_events.remove(&quest);
+        self.aliases.retain(|(owner, _), _| *owner != quest);
+        self.locations.retain(|(owner, _), _| *owner != quest);
+    }
+
+    /// Ends the stops whose last functions a saved game cannot keep. Answers which quests they are.
+    fn end_lost_stops(&mut self) -> BTreeSet<u32> {
+        let mut lost = std::mem::take(&mut self.waiting_stops);
+        lost.retain(|quest| self.quests.get(quest).is_some_and(|state| !state.running));
+        for quest in &lost {
+            self.shutting_down.remove(quest);
+            self.forget_quest(*quest);
+        }
+        lost
     }
 
     /// The location that a script or the start of a quest put into an alias. The inner `None` when a
@@ -1062,12 +1083,7 @@ impl PapyrusHost {
         // The functions of the last stages can set timers too, or start the quest again.
         if !quest_now(&self.world(), &*self.forms, quest).running {
             self.forget_updates(quest);
-            let mut world = self.world();
-            world.story_events.remove(&quest);
-            // Drop the old fills entirely. An explicit empty entry would block
-            // the next ordinary start from inserting its fresh fill.
-            world.aliases.retain(|(owner, _), _| *owner != quest);
-            world.locations.retain(|(owner, _), _| *owner != quest);
+            self.world().forget_quest(quest);
         }
     }
 
@@ -2652,8 +2668,11 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
             if let Some(receiver) = receiver {
                 *world.items.entry((receiver, item)).or_insert(0) += removed;
             }
-            // silent-ok: nothing was there to remove.
-            if let Some(count) = u32::try_from(removed).ok().filter(|count| *count > 0) {
+            // silent-ok: nothing was there to remove, or it stays where it is.
+            if let Some(count) = u32::try_from(removed)
+                .ok()
+                .filter(|count| *count > 0 && receiver != Some(container))
+            {
                 world.effects.push(Effect::Items(ItemsMoved {
                     from: Some(container),
                     to: receiver,
@@ -2695,6 +2714,8 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
             }
             let known = [start.map(i64::from), added];
             let count: i64 = known.into_iter().flatten().sum();
+            // What was taken out of an unknown start must not count as less than nothing.
+            let count = if start.is_none() { count.max(0) } else { count };
             Ok(Value::Number(count as f64))
         },
     )?;

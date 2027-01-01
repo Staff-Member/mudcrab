@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     console::ConsoleState,
-    interface::Pointer,
+    interface::{MoviesAreHere, Pointer},
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     physics::PlayerInput,
     settings_ui::SettingsMenuState,
@@ -54,6 +54,11 @@ impl Bag {
         });
     }
 
+    /// Whether Escape is for the lists, and not for the settings.
+    pub fn has_escape(&self) -> bool {
+        self.is_open() || self.closing
+    }
+
     pub fn is_open(&self) -> bool {
         self.shows.is_some()
     }
@@ -93,7 +98,11 @@ impl Plugin for BagPlugin {
                 PostUpdate,
                 screen::draw
                     .run_if(resource_exists::<Things>)
-                    .run_if(resource_changed::<Bag>.or_else(resource_changed::<Holders>))
+                    .run_if(
+                        resource_changed::<Bag>
+                            .or_else(resource_changed::<Holders>)
+                            .or_else(resource_added::<MoviesAreHere>),
+                    )
                     .before(ShowInterface),
             );
     }

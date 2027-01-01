@@ -393,4 +393,22 @@ mod tests {
         assert_eq!(belongings(&world, 0x99), Inventory::default());
         assert_eq!(name(&world, 0x99), "");
     }
+    #[test]
+    fn the_one_that_a_list_picks_can_have_a_template_too() {
+        let template = |id| (&b"TPLT"[..], bytes(&[id]));
+        let entry = bytes(&[1, 0x11, 1]);
+        let group = LeveledList::read([(&b"LVLO"[..], &entry[..])], |_| None);
+        let rich = person("Rich", 1, 0, &[(b"CNTO", bytes(&[0xF, 7]))]);
+        let world = Small {
+            people: [
+                (0x10, person("First", 1, USE_INVENTORY, &[template(0x70)])),
+                (0x11, person("Picked", 1, USE_INVENTORY, &[template(0x12)])),
+                (0x12, rich),
+            ]
+            .into(),
+            crowds: [(0x70, group)].into(),
+            ..Small::default()
+        };
+        assert_eq!(belongings(&world, 0x10).count(0xF), 7);
+    }
 }
