@@ -24,6 +24,7 @@ as a person:
 | `Control on` / `Control off` | Gives the game its input without window focus, or ends that. The mouse of the user is not grabbed and does not turn the view. The other commands need it |
 | `Press <key>[+<key>...] [seconds]` | Holds keys, or `mouseleft` and `mouseright`, for 0.1 seconds unless a time up to 60 is given. The log says when they are released |
 | `Look <right> <up>` | Turns the view by degrees |
+| `Face <reference> [distance]` | Puts the player before a loaded person or thing inside a building, 130 units away, and turns them to it. A distance below zero is behind it |
 | `PlayerState` | One line of JSON: place, view, movement, pause, the door in front and the conversation |
 | `Snap <png-path>` | Saves the next frame at once. `SceneShot` needs a settled scene and reports an error while the scene still loads. A second `Snap` before the first picture is taken is refused |
 
