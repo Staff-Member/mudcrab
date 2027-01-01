@@ -24,5 +24,13 @@ tracing = "0.1.44"
 [dev-dependencies]
 tempfile = "3.20"
 
+[[example]]
+name = "compare_areas"
+required-features = ["sqlite"]
+
+[[example]]
+name = "write_tables"
+required-features = ["sqlite"]
+
 [lints]
 workspace = true
