@@ -193,7 +193,13 @@ impl Plugin for SoundPlugin {
             .add_systems(Update, receive.run_if(resource_exists::<Reading>))
             .add_systems(
                 Update,
-                (give_ears, ambience::listen, start, last, mix)
+                (
+                    give_ears,
+                    (ambience::listen, ambience::listen_to_doors),
+                    start,
+                    last,
+                    mix,
+                )
                     .chain()
                     .run_if(resource_exists::<Library>)
                     .after(receive),

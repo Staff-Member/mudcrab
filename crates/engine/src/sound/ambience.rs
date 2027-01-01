@@ -8,6 +8,7 @@ use super::{Hear, Lasting, Source, Wanted, roll, swing};
 use crate::{
     capture_frame::absolute_creation_position,
     config::EngineConfig,
+    door_crossing::DoorCrossing,
     streaming::{ActiveSpace, RenderOrigin},
     sun::GameClock,
     weather::Airing,
@@ -95,6 +96,10 @@ pub(super) struct Library {
     /// The room and the regions of a cell.
     cells: HashMap<Cell, (Option<u32>, Vec<u32>)>,
     placed: HashMap<Cell, Vec<Placed>>,
+    /// What a door sounds like when it opens and when it closes, by its base record.
+    doors: HashMap<u32, [Option<u32>; 2]>,
+    /// The base records of the doors that lead elsewhere.
+    gates: HashMap<u32, u32>,
 }
 
 impl Display for Library {
@@ -124,7 +129,7 @@ impl Library {
         let plugins = Plugins::open(&data, &crate::routines::load_order(&database)?)?;
         let mut library = Self::default();
         let mut kinds = Sounds::KINDS.to_vec();
-        kinds.extend([*b"WTHR", *b"REGN", *b"ASPC"]);
+        kinds.extend([*b"WTHR", *b"REGN", *b"ASPC", *b"DOOR"]);
         for (id, record) in plugins.records(&kinds)? {
             if let Err(error) = library.take(id, &record) {
                 warn!("the sound record {id:08X} is not understood: {error:#}");
@@ -197,6 +202,20 @@ impl Library {
                 }
                 self.rooms.insert(id, room);
             }
+            b"DOOR" => {
+                let mut sounds = [None; 2];
+                for field in fields(&body) {
+                    let (kind, data) = field?;
+                    let named = word(data, 0).filter(|id| *id != 0);
+                    let named = named.map(|id| record.form(id));
+                    match &kind {
+                        b"SNAM" => sounds[0] = named,
+                        b"ANAM" => sounds[1] = named,
+                        _ => {}
+                    }
+                }
+                self.doors.insert(id, sounds);
+            }
             _ => self.sounds.read(id, record)?,
         }
         Ok(())
@@ -251,7 +270,21 @@ impl Library {
                 at,
             });
         }
+        let mut rows = connection.prepare(
+            "SELECT r.id, r.base_form_id
+             FROM door_links d JOIN \"references\" r ON r.id = d.ref_id",
+        )?;
+        let mut rows = rows.query([])?;
+        while let Some(row) = rows.next()? {
+            self.gates.insert(row.get(0)?, row.get(1)?);
+        }
         Ok(())
+    }
+
+    /// The sound of a door that leads elsewhere, as it opens or closes.
+    fn gate(&self, reference: u32, closes: bool) -> Option<u32> {
+        let sounds = self.doors.get(self.gates.get(&reference)?)?;
+        sounds[usize::from(closes)]
     }
 
     /// The sounds of the region that counts most in a cell.
@@ -287,6 +320,32 @@ fn square(world: u32, at: [f32; 3]) -> Cell {
 pub(super) struct Ambience {
     look: f32,
     chance: f32,
+}
+
+/// Lets the doors be heard that the player goes through.
+pub(super) fn listen_to_doors(
+    crossing: Option<Res<DoorCrossing>>,
+    library: Res<Library>,
+    mut before: Local<Option<(u32, u32)>>,
+    mut hear: MessageWriter<Hear>,
+) {
+    let now = crossing.and_then(|crossing| crossing.doors());
+    let sound = match (*before, now) {
+        (None, Some((behind, _))) => library.gate(behind, false),
+        // The one ahead closes behind the player. A door without a sound is taken for the other.
+        (Some((behind, ahead)), None) => {
+            (library.gate(ahead, true)).or_else(|| library.gate(behind, true))
+        }
+        _ => None,
+    };
+    *before = now;
+    if let Some(sound) = sound {
+        hear.write(Hear {
+            sound,
+            at: None,
+            loudness: 1.0,
+        });
+    }
 }
 
 /// Works out what should sound here and now.
@@ -498,6 +557,16 @@ mod tests {
             .insert(Cell::Building(7), (Some(5), Vec::new()));
         let room = library.region(Cell::Building(7)).unwrap();
         assert_eq!(room.sounds[0].sound, 30);
+    }
+
+    #[test]
+    fn a_door_sounds_as_its_base_says() {
+        let mut library = Library::default();
+        library.doors.insert(1, [Some(11), Some(12)]);
+        library.gates.insert(100, 1);
+        assert_eq!(library.gate(100, false), Some(11));
+        assert_eq!(library.gate(100, true), Some(12));
+        assert_eq!(library.gate(101, true), None);
     }
 
     #[test]
