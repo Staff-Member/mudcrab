@@ -1,0 +1,14 @@
+[package]
+name = "combat-rules"
+description = "How strong people are, and what a blow does to them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Keep this crate free of Bevy, so that it builds quickly and can be tested without the game.
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,87 @@
+//! The settings of the game that decide about fights.
+
+/// Makes the settings with their names in the game and the values that its program has by itself.
+macro_rules! settings {
+    ($($(#[$doc:meta])* $field:ident = $name:literal, $default:expr;)*) => {
+        #[derive(Debug, Clone, PartialEq)]
+        pub struct Settings {
+            $($(#[$doc])* pub $field: f32,)*
+        }
+
+        impl Default for Settings {
+            fn default() -> Self {
+                Self { $($field: $default,)* }
+            }
+        }
+
+        impl Settings {
+            /// Sets one by its name. `false` for a setting that is not needed here.
+            pub fn set(&mut self, name: &str, value: f32) -> bool {
+                match name {
+                    $($name => self.$field = value,)*
+                    _ => return false,
+                }
+                true
+            }
+        }
+    };
+}
+
+settings! {
+    weapon_mult = "fDamageWeaponMult", 1.0;
+    player_skill_min = "fDamagePCSkillMin", 1.0;
+    player_skill_max = "fDamagePCSkillMax", 1.5;
+    skill_min = "fDamageSkillMin", 1.0;
+    skill_max = "fDamageSkillMax", 3.0;
+    armor_scaling = "fArmorScalingFactor", 0.12;
+    armor_per_piece = "fArmorBaseFactor", 0.03;
+    armor_most = "fMaxArmorRating", 80.0;
+    player_armor_min = "fArmorRatingPCBase", 1.0;
+    player_armor_max = "fArmorRatingPCMax", 1.4;
+    armor_min = "fArmorRatingBase", 1.0;
+    armor_max = "fArmorRatingMax", 2.5;
+    shield_scaling = "fShieldScalingFactor", 0.2;
+    shield_base = "fShieldBaseFactor", 0.45;
+    block_scaling = "fBlockWeaponScaling", 0.2;
+    block_base = "fBlockWeaponBase", 0.3;
+    block_power_mult = "fBlockPowerAttackMult", 0.66;
+    block_most = "fPlayerMaxResistance", 85.0;
+    sneak_hands = "fCombatSneakHandMult", 2.0;
+    sneak_sword = "fCombatSneak1HSwordMult", 3.0;
+    sneak_dagger = "fCombatSneak1HDaggerMult", 3.0;
+    sneak_axe = "fCombatSneak1HAxeMult", 3.0;
+    sneak_mace = "fCombatSneak1HMaceMult", 3.0;
+    sneak_great_sword = "fCombatSneak2HSwordMult", 2.0;
+    sneak_great_axe = "fCombatSneak2HAxeMult", 2.0;
+    sneak_bow = "fCombatSneakBowMult", 2.0;
+    sneak_staff = "fCombatSneakStaffMult", 1.0;
+    sneak_crossbow = "fCombatSneakCrossbowMult", 2.0;
+    /// The length of a weapon with the reach 1, in units.
+    reach = "fCombatDistance", 141.0;
+    /// Health that somebody else than the player gets with each level.
+    health_per_level = "fNPCHealthLevelBonus", 5.0;
+    /// Points for health, magicka and stamina together with each level.
+    points_per_level = "iAVDhmsLevelUp", 10.0;
+    /// Points for all skills together with each level.
+    skills_per_level = "iAVDSkillsLevelUp", 8.0;
+    health_wait = "fDamagedHealthRegenDelay", 0.5;
+    magicka_wait = "fDamagedMagickaRegenDelay", 0.5;
+    stamina_wait = "fDamagedStaminaRegenDelay", 0.5;
+    /// How fast they come back in a fight, as a part of the usual.
+    fight_health = "fCombatHealthRegenRateMult", 0.0;
+    fight_magicka = "fCombatMagickaRegenRateMult", 0.33;
+    fight_stamina = "fCombatStaminaRegenRateMult", 0.35;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_is_found_by_its_name() {
+        let mut settings = Settings::default();
+        assert!(settings.set("fMaxArmorRating", 90.0));
+        assert!(!settings.set("fJumpHeightMin", 1.0));
+        assert_eq!(settings.armor_most, 90.0);
+    }
+}
