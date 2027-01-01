@@ -219,14 +219,18 @@ impl Routines {
         };
         let key = cell.key;
         cell.references.retain_mut(|row| {
-            let Some(errand) = table.people.get(&row.form_id) else {
-                return true;
-            };
             if row.starts_dead {
                 return true;
             }
+            // Somebody whose errand ended on a visit is there and has no other.
+            if present.contains(&row.form_id) {
+                return false;
+            }
+            let Some(errand) = table.people.get(&row.form_id) else {
+                return true;
+            };
             put(row, &errand.stand);
-            errand.stand.cell() == key && !present.contains(&row.form_id)
+            errand.stand.cell() == key
         });
         let visitors = table.visitors.get(&key).into_iter().flatten();
         let here = visitors.filter(|row| !row.starts_dead && !present.contains(&row.form_id));
@@ -388,9 +392,14 @@ type People<'w, 's> = Query<
         Option<&'static Doing>,
         Option<&'static mut ActorDrive>,
         Has<Seated>,
+        Option<&'static ChildOf>,
     ),
     // Nothing may move a body whose model is still being checked.
-    (With<Lives>, Without<PendingAssetProfile>),
+    (
+        With<Lives>,
+        Without<PendingAssetProfile>,
+        Without<StreamedCellRoot>,
+    ),
 >;
 
 /// Sends off everybody whose place has changed.
@@ -401,6 +410,7 @@ fn set_out(
     space: Res<ActiveSpace>,
     config: Res<EngineConfig>,
     camera: Query<&GlobalTransform, With<StreamingCamera>>,
+    roots: Query<&Transform, With<StreamedCellRoot>>,
     mut people: People,
 ) {
     let Some(table) = routines.table.clone() else {
@@ -412,7 +422,7 @@ fn set_out(
         None => Space::World(space.exterior_worldspace(config.worldspace_id())),
     };
     let inside = matches!(here, Space::Interior(_));
-    for (entity, id, mut place, global, doing, drive, sits) in &mut people {
+    for (entity, id, mut place, global, doing, drive, sits, parent) in &mut people {
         // Who was there before the list only looks at it once it is new.
         if !is_new && doing.is_some() {
             continue;
@@ -434,9 +444,15 @@ fn set_out(
         }
         let mut actor = commands.entity(entity);
         actor.insert(Doing(errand.clone()));
-        if doing.is_none() {
-            // The cell was loaded with everybody in their places. An actor whose cell moved since
-            // has not been drawn yet, so its own place decides.
+        // The cell was loaded with everybody in their places. The list can have changed while the
+        // model was checked, and then the way begins where the actor was put.
+        // An actor that came in this picture has no place in the world yet, but its cell has.
+        // silent-ok: without a cell its place is that in the world.
+        let root = parent.and_then(|parent| roots.get(parent.parent()).ok());
+        let at = root.map(|root| root.translation + place.translation);
+        let to = to_render(errand.stand.at, inside, &origin);
+        let stays = doing.is_none() && at.is_none_or(|at| (at - to).xz().length() <= THERE);
+        if stays {
             if let Some(how) = &errand.seat {
                 actor.insert((Seated(how.clone()), Tells(how.at_once.clone())));
             }
@@ -452,7 +468,7 @@ fn set_out(
         }
         let from = Stand {
             space: here,
-            at: to_game(global.translation(), inside, &origin),
+            at: to_game(at.unwrap_or(global.translation()), inside, &origin),
             heading: None,
             reference: 0,
         };
@@ -493,6 +509,7 @@ type Movers<'w, 's> = Query<
         &'static mut Walking,
         &'static mut Transform,
         &'static ChildOf,
+        Option<&'static mut Sliding>,
     ),
     Without<StreamedCellRoot>,
 >;
@@ -503,7 +520,7 @@ fn change_cells(
     mut movers: Movers,
     roots: Query<(Entity, &ExteriorCellGrid, &Transform), With<StreamedCellRoot>>,
 ) {
-    for (entity, mut walking, mut place, parent) in &mut movers {
+    for (entity, mut walking, mut place, parent, sliding) in &mut movers {
         let Ok((_, old, old_root)) = roots.get(parent.parent()) else {
             continue;
         };
@@ -519,6 +536,10 @@ fn change_cells(
         let moved = old_root.translation - root.translation;
         place.translation += moved;
         walking.end.translation += moved;
+        if let Some(mut sliding) = sliding {
+            sliding.from.translation += moved;
+            sliding.to.translation += moved;
+        }
         walking.way.iter_mut().for_each(|point| *point += moved);
         commands.entity(entity).insert(ChildOf(new));
     }
@@ -624,7 +645,12 @@ fn tell(mut commands: Commands, mut actors: Query<(Entity, &Tells, &mut Behaving
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{actor_drive::advance_actor, movement_speeds::SpeedMultiplier};
+    use crate::{
+        actor_drive::advance_actor,
+        movement_speeds::SpeedMultiplier,
+        world::database::{CellKey, ReferenceRow},
+    };
+    use std::collections::HashMap;
 
     const HERE: Space = Space::World(0x3c);
 
@@ -761,6 +787,116 @@ mod tests {
         assert!(place.distance(there) < 13.0, "{place}");
         app.world_mut().entity_mut(old).despawn();
         assert!(app.world().get_entity(actor).is_ok());
+    }
+
+    /// The list of an hour, and where the questions for ways arrive.
+    fn routines(people: HashMap<u32, Errand>) -> (Routines, Receiver<Ask>) {
+        let (asks, asked) = unbounded();
+        let table = Table {
+            people,
+            ..Default::default()
+        };
+        let routines = Routines {
+            asks,
+            tells: unbounded().1,
+            table: Some(Arc::new(table)),
+            waits: false,
+            next_look: 0.0,
+            is_new: true,
+            ended: false,
+        };
+        (routines, asked)
+    }
+
+    #[test]
+    fn who_was_placed_before_the_list_changed_goes_to_the_new_place() {
+        for (at, goes) in [(5.0, false), (900.0, true)] {
+            let errand = errand([at, 0.0, 0.0], Some(bench()));
+            let (routines, asked) = routines([(7, errand)].into());
+            let mut app = game();
+            app.insert_resource(routines)
+                .insert_resource(RenderOrigin(IVec2::ZERO))
+                .insert_resource(ActiveSpace::default())
+                .insert_resource(EngineConfig::default())
+                .add_systems(Update, set_out);
+            let root = (StreamedCellRoot, Transform::IDENTITY);
+            let root = app.world_mut().spawn(root).id();
+            let actor = (Lives, FormId(7), Transform::IDENTITY, ChildOf(root));
+            let actor = app.world_mut().spawn(actor).id();
+            app.update();
+            assert_eq!(app.world().get::<Seated>(actor).is_none(), goes, "{at}");
+            assert_eq!(matches!(asked.try_recv(), Ok(Ask::Way { .. })), goes);
+        }
+    }
+
+    #[test]
+    fn who_is_on_a_visit_without_an_errand_does_not_come_home_twice() {
+        let (routines, _asked) = routines(HashMap::new());
+        let row = |form_id, starts_dead| ReferenceRow {
+            form_id,
+            initially_enabled: true,
+            enable_state_unresolved: false,
+            has_multibound_override: false,
+            named_room_target: false,
+            starts_dead,
+            cell_id: 1,
+            base_form_id: 2,
+            base_record_type: Some("NPC_".into()),
+            base_is_marker: false,
+            model_path: None,
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: 1.0,
+            bounds_min: [0.0; 3],
+            bounds_max: [0.0; 3],
+            bounds_valid: false,
+            light: None,
+            light_radius_override: None,
+            emittance: None,
+            emittance_day_parts: None,
+            door: None,
+        };
+        let mut cell = CellPayload {
+            generation: 0,
+            key: CellKey::Interior(1),
+            cell_id: 1,
+            references: vec![row(7, false), row(8, false), row(9, true)],
+            land_hide_flags: 0,
+            authors_land: false,
+        };
+        routines.settle(&mut cell, &[7, 9].into());
+        let left: Vec<_> = cell.references.iter().map(|row| row.form_id).collect();
+        assert_eq!(left, [8, 9]);
+    }
+
+    #[test]
+    fn who_gets_up_at_a_border_keeps_the_way_out_of_the_seat() {
+        let mut app = game();
+        let mut root = |grid: IVec2| {
+            let at = Vec3::new(grid.x as f32 * CELL_SIZE, 0.0, -grid.y as f32 * CELL_SIZE);
+            let at = Transform::from_translation(at);
+            let root = (StreamedCellRoot, ExteriorCellGrid(grid), at);
+            app.world_mut().spawn(root).id()
+        };
+        let (old, new) = (root(IVec2::ZERO), root(IVec2::X));
+        let from = Transform::from_xyz(CELL_SIZE - 6.0, 0.0, -50.0);
+        let to = Transform::from_xyz(CELL_SIZE + 26.0, 0.0, -50.0);
+        let way = vec![to.translation, to.translation];
+        let actor = walker(&mut app, way, None);
+        let sliding = Sliding {
+            from,
+            to,
+            seconds: 1.0,
+            spent: 0.0,
+            leaves: None,
+        };
+        app.world_mut()
+            .entity_mut(actor)
+            .insert((ChildOf(old), from, sliding));
+        run(&mut app, 0.1, 12);
+        assert_eq!(app.world().get::<ChildOf>(actor).unwrap().parent(), new);
+        let place = app.world().get::<Transform>(actor).unwrap().translation;
+        assert!((place.x - 26.0).abs() < 1.0, "{place}");
     }
 
     #[test]
