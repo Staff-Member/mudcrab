@@ -2,8 +2,9 @@
 
 use super::{MOVIE, path};
 use crate::{
-    fight::Foe,
+    fight::{Foe, sneak::Sneaking},
     papyrus_host::PLAYER_REFERENCE,
+    things::Things,
     vitals::{Vital, Vitals},
 };
 use bevy::prelude::*;
@@ -60,9 +61,12 @@ pub(super) fn show(vitals: Option<Res<Vitals>>, mut screen: ResMut<Screen>) {
         };
         let (is_seen, plays, frame) = (clip.is_visible, clip.plays(), clip.frame());
         if part < 1.0 {
-            if !is_seen || frame.is_some_and(|frame| frame > SEEN) {
+            if !is_seen {
                 layer.change().go_to_frame(&meter, 0, true);
                 layer.set_visible(&meter, true);
+            } else if frame.is_some_and(|frame| frame > SEEN) {
+                // The movie does not stop here by itself.
+                layer.change().go_to_frame(&meter, SEEN, false);
             }
             layer.set_part(&path(level), ["Empty", "Full"], part);
         } else if is_seen && frame == Some(SEEN) && !plays {
@@ -95,4 +99,41 @@ pub(super) fn show_foe(foe: Res<Foe>, vitals: Option<Res<Vitals>>, mut screen: R
             .change()
             .go_to_frame(&brackets, frame.min(LONGEST_NAME), false);
     }
+}
+
+const EYE: &str = "StealthMeterInstance";
+
+/// Opens the eye as far as somebody notices the player who sneaks.
+pub(super) fn show_eye(
+    sneaking: Res<Sneaking>,
+    things: Res<Things>,
+    mut screen: ResMut<Screen>,
+    mut last: Local<Option<&'static str>>,
+) {
+    let Some(layer) = screen.bypass_change_detection().layer_mut(MOVIE) else {
+        return;
+    };
+    let eye = path(EYE);
+    let shown = sneaking.shown();
+    let word = shown.map(|(_, word)| word);
+    if let Some((open, word)) = shown {
+        layer.set_part(
+            &format!("{eye}.SneakAnimInstance"),
+            ["invisible", "visible"],
+            open,
+        );
+        let holder = format!("{eye}.SneakTextHolder");
+        if *last != Some(word) {
+            layer.say(
+                &format!("{holder}.SneakTextClip.SneakTextInstance"),
+                things.word(word),
+            );
+            layer.change().go_to_frame(&holder, 0, true);
+        }
+    }
+    if word.is_some() != last.is_some() {
+        let label = if word.is_some() { "FadeIn" } else { "FadeOut" };
+        layer.change().go_to(&eye, label, true);
+    }
+    *last = word;
 }

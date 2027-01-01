@@ -85,6 +85,8 @@ pub struct Harm {
     /// What the guard kept away. `None` for somebody without one.
     pub blocked: Option<f32>,
     pub is_critical: bool,
+    /// How much harder it was for somebody who did not notice the striker.
+    pub sneak: Option<f32>,
 }
 
 fn sneak_mult(hold: Hold, settings: &Settings) -> f32 {
@@ -173,9 +175,9 @@ pub fn strike(
 ) -> Harm {
     let weapon = blow.weapon.as_ref();
     let mut health = damage(weapon, striker, settings) * blow.mult;
-    if blow.is_sneak && striker.is_player {
-        health *= sneak_mult(weapon.map_or(Hold::Hands, |weapon| weapon.hold), settings);
-    }
+    let hold = weapon.map_or(Hold::Hands, |weapon| weapon.hold);
+    let sneak = (blow.is_sneak && striker.is_player).then(|| sneak_mult(hold, settings));
+    health *= sneak.unwrap_or(1.0); // silent-ok: whoever is noticed strikes as usual.
     let chance = striker.critical * weapon.map_or(1.0, |weapon| weapon.critical_mult) * 0.01;
     let is_critical = blow.dice < chance;
     if is_critical {
@@ -194,6 +196,7 @@ pub fn strike(
         health: (health * difficulty.mult(target.is_player)).max(0.0),
         blocked,
         is_critical,
+        sneak,
     }
 }
 

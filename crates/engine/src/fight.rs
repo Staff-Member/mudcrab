@@ -7,6 +7,7 @@
 //! only the player shoots, blocks and strikes with power.
 
 mod shoot;
+pub mod sneak;
 mod watch;
 
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
     actors::Actor,
     door_crossing::DoorCrossing,
     papyrus_host::PLAYER_REFERENCE,
-    physics::{PlayerBody, PlayerInput, WalkState},
+    physics::{PlayerBody, PlayerInput, PlayerPosture, WalkState},
     routines::{Hunts, RoutineSet},
     streaming::PendingAssetProfile,
     things::{Holders, Things},
@@ -140,14 +141,17 @@ impl Plugin for FightPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Hands>()
             .init_resource::<Foe>()
+            .init_resource::<sneak::Sneaking>()
+            .init_resource::<PlayerPosture>()
             .add_message::<Struck>()
             .add_systems(
                 Update,
                 (
-                    use_hands,
+                    sneak::crouch,
+                    (use_hands, sneak::pace).chain(),
                     hit_the_ground,
                     (shoot::loose, shoot::fly, player_strikes, others_strike).chain(),
-                    watch::watch,
+                    (watch::watch, sneak::look_out).chain(),
                     name_foe,
                     hold_off,
                     suffer,
@@ -326,7 +330,7 @@ fn player_strikes(
     (camera, hands): (View, Res<Hands>),
     (player, physics): (Query<Entity, With<PlayerBody>>, ReadRapierContext),
     others: Query<(Entity, &GlobalTransform, &Actor), Standing>,
-    (things, holders): (Res<Things>, Res<Holders>),
+    (things, holders, mut ambush): (Res<Things>, Res<Holders>, sneak::Ambush),
     mut struck: MessageWriter<Struck>,
     mut seed: Local<u32>,
 ) {
@@ -350,10 +354,10 @@ fn player_strikes(
         let to = place.translation() - from;
         // From the knees to over the head.
         let is_level = (-250.0..120.0).contains(&to.y);
-        (is_level && reaches(to, ahead, reach, USUAL_WIDTH)).then_some((entity, to, actor))
+        (is_level && reaches(to, ahead, reach, USUAL_WIDTH)).then_some((entity, to, (actor, place)))
     });
     let nearest = near.min_by(|a, b| a.1.length().total_cmp(&b.1.length()));
-    let Some((who, to, actor)) = nearest else {
+    let Some((who, to, (actor, place))) = nearest else {
         return;
     };
     let middle = to + Vec3::Y * 70.0;
@@ -364,14 +368,13 @@ fn player_strikes(
             return;
         }
     }
-    let harm = strike_other(
-        &things,
-        actor.base_form_id,
-        weapon,
-        hands.power.as_ref(),
-        dice(&mut seed),
-    );
-    let Some(harm) = harm else { return };
+    let base = actor.base_form_id;
+    let is_sneak = ambush.surprises(&things, (who, place, base));
+    let luck = (dice(&mut seed), is_sneak);
+    let Some(harm) = strike_other(&things, base, weapon, hands.power.as_ref(), luck) else {
+        return;
+    };
+    ambush.tell(&things, &harm);
     struck.write(Struck {
         who,
         by: player,
@@ -386,7 +389,7 @@ fn strike_other(
     base: u32,
     weapon: Option<Weapon>,
     power: Option<&Attack>,
-    dice: f32,
+    (dice, is_sneak): (f32, bool),
 ) -> Option<Harm> {
     let settings = things.fight_settings();
     let (skills, unarmed) = things.fight_skills(PLAYER_BASE)?;
@@ -405,7 +408,7 @@ fn strike_other(
         weapon,
         mult: power.map_or(1.0, |power| power.damage_mult),
         is_power: power.is_some(),
-        is_sneak: false,
+        is_sneak,
         dice,
     };
     let other = things.fight_skills(base);

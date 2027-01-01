@@ -13,6 +13,7 @@ use crate::{
     actor_head::{AttachmentLoad, RehostedSkins, attachment_load, rehost_scene_skins},
     actor_skin_tone::ActorSkinTone,
     fight::Hands,
+    physics::{EYES_ABOVE_FEET, PlayerPosture},
     things::{Holders, Things},
     vitals::PLAYER_BASE,
     world::components::StreamingCamera,
@@ -51,7 +52,8 @@ struct Arms {
 struct HandsOf(Entity);
 
 pub(super) fn build(app: &mut App) {
-    app.add_observer(bind_arms)
+    app.init_resource::<PlayerPosture>()
+        .add_observer(bind_arms)
         .add_observer(bind_hands)
         .add_systems(
             Update,
@@ -308,6 +310,7 @@ fn nock(
 
 /// Moves the arms so that the bone of the camera is where the camera is.
 fn follow_camera(
+    mut posture: ResMut<PlayerPosture>,
     mut arms: Query<(Entity, &Arms, &mut Transform)>,
     parents: Query<&ChildOf>,
     places: Query<&Transform, Without<Arms>>,
@@ -321,6 +324,8 @@ fn follow_camera(
             .filter_map(|bone| places.get(bone).ok()) // silent-ok: it does not move it.
             .fold(Vec3::ZERO, |below, above| above.transform_point(below));
         place.set_if_neq(Transform::from_translation(-at));
+        // Before the first pose the bones are anywhere.
+        posture.eyes = (at.y - EYES_ABOVE_FEET).clamp(-90.0, 30.0);
     }
 }
 

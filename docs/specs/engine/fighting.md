@@ -24,6 +24,18 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
   their cell comes back, and in a saved game.
 - Nobody kills an essential one. Only the player kills a protected one. Both are whole again and
   give up instead of falling.
+- With a bow the left button draws for as long as it is down, and the arrow flies when it is let
+  go. It takes 1.67 seconds to draw a bow as far as it goes. Before that the arrow is slower and
+  hurts less. An arrow has the speed, the weight and the range of its record, uses itself up, and
+  sticks in what it meets.
+- Ctrl crouches and stands up, and a sprint stands up too. While the player sneaks their skill works
+  against everybody who looks around, and the eye on the display opens as far as the best of them
+  notices the player.
+- Whoever does not notice the player is hurt more by their blow or shot: three times as much by a
+  weapon for one hand, twice by all others (by the settings of the game). This also holds while the
+  player stands.
+- The animation graph has a number for what the player does, such as sneaking, blocking or drawing a
+  bow. The movement type with the same name gives the speed for it.
 - A fall from more than 600 units hurts the player, more with each unit.
 - Five seconds after the player's death the game that was saved last begins again. A dead player
   cannot save.
@@ -34,11 +46,13 @@ makes blows out of both. `held.rs` shows weapons on people and the player's own 
   from the moment in which the animation takes it, and the scabbard stays where it was.
 - The player's arms are seen from drawing until they are down again. Their model has the skeleton
   of the first person, and stands so that its bone of the camera is where the camera is.
+- The eyes are where the bone of the camera is in the animation of the first person, 120.5 units
+  above the feet at rest (RF-CAM-008), so they go down when the player crouches.
 - The display shows the name and the health of the last foe for ten seconds after each blow. How long
   the game does that is unverified.
 
 ## What is missing
 
 Each has a stand-in comment in the code: the player always has the bare arms of a man of the north,
-nobody flees or shoots, others do not block or strike with power, and only the player is attacked by
+nobody flees or searches, others do not shoot, block or strike with power, and only the player is attacked by
 somebody who was not struck. Magic is missing too.

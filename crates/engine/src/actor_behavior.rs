@@ -19,7 +19,7 @@ use crate::{
     world::components::FormId,
 };
 use animation_rules::{
-    behavior::{Behavior, NodeId, Part},
+    behavior::{Behavior, NodeId, Part, Value},
     character::{Character, plain, read_project},
     clip::{AnimationClip, SkeletonBones, decode_clip, decode_skeleton},
     graph::Graph,
@@ -565,6 +565,20 @@ impl Behaving {
         if let Some(variable) = self.kind.rules.graph.variable(variable) {
             self.player.set(variable, value);
         }
+    }
+
+    /// The state that the rules are in, as movement types are named: `NPCSneaking`, for instance.
+    pub(crate) fn state(&self) -> Option<&str> {
+        const NUMBER: &str = "iState";
+        let graph = &self.kind.rules.graph;
+        let now = self.player.value(graph.variable(NUMBER)?);
+        graph.variables.iter().find_map(|variable| {
+            let name = variable.name.strip_prefix(NUMBER)?.strip_prefix('_')?;
+            let Value::Int(number) = variable.start else {
+                return None;
+            };
+            (number as f32 == now).then_some(name)
+        })
     }
 
     /// The words that the clips passed in this frame, such as `FootLeft`.

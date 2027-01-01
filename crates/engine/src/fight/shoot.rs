@@ -3,7 +3,7 @@
 //! STAND-IN(#1321): only the player shoots, and only with bows. The bow does not bend, the view does
 //! not come nearer, and an arrow that has hit something cannot be taken back.
 
-use super::{Hands, Standing, Struck, View, WIDTH, dice, strike_other};
+use super::{Hands, Standing, Struck, View, WIDTH, dice, sneak::Ambush, strike_other};
 use crate::{
     actor_behavior::{Behaving, OwnArms},
     actors::Actor,
@@ -160,7 +160,7 @@ fn meets(from: Vec3, to: Vec3, feet: Vec3) -> Option<f32> {
 /// Moves the arrows until they hit something.
 pub(super) fn fly(
     mut commands: Commands,
-    (time, things): (Res<Time>, Res<Things>),
+    (time, things, mut ambush): (Res<Time>, Res<Things>, Ambush),
     (origin, space): (Option<Res<RenderOrigin>>, Option<Res<ActiveSpace>>),
     physics: ReadRapierContext,
     players: Query<Entity, With<PlayerBody>>,
@@ -201,9 +201,9 @@ pub(super) fn fly(
         let Ok(ahead) = Dir3::new(way) else {
             continue;
         };
-        let people = others
-            .iter()
-            .filter_map(|(who, at, actor)| Some((meets(from, to, at.translation())?, who, actor)));
+        let people = others.iter().filter_map(|(who, at, actor)| {
+            Some((meets(from, to, at.translation())?, who, (at, actor)))
+        });
         let person = people.min_by(|a, b| a.0.total_cmp(&b.0));
         // silent-ok: without solid things nothing is in the way.
         let solid = physics.single().ok().and_then(|solid| {
@@ -216,11 +216,13 @@ pub(super) fn fly(
         // People are solid too, and their bodies are not exactly round.
         let person = person
             .filter(|(at, ..)| wall.is_none_or(|wall| *at <= wall + 2.0 * WIDTH / way.length()));
-        if let Some((_, who, actor)) = person {
+        if let Some((_, who, (at, actor))) = person {
             let weapon = Some(arrow.weapon);
-            if let Some(harm) =
-                strike_other(&things, actor.base_form_id, weapon, None, dice(&mut seed))
-            {
+            let base = actor.base_form_id;
+            let is_sneak = ambush.surprises(&things, (who, at, base));
+            let luck = (dice(&mut seed), is_sneak);
+            if let Some(harm) = strike_other(&things, base, weapon, None, luck) {
+                ambush.tell(&things, &harm);
                 struck.write(Struck {
                     who,
                     by: player,

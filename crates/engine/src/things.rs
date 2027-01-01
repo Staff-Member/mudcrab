@@ -19,7 +19,7 @@ use crate::{
     objectives::ObjectiveNotice,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     papyrus_plugin::ScriptDisabled,
-    physics::{GROUP_WORLD, PlayerInput},
+    physics::{GROUP_WORLD, PlayerInput, Speeds, speeds_by_state},
     saving::AppSavingExt,
     sound::Hear,
     swing_doors::SwingTarget,
@@ -107,7 +107,13 @@ impl Lock {
 
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 37] = [
+const WORDS: [(&str, &str); 43] = [
+    ("sSneakHidden", "HIDDEN"),
+    ("sSneakDetected", "DETECTED"),
+    ("sSneakCaution", "CAUTION"),
+    ("sSneakDanger", "DANGER"),
+    ("sSuccessfulSneakAttackMain", "Sneak attack for "),
+    ("sSuccessfulSneakAttackEnd", "x damage!"),
     ("sAll", "All"),
     ("sWeapons", "Weapons"),
     ("sApparel", "Apparel"),
@@ -162,6 +168,8 @@ const WORDS: [(&str, &str); 37] = [
 /// All things and containers of the game.
 #[derive(Resource, Debug, Default)]
 pub struct Things {
+    /// How fast one is in each state of the animations.
+    speeds: HashMap<String, Speeds>,
     items: HashMap<u32, Item>,
     containers: HashMap<u32, Container>,
     lists: HashMap<u32, LeveledList>,
@@ -502,6 +510,7 @@ impl Things {
                 things.words.insert(name, plain(&words));
             }
         })?;
+        things.speeds = speeds_by_state(tables)?;
         things.read_places(tables)?;
         Ok(things)
     }
@@ -641,6 +650,14 @@ impl Things {
             people: people.into_iter().collect(),
             ..Self::default()
         }
+    }
+
+    /// How fast somebody is in a state of the animations. `None` for the usual state.
+    pub(crate) fn speeds_of(&self, state: &str) -> Option<Speeds> {
+        if state == "NPCDefault" {
+            return None;
+        }
+        self.speeds.get(state).copied()
     }
 
     /// The name of somebody, as the game shows it.

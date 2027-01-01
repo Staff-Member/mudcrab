@@ -4,7 +4,11 @@
 //! player is guessed from the hour. Crimes, quests and scripts change nobody's side, and nobody
 //! warns before they attack.
 
-use super::{Fighter, Standing, take_up};
+use super::{
+    Fighter, Standing,
+    sneak::{Sneaking, notices, what_shows},
+    take_up,
+};
 use crate::{
     actor_behavior::OwnArms,
     actors::Actor,
@@ -18,16 +22,11 @@ use crate::{
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_rapier3d::prelude::*;
-use combat_rules::{
-    notice::{Sought, notice},
-    side::{Stance, Temper},
-};
+use combat_rules::side::{Stance, Temper};
 use std::collections::HashMap;
 
 /// Seconds between two looks around.
 const LOOK: f32 = 0.25;
-/// The height of the eyes, where the model of somebody does not say it.
-const EYES: f32 = 110.0;
 /// Nobody comes to help from further away.
 const HELP: f32 = 3_000.0;
 
@@ -36,7 +35,6 @@ const HELP: f32 = 3_000.0;
 pub(super) struct Side {
     temper: Temper,
     to_player: Stance,
-    perception: f32,
 }
 
 #[derive(SystemParam)]
@@ -62,7 +60,11 @@ impl Around<'_, '_> {
             || self.vitals.player_is_dead()
     }
 
-    fn light(&self, is_outside: bool) -> f32 {
+    pub(super) fn is_outside(&self) -> bool {
+        self.space.as_ref().is_none_or(|it| it.interior.is_none())
+    }
+
+    pub(super) fn light(&self, is_outside: bool) -> f32 {
         const LAMPS: f32 = 60.0;
         const DAY: f32 = 150.0;
         const NIGHT: f32 = 25.0;
@@ -74,7 +76,7 @@ impl Around<'_, '_> {
         }
     }
 
-    fn is_clear(&self, from: Vec3, to: Vec3, player: Entity) -> bool {
+    pub(super) fn is_clear(&self, from: Vec3, to: Vec3, player: Entity) -> bool {
         let Ok(solid) = self.physics.single() else {
             return true;
         };
@@ -96,7 +98,7 @@ type Idle = (Standing, Without<Fighter>, Without<OwnArms>);
 pub(super) fn watch(
     mut commands: Commands,
     (time, things, holders): (Res<Time>, Res<Things>, Res<Holders>),
-    around: Around,
+    (around, sneaking): (Around, Res<Sneaking>),
     players: Query<(Entity, &GlobalTransform, &WalkState), With<PlayerBody>>,
     idle: Query<(Entity, &Actor, &GlobalTransform), Idle>,
     fighters: Query<(&Actor, &Fighter, &GlobalTransform)>,
@@ -113,24 +115,8 @@ pub(super) fn watch(
     if around.is_peaceful() {
         return;
     }
-    let settings = things.fight_settings();
-    let is_outside = around.space.as_ref().is_none_or(|it| it.interior.is_none());
-    let speed = walk.horizontal_velocity.length();
-    let weight = holders
-        .worn
-        .forms()
-        .map(|form| things.weight_of(form))
-        .sum();
-    let plain = Sought {
-        is_outside,
-        light: around.light(is_outside),
-        is_moving: speed > 1.0,
-        // Halfway between walking and running.
-        is_running: speed > 200.0,
-        weight,
-        ..default()
-    };
-    let farthest = combat_rules::notice::range(is_outside, settings);
+    let shows = what_shows(&around, (&things, &holders), walk, sneaking.is_on);
+    let farthest = combat_rules::notice::range(shows.is_outside, things.fight_settings());
     let struggles: Vec<_> = (fighters.iter())
         .filter(|(_, fighter, _)| fighter.foe == player)
         .map(|(actor, _, at)| (actor.base_form_id, at.translation()))
@@ -145,10 +131,6 @@ pub(super) fn watch(
         let side = *sides.entry(base).or_insert_with(|| Side {
             temper: things.temper(base),
             to_player: things.stance(base, PLAYER_BASE),
-            // silent-ok: animals without skills see as well as anybody without practice.
-            perception: things
-                .fight_skills(base)
-                .map_or(15.0, |(skills, _)| skills[SNEAK]),
         });
         let within = side.temper.attacks_within;
         let begins = side.temper.attacks(side.to_player)
@@ -163,14 +145,8 @@ pub(super) fn watch(
         if !begins && !helps() {
             continue;
         }
-        let eyes = place.translation() + Vec3::Y * EYES;
-        let sought = Sought {
-            distance,
-            angle: place.forward().angle_between(way).to_degrees(),
-            is_clear: around.is_clear(eyes, at.translation(), player),
-            ..plain
-        };
-        if notice(side.perception, false, &sought, settings) > 0.0 {
+        let who = (place, base, false);
+        if notices(&around, &things, who, (player, at.translation()), &shows) > 0.0 {
             debug!("{base:08X} attacks the player from {distance:.0} units away");
             commands
                 .entity(entity)
@@ -178,6 +154,3 @@ pub(super) fn watch(
         }
     }
 }
-
-/// The place of sneaking among the skills.
-const SNEAK: usize = 9;

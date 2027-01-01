@@ -13,12 +13,12 @@ use crate::{
     conversation::Conversation,
     door_crossing::{DoorCrossing, DoorCrossingSet, DoorTarget},
     doors::LoadDoor,
-    fight::Foe,
+    fight::{Foe, sneak::Sneaking},
     interface::HUD as MOVIE,
     objectives::ObjectiveNotice,
     physics::CursorCapture,
     settings::RenderingSettings,
-    things::ThingTarget,
+    things::{ThingTarget, Things},
     world::components::StreamingCamera,
 };
 use bevy::prelude::*;
@@ -78,6 +78,8 @@ impl Plugin for HudPlugin {
                     show_subtitle,
                     meters::show,
                     meters::show_foe.run_if(resource_exists::<Foe>),
+                    meters::show_eye
+                        .run_if(resource_exists::<Sneaking>.and_then(resource_exists::<Things>)),
                     notices::take,
                     notices::show,
                 )
