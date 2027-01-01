@@ -86,13 +86,15 @@ pub mod pairs {
 }
 
 type Put = Box<dyn FnOnce(&mut World)>;
+type Take = Box<dyn Fn(&mut World) -> Result<Value, String> + Send + Sync>;
+type Read = Box<dyn Fn(Option<Value>) -> Result<Put, String> + Send + Sync>;
 
 /// What one system keeps in a saved game.
 struct Part {
     name: &'static str,
-    take: Box<dyn Fn(&mut World) -> Result<Value, String> + Send + Sync>,
+    take: Take,
     /// Reads what was saved, and changes nothing before all of it could be read.
-    read: Box<dyn Fn(Option<Value>) -> Result<Put, String> + Send + Sync>,
+    read: Read,
 }
 
 #[derive(Resource, Default)]

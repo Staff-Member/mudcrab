@@ -136,20 +136,24 @@ impl Player {
     }
 }
 
+/// What decides which music plays.
+type Surroundings<'w> = (
+    Option<Res<'w, GameClock>>,
+    Option<Res<'w, Airing>>,
+    Option<Res<'w, ActiveSpace>>,
+    Option<Res<'w, RenderOrigin>>,
+    Res<'w, EngineConfig>,
+);
+
 /// Plays the music of the place.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn play(
     mut commands: Commands,
     mut player: ResMut<Player>,
     mut sources: ResMut<Assets<AudioSource>>,
     library: Res<Library>,
     time: Res<Time<Real>>,
-    (clock, airing, space, origin, config): (
-        Option<Res<GameClock>>,
-        Option<Res<Airing>>,
-        Option<Res<ActiveSpace>>,
-        Option<Res<RenderOrigin>>,
-        Res<EngineConfig>,
-    ),
+    (clock, airing, space, origin, config): Surroundings,
     ears: Query<&GlobalTransform, With<StreamingCamera>>,
     mut playing: Query<(Entity, &mut Playing, Option<&mut AudioSink>)>,
 ) {

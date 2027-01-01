@@ -66,7 +66,7 @@ impl Plugin for WeatherPlugin {
         let (answer, lists) = bounded(1);
         let started = std::thread::Builder::new()
             .name("weather".into())
-            .spawn(move || answer.send(Lists::read(given, &pack)));
+            .spawn(move || answer.send(Lists::read(given, &pack)).is_ok());
         if let Err(error) = started {
             warn!("the weather stays as it is: {error}");
             return;
@@ -400,6 +400,7 @@ fn sway(range: f32) -> f32 {
 }
 
 /// Shows the weather of the moment.
+#[allow(clippy::too_many_arguments)]
 fn turn(
     mut sky: ResMut<Sky>,
     clock: Option<Res<GameClock>>,

@@ -192,18 +192,20 @@ impl Ground<'_, '_> {
     }
 }
 
+type Heard = (
+    &'static Behaving,
+    &'static Actor,
+    Option<&'static ActorOutfit>,
+    Option<&'static ActorGait>,
+    &'static GlobalTransform,
+);
+
 /// Lets the moments of the actors' clips be heard.
 pub(super) fn listen_to_actors(
     library: Res<Library>,
     ground: Ground,
     ears: Query<&GlobalTransform, With<StreamingCamera>>,
-    actors: Query<(
-        &Behaving,
-        &Actor,
-        Option<&ActorOutfit>,
-        Option<&ActorGait>,
-        &GlobalTransform,
-    )>,
+    actors: Query<Heard>,
     mut hear: MessageWriter<Hear>,
 ) {
     let Ok(ears) = ears.single().map(GlobalTransform::translation) else {
