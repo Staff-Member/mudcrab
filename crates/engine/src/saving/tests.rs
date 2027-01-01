@@ -80,18 +80,61 @@ fn a_game_that_could_not_be_loaded_again_is_not_saved() {
 #[test]
 fn a_written_game_replaces_the_one_before() {
     let directory = tempfile::tempdir().unwrap();
-    let file = folder(&directory.path().join("saves")).file("quicksave");
+    let file = folder(&directory.path().join("saves")).file("save-example");
     for gold in [1, 2] {
         let game = SavedGame {
             format: FORMAT,
             plugins: vec!["Skyrim.esm".into()],
             parts: [("gold".to_owned(), Value::from(gold))].into(),
         };
-        write(&file, &game).unwrap();
+        write(&file, &game, None).unwrap();
     }
     let game: SavedGame = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(game.parts["gold"], Value::from(2));
     assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_bad_quicksave_neither_replaces_the_backup_nor_partially_changes_the_world() {
+    let directory = tempfile::tempdir().unwrap();
+    let folder = folder(directory.path());
+    let file = folder.of(&Slot::Quick);
+    let mut app = app();
+    let world = app.world_mut();
+    let checks = readers(world);
+    let mut game = SavedGame {
+        format: FORMAT,
+        plugins: vec!["base".into()],
+        parts: collect(world).unwrap(),
+    };
+    write(&file, &game, Some(&checks)).unwrap();
+    game.parts.insert("gold".into(), Value::from(10));
+    write(&file, &game, Some(&checks)).unwrap();
+    assert_eq!(folder.newest(), Some(file.clone()));
+    let backup = file.with_extension("bak");
+    let first = fs::read(&backup).unwrap();
+    let mut broken = serde_json::to_value(&game).unwrap();
+    broken["parts"]["gold"] = Value::from("invalid");
+    fs::write(&file, serde_json::to_vec(&broken).unwrap()).unwrap();
+    world.resource_mut::<Gold>().0 = 20;
+    restore(world, &file, &game.plugins, true).unwrap();
+    assert_eq!(world.resource::<Gold>().0, 5);
+    write(&file, &game, Some(&checks)).unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), first);
+    fs::write(&file, b"{").unwrap();
+    assert!(restore(world, &file, &game.plugins, false).is_err());
+    assert!(restore(world, &file, &[], true).is_err());
+    restore(world, &file, &game.plugins, true).unwrap();
+    fs::remove_file(&file).unwrap();
+    assert_eq!(folder.newest(), Some(file.clone()));
+    restore(world, &file, &game.plugins, true).unwrap();
+    game.format += 1;
+    write(&file, &game, None).unwrap();
+    assert!(restore(world, &file, &game.plugins, true).is_err());
+    game.format = FORMAT;
+    game.plugins.push("other".into());
+    write(&file, &game, None).unwrap();
+    assert!(restore(world, &file, &game.plugins[..1], true).is_err());
 }
 
 #[test]
