@@ -70,6 +70,7 @@ impl Pages {
         true
     }
 
+    #[cfg(test)]
     pub fn is_open(&self) -> bool {
         self.shows.is_some()
     }
