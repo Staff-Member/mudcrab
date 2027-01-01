@@ -312,6 +312,7 @@ impl Planner {
             let placed = records.placed(id).map_err(|error| eyre!(error))?;
             let Some(placed) = placed else { continue };
             if placed.base.is_some_and(|base| of_door.contains(&base))
+                && is_there(id, placed.header_flags, DELETED)
                 && let Some(at) = stand(&placed)
                 && let Some(row) = areas.reference(id)?
                 && let Some(link) = row.door
@@ -662,9 +663,11 @@ fn stand(placed: &world_data::records::Placed) -> Option<Stand> {
 
 /// Where somebody stands who has come through a door.
 fn comes_out(link: &world_data::areas::DoorLinkRow) -> Option<Stand> {
-    let space = match link.destination_worldspace_id {
+    // The data has a zero for what a door does not lead to.
+    let is_set = |id: &u32| *id != 0;
+    let space = match link.destination_worldspace_id.filter(is_set) {
         Some(world) => Space::World(world),
-        None => Space::Interior(link.destination_cell_id?),
+        None => Space::Interior(link.destination_cell_id.filter(is_set)?),
     };
     Some(Stand {
         space,
@@ -702,6 +705,26 @@ fn calendar(hour: f64, days: f64) -> Now {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn a_door_leads_where_its_data_has_no_zero() {
+        let leads = |cell, world| {
+            let link = world_data::areas::DoorLinkRow {
+                destination_ref_id: 7,
+                destination_cell_id: cell,
+                destination_worldspace_id: world,
+                arrival_position: [1.0, 2.0, 3.0],
+                arrival_rotation: [0.0; 3],
+                reference_flags: None,
+                base_flags: None,
+                destination_name: None,
+            };
+            comes_out(&link).map(|stand| stand.space)
+        };
+        assert_eq!(leads(Some(99), Some(0)), Some(Space::Interior(99)));
+        assert_eq!(leads(Some(99), Some(60)), Some(Space::World(60)));
+        assert_eq!(leads(Some(0), None), None);
+    }
 
     #[test]
     fn the_calendar_goes_on_from_the_first_day() {
