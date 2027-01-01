@@ -1255,6 +1255,25 @@ fn a_swap_requests_only_the_slots_its_surface_reads() {
 /// A swapped height map that is a cube cannot take the 2D binding: the surface keeps the
 /// model's height map and the rest of the swap applies.
 #[test]
+fn a_soft_surface_without_a_map_takes_the_one_of_the_swap() {
+    let slots = RetailSlots {
+        glow: Some("leaf_s.dds"),
+        ..RetailSlots::default()
+    };
+    for (soft_width, map) in [(2.0, Some("leaf_s.dds")), (0.0, None)] {
+        let model = StandardMaterial {
+            retail_surface: Some(bevy::pbr::RetailSurface {
+                soft_width,
+                ..bevy::pbr::RetailSurface::MATTE
+            }),
+            ..default()
+        };
+        let read = slots.read_by(&model);
+        assert_eq!((read.soft, read.glow), (map, None), "{soft_width}");
+    }
+}
+
+#[test]
 fn a_height_swap_requires_a_flat_image_and_keeps_the_model_sampler() {
     for (height, delayed_slot) in [
         ("red.dds", Some("depth_map")),
