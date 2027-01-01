@@ -110,7 +110,13 @@ mod tests {
             write(&database, &path).unwrap(),
             path.metadata().unwrap().len()
         );
+        // The tables made in memory are still there. From now on only the file can answer.
+        *OPENED.lock().unwrap() = None;
+        let packed = WorldTables::open(&path).unwrap();
+        assert_eq!(packed.source(), source(Stamp::of(&database).unwrap()));
         let first = open(&database).unwrap();
+        assert!(first.is_mapped());
+        assert_eq!(names(&first), ["Skyrim.esm"]);
         assert!(Arc::ptr_eq(&first, &open(&database).unwrap()));
         change("INSERT INTO plugins VALUES (1, 'Update.esm')").unwrap();
         assert_eq!(

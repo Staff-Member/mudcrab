@@ -1381,7 +1381,10 @@ fn records_by_load_order<'a>(
         .table("records")?
         .rows_where("record_type", record_type)?
         .map(|row| {
-            let order: Option<i64> = row.get("load_order")?;
+            // An order that is no number comes last, as in SQLite. It is no reason to lose the others.
+            let order = row.get::<Option<i64>>("load_order");
+            // silent-ok: as said, its record still counts.
+            let order = (order.is_err(), order.ok().flatten());
             // silent-ok: the callers count records without data.
             Ok(((order, row.get::<u32>("form_id")?), row.get("data").ok()))
         })
@@ -1817,6 +1820,8 @@ mod tests {
             connection.execute("INSERT INTO records(form_id,record_type,load_order,data) VALUES(?1,'GMST',0,?2)",rusqlite::params![id,bytes]).unwrap();
         }
         connection.execute("INSERT INTO records(form_id,record_type,load_order,data) VALUES(6,'GMST',0,X'010203')",[]).unwrap();
+        // An order that is no number spoils only its own record.
+        connection.execute("INSERT INTO records(form_id,record_type,load_order,data) VALUES(7,'GMST','bad',X'010203')",[]).unwrap();
         let catalog = EnvironmentCatalog::from_connection(&connection);
         assert_eq!(
             catalog.sun_timing(123),
