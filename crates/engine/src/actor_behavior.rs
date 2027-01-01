@@ -324,6 +324,23 @@ pub struct Behaving {
     moments: Vec<String>,
     /// The events that the rules sent in this frame.
     sent: Vec<u32>,
+    /// What was told to these rules, for others that do the same. Only the player's arms keep it.
+    told: Option<Told>,
+}
+
+/// What somebody was told to do.
+#[derive(Debug, Default)]
+pub(crate) struct Told {
+    /// Every value that was set, with its latest number.
+    pub(crate) values: HashMap<String, f32>,
+    /// The values and events since they were last asked for, in their order.
+    pub(crate) orders: Vec<Order>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Order {
+    Set(String, f32),
+    Send(String),
 }
 
 /// The player's own arms. They have the rules of the first person, and bones once their model is
@@ -345,6 +362,7 @@ fn raise_arms(
     let slot = slot.get_or_insert_with(|| kinds.project(OWN_ARMS));
     if let Some(Some(kind)) = slot.get() {
         let mut behaving = Behaving::new(kind.clone(), Vec::new(), 0.0);
+        behaving.told = Some(Told::default());
         behaving.set("IsPlayer", 1.0);
         behaving.set("IsNPC", 0.0);
         commands.spawn((OwnArms, Lives, ActorDrive::default(), behaving));
@@ -534,6 +552,20 @@ impl Behaving {
             clocks: HashMap::new(),
             moments: Vec::new(),
             sent: Vec::new(),
+            told: None,
+        }
+    }
+
+    /// What these rules were told.
+    pub(crate) fn told(&mut self) -> Option<&mut Told> {
+        self.told.as_mut()
+    }
+
+    /// Does what others were told.
+    pub(crate) fn obey(&mut self, order: &Order) {
+        match order {
+            Order::Set(variable, value) => self.set(variable, *value),
+            Order::Send(event) => self.send(event),
         }
     }
 
@@ -569,6 +601,10 @@ impl Behaving {
 
     /// Sets a value of the game's data. Rules that do not have it do nothing.
     pub(crate) fn set(&mut self, variable: &str, value: f32) {
+        if let Some(told) = &mut self.told {
+            told.values.insert(variable.to_owned(), value);
+            told.orders.push(Order::Set(variable.to_owned(), value));
+        }
         if let Some(variable) = self.kind.rules.graph.variable(variable) {
             self.player.set(variable, value);
         }
@@ -595,6 +631,9 @@ impl Behaving {
 
     /// Sends an event of the game's data. Rules that do not know it do nothing.
     pub(crate) fn send(&mut self, event: &str) {
+        if let Some(told) = &mut self.told {
+            told.orders.push(Order::Send(event.to_owned()));
+        }
         match self.kind.rules.graph.event(event) {
             Some(event) => self.player.send(event),
             None => debug!("an actor does not know the event {event}"),
@@ -768,6 +807,7 @@ mod tests {
             clocks: HashMap::new(),
             moments: Vec::new(),
             sent: Vec::new(),
+            told: None,
         };
         let thigh = |side: &str| {
             let bone = kind

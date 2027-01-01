@@ -3,21 +3,25 @@
 //! It is made like everybody else's, from the record of the player, but nothing in the world meets
 //! or addresses it: it has no reference and no solid parts.
 //!
-//! STAND-IN(#1321): it stands, walks and runs. It does not strike, sneak, jump or go sideways yet,
-//! and holds nothing. Armour shows only if somebody else in the game wears the same piece, since the
+//! It does what the arms of the first person are told, so it draws, strikes, blocks, casts and sneaks.
+//!
+//! STAND-IN(#1321): it does not jump, swim or go sideways yet, and shows neither an arrow on the
+//! string nor a shield. Armour shows only if somebody else in the game wears the same piece, since the
 //! list of worn models comes from them. In first person the player has no shadow.
 
+use super::{Carries, Fetches, bones, hand, rest, scene};
 use crate::{
     actor_animation::ActorClips,
-    actor_behavior::{Behaving, let_live},
+    actor_behavior::{ActorsMove, Behaving, OwnArms, let_live},
     actor_drive::ActorDrive,
     actors::ActorOutfit,
+    fight::{Hands, sneak::Sneaking},
     physics::{
         PlayerBody, WalkState,
         behind::{Behind, CameraGoesBack},
     },
     render::PLACED_OBJECT_RENDER_LAYERS,
-    things::Holders,
+    things::{Holders, Things},
     vitals::PLAYER_BASE,
     world::actor_catalog::ActorCatalog,
 };
@@ -33,15 +37,20 @@ pub struct OwnBody;
 #[derive(Component, PartialEq)]
 struct Wears(Vec<u32>);
 
+/// The weapon that the body has.
+#[derive(Component, Default)]
+struct Holds(Option<u32>);
+
 pub(super) fn build(app: &mut App) {
     app.add_systems(
         Update,
-        (dress, know)
+        (dress, carry.run_if(resource_exists::<Things>))
             .chain()
             .run_if(resource_exists::<Behind>)
             .run_if(resource_exists::<Holders>)
             .run_if(resource_exists::<ActorCatalog>),
     )
+    .add_systems(Update, follow.before(ActorsMove))
     .add_systems(
         PostUpdate,
         stand
@@ -91,7 +100,7 @@ fn dress(
     let mut body = commands.spawn((
         Name::new("Own body"),
         OwnBody,
-        worn,
+        (worn, Holds::default()),
         plan.actor,
         outfit,
         WorldAssetRoot(scene),
@@ -116,11 +125,78 @@ fn dress(
     }
 }
 
-/// The rules treat the player in another way than others.
-fn know(mut bodies: Query<&mut Behaving, (With<OwnBody>, Added<Behaving>)>) {
-    for mut rules in &mut bodies {
-        rules.set("IsPlayer", 1.0);
-        rules.set("IsNPC", 0.0);
+/// The body does what the arms of the first person are told. One that is new catches up first: it
+/// draws what is drawn and crouches if the player does.
+fn follow(
+    (hands, sneaking): (Option<Res<Hands>>, Option<Res<Sneaking>>),
+    mut arms: Query<&mut Behaving, (With<OwnArms>, Without<OwnBody>)>,
+    mut bodies: Query<&mut Behaving, With<OwnBody>>,
+) {
+    let Ok(mut arms) = arms.single_mut() else {
+        return;
+    };
+    let Some(told) = arms.bypass_change_detection().told() else {
+        return;
+    };
+    // Also without a body, or they would pile up.
+    let orders = std::mem::take(&mut told.orders);
+    for mut body in &mut bodies {
+        if !body.is_added() {
+            orders.iter().for_each(|order| body.obey(order));
+            continue;
+        }
+        for (variable, value) in &told.values {
+            body.set(variable, *value);
+        }
+        if hands.as_ref().is_some_and(|hands| hands.drawn) {
+            body.send("WeapEquip");
+        }
+        if sneaking.as_ref().is_some_and(|sneaking| sneaking.is_on) {
+            body.send("SneakStart");
+        }
+    }
+}
+
+/// Gives the body the weapon that the player uses.
+///
+/// STAND-IN(#1321): one that is changed while it is drawn is in the hand only from the moment in
+/// which the animation takes it.
+fn carry(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    (things, holders): (Res<Things>, Res<Holders>),
+    mut bodies: Query<(Entity, &mut Holds, Option<&Carries>), (With<OwnBody>, With<Behaving>)>,
+    names: Query<&Name>,
+    children: Query<&Children>,
+) {
+    for (entity, mut holds, carries) in &mut bodies {
+        let weapon = things.held_weapon(&holders);
+        let form = weapon.map(|(form, _)| form);
+        if holds.0 == form {
+            continue;
+        }
+        holds.0 = form;
+        if let Some(carries) = carries {
+            commands.entity(carries.weapon).despawn();
+        }
+        let mut body = commands.entity(entity);
+        body.remove::<(Carries, Fetches)>();
+        let Some((weapon, model)) = weapon.and_then(|(form, it)| Some((it, things.model(form)?)))
+        else {
+            continue;
+        };
+        let Some(bones) = bones(entity, &names, &children) else {
+            continue;
+        };
+        if let (Some(rest), Some(hand)) =
+            (bones.get(rest(weapon.hold)), bones.get(hand(weapon.hold)))
+        {
+            body.insert(Fetches {
+                model: scene(&server, model),
+                rest: *rest,
+                hand: *hand,
+            });
+        }
     }
 }
 
