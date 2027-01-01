@@ -88,12 +88,15 @@ pub fn choose(
     })
 }
 
+/// The list for everybody whose record names none. Its plugin is always the first one.
+const DEFAULT_LIST: u32 = 0x0002_1e81;
+
 /// What the record of an NPC says about its packages.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Person {
     packages: Vec<u32>,
-    /// A list of packages that come after its own.
-    default_list: u32,
+    /// A list of packages that come after its own, where the record names one.
+    default_list: Option<u32>,
     template: u32,
 }
 
@@ -112,7 +115,7 @@ impl Person {
             };
             match &kind {
                 b"PKID" => person.packages.push(form()?),
-                b"DPLT" => person.default_list = form()?,
+                b"DPLT" => person.default_list = Some(form()?),
                 b"TPLT" => person.template = form()?,
                 b"ACBS" => {
                     let flags = value
@@ -146,7 +149,7 @@ pub fn packages_of(
         };
         if person.template == 0 {
             let mut all = person.packages.clone();
-            all.extend(list(person.default_list));
+            all.extend(list(person.default_list.unwrap_or(DEFAULT_LIST)));
             return all;
         }
         id = person.template;
@@ -236,13 +239,19 @@ mod tests {
             template,
         };
         let people = HashMap::from([
-            (1, person(&[5], 0, 20)),
-            (2, person(&[6, 7], 30, 0)),
-            (3, person(&[], 0, 3)),
+            (1, person(&[5], None, 20)),
+            (2, person(&[6, 7], Some(30), 0)),
+            (3, person(&[], None, 3)),
+            (5, person(&[4], None, 0)),
         ]);
-        let list = |id| if id == 30 { vec![8] } else { Vec::new() };
+        let list = |id| match id {
+            30 => vec![8],
+            DEFAULT_LIST => vec![9],
+            _ => Vec::new(),
+        };
         let of = |npc| packages_of(npc, &people, list, |id| (id == 20).then_some(2));
         assert_eq!(of(1), [6, 7, 8]);
+        assert_eq!(of(5), [4, 9]);
         assert!(of(3).is_empty() && of(4).is_empty());
     }
 

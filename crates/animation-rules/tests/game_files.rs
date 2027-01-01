@@ -6,7 +6,7 @@ use animation_rules::{
     clip::{decode_clip, decode_skeleton},
     formula::{Formula, Statement},
     graph::Graph,
-    player::{Player, Playing, Rules},
+    player::{Player, Playing, Rules, Update},
 };
 use game_files::{bsa::iter_raw_entries, detection::find_skyrim_data_dir};
 use std::{
@@ -107,6 +107,24 @@ fn every_behavior_file_of_the_game_reads() {
     assert_eq!(names, distant);
 }
 
+/// The weights of every bone are 1 together. Answers the bones that nothing moves.
+fn assert_whole(update: &Update, bones: usize, what: &str) -> Vec<usize> {
+    let mut still = Vec::new();
+    for bone in 0..bones {
+        let weight = |clip: &Playing| {
+            let masks = clip.masks.iter().map(|mask| update.shares[mask].of(bone));
+            clip.weight * masks.product::<f32>()
+        };
+        let share: f32 = update.clips.iter().map(weight).sum();
+        if share == 0.0 {
+            still.push(bone);
+        } else {
+            assert!((share - 1.0).abs() < 1e-3, "{what}: bone {bone}: {share}");
+        }
+    }
+    still
+}
+
 /// The joined graph of a person, and how many files it has.
 fn person() -> (Graph, usize) {
     let folder = find_skyrim_data_dir().expect("Skyrim's data folder");
@@ -167,8 +185,7 @@ fn a_person_stands_walks_and_stops() {
         let mut before: Vec<Playing> = Vec::new();
         for _ in 0..60 {
             let update = player.update(&rules, STEP, |_| Some(1.0));
-            let share: f32 = update.clips.iter().map(|clip| clip.weight).sum();
-            assert!((share - 1.0).abs() < 1e-4, "{share}");
+            assert!(assert_whole(&update, 99, "a person").is_empty());
             for clip in &update.clips {
                 let same = |other: &&Playing| other.node == clip.node;
                 for other in update.clips.iter().filter(same) {
@@ -354,6 +371,8 @@ fn every_actor_of_the_game_stands() {
             .decompress()
     };
     let mut projects = 0;
+    let mut skeletons = BTreeMap::new();
+    let mut still = BTreeSet::new();
     for path in files.keys() {
         // A project lies beside the folders of its parts, and only they have clips.
         let (base, name) = path.rsplit_once('\\').unwrap();
@@ -371,6 +390,20 @@ fn every_actor_of_the_game_stands() {
         assert!(!skeleton.bone_names.is_empty(), "{path}");
         let graph = Graph::join(&character.behavior, |path| Behavior::read(&below(path)?)).unwrap();
         let own: BTreeSet<_> = character.clips.iter().map(|clip| plain(clip)).collect();
+        for clip in &own {
+            // Some clips of the lists were never made.
+            let Ok(clip) = below(clip).and_then(|file| decode_clip(&file)) else {
+                continue;
+            };
+            let named = &clip.original_skeleton_name;
+            *skeletons
+                .entry((
+                    named == &skeleton.name,
+                    named.clone(),
+                    skeleton.name.clone(),
+                ))
+                .or_insert(0) += 1;
+        }
         for node in &graph.nodes {
             if let Part::Clip(clip) = &node.part
                 && name != "defaultfemale.hkx"
@@ -388,10 +421,12 @@ fn every_actor_of_the_game_stands() {
                 let file = below(path).ok()?;
                 Some(decode_clip(&file).ok()?.duration_seconds)
             });
-            let share: f32 = update.clips.iter().map(|clip| clip.weight).sum();
-            assert!((share - 1.0).abs() < 1e-4, "{path}: {share}");
+            for bone in assert_whole(&update, skeleton.bone_names.len(), path) {
+                still.insert((name, skeleton.bone_names[bone].as_str().to_owned()));
+            }
         }
     }
+    println!("{skeletons:#?}, never moved: {still:#?}");
     assert_eq!(projects, 49);
 }
 

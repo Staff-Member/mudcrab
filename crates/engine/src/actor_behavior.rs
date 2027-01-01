@@ -21,7 +21,7 @@ use crate::{
 use animation_rules::{
     behavior::{Behavior, NodeId, Part},
     character::{Character, plain, read_project},
-    clip::{AnimationClip, decode_clip, decode_skeleton},
+    clip::{AnimationClip, SkeletonBones, decode_clip, decode_skeleton},
     graph::Graph,
     player::{Player, Rules},
     pose::{Layer, pose},
@@ -31,7 +31,7 @@ use bevy::{
     prelude::*,
     tasks::AsyncComputeTaskPool,
 };
-use color_eyre::eyre::{Result, WrapErr, eyre};
+use color_eyre::eyre::{Result, WrapErr, ensure, eyre};
 use game_files::{
     bsa::{BsaEntry, read_entries},
     detection,
@@ -83,7 +83,10 @@ impl Files {
     }
 
     /// A clip that is read already. The first call for a clip starts reading it.
-    fn clip(self: &Arc<Self>, path: &str) -> Option<Arc<AnimationClip>> {
+    ///
+    /// A clip moves bones by their number in the `skeleton`. One that was made for two actors at
+    /// once counts from another root, so it would move the wrong bones.
+    fn clip(self: &Arc<Self>, path: &str, skeleton: &str) -> Option<Arc<AnimationClip>> {
         match self.stored().get(path) {
             Some(Stored::Ready(clip)) => return Some(clip.clone()),
             Some(Stored::Loading | Stored::Missing) => return None,
@@ -92,8 +95,18 @@ impl Files {
         let before = self.store(path, Stored::Loading);
         if before.is_none() {
             let (files, path) = (self.clone(), path.to_owned());
+            let skeleton = skeleton.to_owned();
             let read = async move {
-                let clip = files.read(&path).and_then(|file| decode_clip(&file));
+                let clip = files.read(&path).and_then(|file| {
+                    let clip = decode_clip(&file)?;
+                    let named = &clip.original_skeleton_name;
+                    // Some clips of people name "NPC Root [Root] Male", which has the same bones.
+                    ensure!(
+                        named.starts_with(&skeleton),
+                        "it is made for the skeleton {named:?}"
+                    );
+                    Ok(clip)
+                });
                 let stored = match clip {
                     Ok(clip) => Stored::Ready(Arc::new(clip)),
                     Err(error) => {
@@ -131,7 +144,7 @@ impl Files {
 struct Kind {
     files: Arc<Files>,
     rules: Rules,
-    bones: Vec<String>,
+    skeleton: SkeletonBones,
     /// The file of each clip that the rules name.
     clips: HashMap<String, String>,
     // Not every creature has all of them; a sphere has no variable for people.
@@ -188,7 +201,7 @@ impl Kind {
             is_npc: rules.graph.variable("IsNPC"),
             move_start: rules.graph.event("moveStart"),
             move_stop: rules.graph.event("moveStop"),
-            bones: decode_skeleton(&files.read(&below(&own.skeleton))?)?.bone_names,
+            skeleton: decode_skeleton(&files.read(&below(&own.skeleton))?)?,
             files: files.clone(),
             clips,
             rules,
@@ -196,7 +209,7 @@ impl Kind {
     }
 
     fn clip(&self, path: &str) -> Option<Arc<AnimationClip>> {
-        self.files.clip(self.clips.get(path)?)
+        self.files.clip(self.clips.get(path)?, &self.skeleton.name)
     }
 
     fn player(&self) -> Player {
@@ -328,7 +341,12 @@ impl Plugin for ActorBehaviorPlugin {
                 Update,
                 (
                     receive_kinds.run_if(resource_exists::<ReadingKinds>),
-                    (take_over, animate_actors, place_bones)
+                    (
+                        take_over,
+                        animate_actors,
+                        leave_converted_clips,
+                        place_bones,
+                    )
                         .chain()
                         .run_if(resource_exists::<Kinds>),
                 )
@@ -415,7 +433,7 @@ fn take_over(
                 known.entry(name.to_lowercase()).or_insert(target.entity);
             }
         }
-        let bones = kind.bones.iter();
+        let bones = kind.skeleton.bone_names.iter();
         let bones = bones.map(|bone| known.get(&bone.to_lowercase()).copied());
         let bones: Vec<_> = bones.collect();
         if bones.iter().all(Option::is_none) {
@@ -426,10 +444,9 @@ fn take_over(
             commands.entity(entity).insert(Unruled);
             continue;
         }
-        commands
-            .entity(entity)
-            .remove::<ConvertedClips>()
-            .insert(Behaving {
+        commands.entity(entity).insert((
+            StillConverted,
+            Behaving {
                 player: kind.player(),
                 kind,
                 bones,
@@ -439,7 +456,26 @@ fn take_over(
                 moments: Vec::new(),
                 // Longer than the longest idle that people start with.
                 ahead: reference.map_or(0.0, |reference| idle_start(reference.0, 10.0)),
-            });
+            },
+        ));
+    }
+}
+
+/// An actor that plays its converted clips until the rules have their first pose. That takes until
+/// the first clips of the game are read, and never happens if they cannot be.
+#[derive(Component)]
+struct StillConverted;
+
+fn leave_converted_clips(
+    mut commands: Commands,
+    actors: Query<(Entity, &Behaving), With<StillConverted>>,
+) {
+    for (entity, behaving) in &actors {
+        if !behaving.placed.is_empty() {
+            commands
+                .entity(entity)
+                .remove::<(StillConverted, ConvertedClips)>();
+        }
     }
 }
 
@@ -527,12 +563,7 @@ impl Behaving {
                 masks: layer
                     .masks
                     .iter()
-                    .filter_map(|(blend, child)| match &graph.node(*blend).part {
-                        Part::Blend(blend) => {
-                            Some(blend.children[usize::from(*child)].bones.as_slice())
-                        }
-                        _ => None,
-                    })
+                    .map(|mask| &update.shares[mask])
                     .collect(),
             })
             .collect();
@@ -605,7 +636,7 @@ mod tests {
         let mut person = Behaving {
             player: kind.player(),
             kind: kind.clone(),
-            bones: (0..kind.bones.len() as u32)
+            bones: (0..kind.skeleton.bone_names.len() as u32)
                 .map(|at| Entity::from_raw_u32(at + 1))
                 .collect(),
             placed: Vec::new(),
@@ -615,7 +646,11 @@ mod tests {
             moments: Vec::new(),
         };
         let thigh = |side: &str| {
-            let bone = kind.bones.iter().position(|bone| bone.contains(side));
+            let bone = kind
+                .skeleton
+                .bone_names
+                .iter()
+                .position(|bone| bone.contains(side));
             Entity::from_raw_u32(bone.unwrap() as u32 + 1).unwrap()
         };
         let legs = [thigh("L Thigh"), thigh("R Thigh")];

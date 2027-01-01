@@ -4012,7 +4012,7 @@ fn walk_view_begin_tick(
 }
 
 /// After physics wrote the body back: the latest tick becomes the end of the blend.
-fn walk_view_end_tick(
+pub(crate) fn walk_view_end_tick(
     mut pose: ResMut<WalkViewPose>,
     render_origin: Option<Res<crate::streaming::RenderOrigin>>,
     player: Query<&Transform, (With<PlayerBody>, Without<StreamingCamera>)>,

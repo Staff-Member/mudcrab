@@ -54,6 +54,8 @@ struct Gate {
 struct Corner {
     at: Point,
     on: Node,
+    /// The number of the triangle on the way.
+    number: usize,
 }
 
 /// A walk map with what the search needs to know besides.
@@ -114,14 +116,17 @@ impl Searched<'_> {
                 let back = edge_back(&there.map, next.triangle, node);
                 Some((next, back.map_or(gate, |back| common_part(gate, back))))
             }
-            // Jumping down and climbing needs the animations for it.
+            // Jumping down and climbing needs the animations for it, and nobody says yet whether a
+            // portal is open.
             Beyond::Link(_) | Beyond::Nothing => None,
         }
     }
 
-    /// The triangle with the point `to`, if nothing but dry ground lies on the straight line there.
-    fn straight(&mut self, from: Corner, to: Point, radius: f32) -> Option<Node> {
+    /// The triangle with the point `to`, if nothing but dry ground lies on the straight line there,
+    /// and the points where that line enters the triangles between.
+    fn straight(&mut self, from: Corner, to: Point, radius: f32) -> Option<(Node, Vec<Point>)> {
         let mut node = from.on;
+        let mut through = Vec::new();
         for _ in 0..MOST_ON_A_LINE {
             let known = self.get(node.map)?;
             let triangle = known.map.triangles.get(usize::from(node.triangle))?;
@@ -138,7 +143,7 @@ impl Searched<'_> {
             let Some(edge) = out else {
                 // The line may have ended on a floor above or below.
                 let on = nearest_in_triangle(to, corners);
-                return (length(sub(on, to)) < SAME_FLOOR).then_some(node);
+                return (length(sub(on, to)) < SAME_FLOOR).then_some((node, through));
             };
             let (next, gate) = self.step(&known, node, edge)?;
             let ends = [(gate.left, gate.walls[0]), (gate.right, gate.walls[1])];
@@ -151,6 +156,7 @@ impl Searched<'_> {
                     return None;
                 }
             }
+            through.extend(crossing(from.at, to, gate));
             node = next;
         }
         None
@@ -228,7 +234,8 @@ pub fn nearest<'a>(
     best
 }
 
-/// The corners of the way, with both ends. `radius` is how far the walker stays from corners, where
+/// The corners of the way with both ends, and between them every point where it enters another
+/// triangle, so that the line from each point to the next lies on the ground. `radius` is how far the walker stays from corners, where
 /// there is room. `None` if there is no way, or none that a search of a fair size finds.
 pub fn find(maps: &dyn Maps, from: Spot, to: Spot, radius: f32) -> Option<Vec<Point>> {
     let mut maps = Searched {
@@ -263,9 +270,10 @@ pub fn find(maps: &dyn Maps, from: Spot, to: Spot, radius: f32) -> Option<Vec<Po
             let corner = |(at, node): (Point, usize)| Corner {
                 at,
                 on: nodes[node],
+                number: node,
             };
             let way: Vec<_> = way.into_iter().map(corner).collect();
-            return Some(cut_corners(&mut maps, &way, radius));
+            return Some(cut_corners(&mut maps, &way, &gates, radius));
         }
         let here = reached.get_mut(&node)?;
         if std::mem::replace(&mut here.done, true) {
@@ -379,7 +387,7 @@ fn tighten(from: Point, to: Point, gates: &[Gate], radius: f32) -> Vec<(Point, u
 }
 
 /// Leaves corners out where the straight line to a later one is free.
-fn cut_corners(maps: &mut Searched, way: &[Corner], radius: f32) -> Vec<Point> {
+fn cut_corners(maps: &mut Searched, way: &[Corner], gates: &[Gate], radius: f32) -> Vec<Point> {
     let Some(first) = way.first() else {
         return Vec::new();
     };
@@ -388,19 +396,33 @@ fn cut_corners(maps: &mut Searched, way: &[Corner], radius: f32) -> Vec<Point> {
     while at + 1 < way.len() {
         let farthest = (at + SHORTCUT).min(way.len() - 1);
         let ahead = (at + 2..=farthest).rev().find_map(|ahead| {
-            let on = maps.straight(here, way[ahead].at, radius)?;
-            Some((
-                ahead,
-                Corner {
-                    at: way[ahead].at,
-                    on,
-                },
-            ))
+            let (on, through) = maps.straight(here, way[ahead].at, radius)?;
+            Some((ahead, Corner { on, ..way[ahead] }, through))
         });
-        (at, here) = ahead.unwrap_or((at + 1, way[at + 1]));
-        short.push(here.at);
+        let (next, corner, through) = ahead.unwrap_or_else(|| {
+            let (from, to) = (way[at], way[at + 1]);
+            let between = gates.get(from.number..to.number).into_iter().flatten();
+            let through = between.filter_map(|gate| crossing(from.at, to.at, *gate));
+            (at + 1, to, through.collect())
+        });
+        for point in through.into_iter().chain([corner.at]) {
+            let last = short[short.len() - 1];
+            let close = |to: Point| length(flat(sub(to, point))) < 1.0;
+            if same(point, corner.at) || !close(last) && !close(corner.at) {
+                short.push(point);
+            }
+        }
+        (at, here) = (next, corner);
     }
     short
+}
+
+/// Where a line goes through a gate. `None` if it runs along it.
+fn crossing(from: Point, to: Point, gate: Gate) -> Option<Point> {
+    let (left, right) = (side(from, to, gate.left), side(from, to, gate.right));
+    let apart = left - right;
+    let share = (apart.abs() > 0.001).then(|| (left / apart).clamp(0.0, 1.0))?;
+    Some(along(gate.left, sub(gate.right, gate.left), share))
 }
 
 /// Where a point is, seen along the line from `from` to `to`: above zero on the left.
@@ -467,15 +489,21 @@ fn nearest_on_line(point: Point, from: Point, to: Point) -> Point {
     along(from, line, share.clamp(0.0, 1.0))
 }
 
-/// A point above or below the triangle is nearest to the point there, any other to an edge.
+/// The foot of the point on the plane of the triangle if that is inside, or else on an edge.
 fn nearest_in_triangle(point: Point, corners: [Point; 3]) -> Point {
     let [a, b, c] = corners;
-    let whole = side(a, b, c);
-    let (at_c, at_a) = (side(a, b, point), side(b, c, point));
-    let at_b = whole - at_a - at_c;
-    if whole > 0.0 && at_a >= 0.0 && at_b >= 0.0 && at_c >= 0.0 {
-        let height = (a[2] * at_a + b[2] * at_b + c[2] * at_c) / whole;
-        return [point[0], point[1], height];
+    let (one, two) = (sub(b, a), sub(c, a));
+    let up = [
+        one[1] * two[2] - one[2] * two[1],
+        one[2] * two[0] - one[0] * two[2],
+        side(a, b, c),
+    ];
+    // Ground that stands upright is seen from above as a line, and has its edges only.
+    if up[2] > 0.0 {
+        let foot = along(point, up, -dot(sub(point, a), up) / length_squared(up));
+        if [(a, b), (b, c), (c, a)].map(|(from, to)| side(from, to, foot) >= 0.0) == [true; 3] {
+            return foot;
+        }
     }
     let edges = [(a, b), (b, c), (c, a)].map(|(from, to)| nearest_on_line(point, from, to));
     let away = |on: &Point| length_squared(sub(*on, point));
@@ -597,12 +625,66 @@ mod tests {
                 .map(|(id, map)| (*id, Arc::new(map.clone())))
                 .collect(),
         );
-        let way = find(&given, from, to, 20.0)?;
+        let mut way = find(&given, from, to, 20.0)?;
+        // Only where it turns.
+        let mut at = 1;
+        while at + 1 < way.len() {
+            let on = nearest_on_line(way[at], way[at - 1], way[at + 1]);
+            if length(sub(on, way[at])) < 0.1 {
+                way.remove(at);
+            } else {
+                at += 1;
+            }
+        }
         Some(
             way.iter()
                 .map(|point| [point[0].round(), point[1].round()])
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_way_follows_the_ground_over_a_hill() {
+        // Steep up and down again, with and without corners that cannot be cut.
+        for rows in [&[".........."; 1][..], &["....~~....", "...~~~~..."]] {
+            let mut map = squares(rows, 0.0);
+            for point in &mut map.points {
+                point[2] = 0.9 * (500.0 - (point[0] - 500.0).abs());
+            }
+            let all = || [(1, &map)];
+            let from = nearest(all(), [10.0, 50.0, 9.0], 50.0).unwrap();
+            let to = nearest(all(), [990.0, 50.0, 9.0], 50.0).unwrap();
+            let given = Given(HashMap::from([(1, Arc::new(map.clone()))]));
+            let way = find(&given, from, to, 20.0).unwrap();
+            for two in way.windows(2) {
+                for share in [0.0, 0.3, 0.5, 1.0] {
+                    let at = along(two[0], sub(two[1], two[0]), share);
+                    let ground = 0.9 * (500.0 - (at[0] - 500.0).abs());
+                    assert!((at[2] - ground).abs() < 1.0, "{at:?}: {ground}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_nearest_point_of_a_slope_is_not_the_one_below() {
+        let slope = [[0.0, 0.0, 0.0], [100.0, 0.0, 100.0], [0.0, 100.0, 0.0]];
+        let foot = nearest_in_triangle([50.0, 20.0, 100.0], slope);
+        assert!(length(sub(foot, [75.0, 20.0, 75.0])) < 0.01, "{foot:?}");
+    }
+
+    #[test]
+    fn a_closed_portal_stops_the_way_but_not_the_map() {
+        let mut map = squares(&[".."], 0.0);
+        let link = Link {
+            how: How::Portal,
+            map: 1,
+            triangle: 3,
+        };
+        map.triangles[0].beyond[1] = Beyond::Link(link);
+        let all = [(1, map)];
+        assert!(way(&all, [10.0, 50.0], [90.0, 50.0]).is_some());
+        assert_eq!(way(&all, [10.0, 50.0], [190.0, 50.0]), None);
     }
 
     #[test]
