@@ -189,6 +189,7 @@ const WORDS: [(&str, &str); 60] = [
     ),
     ("sHarvest", "Harvest"),
     ("sTake", "Take"),
+    ("sCreate", "Create"),
     ("sSteal", "Steal"),
     ("sSearch", "Search"),
     ("sStealFrom", "Steal from"),
