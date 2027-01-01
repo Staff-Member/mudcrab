@@ -1157,6 +1157,10 @@ pub fn debug_tankard_collider() -> Collider {
     ])
 }
 
+/// The view takes the place that the body has reached in this tick.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ViewFollowsBody;
+
 /// Rapier setup shared by the fixture and (later) streamed collision (V17).
 pub struct PhysicsCorePlugin;
 
@@ -1306,7 +1310,9 @@ impl Plugin for PlayerControlsPlugin {
                 walk_view_begin_tick
                     .after(release_walk_spawn_hold)
                     .before(walk_movement_system),
-                walk_view_end_tick.after(PhysicsSet::Writeback),
+                walk_view_end_tick
+                    .in_set(ViewFollowsBody)
+                    .after(PhysicsSet::Writeback),
             ),
         )
         // `--walk-camera-trace`: off unless the option names a file.
@@ -4007,7 +4013,7 @@ fn walk_view_begin_tick(
 }
 
 /// After physics wrote the body back: the latest tick becomes the end of the blend.
-pub(crate) fn walk_view_end_tick(
+fn walk_view_end_tick(
     mut pose: ResMut<WalkViewPose>,
     render_origin: Option<Res<crate::streaming::RenderOrigin>>,
     player: Query<&Transform, (With<PlayerBody>, Without<StreamingCamera>)>,

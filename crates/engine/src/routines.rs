@@ -261,20 +261,24 @@ fn look_at_the_clock(world: &mut World) {
     }
 }
 
+type Told<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Transform,
+        &'static ChildOf,
+        &'static mut ActorDrive,
+        Option<&'static Seated>,
+        &'static Doing,
+    ),
+    With<Lives>,
+>;
+
 fn hear(
     mut commands: Commands,
     mut routines: ResMut<Routines>,
     origin: Res<RenderOrigin>,
-    mut people: Query<
-        (
-            &Transform,
-            &ChildOf,
-            &mut ActorDrive,
-            Option<&Seated>,
-            &Doing,
-        ),
-        With<Lives>,
-    >,
+    mut people: Told,
     roots: Query<&GlobalTransform, With<StreamedCellRoot>>,
 ) {
     loop {
@@ -520,13 +524,16 @@ fn change_cells(
     }
 }
 
+/// Everybody who is in a seat or gets out of one.
+type Seats<'w, 's> = Query<
+    'w,
+    's,
+    (Option<&'static Seated>, Option<&'static Sliding>),
+    Or<(With<Seated>, With<Sliding>)>,
+>;
+
 /// Turns everybody towards the next corner of their way. [`crate::actor_drive`] moves them on.
-fn walk(
-    mut commands: Commands,
-    time: Res<Time>,
-    mut walkers: Walkers,
-    seats: Query<(Option<&Seated>, Option<&Sliding>), Or<(With<Seated>, With<Sliding>)>>,
-) {
+fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers, seats: Seats) {
     let seconds = time.delta_secs();
     let turn = TURN * seconds;
     let taken = |(sits, slides): (Option<&Seated>, Option<&Sliding>)| {
