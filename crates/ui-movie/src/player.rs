@@ -214,10 +214,10 @@ impl Player {
         self.main.root.find_mut(path)
     }
 
-    /// One frame of the movie goes by.
-    pub fn advance(&mut self) {
+    /// One frame of the movie goes by. Answers whether anything played.
+    pub fn advance(&mut self) -> bool {
         let movie = self.movie.clone();
-        advance(&self.library, &mut self.main.root, Some(&movie.main));
+        advance(&self.library, &mut self.main.root, Some(&movie.main))
     }
 
     /// Let a clip go to a label and play or stop there. `false` if there is no such place.
@@ -443,17 +443,22 @@ fn jump(library: &Library, node: &mut Node, timeline: &Timeline, to: usize, play
     }
 }
 
-fn advance(library: &Library, node: &mut Node, main: Option<&Timeline>) {
+fn advance(library: &Library, node: &mut Node, main: Option<&Timeline>) -> bool {
     let what = node.what.clone();
     let timeline = main.or_else(|| match what.part() {
         Some(Part::Clip(timeline)) => Some(timeline),
         _ => None,
     });
-    let Some(timeline) = timeline else { return };
-    let Some(clip) = &mut node.clip else { return };
+    let Some(timeline) = timeline else {
+        return false;
+    };
+    let Some(clip) = &mut node.clip else {
+        return false;
+    };
     // Whoever appears in this frame begins in the next one.
     let depths: Vec<u16> = clip.children.keys().copied().collect();
-    if clip.plays && timeline.frames.len() > 1 {
+    let mut played = clip.plays && timeline.frames.len() > 1;
+    if played {
         let at = clip.frame;
         let next = (at + 1) % timeline.frames.len();
         if next == 0 {
@@ -461,12 +466,15 @@ fn advance(library: &Library, node: &mut Node, main: Option<&Timeline>) {
         }
         show(library, node, timeline, next);
     }
-    let Some(clip) = &mut node.clip else { return };
+    let Some(clip) = &mut node.clip else {
+        return played;
+    };
     for depth in depths {
         if let Some(child) = clip.children.get_mut(&depth) {
-            advance(library, child, None);
+            played |= advance(library, child, None);
         }
     }
+    played
 }
 
 fn draw<'a>(node: &'a Node, matrix: Matrix, tint: Tint, draws: &mut Vec<Draw<'a>>) {

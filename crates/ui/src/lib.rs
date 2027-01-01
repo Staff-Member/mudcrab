@@ -1,0 +1,219 @@
+//! Shows the movies of the game's interface on the screen.
+//!
+//! [`Screen`] holds what is open. Everything in it is split into small pictures, which are painted
+//! once and kept on the graphics card. They are laid over each other into one picture of the size
+//! of the window, and only when something has changed. That picture goes over the finished frame.
+
+mod pages;
+mod pass;
+#[cfg(test)]
+mod tests;
+
+use bevy::{
+    camera::{RenderTarget, visibility::VisibilitySystems},
+    prelude::*,
+    render::extract_component::ExtractComponent,
+    window::{PrimaryWindow, WindowRef},
+};
+use pages::Pages;
+use std::sync::Arc;
+use ui_movie::{Library, Player, pieces, raster};
+
+/// The camera over whose picture the interface is laid.
+#[derive(Component, Clone, Copy, Debug, Default, ExtractComponent)]
+pub struct ShowsInterface;
+
+/// The most frames of a movie that go by at once after a long wait.
+const MOST_FRAMES: u8 = 4;
+
+/// One open movie.
+pub struct Layer {
+    pub name: String,
+    /// Higher ones lie over lower ones.
+    pub depth: i32,
+    player: Player,
+    is_visible: bool,
+    /// Seconds that have passed since the last frame of the movie.
+    waited: f32,
+    has_changed: bool,
+}
+
+impl Layer {
+    pub fn player(&self) -> &Player {
+        &self.player
+    }
+
+    /// To change it. What is shown is made anew afterwards, so ask only when there is a reason.
+    pub fn change(&mut self) -> &mut Player {
+        self.has_changed = true;
+        &mut self.player
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.is_visible
+    }
+
+    pub fn show(&mut self, is_visible: bool) {
+        self.has_changed |= self.is_visible != is_visible;
+        self.is_visible = is_visible;
+    }
+
+    fn advance(&mut self, seconds: f32) {
+        let each = 1.0 / self.player.movie().frames_per_second.max(1.0);
+        self.waited = (self.waited + seconds).min(each * f32::from(MOST_FRAMES));
+        while self.waited >= each {
+            self.waited -= each;
+            self.has_changed |= self.player.advance() && self.is_visible;
+        }
+    }
+}
+
+/// Everything that is open, from the lowest to the highest.
+#[derive(Resource, Default)]
+pub struct Screen {
+    library: Arc<Library>,
+    layers: Vec<Layer>,
+    has_changed: bool,
+}
+
+impl Screen {
+    /// Sets the movies that can be opened, and closes everything.
+    pub fn set_library(&mut self, library: Arc<Library>) {
+        *self = Self {
+            library,
+            layers: Vec::new(),
+            has_changed: true,
+        };
+    }
+
+    pub fn library(&self) -> &Arc<Library> {
+        &self.library
+    }
+
+    /// Opens a movie. `None` if there is no such one.
+    pub fn open(&mut self, name: &str, depth: i32) -> Option<&mut Layer> {
+        let movie = self.library.movie(name)?;
+        let player = Player::new(self.library.clone(), movie);
+        let layer = Layer {
+            name: name.to_owned(),
+            depth,
+            player,
+            is_visible: true,
+            waited: 0.0,
+            has_changed: true,
+        };
+        let place = self.layers.partition_point(|other| other.depth <= depth);
+        self.layers.insert(place, layer);
+        self.layers.get_mut(place)
+    }
+
+    pub fn close(&mut self, name: &str) {
+        let count = self.layers.len();
+        self.layers.retain(|layer| layer.name != name);
+        self.has_changed |= self.layers.len() != count;
+    }
+
+    pub fn layer(&self, name: &str) -> Option<&Layer> {
+        self.layers.iter().find(|layer| layer.name == name)
+    }
+
+    pub fn layer_mut(&mut self, name: &str) -> Option<&mut Layer> {
+        self.layers.iter_mut().find(|layer| layer.name == name)
+    }
+
+    fn take_change(&mut self) -> bool {
+        let layers = self.layers.iter_mut();
+        layers.fold(std::mem::take(&mut self.has_changed), |changed, layer| {
+            changed | std::mem::take(&mut layer.has_changed)
+        })
+    }
+}
+
+pub struct InterfacePlugin;
+
+impl Plugin for InterfacePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Screen>()
+            .init_resource::<Pages>()
+            .add_systems(
+                PostUpdate,
+                (play, lay_out)
+                    .chain()
+                    .in_set(ShowInterface)
+                    .before(VisibilitySystems::CheckVisibility),
+            )
+            .add_plugins(pass::InterfacePassPlugin);
+    }
+}
+
+/// When the movies go on and are split. Whoever changes them in the same frame comes before.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ShowInterface;
+
+fn play(time: Res<Time<Real>>, mut screen: ResMut<Screen>) {
+    let seconds = time.delta_secs();
+    for layer in &mut screen.bypass_change_detection().layers {
+        layer.advance(seconds);
+    }
+}
+
+/// How many pixels the picture under the interface has.
+fn target_size(
+    target: Option<&RenderTarget>,
+    primary: Option<Entity>,
+    windows: &Query<&Window>,
+    images: Option<&Assets<Image>>,
+) -> Option<UVec2> {
+    match target {
+        None | Some(RenderTarget::Window(WindowRef::Primary)) => {
+            windows.get(primary?).ok().map(Window::physical_size)
+        }
+        Some(RenderTarget::Window(WindowRef::Entity(window))) => {
+            windows.get(*window).ok().map(Window::physical_size)
+        }
+        Some(RenderTarget::Image(image)) => Some(images?.get(&image.handle)?.size()),
+        Some(_) => None,
+    }
+}
+
+fn lay_out(
+    mut screen: ResMut<Screen>,
+    mut pages: ResMut<Pages>,
+    cameras: Query<Option<&RenderTarget>, With<ShowsInterface>>,
+    primary: Query<Entity, With<PrimaryWindow>>,
+    windows: Query<&Window>,
+    images: Option<Res<Assets<Image>>>,
+) {
+    let size = cameras.iter().next().and_then(|target| {
+        let primary = primary.iter().next();
+        target_size(target, primary, &windows, images.as_deref())
+    });
+    let Some(size) = size.filter(|size| size.min_element() > 0) else {
+        return;
+    };
+    let has_changed = screen.bypass_change_detection().take_change();
+    if !has_changed && pages.size() == size {
+        return;
+    }
+    add_all(&screen, &mut pages, size);
+    if pages.is_full() {
+        pages.forget();
+        add_all(&screen, &mut pages, size);
+        if pages.is_full() {
+            let most = pages::MOST_PAGES;
+            warn_once!("the interface needs more than {most} pages, a part is missing");
+        }
+    }
+    pages.end();
+}
+
+fn add_all(screen: &Screen, pages: &mut Pages, size: UVec2) {
+    let pixels = size.to_array().map(|side| side as usize);
+    pages.begin(size);
+    for layer in screen.layers.iter().filter(|layer| layer.is_visible) {
+        let view = raster::view(layer.player.movie().stage, pixels);
+        let draws = layer.player.draws();
+        let pieces = pieces::split(&screen.library, &draws, &view, pixels);
+        pages.add(&screen.library, &pieces);
+    }
+}

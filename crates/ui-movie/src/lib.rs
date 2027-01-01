@@ -20,6 +20,7 @@ pub use library::Library;
 pub use player::{Draw, Player};
 pub use script::Command;
 pub use shape::{Paint, Shape};
+pub use swf::BlendMode;
 pub use text::{Face, Field, Line};
 pub use timeline::{Change, Frame, Place, Timeline};
 

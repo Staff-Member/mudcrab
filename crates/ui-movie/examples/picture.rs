@@ -5,7 +5,7 @@
 
 use game_files::{bsa, detection, source::ArchiveSource};
 use std::{error::Error, fs::File, sync::Arc};
-use ui_movie::{Library, Movie, Part, Player, player::Node, raster::Painter};
+use ui_movie::{Library, Part, Player, player::Node, raster::Painter};
 
 fn print(node: &Node, deep: usize) {
     for (depth, child) in node.children() {
@@ -36,36 +36,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     let data = detection::find_skyrim_data_dir().ok_or("the game is not installed")?;
     let source = ArchiveSource::from_file(File::open(data.join("Skyrim - Interface.bsa"))?)?;
     let entries = bsa::read_entries(&source)?;
-    let read = |wanted: &str| -> Result<Vec<u8>, Box<dyn Error>> {
-        let wanted = wanted.replace('\\', "/").to_lowercase();
-        let wanted = wanted.rsplit('/').next().unwrap_or(&wanted);
+    let read = |wanted: &str| -> Result<Vec<u8>, String> {
         let entry = entries.iter().find(|entry| {
-            let name = entry.name.replace('\\', "/").to_lowercase();
-            name.rsplit('/').next() == Some(wanted)
+            let name = entry.name.rsplit(['/', '\\']).next();
+            name.is_some_and(|name| name.eq_ignore_ascii_case(wanted))
         });
         let entry = entry.ok_or_else(|| format!("there is no {wanted}"))?;
-        Ok(entry.decompress(&source)?)
+        entry.decompress(&source).map_err(|error| error.to_string())
     };
-    let mut library = Library::default();
-    let config = String::from_utf8_lossy(&read("fontconfig.txt")?).into_owned();
-    for font in library.read_fonts(&config) {
-        library.add(&font, Movie::read(&read(&font)?)?);
+    let (library, problems) = Library::load(&[name], read);
+    for problem in problems {
+        eprintln!("{problem}");
     }
-    let movie = library.add(name, Movie::read(&read(name)?)?);
-    let others = |movie: &Movie| -> Vec<String> {
-        let imports = movie.imports.iter();
-        imports.map(|import| import.movie.clone()).collect()
-    };
-    let mut wanted = others(&movie);
-    while let Some(other) = wanted.pop() {
-        if library.movie(&other).is_some() {
-            continue;
-        }
-        match read(&other) {
-            Ok(bytes) => wanted.extend(others(&*library.add(&other, Movie::read(&bytes)?))),
-            Err(error) => eprintln!("{error}"),
-        }
-    }
+    let movie = library
+        .movie(name)
+        .ok_or("the movie cannot be read")?
+        .clone();
     let library = Arc::new(library);
     let mut player = Player::new(library.clone(), &movie);
     let numbers: Vec<usize> = rest.iter().map_while(|word| word.parse().ok()).collect();

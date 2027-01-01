@@ -1,7 +1,10 @@
 //! All movies that know each other. A movie can show parts of another one, most of all fonts.
 
 use crate::{Movie, Part, PartId};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 /// A part with the movie that holds it.
 #[derive(Debug, Clone)]
@@ -37,6 +40,38 @@ fn key(name: &str) -> String {
 }
 
 impl Library {
+    /// Reads movies with the fonts and other movies that they need. `read` answers a file of the
+    /// game's `interface` folder. What could not be read is told and left out.
+    pub fn load(
+        names: &[&str],
+        mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    ) -> (Self, Vec<String>) {
+        let mut library = Self::default();
+        let mut problems = Vec::new();
+        let mut wanted: Vec<String> = names.iter().map(|name| key(name)).collect();
+        match read("fontconfig.txt") {
+            Ok(config) => wanted.extend(library.read_fonts(&String::from_utf8_lossy(&config))),
+            Err(problem) => problems.push(problem),
+        }
+        let mut asked = HashSet::new();
+        while let Some(name) = wanted.pop() {
+            let name = key(&name);
+            if !asked.insert(name.clone()) {
+                continue;
+            }
+            let movie = read(&name)
+                .and_then(|bytes| Movie::read(&bytes).map_err(|error| format!("{name}: {error}")));
+            match movie {
+                Ok(movie) => {
+                    let movie = library.add(&name, movie);
+                    wanted.extend(movie.imports.iter().map(|import| import.movie.clone()));
+                }
+                Err(problem) => problems.push(problem),
+            }
+        }
+        (library, problems)
+    }
+
     pub fn add(&mut self, name: &str, movie: Movie) -> Arc<Movie> {
         let movie = Arc::new(movie);
         self.movies.insert(key(name), movie.clone());

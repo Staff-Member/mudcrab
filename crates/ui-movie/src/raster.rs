@@ -424,6 +424,21 @@ fn between(colours: &[(f32, Colour)], at: f32) -> Colour {
     std::array::from_fn(|part| before[part] + (after[part] - before[part]) * share)
 }
 
+/// How a stage is shown on a screen of this size: as large as it can be, and in the middle.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a picture is a few thousand pixels wide"
+)]
+pub fn view(stage: Box2, size: [usize; 2]) -> Matrix {
+    let wide = (stage.max[0] - stage.min[0]).max(1.0);
+    let high = (stage.max[1] - stage.min[1]).max(1.0);
+    let scale = (size[0] as f32 / wide).min(size[1] as f32 / high);
+    let edge = |axis: usize, length: f32| {
+        (size[axis] as f32 - length * scale) * 0.5 - stage.min[axis] * scale
+    };
+    Matrix([scale, 0.0, 0.0, scale, edge(0, wide), edge(1, high)])
+}
+
 /// Paints everything that is to be drawn into a picture.
 pub struct Painter<'a> {
     library: &'a Library,
@@ -440,18 +455,8 @@ struct Sheet<'a> {
 
 impl<'a> Painter<'a> {
     /// The stage fills the picture, and keeps its shape.
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "a picture is a few thousand pixels wide"
-    )]
     pub fn new(library: &'a Library, stage: Box2, size: [usize; 2]) -> Self {
-        let wide = (stage.max[0] - stage.min[0]).max(1.0);
-        let high = (stage.max[1] - stage.min[1]).max(1.0);
-        let scale = (size[0] as f32 / wide).min(size[1] as f32 / high);
-        let edge = |axis: usize, length: f32| {
-            (size[axis] as f32 - length * scale) * 0.5 - stage.min[axis] * scale
-        };
-        let view = Matrix([scale, 0.0, 0.0, scale, edge(0, wide), edge(1, high)]);
+        let view = view(stage, size);
         Self {
             library,
             view,
