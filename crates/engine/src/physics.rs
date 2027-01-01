@@ -19,6 +19,7 @@ use shared::{collision::CollisionBody, records::ArchivedRecordData};
 use std::path::Path;
 use world_data::{assets::plugins_with_priority, tables::WorldTables};
 
+pub mod behind;
 mod camera_follow;
 mod camera_trace;
 pub mod carry;
@@ -1274,6 +1275,7 @@ impl Plugin for PlayerControlsPlugin {
             .add_message::<TeleportPlayer>()
             .add_console_command(toggle_collision_command());
         crate::retail_hdr_chain::register_retail_frame_clock(app);
+        behind::build(app);
         app.add_systems(
             Update,
             (

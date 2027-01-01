@@ -5,10 +5,10 @@
 
 use super::{Holders, Lies, Things, Usable};
 use crate::{
-    physics::PlayerBody,
+    physics::{PlayerBody, behind::Eyes},
     routines::{to_game, to_render},
     streaming::{ActiveSpace, RenderOrigin},
-    world::components::{FormId, StreamingCamera},
+    world::components::FormId,
 };
 use bevy::{prelude::*, world_serialization::WorldAssetRoot};
 use bevy_rapier3d::prelude::*;
@@ -82,7 +82,7 @@ pub(super) struct Lying;
 /// Puts down what the player let go.
 pub(super) fn fall(
     (things, mut holders): (Res<Things>, ResMut<Holders>),
-    views: Query<&GlobalTransform, With<StreamingCamera>>,
+    views: Eyes,
     players: Query<Entity, With<PlayerBody>>,
     physics: ReadRapierContext,
     (space, origin): (Option<Res<ActiveSpace>>, Option<Res<RenderOrigin>>),
@@ -91,7 +91,7 @@ pub(super) fn fall(
         return;
     }
     let falling = std::mem::take(&mut holders.drops.falling);
-    let Ok(view) = views.single() else {
+    let Some(view) = views.view() else {
         // Nothing may get lost.
         for stack in falling {
             holders.player.add(stack.form, stack.count, stack.owner);
@@ -101,7 +101,7 @@ pub(super) fn fall(
     // silent-ok: a game without a world has neither, and is at its middle.
     let origin = origin.map_or(RenderOrigin(IVec2::ZERO), |origin| *origin);
     let (interior, worldspace) = space.map_or((None, None), |it| (it.interior, it.worldspace_id));
-    let (eyes, ahead) = (view.translation(), view.forward().with_y(0.0));
+    let (eyes, ahead) = (view.translation, view.forward().with_y(0.0));
     let ahead = ahead.normalize_or(Vec3::NEG_Z);
     // silent-ok: without solid things there is no wall and no ground.
     let solid = physics.single().ok();

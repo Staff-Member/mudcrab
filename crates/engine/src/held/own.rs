@@ -13,7 +13,7 @@ use crate::{
     actor_head::{AttachmentLoad, RehostedSkins, attachment_load, rehost_scene_skins},
     actor_skin_tone::ActorSkinTone,
     fight::{Hands, sneak::PlayerPosture},
-    physics::EYES_ABOVE_FEET,
+    physics::{EYES_ABOVE_FEET, behind::Behind},
     things::{Holders, Things},
     vitals::PLAYER_BASE,
     world::components::StreamingCamera,
@@ -180,7 +180,7 @@ fn add_bones<'a>(
 fn show(
     mut commands: Commands,
     server: Res<AssetServer>,
-    (hands, things): (Res<Hands>, Res<Things>),
+    (hands, things, behind): (Res<Hands>, Res<Things>, Option<Res<Behind>>),
     models: Option<Res<Models>>,
     rules: Query<&Behaving, With<OwnArms>>,
     mut arms: Query<(Entity, &mut Arms, &mut Visibility)>,
@@ -192,7 +192,9 @@ fn show(
         if arms.camera.is_none() {
             continue;
         }
-        if hands.drawn {
+        if behind.as_ref().is_some_and(|behind| behind.is_on()) {
+            seen.set_if_neq(Visibility::Hidden);
+        } else if hands.drawn {
             seen.set_if_neq(Visibility::Inherited);
         } else if rules.has("Unequip_Out") || rules.has("Unequip_OutMoving") {
             seen.set_if_neq(Visibility::Hidden);

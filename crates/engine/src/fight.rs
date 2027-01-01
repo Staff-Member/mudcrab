@@ -21,13 +21,13 @@ use crate::{
     conditions::RuntimeConditions,
     door_crossing::DoorCrossing,
     papyrus_host::PLAYER_REFERENCE,
-    physics::{PlayerBody, PlayerInput, WalkState},
+    physics::{PlayerBody, PlayerInput, WalkState, behind::Eyes},
     routines::{Hunts, RoutineSet},
     streaming::PendingAssetProfile,
     sun::HourPasses,
     things::{Holders, Justice, Offence, PlayerMoved, Things},
     vitals::{PLAYER_BASE, Vital, Vitals},
-    world::components::{FormId, StreamingCamera},
+    world::components::FormId,
 };
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
@@ -189,7 +189,7 @@ const REELS: f32 = 3.0;
 /// The rules that move the player's own arms.
 type ArmRules<'w, 's> = Query<'w, 's, &'static mut Behaving, With<OwnArms>>;
 
-type View<'w, 's> = Query<'w, 's, &'static GlobalTransform, With<StreamingCamera>>;
+type View<'w, 's> = Eyes<'w, 's>;
 
 pub struct FightPlugin;
 
@@ -353,7 +353,7 @@ fn use_hands(
     let stamina = vitals.of(PLAYER_REFERENCE, Vital::Stamina);
     let is_strong = stamina.is_none_or(|stamina| !stamina.is_empty());
     let attack = (is_long && is_strong).then(|| {
-        let view = view.single().map_or(Quat::IDENTITY, |view| view.rotation());
+        let view = view.view().map_or(Quat::IDENTITY, |view| view.rotation);
         let event = power_event(view.inverse() * input.wish(), weapon.is_none());
         things.attack_called(PLAYER_BASE, event).cloned()
     });
@@ -460,7 +460,7 @@ fn player_strikes(
     mut seed: Local<u32>,
 ) {
     let hits = arms.iter().any(|arms| arms.has("HitFrame"));
-    let (true, Ok(view), Ok(player)) = (hits, camera.single(), player.single()) else {
+    let (true, Some(view), Ok(player)) = (hits, camera.view(), player.single()) else {
         return;
     };
     let settings = things.fight_settings();
@@ -472,7 +472,7 @@ fn player_strikes(
         debug!("the player cannot strike: the strength is not known");
         return;
     };
-    let (from, ahead) = (view.translation(), view.forward().as_vec3());
+    let (from, ahead) = (view.translation, view.forward().as_vec3());
     let reach = match &weapon {
         Some(weapon) => weapon.reach * settings.reach,
         None => unarmed.reach,
@@ -629,7 +629,7 @@ fn others_strike(
             things.armor(holders.worn.forms(), &skills, true)
         });
         // STAND-IN(#1321): from how far to the side a blow can be blocked is unverified.
-        let sees = view.single().is_ok_and(|view| view.forward().dot(to) < 0.0);
+        let sees = view.view().is_some_and(|view| view.forward().dot(to) < 0.0);
         let guard = (is_player && hands.blocks && sees)
             .then(|| things.guard(&holders))
             .flatten();
