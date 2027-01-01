@@ -1345,12 +1345,15 @@ fn image_space_from_row(row: &Picked<'_, '_>, with_dof: bool) -> TableResult<(u3
     ))
 }
 
+/// The number of a record and its data.
+type RecordData<'a> = (u32, Option<&'a [u8]>);
+
 /// The records of a type with their data, in the load order of the plugins. Data that is missing or
 /// of another kind is `None`.
 fn records_by_load_order<'a>(
     tables: &'a WorldTables,
     record_type: &'a str,
-) -> TableResult<Vec<(u32, Option<&'a [u8]>)>> {
+) -> TableResult<Vec<RecordData<'a>>> {
     let mut rows = tables
         .table("records")?
         .rows_where("record_type", record_type)?

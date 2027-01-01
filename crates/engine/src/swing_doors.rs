@@ -270,11 +270,14 @@ fn parts(
     found
 }
 
+/// Doors that have their model and do not hang yet.
+type Unhung = (Without<SwingDoor>, Without<PendingAssetProfile>);
+
 /// Hangs the doors whose model has come.
 fn hang(
     mut commands: Commands,
     facts: Res<Facts>,
-    placed: Query<(Entity, &FormId), (Without<SwingDoor>, Without<PendingAssetProfile>)>,
+    placed: Query<(Entity, &FormId), Unhung>,
     children: Query<&Children>,
     nodes: Query<(&Name, &Transform)>,
     extras: Query<&GltfSceneExtras>,
