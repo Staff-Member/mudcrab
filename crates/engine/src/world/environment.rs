@@ -148,6 +148,8 @@ pub struct Weather {
     pub fog: WeatherFog,
     /// `IMSP`, indexed like [`TimeOfDay::ALL`].
     pub image_spaces: [Option<u32>; 4],
+    /// The same of the weathers that this one still turns from, each with its share of the whole.
+    pub image_spaces_before: Vec<SharedForms>,
     /// `NAM0` colours by colour type (`sky_upper`, `fog_near`, `ambient`, `sunlight`, ...).
     pub colors: HashMap<(String, TimeOfDay), [u8; 3]>,
     pub directional_ambient: HashMap<TimeOfDay, DirectionalAmbient>,
@@ -189,6 +191,33 @@ impl Weather {
         self.colors.get(&(color_type.to_owned(), time)).copied()
     }
 
+    /// How fast the wind is, from 0 to 1.
+    pub fn wind_speed(&self) -> Option<f32> {
+        self.data.wind_speed.map(|speed| f32::from(speed) / 255.0)
+    }
+
+    /// Where the wind blows, in degrees.
+    pub fn wind_angle(&self) -> Option<f32> {
+        let byte = self.data.wind_direction?;
+        Some(f32::from(byte) * 360.0 / 255.0)
+    }
+
+    /// What falls, and at which shares of a change it begins and ends. `None` as well for a
+    /// record that is too short to say when.
+    pub fn precipitation(&self) -> Option<(u32, [f32; 2])> {
+        let bytes = [self.data.precipitation_begin?, self.data.precipitation_end?];
+        let shares = bytes.map(|byte| f32::from(byte) / 255.0);
+        // A record without a link may store an empty one.
+        let what = self.precipitation.filter(|id| *id != 0);
+        what.map(|what| (what, shares))
+    }
+
+    /// How strong the glare of the sun is, from 0 to 1. A weather without the byte has none.
+    pub fn sun_glare(&self) -> f32 {
+        // STAND-IN(#891): without the byte the sun has no glare.
+        f32::from(self.data.sun_glare.unwrap_or(0)) / 255.0
+    }
+
     /// The published cloud layers in layer order, disabled ones included.
     pub fn cloud_layers(&self) -> &[CloudLayer] {
         &self.clouds
@@ -203,6 +232,121 @@ impl Weather {
     pub fn disabled_cloud_mask(&self) -> u32 {
         // null-ok: without the mask nothing is disabled, as the comment above says
         self.disabled_cloud_layers.unwrap_or(0) // retail-default: SPEC-4, a weather without NAM1
+    }
+}
+
+impl WeatherFog {
+    fn turning_to(&self, next: &Self, share: f32) -> Self {
+        let mix = |from: Option<f32>, to: Option<f32>| match (from, to) {
+            (Some(from), Some(to)) => Some(from + (to - from) * share),
+            (_, to) => to,
+        };
+        Self {
+            day_near: mix(self.day_near, next.day_near),
+            day_far: mix(self.day_far, next.day_far),
+            night_near: mix(self.night_near, next.night_near),
+            night_far: mix(self.night_far, next.night_far),
+            day_power: mix(self.day_power, next.day_power),
+            night_power: mix(self.night_power, next.night_power),
+            day_max: mix(self.day_max, next.day_max),
+            night_max: mix(self.night_max, next.night_max),
+        }
+    }
+}
+
+/// The image spaces of a weather by day part, and its share of the whole.
+pub type SharedForms = ([Option<u32>; 4], f32);
+
+impl Weather {
+    /// Its image spaces and those of the weathers that it still turns from. Their shares are 1
+    /// together.
+    pub fn image_space_shares(&self) -> Vec<SharedForms> {
+        let before = &self.image_spaces_before;
+        let left: f32 = before.iter().map(|(_, share)| share).sum();
+        let own = (self.image_spaces, (1.0 - left).max(0.0));
+        std::iter::once(own).chain(before.iter().copied()).collect()
+    }
+
+    /// The weather while lightning lights it with a strength from 0 to 1 (SPEC-4 section 6.5).
+    /// A weather that names no colour for its lightning stays as it is.
+    pub fn lit_by_lightning(&self, strength: f32) -> Self {
+        let mut lit = self.clone();
+        let Some(most) = self.data.lightning_color.filter(|_| strength > 0.0) else {
+            return lit;
+        };
+        for ((kind, _), colour) in &mut lit.colors {
+            // `fWeatherFlashAmbient` and `fWeatherFlashDirectional`.
+            let factor = if kind == "ambient" { 0.3 } else { 1.0 };
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a share of a byte is a byte"
+            )]
+            let more = (strength.min(1.0) * factor * 255.0).round() as u8;
+            for (channel, most) in colour.iter_mut().zip(most) {
+                *channel = channel.saturating_add(more).min(most);
+            }
+        }
+        lit
+    }
+
+    /// What the weather is: `0x1` pleasant, `0x2` cloudy, `0x4` rainy, `0x8` snow.
+    pub fn kinds(&self) -> Option<u8> {
+        self.data.classification_flags
+    }
+
+    /// At which share of a change thunder begins, and how rare it is. `None` without thunder.
+    pub fn thunder(&self) -> Option<(f32, u8)> {
+        let rarity = self.data.lightning_frequency.filter(|rarity| *rarity > 0)?;
+        Some((f32::from(self.data.lightning_begin?) / 255.0, rarity))
+    }
+
+    /// How far the wind may turn from its angle to each side, in degrees.
+    pub fn wind_range(&self) -> Option<f32> {
+        Some(f32::from(self.data.wind_direction_range?) * 90.0 / 255.0)
+    }
+
+    /// The weather on the way to the next one: `share` of its colours and fog are the next one's.
+    /// Of the image spaces both are kept with their shares. The rest, such as clouds, is the next
+    /// one's alone.
+    pub fn turning_to(&self, next: &Self, share: f32) -> Self {
+        let mix = |from: [u8; 3], to: [u8; 3]| {
+            [0, 1, 2].map(|channel| {
+                let (from, to) = (f32::from(from[channel]), f32::from(to[channel]));
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a mix of two bytes is a byte"
+                )]
+                {
+                    (from + (to - from) * share.clamp(0.0, 1.0)).round() as u8
+                }
+            })
+        };
+        let mut mixed = next.clone();
+        for (key, colour) in &mut mixed.colors {
+            if let Some(from) = self.colors.get(key) {
+                *colour = mix(*from, *colour);
+            }
+        }
+        for (time, ambient) in &mut mixed.directional_ambient {
+            if let Some(from) = self.directional_ambient.get(time) {
+                for (colour, from) in ambient.colors.iter_mut().zip(from.colors) {
+                    *colour = mix(from, *colour);
+                }
+            }
+        }
+        if let (Some(from), Some(to)) = (self.data.sun_glare, next.data.sun_glare) {
+            mixed.data.sun_glare = Some(mix([from; 3], [to; 3])[0]);
+        }
+        let share = share.clamp(0.0, 1.0);
+        mixed.fog = self.fog.turning_to(&next.fog, share);
+        let before = self.image_space_shares();
+        let before = before
+            .into_iter()
+            .map(|(forms, of)| (forms, of * (1.0 - share)));
+        mixed.image_spaces_before = before.filter(|(_, share)| *share > 0.0).collect();
+        mixed
     }
 }
 
@@ -224,6 +368,34 @@ pub struct ImageSpace {
     pub tint_amount: Option<f32>,
     pub tint: Option<[f32; 3]>,
     pub depth_of_field: [Option<f32>; 4],
+}
+
+/// The weather that shows, for whoever turns one into another.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ShownWeather<'w> {
+    catalog: Option<ResMut<'w, EnvironmentCatalog>>,
+}
+
+impl ShownWeather<'_> {
+    pub fn catalog(&self) -> Option<&EnvironmentCatalog> {
+        self.catalog.as_deref()
+    }
+
+    /// Shows a weather, or its look while it changes.
+    pub fn show(&mut self, id: u32, look: Option<Weather>) {
+        if let Some(catalog) = &mut self.catalog {
+            catalog.show_weather(id, look);
+        }
+    }
+}
+
+/// What a climate says of the sun and the moons (`FNAM`, `GNAM` and the last byte of `TNAM`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClimateBodies {
+    pub sun: Option<String>,
+    pub glare: Option<String>,
+    /// Bit 7 is Masser and bit 6 Secunda; the rest is how many days a phase lasts.
+    pub moons: Option<u8>,
 }
 
 /// One entry of a climate's weather list (`WLST`).
@@ -253,6 +425,7 @@ pub struct EnvironmentCatalog {
     image_spaces: HashMap<u32, ImageSpace>,
     climate_weathers: HashMap<u32, Vec<ClimateWeather>>,
     sun_timings: HashMap<u32, crate::sun::SunTiming>,
+    climate_bodies: HashMap<u32, ClimateBodies>,
     parent_worlds: HashMap<u32, u32>,
     /// The pack's winning sun GMSTs in `sun::SUN_KEYS` order; `None` where the pack has none.
     sun_settings: [Option<f32>; 5],
@@ -260,6 +433,8 @@ pub struct EnvironmentCatalog {
     game_hour: Option<f64>,
     /// Winning `TimeScale` global (`GLOB` `0x3A` / `TimeScale`) from the pack's `records` table.
     timescale: Option<f64>,
+    /// The weather that shows, if it is not the one at the start, and its look while it changes.
+    shown_weather: Option<(u32, Option<Weather>)>,
     /// Room marker data by cell, in reference ID order.
     room_bounds: HashMap<u32, Vec<RoomBound>>,
     startup_diagnostics: super::startup_diagnostics::StartupDiagnostics,
@@ -564,6 +739,20 @@ impl EnvironmentCatalog {
             &mut startup_diagnostics,
         );
         let sun_timings = read_sun_timings(connection, &mut startup_diagnostics);
+        let climate_bodies = read_rows(
+            connection,
+            "SELECT id, sun_texture, sun_glare_texture, moon_phase FROM climates",
+            "climates",
+            |row| {
+                let bodies = ClimateBodies {
+                    sun: row.get(1)?,
+                    glare: row.get(2)?,
+                    moons: row.get(3)?,
+                };
+                Ok((row.get::<_, u32>(0)?, bodies))
+            },
+            &mut startup_diagnostics,
+        );
         let sun_settings = read_sun_settings(connection, &mut startup_diagnostics);
         let (game_hour, timescale) = read_clock_globals(connection);
         let weathers = read_weathers(connection, &mut startup_diagnostics);
@@ -644,11 +833,13 @@ impl EnvironmentCatalog {
             image_spaces,
             climate_weathers,
             sun_timings,
+            climate_bodies: climate_bodies.into_iter().collect(),
             parent_worlds,
             sun_settings,
             startup_diagnostics,
             game_hour,
             timescale,
+            shown_weather: None,
         }
     }
 
@@ -710,6 +901,41 @@ impl EnvironmentCatalog {
         self.weathers.get(&id)
     }
 
+    /// The form ID of the weather that shows or that is coming.
+    pub fn shown_weather_id(&self) -> u32 {
+        (self.shown_weather.as_ref())
+            // STAND-IN(#891): a fixed weather shows until the first one is chosen.
+            .map_or(crate::weather_sky::DEFAULT_WEATHER_FORM_ID, |(id, _)| *id)
+    }
+
+    /// The weather as it looks now.
+    pub fn shown_weather(&self) -> Option<&Weather> {
+        match &self.shown_weather {
+            Some((_, Some(look))) => Some(look),
+            _ => self.weather(self.shown_weather_id()),
+        }
+    }
+
+    /// Shows a weather. `look` differs from its record while it is still coming.
+    pub fn show_weather(&mut self, id: u32, look: Option<Weather>) {
+        self.shown_weather = Some((id, look));
+    }
+
+    /// A weather by its form ID in hexadecimal digits or by its editor ID.
+    pub fn weather_named(&self, name: &str) -> Option<u32> {
+        let number = u32::from_str_radix(name.trim_start_matches("0x"), 16);
+        // silent-ok: a name that is no number is looked up as a name.
+        // silent-ok: a name is no number.
+        let number = number.ok().filter(|id| self.weathers.contains_key(id));
+        number.or_else(|| {
+            let same = |weather: &Weather| {
+                (weather.editor_id.as_ref()).is_some_and(|known| known.eq_ignore_ascii_case(name))
+            };
+            let mut named = self.weathers.iter().filter(|(_, weather)| same(weather));
+            named.next().map(|(id, _)| *id)
+        })
+    }
+
     pub fn image_space(&self, id: u32) -> Option<&ImageSpace> {
         self.image_spaces.get(&id)
     }
@@ -769,6 +995,11 @@ impl EnvironmentCatalog {
     /// Authored TNAM in ten-minute units, absent for incomplete or invalid climates.
     pub fn sun_timing(&self, climate_id: u32) -> Option<crate::sun::SunTiming> {
         self.sun_timings.get(&climate_id).copied()
+    }
+
+    /// The sun and the moons of a climate.
+    pub fn climate_bodies(&self, climate_id: u32) -> Option<&ClimateBodies> {
+        self.climate_bodies.get(&climate_id)
     }
 
     /// Winning GMST sun settings in `sun::SUN_KEYS` order. A key the pack lacks stays `None`;
@@ -1236,6 +1467,7 @@ fn read_weathers(
                         night_max: row.get(9)?,
                     },
                     image_spaces: [row.get(10)?, row.get(11)?, row.get(12)?, row.get(13)?],
+                    image_spaces_before: Vec::new(),
                     data: WeatherData {
                         wind_speed: row.get(14)?,
                         transition_delta: row.get(15)?,

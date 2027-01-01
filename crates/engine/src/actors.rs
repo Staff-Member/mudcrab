@@ -209,6 +209,11 @@ impl ActorOutfit {
     ) -> Self {
         Self { worn, skin }
     }
+
+    /// The armor and clothing that the actor wears.
+    pub fn worn(&self) -> &[shared::actor_outfits::OutfitPart] {
+        &self.worn
+    }
 }
 
 /// A referenced `NPC_` placed in the world.

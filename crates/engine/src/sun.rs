@@ -167,10 +167,21 @@ pub fn sun_direction(hour: f64, timing: SunTiming, settings: SunSettings) -> Opt
     ))
 }
 
+/// Where the disc of the sun is, in units of the sky with +Y up (RF-SUN-001, `q4-sun.md`). The light
+/// comes from another direction ([`sun_direction`]): only the disc goes down to the horizon.
+pub fn sun_disc_position(hour: f64, timing: SunTiming, settings: SunSettings) -> Option<Vec3> {
+    let day = SunDay::new(timing, settings)?;
+    let [x_extreme, y_extreme, ..] = settings.0;
+    #[allow(clippy::cast_possible_truncation, reason = "within the extreme")]
+    let x = sun_x(&day, hour, f64::from(x_extreme)) as f32;
+    Some(Vec3::from_array(
+        shared::coordinates::creation_to_runtime_vector([x, y_extreme, x_extreme.abs() - x.abs()]),
+    ))
+}
+
 /// Sun visibility alpha (RF-SUN-004, `0x14041bd90`): 0 outside `[A, B]`, a linear ramp from 0 to 1
 /// over `riseMid` +- `T/2`, 1 between the ramps, and a ramp from 1 to 0 over `setMid` +- `T/2`.
-/// The visible sun disc and its glare (alpha times the weather byte at `+0x668` over 255) are not
-/// part of this change, so nothing consumes this value yet.
+/// `sky_bodies.rs` draws the disc with it, and the glare with the weather's own share of it.
 pub fn sun_alpha(hour: f64, timing: SunTiming, settings: SunSettings) -> Option<f32> {
     let day = SunDay::new(timing, settings)?;
     let elapsed = day.elapsed(hour);
@@ -428,7 +439,8 @@ pub(crate) fn sun_rotation(config: &EngineConfig, direction: Option<Vec3>) -> Qu
 /// The climate form id, timing and settings that decide the active world's sun path: the pack's
 /// five GMSTs (retail exe defaults for a missing GMST) with explicit INI keys applied. `None` means
 /// the world has no climate timing, so no sunrise or sunset exists.
-fn world_sun_inputs(
+/// The climate of a world, when its sun rises and sets, and the settings of the sun's path.
+pub fn world_sun_inputs(
     config: &EngineConfig,
     catalog: Option<&EnvironmentCatalog>,
     worldspace: u32,

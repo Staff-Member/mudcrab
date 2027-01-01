@@ -760,6 +760,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
     });
     let origin = RenderOrigin(IVec2::new(config.start_grid.0, config.start_grid.1));
     let mut app = App::new();
+    app.set_error_handler(crate::late_commands::handle);
     let system_info = system_info
         .join()
         .map_err(|_| color_eyre::eyre::eyre!("system information worker panicked"))?;
@@ -869,7 +870,12 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             crate::terrain_upload::TerrainUploadPlugin,
             crate::mesh_preparation_retry::MeshPreparationRetryPlugin,
             crate::mesh_residency_audit::MeshResidencyAuditPlugin,
-            (SkyPlugin, crate::clouds::CloudsPlugin),
+            (
+                SkyPlugin,
+                crate::clouds::CloudsPlugin,
+                crate::sky_bodies::SkyBodiesPlugin,
+                crate::precipitation::PrecipitationPlugin,
+            ),
             SkyrimCinematicPostPlugin,
             ConsolePlugin,
             crate::console_selection::ConsoleSelectionPlugin,
@@ -896,6 +902,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
         .add_plugins(crate::actor_behavior::ActorBehaviorPlugin)
         .add_plugins(crate::actor_bodies::ActorBodiesPlugin)
         .add_plugins(crate::routines::RoutinesPlugin)
+        .add_plugins((crate::weather::WeatherPlugin, crate::sound::SoundPlugin))
         .add_plugins(crate::billboard::BillboardPlugin)
         .add_plugins(crate::actor_drive::ActorDrivePlugin)
         .add_plugins(crate::actor_head::ActorHeadPlugin)
@@ -997,6 +1004,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             app.add_plugins((
                 WorldPlayerPlugin,
                 crate::door_crossing::DoorCrossingPlugin,
+                crate::swing_doors::SwingDoorPlugin,
                 crate::startup_cover::StartupCoverPlugin,
                 crate::hud::HudPlugin,
                 crate::coordinates::CoordinatesPlugin,

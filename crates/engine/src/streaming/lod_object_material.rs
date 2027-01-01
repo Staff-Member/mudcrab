@@ -7,9 +7,7 @@ use crate::{
     sky::WeatherLighting,
     sun::{GameClock, world_sun_direction},
     visual_profile::VisualProfile,
-    weather_sky::{
-        DEFAULT_WEATHER_FORM_ID, LightingGap, gap_label, slot_weights, weather_lighting_at,
-    },
+    weather_sky::{LightingGap, gap_label, slot_weights, weather_lighting_at},
     world::{
         database::{LodObjectAtlas, verify_lod_object_atlas},
         environment::{EnvironmentCatalog, TimeOfDay, interior::AmbientCube},
@@ -599,7 +597,7 @@ fn warn_unlit(config: &EngineConfig, unlit: &mut HashSet<u32>, world: u32, reaso
 
 /// Why world-space LOD lighting has no rows for a world.
 pub(super) fn missing_lighting_reason(catalog: &EnvironmentCatalog, world: u32) -> &'static str {
-    if catalog.weather(DEFAULT_WEATHER_FORM_ID).is_none() {
+    if catalog.shown_weather().is_none() {
         "the default exterior weather is missing"
     } else if catalog
         .worldspace_climate(world)
@@ -618,7 +616,7 @@ pub(super) fn missing_lighting_reason(catalog: &EnvironmentCatalog, world: u32) 
 /// rows unchanged, as before.
 // STAND-IN(#983): use the engine's default exterior weather and light scale.
 fn mudcrab_lighting(catalog: &EnvironmentCatalog, hour: f64, world: u32) -> Option<ObjectLighting> {
-    let weather = catalog.weather(DEFAULT_WEATHER_FORM_ID)?;
+    let weather = catalog.shown_weather()?;
     let timing = catalog
         .worldspace_climate(world)
         .and_then(|id| catalog.sun_timing(id))?;
@@ -662,12 +660,12 @@ fn object_lighting(
     world: u32,
     gaps: &mut Vec<LightingGap>,
 ) -> Option<ObjectLighting> {
-    let weather = catalog.weather(DEFAULT_WEATHER_FORM_ID)?;
+    let weather = catalog.shown_weather()?;
     let timing = catalog
         .worldspace_climate(world)
         .and_then(|id| catalog.sun_timing(id))?;
     // STAND-IN(#946): use the engine's single exterior weather and base image space.
-    // Weather transitions, flashes, image-space overrides and modifiers are unmodeled.
+    // Flashes, image-space overrides and modifiers are unmodeled.
     // Use the constructor default when the pack lacks a resolved IMSP slot.
     let weather_lighting = match weather_lighting_at(weather, timing, hour) {
         Ok(light) => light,
@@ -679,19 +677,24 @@ fn object_lighting(
         }
     };
     let mut sunlight_scale = 0.0;
-    for (index, weight) in slot_weights(hour, timing).into_iter().enumerate() {
-        if weight == 0.0 {
-            continue;
+    let weights = slot_weights(hour, timing);
+    for (forms, share) in weather.image_space_shares() {
+        for (form, weight) in forms.into_iter().zip(weights) {
+            if weight == 0.0 {
+                continue;
+            }
+            let form = form
+                .filter(|id| *id != 0)
+                // retail-default: SPEC-1 section 2.4, a day part with no form.
+                .unwrap_or(crate::retail_hdr::DEFAULT_IMAGE_SPACE_FORM);
+            sunlight_scale += share
+                * weight
+                * catalog
+                    .image_space(form)
+                    .and_then(|image_space| image_space.sunlight_scale)
+                    // STAND-IN(#946): a record without the field takes the constructor default.
+                    .unwrap_or(DEFAULT_SUNLIGHT_SCALE);
         }
-        // A day part with no form takes the default image space (SPEC-1 section 2.4).
-        let form = weather.image_spaces[index]
-            .filter(|id| *id != 0)
-            .unwrap_or(crate::retail_hdr::DEFAULT_IMAGE_SPACE_FORM);
-        sunlight_scale += weight
-            * catalog
-                .image_space(form)
-                .and_then(|image_space| image_space.sunlight_scale)
-                .unwrap_or(DEFAULT_SUNLIGHT_SCALE);
     }
     let cube = weather_lighting.directional_ambient();
     let sun = weather_lighting.sunlight.to_srgba();
@@ -713,6 +716,7 @@ fn object_lighting(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::weather_sky::DEFAULT_WEATHER_FORM_ID;
     use crate::world::environment::{DirectionalAmbient, ImageSpace, Weather};
     use bevy::{
         asset::{AssetPlugin, RenderAssetUsages},

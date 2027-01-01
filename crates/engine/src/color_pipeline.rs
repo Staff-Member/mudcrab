@@ -272,6 +272,8 @@ pub struct SceneGradeSource {
     /// The active weather's sky and fog, read from the world database (#891). `None` for a run
     /// without one (a fixture): the preset's built-in palette then stands.
     pub weather: Option<crate::weather_sky::WeatherSky>,
+    /// The weather before while it still turns into this one, and the share of the new one.
+    pub turning: Option<(crate::weather_sky::WeatherSky, f32)>,
     /// Which profile's rule picks the palette: `skyrim` takes the weather's, `mudcrab` lays its
     /// look over the weather's.
     pub profile: crate::visual_profile::VisualProfile,
@@ -284,6 +286,7 @@ impl Default for SceneGradeSource {
             approved_path: "builtin:presets/approved-snapshot.json".into(),
             record: None,
             weather: None,
+            turning: None,
             profile: crate::visual_profile::VisualProfile::default(),
         }
     }
@@ -308,6 +311,20 @@ pub struct ResolvedSceneGrade {
 }
 
 impl SceneGradeSource {
+    /// How much of the weather is the new one. `None` without weather.
+    pub fn weather_share(&self) -> Option<f32> {
+        self.weather.as_ref()?;
+        Some(match &self.turning {
+            Some((_, share)) => *share,
+            None => 1.0,
+        })
+    }
+
+    /// The speed of the wind, from 0 to 1.
+    pub fn wind(&self) -> Option<f32> {
+        self.weather.as_ref()?.wind
+    }
+
     /// The record of the weather that the scene shows.
     pub fn weather_form(&self) -> Option<u32> {
         self.weather.as_ref().map(|weather| weather.form_id)

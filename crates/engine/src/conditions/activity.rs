@@ -1047,9 +1047,11 @@ impl EngineFacts<'_> {
                 .filter(|&v| (0.0..=150.0).contains(&v)),
             147 => self
                 .binding(|c| c.wind_speed)
+                .or_else(|| self.providers?.inputs.weather.1)
                 .filter(|&v| (0.0..=1.0).contains(&v)),
             148 => self
                 .binding(|c| c.weather_percent)
+                .or_else(|| self.providers?.inputs.weather.0)
                 .filter(|&v| (0.0..=1.0).contains(&v)),
             176 => self.binding(|c| c.player_murdered).map(flag),
             547 => self.binding(|c| c.gore_disabled).map(flag),

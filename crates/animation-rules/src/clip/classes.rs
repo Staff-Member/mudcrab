@@ -141,6 +141,8 @@ pub struct SplineAnimation {
     pub num_transform_tracks: i32,
     pub num_float_tracks: i32,
     pub extracted_motion: Option<u32>,
+    /// Words at moments of the clip, such as the one at which a foot comes down.
+    pub notes: Vec<(f32, String)>,
     pub num_frames: i32,
     pub num_blocks: i32,
     pub max_frames_per_block: i32,
@@ -159,6 +161,7 @@ pub fn spline_animation(packfile: &Packfile, at: u32) -> Result<SplineAnimation>
         num_transform_tracks: reader.i32(24)?,
         num_float_tracks: reader.i32(28)?,
         extracted_motion: reader.ptr(32)?,
+        notes: notes(packfile, reader)?,
         num_frames: reader.i32(56)?,
         num_blocks: reader.i32(60)?,
         max_frames_per_block: reader.i32(64)?,
@@ -168,6 +171,26 @@ pub fn spline_animation(packfile: &Packfile, at: u32) -> Result<SplineAnimation>
         data: reader.array_bytes(152, 1)?.to_vec(),
         endian: reader.i32(168)?,
     })
+}
+
+/// The `hkaAnnotationTrack`s of an animation @40: each has a name and a list of times and texts.
+fn notes(packfile: &Packfile, animation: Reader<'_>) -> Result<Vec<(f32, String)>> {
+    const TRACK: u32 = 24;
+    const NOTE: u32 = 16;
+    let mut notes = Vec::new();
+    let (tracks, count) = animation.array(40)?;
+    for track in 0..count {
+        let track = packfile.reader(element_offset(tracks, track, TRACK, "annotation track")?);
+        let (list, count) = track.array(8)?;
+        for note in 0..count {
+            let note = packfile.reader(element_offset(list, note, NOTE, "annotation")?);
+            if let Some(text) = note.string(8)? {
+                notes.push((note.f32(0)?, text));
+            }
+        }
+    }
+    notes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(notes)
 }
 
 fn u32_array(reader: Reader<'_>, offset: u32) -> Result<Vec<u32>> {

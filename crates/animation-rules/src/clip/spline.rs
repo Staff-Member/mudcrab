@@ -1059,6 +1059,7 @@ mod tests {
             num_transform_tracks: 1,
             num_float_tracks: 0,
             extracted_motion: None,
+            notes: Vec::new(),
             num_frames,
             num_blocks: 2,
             max_frames_per_block: 256,

@@ -452,6 +452,12 @@ fn load_race_directional_speeds(
 }
 
 impl MovementTuning {
+    /// Whether somebody at this speed runs rather than walks.
+    pub fn is_run(&self, speed: f32) -> bool {
+        let between = 0.5 * (self.walk_speed + self.run_speed);
+        speed > between * self.speed_multiplier.factor() * self.actor_scale()
+    }
+
     pub fn capsule_half_height(&self) -> f32 {
         (self.capsule_standing_height * 0.5 - self.capsule_radius).max(1.0)
     }

@@ -1684,6 +1684,37 @@ fn a_cell_waits_for_an_orphaned_texture_that_nothing_uses() {
     assert!(!runtime.reserve_cell_textures(cell_key(1), vec![path.into()]));
 }
 
+/// The player can carry a part of a model from one place into the next.
+#[test]
+fn a_scene_loads_again_while_something_else_keeps_a_part_of_it() {
+    let (mut app, _directory) = fixture(true);
+    let key = scene_key("meshes/a.glb");
+    let mesh = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::new(1.0, 1.0, 1.0));
+    {
+        let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+        runtime.catalog = known_catalog();
+        assert!(runtime.reserve_scene(&key));
+        let geometry = runtime.resource_key("meshes/a.glb", None);
+        let watch = runtime.watches.get_mut(&geometry).unwrap();
+        watch.demand.meshes.push(mesh.id());
+    }
+    let reserve = |app: &mut App, frame| {
+        observe_at(app, frame);
+        let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
+        runtime.reserve_scene(&key)
+    };
+    assert!(!reserve(&mut app, 1));
+    assert!(!reserve(&mut app, LONGEST_DISPOSAL));
+    assert!(reserve(&mut app, 1 + LONGEST_DISPOSAL));
+    let runtime = app.world().resource::<StreamingRuntime>();
+    let geometry = runtime.resource_key("meshes/a.glb", None);
+    assert!(runtime.watches[&geometry].demand.meshes.is_empty());
+    drop(mesh);
+}
+
 #[test]
 fn abandoned_preflight_claim_waits_for_entity_absence_and_cleanup_frames() {
     let (mut app, _directory) = fixture(true);

@@ -224,7 +224,7 @@ fn plan(
 }
 
 /// The plugins that the converted data was made of, in their order.
-fn load_order(database: &Path) -> Result<Vec<String>> {
+pub fn load_order(database: &Path) -> Result<Vec<String>> {
     let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut names = connection.prepare("SELECT name FROM plugins ORDER BY priority")?;
     let names = names.query_map([], |row| row.get(0))?;

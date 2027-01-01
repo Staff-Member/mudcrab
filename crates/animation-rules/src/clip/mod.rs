@@ -27,6 +27,9 @@ pub struct AnimationClip {
     pub frames_per_second: f32,
     /// Indexed by track index.
     pub tracks: Vec<TransformTrack>,
+    /// Words at moments of the clip in seconds, in their order, such as `FootLeft` when a foot comes
+    /// down.
+    pub notes: Vec<(f32, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -290,6 +293,7 @@ fn build_clip(
         frame_count,
         frames_per_second: 1.0 / animation.frame_duration,
         tracks,
+        notes: animation.notes,
     })
 }
 
@@ -392,6 +396,7 @@ mod tests {
                     samples: Vec::new(),
                 })
                 .collect(),
+            notes: Vec::new(),
         }
     }
 

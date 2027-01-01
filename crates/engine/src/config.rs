@@ -1800,6 +1800,11 @@ impl EngineConfig {
         Ok(action)
     }
 
+    /// Whether nobody sees the run.
+    pub fn is_unseen(&self) -> bool {
+        self.hidden_window || self.headless
+    }
+
     /// Whether startup loads converted world data, including the streaming fixture's world.
     pub(crate) fn loads_world(&self) -> bool {
         self.streaming_fixture || (!self.benchmark_only && self.non_streaming_fixture().is_none())

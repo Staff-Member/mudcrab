@@ -238,6 +238,15 @@ impl DoorCrossing {
         self.active.is_some()
     }
 
+    /// The doors that the player goes through now: the one behind and the one ahead.
+    pub fn doors(&self) -> Option<(u32, u32)> {
+        let active = self.active.as_ref()?;
+        Some((
+            active.door.ref_id,
+            active.door.destination.destination_ref_id,
+        ))
+    }
+
     /// Whether the crossing currently holds a full-black screen waiting on the destination.
     pub(crate) fn is_black_screen(&self) -> bool {
         self.active

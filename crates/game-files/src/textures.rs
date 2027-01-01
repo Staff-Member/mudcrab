@@ -149,6 +149,15 @@ impl TextureSources {
 
 /// The textures that lie as files in a `Data` folder.
 fn loose_textures(data: &Path) -> Result<Vec<(String, PathBuf)>> {
+    loose_files(data, &["textures"], texture_key)
+}
+
+/// The files below some folders of a `Data` folder, by the name that `key` gives them.
+pub(crate) fn loose_files(
+    data: &Path,
+    folders: &[&str],
+    key: fn(&str) -> Option<String>,
+) -> Result<Vec<(String, PathBuf)>> {
     let mut loose = Vec::new();
     for entry in fs::read_dir(data)
         .wrap_err_with(|| format!("cannot list the Data folder {}", data.display()))?
@@ -156,10 +165,10 @@ fn loose_textures(data: &Path) -> Result<Vec<(String, PathBuf)>> {
         let folder = entry?.path();
         if folder
             .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("textures"))
+            .is_some_and(|name| folders.iter().any(|known| name.eq_ignore_ascii_case(known)))
             && folder.is_dir()
         {
-            collect_loose(data, &folder, &mut Vec::new(), &mut loose)?;
+            collect_loose(data, &folder, key, &mut Vec::new(), &mut loose)?;
         }
     }
     loose.sort();
@@ -171,6 +180,7 @@ fn loose_textures(data: &Path) -> Result<Vec<(String, PathBuf)>> {
 fn collect_loose(
     data: &Path,
     folder: &Path,
+    key: fn(&str) -> Option<String>,
     linked: &mut Vec<PathBuf>,
     loose: &mut Vec<(String, PathBuf)>,
 ) -> Result<()> {
@@ -193,12 +203,12 @@ fn collect_loose(
                 }
                 linked.push(above);
             }
-            collect_loose(data, &path, linked, loose)?;
+            collect_loose(data, &path, key, linked, loose)?;
             linked.truncate(depth);
         } else if let Ok(name) = path.strip_prefix(data)
-            && let Some(key) = texture_key(&name.to_string_lossy())
+            && let Some(name) = key(&name.to_string_lossy())
         {
-            loose.push((key, path));
+            loose.push((name, path));
         }
     }
     Ok(())
@@ -294,12 +304,21 @@ impl GameTextures {
     /// archive that cannot be read is left out and listed by [`Self::unreadable`], so one damaged
     /// mod does not take every other texture with it.
     pub fn open(sources: &TextureSources) -> Result<Self> {
+        Self::open_named(sources, texture_key)
+    }
+
+    /// The same for the files that `key` gives a name: textures are not all that archives hold.
+    /// Of the loose files only the listed textures are known.
+    pub(crate) fn open_named(
+        sources: &TextureSources,
+        named: fn(&str) -> Option<String>,
+    ) -> Result<Self> {
         let read = |path: &PathBuf| -> Result<(Archive, Vec<(String, BsaEntry)>)> {
             let open = || -> Result<_> {
                 let file = File::open(path)?;
                 let entries = bsa::read_entries(&ArchiveSource::from_file(file.try_clone()?)?)?
                     .into_iter()
-                    .filter_map(|entry| texture_key(&entry.name).map(|key| (key, entry)))
+                    .filter_map(|entry| named(&entry.name).map(|key| (key, entry)))
                     .collect();
                 Ok((
                     Archive {
