@@ -12,7 +12,9 @@ use crate::{
     papyrus_host::WorldState,
     physics::PlayerInput,
     settings_ui::SettingsMenuState,
-    things::Bag,
+    sun::GameClock,
+    things::{Bag, Things},
+    waiting::date_of,
 };
 use bevy::{input::InputSystems, prelude::*};
 use std::collections::BTreeMap;
@@ -20,6 +22,21 @@ use ui::{Rows, Screen, ShowInterface};
 
 /// Over the HUD and below the console.
 const DEPTH: i32 = 3;
+const FRAME: &str = "QuestJournalFader.Menu_mc";
+const TABS: [(&str, &str); 3] = [
+    ("QuestsTab", "$QUESTS"),
+    ("StatsTab", "$GENERAL STATS"),
+    ("SystemTab", "$SYSTEM"),
+];
+/// The hints for keys that do nothing here yet.
+const BUTTONS: [&str; 6] = [
+    "Button1",
+    "Button2",
+    "Button3",
+    "MouseButton1",
+    "MouseButton2",
+    "MouseButton3",
+];
 const PAGE: &str = "QuestJournalFader.Menu_mc.QuestsFader.Page_mc";
 const QUESTS: Rows = Rows {
     list: "QuestJournalFader.Menu_mc.QuestsFader.Page_mc.TitleList_mc",
@@ -207,7 +224,12 @@ fn last_words<'a>(
     last.map(|(_, words)| words)
 }
 
-fn draw(journal: Res<Journal>, screen: Option<ResMut<Screen>>, mut is_open: Local<bool>) {
+fn draw(
+    journal: Res<Journal>,
+    (clock, things): (Option<Res<GameClock>>, Option<Res<Things>>),
+    screen: Option<ResMut<Screen>>,
+    mut is_open: Local<bool>,
+) {
     let Some(mut screen) = screen else { return };
     if !journal.is_open {
         if std::mem::take(&mut *is_open) {
@@ -221,8 +243,24 @@ fn draw(journal: Res<Journal>, screen: Option<ResMut<Screen>>, mut is_open: Loca
             return;
         };
         let movie = layer.change();
-        movie.go_to("QuestJournalFader", "fadeIn", true);
+        // What is filled in would be lost if the fade began anew after its end.
+        movie.go_to_end("QuestJournalFader");
         movie.go_to("QuestJournalFader.Menu_mc.QuestsFader", "forceFade", false);
+        for (tab, words) in TABS {
+            layer.say(&format!("{FRAME}.{tab}.textField"), words);
+        }
+        for button in BUTTONS {
+            layer.set_visible(&format!("{FRAME}.BottomBar.ButtonRect.{button}"), false);
+        }
+        if let Some(clock) = &clock {
+            layer.say(&format!("{FRAME}.BottomBar.DateText"), &date_of(clock));
+        }
+        if let Some((level, part)) = things.map(|things| things.level()) {
+            let meter = format!("{FRAME}.BottomBar.LevelMeterRect");
+            layer.say(&format!("{meter}.LevelNumberLabel"), &level.to_string());
+            let bar = format!("{meter}.LevelProgressBar");
+            layer.set_part(&bar, ["Empty", "Full"], part);
+        }
         *is_open = true;
     }
     let Some(layer) = screen.layer_mut(JOURNAL) else {

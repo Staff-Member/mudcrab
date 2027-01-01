@@ -284,7 +284,12 @@ fn fill_spell(layer: &mut Layer, things: &Things, form: u32, spell: &Spell) {
     for (field, words) in texts {
         layer.say(&format!("{CARD}.{field}"), &words);
     }
-    for part in ["SkillLevelLabel", "SkillLevelText", "ButtonRect"] {
+    for part in [
+        "SkillLevelLabel",
+        "SkillLevelText",
+        "StolenTextInstance",
+        "ButtonRect",
+    ] {
         layer.set_visible(&format!("{CARD}.{part}"), false);
     }
 }

@@ -169,6 +169,12 @@ fn time_of(clock: &GameClock) -> String {
     format!("{hour}:{minute:02} {half}")
 }
 
+/// The day and its time as the menus write them.
+pub fn date_of(clock: &GameClock) -> String {
+    let day = clock.days().floor() + 1.0;
+    format!("{day:.0}, {}", time_of(clock))
+}
+
 fn draw(
     waiting: Res<Waiting>,
     (things, clock): (Res<Things>, Res<GameClock>),
@@ -197,9 +203,7 @@ fn draw(
     };
     layer.say(&format!("{MENU}.QuestionInstance"), question);
     layer.say(&format!("{MENU}.HoursText"), &hours.to_string());
-    let day = clock.days().floor() + 1.0;
-    let now = format!("{day:.0}, {}", time_of(&clock));
-    layer.say(&format!("{MENU}.CurrentTime"), &now);
+    layer.say(&format!("{MENU}.CurrentTime"), &date_of(&clock));
     for button in ["AcceptGamepadButton", "CancelGamepadButton"] {
         layer.set_visible(&format!("{MENU}.ButtonRect.{button}"), false);
     }
