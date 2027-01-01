@@ -1700,7 +1700,7 @@ fn a_scene_loads_again_while_something_else_keeps_a_part_of_it() {
         let watch = runtime.watches.get_mut(&geometry).unwrap();
         watch.demand.meshes.push(mesh.id());
     }
-    let mut reserve = |app: &mut App, frame| {
+    let reserve = |app: &mut App, frame| {
         observe_at(app, frame);
         let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
         runtime.reserve_scene(&key)
