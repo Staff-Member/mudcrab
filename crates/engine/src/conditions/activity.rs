@@ -348,6 +348,9 @@ pub struct ActivityContext {
     pub sight: HashMap<(FormId, FormId), bool>,
     /// Inside a package location, by subject, owning package and input index.
     pub within: HashMap<(FormId, FormId, u32), bool>,
+    /// Measured distances to resolved package locations, including package-start
+    /// positions. The subject may differ from the actor running the package.
+    pub package_ranges: HashMap<(FormId, FormId, u32), f32>,
     /// Whether a location has been cleared.
     pub cleared: HashMap<FormId, bool>,
     /// Whether a location is loaded, independent of the objects in it.
@@ -376,6 +379,70 @@ fn axis(raw: u32) -> Option<usize> {
 }
 
 impl EngineFacts<'_> {
+    // GetWithinPackageLocation (11695). The radius interpretation follows the
+    // editor-location example in Bethesda Tutorial Packages (7687). The boundary
+    // and the meaning of a zero radius are unverified.
+    fn within_package_location(&self, actor: FormId, package: FormId, index: u32) -> Option<bool> {
+        let key = (actor, package, index);
+        enum Reading {
+            Outcome(bool),
+            Range(f32),
+        }
+        let observed = self.binding(|c| {
+            c.within
+                .get(&key)
+                .copied()
+                .map(Reading::Outcome)
+                .or_else(|| c.package_ranges.get(&key).copied().map(Reading::Range))
+        });
+        if let Some(Reading::Outcome(answer)) = observed {
+            return Some(answer);
+        }
+        let input = self.package_input(package, index.cast_signed())?;
+        if input.kind != b"Location" {
+            return None;
+        }
+        let (words, tail) = input.value(b"PLDT")?.as_chunks::<4>();
+        let [kind, center, radius] = words else {
+            return None;
+        };
+        let radius = i32::from_le_bytes(*radius);
+        if !tail.is_empty() || radius <= 0 {
+            return None;
+        }
+        let distance = if let Some(Reading::Range(measured)) = observed {
+            measured
+        } else {
+            // PACK location kinds follow the record layout. All kind 8 inputs
+            // in the measured conditions name reference aliases of the owning quest.
+            let target = match i32::from_le_bytes(*kind) {
+                0 => FormId(super::linked(center)?),
+                8 => {
+                    let quest = self.owning_quest(package.0, "PACK")?;
+                    let alias = i32::from_le_bytes(*center);
+                    if alias < 0 {
+                        return None;
+                    }
+                    self.alias_reference(quest, alias)??
+                }
+                // A package start and an editor location are independent of the
+                // actor's current position. Require a range to the actual center.
+                _ => return None,
+            };
+            if actor == target {
+                0.0
+            } else {
+                self.distance(actor, target)?
+            }
+        };
+        if !distance.is_finite() || distance < 0.0 {
+            return None;
+        }
+        let radius = f64::from(radius);
+        let distance = f64::from(distance);
+        (distance != radius).then_some(distance < radius)
+    }
+
     /// One reading of a reference.
     fn reading<T>(&self, id: FormId, read: impl Fn(&ReferenceActivity) -> Option<T>) -> Option<T> {
         self.binding(|c| c.references.get(&id).and_then(&read))
@@ -539,6 +606,8 @@ impl ActivityContext {
         self.faction_ranks.retain(|(actor, _), _| *actor != id);
         self.sight.retain(|(a, b), _| *a != id && *b != id);
         self.within.retain(|(a, p, _), _| *a != id && *p != id);
+        self.package_ranges
+            .retain(|(a, p, _), _| *a != id && *p != id);
         self.speakers
             .retain(|source, actor| *source != id && *actor != Some(id));
         self.crime_awareness
@@ -902,8 +971,8 @@ impl EngineFacts<'_> {
                     .scope
                     .package
                     .ok_or(UnknownReason::Fact("the owning package"))?;
-                let key = (subject()?, package, raw()?);
-                self.binding(|c| c.within.get(&key).copied()).map(flag)
+                self.within_package_location(subject()?, package, raw()?)
+                    .map(flag)
             }
             339 => {
                 let id = subject()?;
@@ -1533,6 +1602,10 @@ impl ActivityContext {
                 .insert((id(actor)?, id(faction)?), value.parse().map_err(|_| ())?)
                 .is_some(),
             ["sight", a, b] => self.sight.insert((id(a)?, id(b)?), flag()?).is_some(),
+            ["package-range", a, p, i] => self
+                .package_ranges
+                .insert((id(a)?, id(p)?, i.parse().map_err(|_| ())?), nonnegative()?)
+                .is_some(),
             ["within", a, p, i] => self
                 .within
                 .insert((id(a)?, id(p)?, i.parse().map_err(|_| ())?), flag()?)
