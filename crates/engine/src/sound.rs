@@ -56,6 +56,17 @@ pub struct Hear {
     pub loudness: f32,
 }
 
+impl Hear {
+    /// A sound of what the player does, in full.
+    pub fn near(sound: u32) -> Self {
+        Self {
+            sound,
+            at: None,
+            loudness: 1.0,
+        }
+    }
+}
+
 /// Plays a sound once by the name of its record, as the models of the game name it.
 #[derive(Message, Debug, Clone)]
 pub struct HearNamed {

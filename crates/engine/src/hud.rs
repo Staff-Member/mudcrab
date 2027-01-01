@@ -12,6 +12,7 @@ use crate::{
     game_textures::GameTextureNames,
     physics::CursorCapture,
     settings::RenderingSettings,
+    things::ThingTarget,
 };
 use bevy::{
     prelude::*,
@@ -216,6 +217,7 @@ fn update_hud(
     capture: Res<CursorCapture>,
     crossing: Res<DoorCrossing>,
     target: Res<DoorTarget>,
+    thing: Option<Res<ThingTarget>>,
     settings: Option<Res<RenderingSettings>>,
     doors: Query<&LoadDoor>,
     mut root: Query<&mut Visibility, With<HudRoot>>,
@@ -233,7 +235,11 @@ fn update_hud(
     }
     let [action, name] = match target.door().map(|entity| doors.get(entity)) {
         Some(Ok(door)) => prompt_lines(door),
-        _ => [""; 2],
+        // silent-ok: without anything to use the prompt is empty.
+        _ => thing
+            .as_deref()
+            .and_then(ThingTarget::prompt)
+            .unwrap_or([""; 2]),
     };
     for (mut current, line) in &mut lines {
         let text = match line {

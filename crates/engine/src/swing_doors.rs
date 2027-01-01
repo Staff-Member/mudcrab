@@ -88,6 +88,12 @@ pub struct SwingDoor {
 #[derive(Resource, Debug, Default, PartialEq)]
 pub struct SwingTarget(Option<Entity>);
 
+impl SwingTarget {
+    pub fn door(&self) -> Option<Entity> {
+        self.0
+    }
+}
+
 /// Register after the plugin that fills [`DoorTarget`].
 pub struct SwingDoorPlugin;
 

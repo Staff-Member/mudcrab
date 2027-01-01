@@ -44,6 +44,9 @@ pub struct Item {
     pub name: String,
     pub value: u32,
     pub weight: f32,
+    /// Sounds of taking it and of putting it down.
+    pub taken: Option<u32>,
+    pub put: Option<u32>,
 }
 
 impl Item {
@@ -54,10 +57,13 @@ impl Item {
     ) -> Option<Self> {
         let kind = Kind::of(record_type)?;
         let (mut name, mut data, mut potion) = (None, None, None);
+        let (mut taken, mut put) = (None, None);
         for (tag, field) in fields {
             match tag {
                 b"FULL" => name = name.or(Some(text(field))),
                 b"DATA" => data = data.or(Some(field)),
+                b"YNAM" => taken = long(field, 0).filter(|sound| *sound != 0),
+                b"ZNAM" => put = long(field, 0).filter(|sound| *sound != 0),
                 b"ENIT" => potion = potion.or(Some(field)),
                 _ => {}
             }
@@ -83,6 +89,8 @@ impl Item {
             name: name.unwrap_or_default(),
             value: value.unwrap_or(0),
             weight: weight.filter(|weight| weight.is_finite()).unwrap_or(0.0),
+            taken,
+            put,
         })
     }
 }
@@ -119,7 +127,7 @@ mod tests {
     fn value_and_weight_lie_where_the_kind_has_them() {
         let half = 0.5f32.to_bits();
         let named = |rest: &[(&'static [u8; 4], Vec<u8>)]| {
-            let mut fields = vec![(b"FULL", b"Thing\0".to_vec())];
+            let mut fields = vec![(b"FULL", b"Thing\0".to_vec()), (b"YNAM", bytes(&[9]))];
             fields.extend(rest.iter().cloned());
             fields
         };
@@ -153,6 +161,8 @@ mod tests {
                 name: "Thing".into(),
                 value: 7,
                 weight: 0.5,
+                taken: Some(9),
+                put: None,
             };
             assert_eq!(item, expected);
         }
