@@ -305,6 +305,7 @@ impl<'a> Dialogue<'a> {
             let quest = self.record(*topic, "DIAL")?.link(b"QNAM");
             let quest = quest.ok_or_else(|| damaged(*topic))?;
             let (usable, missing) = self.quest_dialogue(quest)?;
+            tracing::trace!(target: "mudcrab::conditions", topic = *topic, quest, ?usable, %missing, "dialogue quest");
             if usable != Verdict::False {
                 stacks.push((quest, usable, missing, self.facts.topic_lines(*topic)?));
             }
@@ -318,7 +319,7 @@ impl<'a> Dialogue<'a> {
         let mut reason = String::new();
         let choice = choose_line(lines.map_while(|(line, (quest, usable, missing))| {
             asked.push(line.id);
-            let (verdict, open) = self.passes(line.conditions.as_deref(), quest);
+            let (verdict, open) = self.passes(line.conditions.as_deref(), quest, Some(line.id));
             // Most lines fail, and what they are does not matter then.
             if verdict == Verdict::False {
                 return Some((verdict, LineFlags::default()));
@@ -329,13 +330,16 @@ impl<'a> Dialogue<'a> {
                 if ready == Verdict::Unknown {
                     reason = join(&reason, "when the line was said is not available");
                 }
-                Ok((verdict.and(usable).and(ready), flags))
+                let combined = verdict.and(usable).and(ready);
+                tracing::trace!(target: "mudcrab::conditions", line = line.id, ?ready, ?combined, "dialogue eligibility");
+                Ok((combined, flags))
             });
             found.map_err(|error| fault = Some(error)).ok() // silent-ok: the error is returned below.
         }));
         if let Some(fault) = fault {
             return Err(fault);
         }
+        tracing::trace!(target: "mudcrab::conditions", ?topics, speaker = ?self.speaker, ?asked, ?choice, "dialogue selection");
         Ok(match choice {
             Choice::Nothing => Answer::Nothing,
             Choice::OneOf(picked) => {
@@ -666,8 +670,10 @@ impl<'a> Dialogue<'a> {
         &self,
         items: Option<&[condition_rules::ConditionItem]>,
         quest: u32,
+        line: Option<u32>,
     ) -> (Verdict, String) {
         let Some(items) = items else {
+            tracing::trace!(target: "mudcrab::conditions", quest, ?line, "undecodable dialogue condition");
             return (Verdict::Unknown, "a condition could not be decoded".into());
         };
         let scope = Scope {
@@ -676,7 +682,23 @@ impl<'a> Dialogue<'a> {
             target: Some(PLAYER),
             package: None,
         };
-        let evaluation = evaluate_until_failed(items, scope, &Functions(&self.facts));
+        let facts = Functions(&self.facts);
+        let evaluation = if tracing::enabled!(target: "mudcrab::conditions", tracing::Level::TRACE)
+        {
+            let evaluation = condition_rules::evaluate_traced(items, scope, &facts, |step| {
+                let outcome = match step.result {
+                    Some(Ok(true)) => "pass",
+                    Some(Ok(false)) => "fail",
+                    Some(Err(_)) => "unknown",
+                    None => "skipped",
+                };
+                tracing::trace!(target: "mudcrab::conditions", quest, ?line, ?scope, item = ?items[step.position], ?step, outcome, "dialogue condition");
+            });
+            tracing::trace!(target: "mudcrab::conditions", quest, ?line, ?scope, verdict = ?evaluation.verdict, "dialogue list");
+            evaluation
+        } else {
+            evaluate_until_failed(items, scope, &facts)
+        };
         if evaluation.verdict != Verdict::Unknown {
             return (evaluation.verdict, String::new());
         }
@@ -705,7 +727,7 @@ impl<'a> Dialogue<'a> {
                 // Conditions that were lost without their place can be the ones of the dialogue.
                 let lost = after.is_none() && list.items.is_none();
                 if lost || after.is_some_and(|tag| BEFORE_QUEST_CONDITIONS.contains(&tag)) {
-                    let (verdict, missing) = self.passes(list.items.as_deref(), quest);
+                    let (verdict, missing) = self.passes(list.items.as_deref(), quest, None);
                     answer = (answer.0.and(verdict), join(&answer.1, &missing));
                 }
             }

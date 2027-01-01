@@ -155,9 +155,46 @@ impl Evaluation {
 /// Every condition is asked, also when an earlier one already decides the list, so that the report
 /// of unknown conditions is complete.
 pub fn evaluate(list: &[ConditionItem], scope: Scope, facts: &(impl Facts + ?Sized)) -> Evaluation {
+    evaluate_block(list, scope, facts, 0, 0, &mut |_| {})
+}
+
+/// One step of the actual short-circuit evaluation. The item at `position`
+/// contains the authored operator, arguments and run-on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ConditionTrace {
+    /// Zero-based index in the original list.
+    pub position: usize,
+    /// Zero-based group of alternatives.
+    pub group: usize,
+    /// Effective subjects after resolving the run-on. Absent if unresolved or skipped.
+    pub scope: Option<Scope>,
+    /// Raw provider answer, if available.
+    pub answer: Option<f32>,
+    /// Right-hand side, if read.
+    pub expected: Option<f32>,
+    /// Absent when an earlier group failed. An error explains an unknown result.
+    pub result: Option<Result<bool, UnknownReason>>,
+}
+
+fn evaluate_block(
+    list: &[ConditionItem],
+    scope: Scope,
+    facts: &(impl Facts + ?Sized),
+    offset: usize,
+    group: usize,
+    trace: &mut impl FnMut(ConditionTrace),
+) -> Evaluation {
     let mut unknowns = Vec::new();
     let verdict = combine(list.iter().enumerate().map(|(position, item)| {
-        let verdict = match check(item, scope, facts) {
+        let mut step = ConditionTrace {
+            position: offset + position,
+            group,
+            ..Default::default()
+        };
+        let result = check(item, scope, facts, &mut step);
+        step.result = Some(result);
+        trace(step);
+        let verdict = match result {
             Ok(passes) => Verdict::from(passes),
             Err(reason) => {
                 unknowns.push(Unknown {
@@ -182,13 +219,47 @@ pub fn evaluate_until_failed(
     scope: Scope,
     facts: &(impl Facts + ?Sized),
 ) -> Evaluation {
+    evaluate_groups::<false>(list, scope, facts, |_| {})
+}
+
+/// Like [evaluate_until_failed], reporting each position once without replaying providers.
+pub fn evaluate_traced(
+    list: &[ConditionItem],
+    scope: Scope,
+    facts: &(impl Facts + ?Sized),
+    trace: impl FnMut(ConditionTrace),
+) -> Evaluation {
+    evaluate_groups::<true>(list, scope, facts, trace)
+}
+
+fn evaluate_groups<const REPORT_SKIPPED: bool>(
+    list: &[ConditionItem],
+    scope: Scope,
+    facts: &(impl Facts + ?Sized),
+    mut trace: impl FnMut(ConditionTrace),
+) -> Evaluation {
     let mut whole = Evaluation {
         verdict: Verdict::True,
         unknowns: Vec::new(),
     };
     let mut asked = 0;
-    for block in list.split_inclusive(|item| !item.flags.contains(Flags::OR)) {
-        let Evaluation { verdict, unknowns } = evaluate(block, scope, facts);
+    for (group, block) in list
+        .split_inclusive(|item| !item.flags.contains(Flags::OR))
+        .enumerate()
+    {
+        if whole.verdict == Verdict::False {
+            for position in asked..asked + block.len() {
+                trace(ConditionTrace {
+                    position,
+                    group,
+                    ..Default::default()
+                });
+            }
+            asked += block.len();
+            continue;
+        }
+        let Evaluation { verdict, unknowns } =
+            evaluate_block(block, scope, facts, asked, group, &mut trace);
         whole.verdict = whole.verdict.and(verdict);
         whole
             .unknowns
@@ -196,7 +267,7 @@ pub fn evaluate_until_failed(
                 position: asked + unknown.position,
                 ..unknown
             }));
-        if verdict == Verdict::False {
+        if !REPORT_SKIPPED && verdict == Verdict::False {
             break;
         }
         asked += block.len();
@@ -209,10 +280,13 @@ fn check(
     item: &ConditionItem,
     scope: Scope,
     facts: &(impl Facts + ?Sized),
+    step: &mut ConditionTrace,
 ) -> Result<bool, UnknownReason> {
     let scope = resolve_scope(item, scope, facts)?;
+    step.scope = Some(scope);
     // The function comes first, so that one without a provider is always reported as that.
     let answer = facts.function(Call { item, scope });
+    step.answer = answer.ok();
     // Whatever the comparison is: `== 0` fails too.
     if found_nothing(item, scope)
         && answer != Err(UnknownReason::Function)
@@ -226,6 +300,7 @@ fn check(
         Comparison::Global(global) => facts.global(global).ok_or(UnknownReason::Global(global))?,
         Comparison::Missing => return Err(UnknownReason::ComparisonMissing),
     };
+    step.expected = Some(expected);
     // A script can store NaN or infinity in a global. NaN differs from every number, so comparing it
     // would give a definite answer that nobody wrote.
     if !answer.is_finite() {
@@ -297,4 +372,67 @@ fn resolve_scope(
         },
         _ => resolved,
     })
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+    use crate::{Operator, Parameter};
+    use std::cell::Cell;
+
+    struct Counting(Cell<usize>);
+    impl Facts for Counting {
+        fn function(&self, call: Call<'_>) -> Result<f32, UnknownReason> {
+            self.0.set(self.0.get() + 1);
+            match call.item.function {
+                0 => Err(UnknownReason::Function),
+                n => Ok(f32::from(n)),
+            }
+        }
+        fn global(&self, _: FormId) -> Option<f32> {
+            Some(1.0)
+        }
+    }
+
+    #[test]
+    fn tracing_keeps_unknowns_resolved_targets_and_skipped_groups_without_replaying() {
+        let item = |function, flags| ConditionItem {
+            function,
+            flags,
+            parameters: [Parameter::default(), Parameter::default()],
+            comparison: Comparison::Global(FormId(9)),
+            operator: Operator::Equal,
+            run_on: RunOn::Target,
+            reference: None,
+            run_on_argument: 0,
+        };
+        let list = [
+            item(0, Flags::OR),
+            item(1, Flags(0)),
+            item(2, Flags(0)),
+            item(1, Flags(0)),
+        ];
+        let scope = Scope {
+            target: Some(FormId(7)),
+            ..Default::default()
+        };
+        let facts = Counting(Cell::new(0));
+        let mut steps = Vec::new();
+        let answer = evaluate_traced(&list, scope, &facts, |step| steps.push(step));
+        assert_eq!(facts.0.get(), 3);
+        assert_eq!(
+            answer,
+            evaluate_until_failed(&list, scope, &Counting(Cell::new(0)))
+        );
+        assert_eq!(answer.verdict, Verdict::False);
+        assert_eq!(steps.len(), 4);
+        assert_eq!(steps[0].result, Some(Err(UnknownReason::Function)));
+        assert_eq!(steps[1].scope.unwrap().subject, scope.target);
+        assert_eq!(
+            (steps[2].position, steps[2].group, steps[2].result),
+            (2, 1, Some(Ok(false)))
+        );
+        assert_eq!((steps[2].answer, steps[2].expected), (Some(2.0), Some(1.0)));
+        assert_eq!((steps[3].group, steps[3].result), (2, None));
+    }
 }

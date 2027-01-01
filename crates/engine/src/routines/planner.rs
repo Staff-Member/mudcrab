@@ -7,7 +7,7 @@ use ai_rules::{
     choice::{Now, Person, choose, packages_of},
     package::{At, Input, Package, Procedure, What},
     walk_map::{Place as Ground, WalkMap},
-    way::{Maps, Spot, find, nearest},
+    way::{Maps, SearchFailure, Spot, nearest, search},
 };
 use bevy::log::{debug, warn};
 use color_eyre::eyre::{Result, WrapErr, eyre};
@@ -716,15 +716,23 @@ impl Planner {
     }
 
     /// The way along the ground, and whether it ends at a door that leads on to another place.
-    /// `None` if there is none.
-    pub fn way(&self, from: &Stand, to: &Stand) -> Option<(Vec<[f32; 3]>, bool)> {
+    pub fn way(&self, from: &Stand, to: &Stand) -> Result<(Vec<[f32; 3]>, bool), SearchFailure> {
         if from.space != to.space {
-            let door = self.doors.first(from, to.space)?;
-            return Some((self.way(from, &door.at)?.0, true));
+            let door = self
+                .doors
+                .first(from, to.space)
+                .ok_or(SearchFailure::Missing)?;
+            return Ok((self.way(from, &door.at)?.0, true));
         }
-        let start = self.ground.spot(from, TO_GROUND)?;
-        let goal = self.ground.spot(to, TO_GROUND)?;
-        Some((find(&self.ground, start, goal, BODY)?, false))
+        let start = self
+            .ground
+            .spot(from, TO_GROUND)
+            .ok_or(SearchFailure::Missing)?;
+        let goal = self
+            .ground
+            .spot(to, TO_GROUND)
+            .ok_or(SearchFailure::Missing)?;
+        Ok((search(&self.ground, start, goal, BODY)?, false))
     }
 }
 

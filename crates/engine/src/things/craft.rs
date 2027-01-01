@@ -1,6 +1,6 @@
 //! Benches: forges, smelters, tanning racks and cooking pots, and what the player makes there.
 //!
-//! STAND-IN(#1321): nobody has perks, so only what needs none can be made. Weapons and armour are
+//! STAND-IN(#1321): Only item counts and player perks are available. Weapons and armour are
 //! not improved, and there is no alchemy and no enchanting. The player does not go to the bench.
 
 use super::{Holders, Learns, PlayerMoved, Things};
@@ -60,12 +60,12 @@ impl Things {
                 let count = player.count(form) as f32;
                 Some(count)
             }
-            HAS_PERK => Some(0.0),
+            HAS_PERK => Some(f32::from(u8::from(self.owned.contains(&form)))),
             _ => None,
         };
         self.recipes.iter().filter(move |recipe| {
             keywords.is_some_and(|keywords| keywords.contains(&recipe.bench))
-                && recipe.is_open(value)
+                && recipe.is_open_for(PLAYER_REFERENCE, value)
         })
     }
 
@@ -141,6 +141,42 @@ mod tests {
         let (makes, bench) = (makes.to_le_bytes(), bench.to_le_bytes());
         let fields: [(&[u8], &[u8]); 3] = [(b"CNTO", &need), (b"CNAM", &makes), (b"BNAM", &bench)];
         Recipe::read(fields).unwrap()
+    }
+
+    #[test]
+    fn perk_gates_apply_to_both_the_list_and_the_transaction() {
+        for required in [false, true] {
+            let mut field = [0_u8; 32];
+            field[4..8].copy_from_slice(&f32::from(u8::from(required)).to_le_bytes());
+            field[8..10].copy_from_slice(&HAS_PERK.to_le_bytes());
+            field[12..16].copy_from_slice(&42_u32.to_le_bytes());
+            let made = DAGGER.to_le_bytes();
+            let forge = FORGES[0].to_le_bytes();
+            let fields: [(&[u8], &[u8]); 3] =
+                [(b"CTDA", &field), (b"CNAM", &made), (b"BNAM", &forge)];
+            let mut things = Things::default();
+            things.recipes.push(Recipe::read(fields).unwrap());
+            things.add_bench(
+                BENCH,
+                Bench {
+                    name: String::new(),
+                    keywords: vec![FORGES[0]],
+                },
+            );
+            let mut holders = Holders::default();
+            for owned in [false, true, false] {
+                things.owned = if owned { vec![42] } else { vec![] };
+                let open = owned == required;
+                assert_eq!(
+                    things.makeable(BENCH, &holders.player).count(DAGGER),
+                    u32::from(open)
+                );
+                assert_eq!(
+                    matches!(things.make(&mut holders, BENCH, DAGGER), Made::Thing(..)),
+                    open
+                );
+            }
+        }
     }
 
     #[test]
