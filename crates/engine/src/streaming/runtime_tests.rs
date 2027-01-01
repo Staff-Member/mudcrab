@@ -1087,6 +1087,11 @@ fn a_full_allowance_grows_only_while_nothing_is_in_progress_and_real_memory_is_f
     let run = |automatic: bool, used_percent: f64, frames: u32| {
         let (mut app, _directory) = fixture(true);
         app.world_mut().insert_resource(system_info(32));
+        if used_percent == 100.0 {
+            // Only a player who asks for no headroom gets this far.
+            let mut config = app.world_mut().resource_mut::<EngineConfig>();
+            config.streaming_headroom_mib = 0;
+        }
         let mut runtime = app.world_mut().resource_mut::<StreamingRuntime>();
         runtime.memory_limit = Some(UNKNOWN_BYTES);
         runtime.automatic_limit = automatic;
@@ -1113,6 +1118,7 @@ fn a_full_allowance_grows_only_while_nothing_is_in_progress_and_real_memory_is_f
     // The player's own limit stays, and so does one on a PC without free memory.
     assert_eq!(run(false, 50.0, STUCK_FRAMES + 1), (UNKNOWN_BYTES, 0));
     assert_eq!(run(true, 99.0, STUCK_FRAMES + 1), (UNKNOWN_BYTES, 0));
+    assert_eq!(run(true, 100.0, STUCK_FRAMES + 1), (UNKNOWN_BYTES, 0));
 }
 
 #[test]
