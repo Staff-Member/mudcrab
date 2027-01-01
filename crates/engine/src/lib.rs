@@ -43,6 +43,7 @@ pub mod grass;
 pub mod grass_render;
 pub mod grass_tuning;
 pub mod hdr_probe;
+pub mod held;
 pub mod hud;
 pub mod indirect_metrics;
 pub mod interface;

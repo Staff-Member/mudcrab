@@ -170,6 +170,8 @@ pub struct Things {
     /// By the races.
     attacks: HashMap<u32, Vec<Attack>>,
     weapons: HashMap<u32, Weapon>,
+    /// What weapons look like to others and in the own hand.
+    models: HashMap<u32, [String; 2]>,
     fight: combat_rules::Settings,
     /// By their references.
     placed: HashMap<u32, Lies>,
@@ -309,6 +311,18 @@ fn number(record: &ArchivedRecordData, tag: &[u8; 4]) -> Option<u32> {
     data.first_chunk().copied().map(u32::from_le_bytes)
 }
 
+/// The converted model of a record.
+fn model(record: &ArchivedRecordData) -> Option<String> {
+    let (_, data) = fields(record).find(|(tag, _)| *tag == b"MODL")?;
+    let path = String::from_utf8_lossy(data);
+    let path = path
+        .trim_end_matches('\0')
+        .to_lowercase()
+        .replace('\\', "/");
+    let path = path.strip_prefix("meshes/").unwrap_or(&path);
+    Some(format!("meshes/{}.glb", path.strip_suffix(".nif")?))
+}
+
 impl Things {
     fn open(database: &Path) -> Result<Self> {
         Self::read(&*world_data::tables::open(database)?)
@@ -337,6 +351,7 @@ impl Things {
                 }
             })?;
         }
+        let mut own = Vec::new();
         each("WEAP", &mut |id, record| {
             let of = |tag: &[u8; 4]| fields(record).find(|(found, _)| found == tag);
             if let (Some((_, data)), Some((_, looks))) = (of(b"DATA"), of(b"DNAM")) {
@@ -344,7 +359,20 @@ impl Things {
                 let weapon = Weapon::read(data, looks, critical);
                 things.weapons.extend(weapon.map(|weapon| (id, weapon)));
             }
+            if let Some(model) = model(record) {
+                things.models.insert(id, [model.clone(), model]);
+            }
+            own.extend(number(record, b"WNAM").map(|own| (id, own)));
         })?;
+        for (weapon, own) in own {
+            let Some(row) = records.first("form_id", own)? else {
+                continue;
+            };
+            let model = model(&decode(row.get("data")?)?);
+            if let (Some(models), Some(model)) = (things.models.get_mut(&weapon), model) {
+                models[1] = model;
+            }
+        }
         each("CONT", &mut |id, record| {
             things
                 .containers
@@ -597,6 +625,16 @@ impl Things {
 
     pub fn weapon(&self, form: u32) -> Option<&Weapon> {
         self.weapons.get(&form)
+    }
+
+    /// The model of a weapon on somebody.
+    pub fn model(&self, form: u32) -> Option<&str> {
+        self.models.get(&form).map(|[model, _]| model.as_str())
+    }
+
+    /// The model of a weapon in the player's own hand.
+    pub fn own_model(&self, form: u32) -> Option<&str> {
+        self.models.get(&form).map(|[_, model]| model.as_str())
     }
 
     /// The best weapon among some things.

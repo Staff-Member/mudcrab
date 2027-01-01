@@ -1,0 +1,256 @@
+//! The player's own arms, as the player sees them.
+//!
+//! The model of the arms has the whole skeleton, and the rules of the first person move it. They
+//! are so that the bone of the camera is where the camera is.
+//!
+//! STAND-IN(#1321): they are the bare arms of a man of the north, whoever plays and whatever is
+//! worn. They are drawn with the view of the world and can reach into a wall.
+
+use super::{HAND, HeldModel, bones, scene, under_a_bone};
+use crate::{
+    actor_animation::ANIMATION_ROOT_NODE,
+    actor_behavior::{Behaving, OwnArms},
+    actor_head::{AttachmentLoad, RehostedSkins, attachment_load, rehost_scene_skins},
+    fight::Hands,
+    things::{Holders, Things},
+    world::components::StreamingCamera,
+};
+use bevy::{
+    light::NotShadowCaster,
+    mesh::skinning::SkinnedMesh,
+    prelude::*,
+    transform::TransformSystems,
+    world_serialization::{WorldAsset, WorldAssetRoot, WorldInstanceReady},
+};
+use std::collections::HashMap;
+
+const ARMS: &str = "meshes/actors/character/character assets/1stpersonmalebody_1.glb";
+const HANDS: &str = "meshes/actors/character/character assets/1stpersonmalehands_1.glb";
+const CAMERA_BONE: &str = "camera1st [cam1]";
+
+/// The models, kept so that they are there at once after the camera is made anew.
+#[derive(Resource)]
+struct Models([Handle<WorldAsset>; 2]);
+
+/// The model of the arms.
+#[derive(Component, Default)]
+struct Arms {
+    bones: HashMap<String, Entity>,
+    camera: Option<Entity>,
+    weapon: Option<(u32, Entity)>,
+    hands: Option<Entity>,
+}
+
+/// The model of the hands, which is bound to the bones of the arms.
+#[derive(Component)]
+struct HandsOf(Entity);
+
+pub(super) fn build(app: &mut App) {
+    app.add_observer(bind_arms)
+        .add_observer(bind_hands)
+        .add_systems(
+            Update,
+            (raise, show, hold)
+                .chain()
+                .run_if(resource_exists::<Things>)
+                .run_if(resource_exists::<Hands>),
+        )
+        .add_systems(
+            PostUpdate,
+            follow_camera.before(TransformSystems::Propagate),
+        );
+}
+
+/// Puts the arms before the camera as soon as they are drawn for the first time.
+fn raise(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    hands: Res<Hands>,
+    models: Option<Res<Models>>,
+    arms: Query<(), With<Arms>>,
+    cameras: Query<Entity, (With<StreamingCamera>, With<Camera3d>)>,
+) {
+    if !hands.drawn || !arms.is_empty() {
+        return;
+    }
+    let Some(models) = models else {
+        let models = [ARMS, HANDS].map(|model| scene(&server, model));
+        commands.insert_resource(Models(models));
+        return;
+    };
+    let (Ok(camera), AttachmentLoad::Ready) =
+        (cameras.single(), attachment_load(&server, &models.0[0]))
+    else {
+        return;
+    };
+    commands.spawn((
+        Name::new("Own arms"),
+        Arms::default(),
+        Visibility::Hidden,
+        Transform::default(),
+        WorldAssetRoot(models.0[0].clone()),
+        ChildOf(camera),
+    ));
+}
+
+fn bind_arms(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    mut arms: Query<&mut Arms>,
+    mut rules: Query<&mut Behaving, With<OwnArms>>,
+    names: Query<&Name>,
+    children: Query<&Children>,
+    skinned: Query<(), With<SkinnedMesh>>,
+) {
+    let (Ok(mut arms), Ok(mut rules)) = (arms.get_mut(ready.entity), rules.single_mut()) else {
+        return;
+    };
+    let Some(mut bones) = bones(ready.entity, &names, &children) else {
+        warn!("the player's arms are not shown: their model has no skeleton");
+        return;
+    };
+    // The model does not have the bone of the camera, only the animations do.
+    let above = rules.bone_above(CAMERA_BONE);
+    let above = above.and_then(|above| bones.get(&above.to_lowercase()));
+    let above = above.or_else(|| bones.get(&ANIMATION_ROOT_NODE.to_lowercase()));
+    if let Some(above) = above {
+        let camera = (Name::new("Camera1st [Cam1]"), Transform::default());
+        let camera = commands.spawn((camera, ChildOf(*above))).id();
+        bones.insert(CAMERA_BONE.to_owned(), camera);
+        arms.camera = Some(camera);
+    }
+    rules.take_bones(&bones);
+    arms.bones = bones;
+    for mesh in children.iter_descendants(ready.entity) {
+        if skinned.contains(mesh) {
+            commands.entity(mesh).insert(NotShadowCaster);
+        }
+    }
+}
+
+/// The arms are seen from the moment in which they come up until they are down again.
+fn show(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    hands: Res<Hands>,
+    models: Option<Res<Models>>,
+    rules: Query<&Behaving, With<OwnArms>>,
+    mut arms: Query<(Entity, &mut Arms, &mut Visibility)>,
+) {
+    let (Some(models), Ok(rules)) = (models, rules.single()) else {
+        return;
+    };
+    for (entity, mut arms, mut seen) in &mut arms {
+        if arms.camera.is_none() {
+            continue;
+        }
+        if hands.drawn {
+            seen.set_if_neq(Visibility::Inherited);
+        } else if rules.has("Unequip_Out") || rules.has("Unequip_OutMoving") {
+            seen.set_if_neq(Visibility::Hidden);
+        }
+        if arms.hands.is_none()
+            && let AttachmentLoad::Ready = attachment_load(&server, &models.0[1])
+        {
+            let hands = (HandsOf(entity), WorldAssetRoot(models.0[1].clone()));
+            let hands = commands.spawn((hands, Transform::default(), ChildOf(entity)));
+            arms.hands = Some(hands.id());
+        }
+    }
+}
+
+fn bind_hands(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    hands: Query<&HandsOf>,
+    arms: Query<&Arms>,
+    names: Query<&Name>,
+    children: Query<&Children>,
+    skinned: Query<&SkinnedMesh>,
+) {
+    let Ok(arms) = hands.get(ready.entity).and_then(|hands| arms.get(hands.0)) else {
+        return;
+    };
+    let own = arms.bones.values();
+    // silent-ok: a bone without a name binds nothing.
+    let own = own.filter_map(|bone| Some((names.get(*bone).ok()?.as_str().to_owned(), *bone)));
+    let own: HashMap<String, Entity> = own.collect();
+    match rehost_scene_skins(ready.entity, &own, &names, &children, &skinned) {
+        RehostedSkins::Ready(meshes) => {
+            for (mesh, skin) in meshes {
+                commands.entity(mesh).insert((skin, NotShadowCaster));
+            }
+        }
+        RehostedSkins::Skinless | RehostedSkins::Unresolved { .. } => {
+            warn!("the player's hands are not shown: they do not fit the arms");
+            commands.entity(ready.entity).despawn();
+        }
+    }
+}
+
+/// Puts the weapon that the player strikes with into the hand.
+fn hold(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    (things, holders): (Res<Things>, Res<Holders>),
+    mut arms: Query<&mut Arms>,
+) {
+    for mut arms in &mut arms {
+        let Some(hand) = arms.bones.get(HAND).copied() else {
+            continue;
+        };
+        let weapon = things.best_weapon(&holders.player).map(|(form, _)| form);
+        if weapon == arms.weapon.map(|(form, _)| form) {
+            continue;
+        }
+        if let Some((_, model)) = arms.weapon.take() {
+            commands.entity(model).despawn();
+        }
+        let Some((form, model)) = weapon.and_then(|form| Some((form, things.own_model(form)?)))
+        else {
+            continue;
+        };
+        let model = WorldAssetRoot(scene(&server, model));
+        let model = (model, HeldModel::default(), under_a_bone(), ChildOf(hand));
+        arms.weapon = Some((form, commands.spawn(model).id()));
+    }
+}
+
+/// Moves the arms so that the bone of the camera is where the camera is.
+fn follow_camera(
+    mut arms: Query<(Entity, &Arms, &mut Transform)>,
+    parents: Query<&ChildOf>,
+    places: Query<&Transform, Without<Arms>>,
+) {
+    for (entity, arms, mut place) in &mut arms {
+        let Some(camera) = arms.camera else { continue };
+        let above = parents.iter_ancestors(camera);
+        let above = above.take_while(|above| *above != entity);
+        let at = std::iter::once(camera)
+            .chain(above)
+            .filter_map(|bone| places.get(bone).ok()) // silent-ok: it does not move it.
+            .fold(Vec3::ZERO, |below, above| above.transform_point(below));
+        place.set_if_neq(Transform::from_translation(-at));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bone_of_the_camera_comes_to_the_camera() {
+        let mut app = App::new();
+        app.add_systems(Update, follow_camera);
+        let world = app.world_mut();
+        let arms = world.spawn((Arms::default(), Transform::default())).id();
+        let whole = Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
+        let whole = world.spawn((whole, ChildOf(arms))).id();
+        let high = Transform::from_xyz(0.0, 5.0, 120.0);
+        let camera = world.spawn((high, ChildOf(whole))).id();
+        world.get_mut::<Arms>(arms).unwrap().camera = Some(camera);
+        app.update();
+        let at = app.world().get::<Transform>(arms).unwrap().translation;
+        assert!(at.distance(Vec3::new(0.0, -120.0, 5.0)) < 1e-3, "{at}");
+    }
+}

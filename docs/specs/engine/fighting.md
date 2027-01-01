@@ -2,7 +2,7 @@
 
 `crates/combat-rules` has the numbers: what somebody is made of, what a weapon does, how much a blow
 hurts. It knows nothing of the engine. `vitals.rs` keeps health, magicka and stamina. `fight.rs`
-makes blows out of both.
+makes blows out of both. `held.rs` shows weapons on people and the player's own arms.
 
 ## What happens
 
@@ -20,8 +20,16 @@ makes blows out of both.
 - Five seconds after the player's death the game that was saved last begins again. A dead player
   cannot save.
 
+## What is seen
+
+- People carry the weapon that they fight with at the hip or on the back. They have it in the hand
+  from the moment in which the animation takes it, and the scabbard stays where it was.
+- The player's arms are seen from drawing until they are down again. Their model has the skeleton
+  of the first person, and stands so that its bone of the camera is where the camera is.
+
 ## What is missing
 
-Each has a stand-in comment in the code: the player's arms are not drawn, nobody starts a fight or
+Each has a stand-in comment in the code: the player always has the bare arms of a
+man of the north, nobody starts a fight or
 calls for help, nobody blocks, flees or shoots, there are no attacks with power, and what somebody
 wears does not protect them. Magic and damage from falls are missing too.

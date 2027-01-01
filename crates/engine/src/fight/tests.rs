@@ -1,5 +1,8 @@
 use super::*;
-use crate::actors::{ActorResolution, ActorSex};
+use crate::{
+    actors::{ActorResolution, ActorSex},
+    physics::{CursorCapture, LookIntent, WalkIntent},
+};
 
 const BASE: u32 = 0x80;
 const ONE: u32 = 0x900;
@@ -88,4 +91,20 @@ fn a_blow_reaches_what_is_near_and_ahead() {
     assert!(!reaches(Vec3::new(0.0, 0.0, -130.0), ahead, 100.0, 35.0));
     assert!(!reaches(Vec3::new(0.0, 0.0, 50.0), ahead, 100.0, 35.0));
     assert!(!reaches(Vec3::new(80.0, 0.0, -50.0), ahead, 100.0, 35.0));
+}
+
+#[test]
+fn the_systems_of_the_fight_can_run() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .insert_resource(Things::two_people(BASE, 0))
+        .init_resource::<Vitals>()
+        .init_resource::<Holders>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<CursorCapture>()
+        .init_resource::<WalkIntent>()
+        .init_resource::<LookIntent>()
+        .add_plugins((FightPlugin, crate::held::HeldPlugin));
+    app.world_mut().spawn(PlayerBody);
+    app.update();
 }

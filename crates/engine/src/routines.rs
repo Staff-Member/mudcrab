@@ -805,7 +805,10 @@ mod tests {
         })
         .insert_resource(EngineConfig::default())
         .add_plugins(TransformPlugin)
-        .add_systems(Update, (hear, set_out, walk, slide, vanish).chain());
+        .add_systems(
+            Update,
+            (hunt::begin, hear, hunt::hunt, set_out, walk, slide, vanish).chain(),
+        );
         let root = (StreamedCellRoot, Transform::IDENTITY);
         let root = app.world_mut().spawn(root).id();
         let neutral = crate::movement_speeds::SpeedMultiplier::NEUTRAL;
@@ -884,6 +887,38 @@ mod tests {
         pass(&mut app, person, 7.0);
         assert!(x(&app).abs() < AT_CORNER + 3.0, "back again: {}", x(&app));
         assert!(app.world().get::<Seated>(person).is_none());
+    }
+
+    #[test]
+    fn a_hunter_comes_near_and_goes_back_to_the_day_afterwards() {
+        let (mut app, person, asked, tell) = room();
+        list(&tell, errand(HERE, 0.0, None));
+        app.update();
+        let prey = Transform::from_xyz(400.0, 0.0, 0.0);
+        let prey = app.world_mut().spawn(prey).id();
+        app.update();
+        app.world_mut()
+            .entity_mut(person)
+            .insert(Hunts::new(prey, 100.0));
+        app.update();
+        let Ok(Ask::Way { actor, to, .. }) = asked.try_recv() else {
+            panic!("nobody asked for a way to the prey");
+        };
+        assert_eq!(to.at[0], 400.0);
+        let way = Some((vec![[0.0; 3], [400.0, 0.0, 0.0]], false));
+        tell.send(Tell::Way { actor, to, way }).unwrap();
+        pass(&mut app, person, 4.0);
+        let x = |app: &App| app.world().get::<Transform>(person).unwrap().translation.x;
+        assert!((280.0..=305.0).contains(&x(&app)), "near: {}", x(&app));
+        assert!(app.world().get::<Walking>(person).is_none());
+        while asked.try_recv().is_ok() {}
+        app.world_mut().entity_mut(person).remove::<Hunts>();
+        list(&tell, errand(HERE, 0.0, None));
+        app.update();
+        let Ok(Ask::Way { to, .. }) = asked.try_recv() else {
+            panic!("nobody asked for the way back");
+        };
+        assert_eq!(to.at[0], 0.0);
     }
 
     #[test]

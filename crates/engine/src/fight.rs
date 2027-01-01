@@ -1,7 +1,7 @@
 //! Blows: the player draws a weapon and strikes, and whoever is struck strikes back.
 //!
 //! The game's own animation graphs decide when a blow lands: they send `HitFrame` in the middle of
-//! it. The player has the graph of the first person, whose arms are not drawn yet.
+//! it. The player has the graph of the first person.
 //!
 //! STAND-IN(#1321): everybody who is struck fights back, until one of both is dead or far away.
 //! Nobody starts a fight, calls for help, flees, blocks or shoots. What is worn does not protect
@@ -118,9 +118,11 @@ fn use_hands(
     (time, input): (Res<Time<Virtual>>, PlayerInput),
     (things, holders): (Res<Things>, Res<Holders>),
     mut hands: ResMut<Hands>,
-    mut arms: ResMut<OwnArms>,
+    mut arms: Query<&mut Behaving, With<OwnArms>>,
 ) {
-    let Some(arms) = arms.0.as_mut() else { return };
+    let Ok(mut arms) = arms.single_mut() else {
+        return;
+    };
     if time.is_paused() || !input.moves_player() {
         return;
     }
@@ -148,15 +150,15 @@ fn reaches(to: Vec3, ahead: Vec3, reach: f32, width: f32) -> bool {
 type Standing = (With<Lives>, Without<Falls>, Without<PendingAssetProfile>);
 
 fn player_strikes(
-    arms: Res<OwnArms>,
+    arms: Query<&Behaving, With<OwnArms>>,
     camera: Query<&GlobalTransform, With<StreamingCamera>>,
     (player, physics): (Query<Entity, With<PlayerBody>>, ReadRapierContext),
-    others: Query<(Entity, &GlobalTransform), Standing>,
+    others: Query<(Entity, &GlobalTransform), (With<Actor>, Standing)>,
     (things, holders): (Res<Things>, Res<Holders>),
     mut struck: MessageWriter<Struck>,
     mut seed: Local<u32>,
 ) {
-    let hits = arms.0.as_ref().is_some_and(|arms| arms.has("HitFrame"));
+    let hits = arms.iter().any(|arms| arms.has("HitFrame"));
     let (true, Ok(view), Ok(player)) = (hits, camera.single(), player.single()) else {
         return;
     };
@@ -448,22 +450,21 @@ fn fall(
     }
 }
 
+type Fresh = (Added<Behaving>, With<Lives>, Without<Falls>);
+
 /// Somebody who was killed before lies dead again when their cell comes back.
 fn lie(
     mut commands: Commands,
-    fresh: Query<(Entity, &FormId), (Added<Behaving>, With<Lives>, Without<Falls>)>,
+    mut fresh: Query<(Entity, &FormId, &mut Behaving), Fresh>,
     vitals: Res<Vitals>,
-    mut behaving: Query<&mut Behaving>,
 ) {
-    for (entity, id) in &fresh {
+    for (entity, id, mut behaving) in &mut fresh {
         let health = vitals.of(id.0, Vital::Health);
         if !health.is_some_and(|health| health.is_empty()) {
             continue;
         }
-        if let Ok(mut behaving) = behaving.get_mut(entity) {
-            for event in ["DeathAnim", "deathStart"] {
-                behaving.send(event);
-            }
+        for event in ["DeathAnim", "deathStart"] {
+            behaving.send(event);
         }
         commands.entity(entity).insert(Falls(FALLS));
     }

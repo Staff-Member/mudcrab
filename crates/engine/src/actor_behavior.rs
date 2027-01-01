@@ -323,22 +323,20 @@ pub struct Behaving {
     sent: Vec<u32>,
 }
 
-/// What the player's own arms do. They have the rules of the first person.
-///
-/// STAND-IN(#1321): they are not drawn. They only say when a blow lands.
-#[derive(Resource, Default)]
-pub struct OwnArms(pub Option<Behaving>);
+/// The player's own arms. They have the rules of the first person, and bones once their model is
+/// there.
+#[derive(Component)]
+pub struct OwnArms;
 
 const OWN_ARMS: &str = "meshes\\actors\\character\\_1stperson\\firstperson.hkx";
 
 fn raise_arms(
-    time: Res<Time>,
+    mut commands: Commands,
     mut kinds: ResMut<Kinds>,
-    mut arms: ResMut<OwnArms>,
+    arms: Query<(), With<OwnArms>>,
     mut slot: Local<Option<Slot>>,
 ) {
-    if let Some(arms) = &mut arms.0 {
-        arms.step(0.0, time.delta_secs());
+    if !arms.is_empty() {
         return;
     }
     let slot = slot.get_or_insert_with(|| kinds.project(OWN_ARMS));
@@ -346,7 +344,7 @@ fn raise_arms(
         let mut behaving = Behaving::new(kind.clone(), Vec::new(), 0.0);
         behaving.set("IsPlayer", 1.0);
         behaving.set("IsNPC", 0.0);
-        arms.0 = Some(behaving);
+        commands.spawn((OwnArms, Lives, ActorDrive::default(), behaving));
     }
 }
 
@@ -370,7 +368,6 @@ impl Plugin for ActorBehaviorPlugin {
                 .ok_or_else(|| eyre!("the game is not found"))?;
             Kinds::open(&data, &database)
         };
-        app.init_resource::<OwnArms>();
         app.insert_resource(ReadingKinds(Some(std::thread::spawn(read))))
             .add_systems(
                 Update,
@@ -531,6 +528,23 @@ impl Behaving {
             moments: Vec::new(),
             sent: Vec::new(),
         }
+    }
+
+    /// Moves these bones from now on. Their names are in small letters.
+    pub(crate) fn take_bones(&mut self, known: &HashMap<String, Entity>) {
+        let bones = self.kind.skeleton.bone_names.iter();
+        let bones = bones.map(|bone| known.get(&bone.to_lowercase()).copied());
+        self.bones = bones.collect();
+    }
+
+    /// The name of the bone to which another one belongs.
+    pub(crate) fn bone_above(&self, bone: &str) -> Option<&str> {
+        let skeleton = &self.kind.skeleton;
+        let mut names = skeleton.bone_names.iter();
+        let at = names.position(|name| name.eq_ignore_ascii_case(bone))?;
+        // silent-ok: the first bone belongs to none.
+        let above = usize::try_from(*skeleton.parent_indices.get(at)?).ok()?;
+        skeleton.bone_names.get(above).map(String::as_str)
     }
 
     /// Whether the rules or a clip said this in this frame.

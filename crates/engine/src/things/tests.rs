@@ -379,3 +379,15 @@ fn a_locked_chest_needs_its_key() {
     game.press(KeyCode::KeyE);
     assert!(!game.moves(), "it stays unlocked");
 }
+
+#[test]
+fn a_record_names_its_converted_model() {
+    let named = |path: &str| {
+        let data = blob(&[(b"MODL", format!("{path}\0").into_bytes())]);
+        model(&decode(&data).unwrap())
+    };
+    let sword = Some("meshes/weapons/iron/longsword.glb".to_owned());
+    assert_eq!(named("Weapons\\Iron\\LongSword.nif"), sword);
+    assert_eq!(named("meshes/weapons/iron/longsword.NIF"), sword);
+    assert_eq!(named("nothing"), None);
+}
