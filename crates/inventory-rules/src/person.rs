@@ -137,12 +137,11 @@ fn three(data: &[u8], places: [usize; 3]) -> Option<[u16; 3]> {
     Some([a?, b?, c?])
 }
 
-/// Who gives `id` the fields of a template group: the person, or somebody up the chain.
+/// Who gives `id` the fields of a template group: the person, or somebody up the chain. Whoever is
+/// drawn from a list can have templates too.
 fn giver(world: &impl World, id: u32, group: u16, pick: Option<TemplatePick>) -> u32 {
-    if let Some(pick) = pick.filter(|pick| pick.supplies(group)) {
-        return pick.npc_id;
-    }
-    let mut seen = vec![id];
+    let pick = pick.filter(|pick| pick.supplies(group));
+    let mut seen = vec![pick.map_or(id, |pick| pick.npc_id)];
     loop {
         let current = seen[seen.len() - 1];
         let template = world.person(current).map(|person| person.template);
@@ -264,6 +263,7 @@ mod tests {
         people: HashMap<u32, Person>,
         outfits: HashMap<u32, Vec<u32>>,
         lists: HashMap<u32, LeveledList>,
+        crowds: HashMap<u32, LeveledList>,
     }
 
     impl World for Small {
@@ -276,8 +276,8 @@ mod tests {
         fn things(&self, id: u32) -> Option<LeveledList> {
             self.lists.get(&id).cloned()
         }
-        fn people(&self, _id: u32) -> Option<LeveledList> {
-            None
+        fn people(&self, id: u32) -> Option<LeveledList> {
+            self.crowds.get(&id).cloned()
         }
     }
 
@@ -294,6 +294,27 @@ mod tests {
         let own: [(&[u8], &[u8]); 2] = [(b"ACBS", &stats), (b"FULL", name.as_bytes())];
         let fields = fields.iter().map(|(tag, data)| (*tag, data.as_slice()));
         Person::read(own.into_iter().chain(fields))
+    }
+
+    #[test]
+    fn whoever_is_drawn_from_a_list_has_templates_too() {
+        let above = |id: u32| [(b"TPLT".as_slice(), bytes(&[id]))];
+        // One entry: level 1, the person 2, one of them.
+        let entry = bytes(&[1, 2, 1]);
+        let crowd = LeveledList::read([(b"LVLO".as_slice(), entry.as_slice())], |_| None);
+        let all = USE_BASE_DATA | USE_STATS;
+        let world = Small {
+            people: [
+                (1, person("", 1, all, &above(9))),
+                (2, person("", 1, all, &above(3))),
+                (3, person("Bandit", 4, 0, &[])),
+            ]
+            .into(),
+            crowds: [(9, crowd)].into(),
+            ..Small::default()
+        };
+        assert_eq!(name(&world, 1), "Bandit");
+        assert_eq!(stats(&world, 1).unwrap().level, 4);
     }
 
     #[test]
