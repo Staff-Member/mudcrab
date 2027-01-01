@@ -4,6 +4,7 @@
 //! `docs/research/retail/q12-combat-damage.md`.
 
 pub mod actor;
+pub mod flight;
 pub mod hit;
 pub mod notice;
 pub mod pool;

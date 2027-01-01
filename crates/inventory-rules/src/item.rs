@@ -138,6 +138,7 @@ impl Item {
             // Great swords, great axes, bows and crossbows.
             Kind::Weapon if matches!(looks, Some(5..=7 | 9)) => Places::BOTH,
             Kind::Weapon => Places::RIGHT,
+            Kind::Ammo => Places::QUIVER,
             // silent-ok: armour without places cannot be worn.
             Kind::Armor => Places::of_body(body.map_or(0, |(places, _)| places)),
             _ => Places::default(),

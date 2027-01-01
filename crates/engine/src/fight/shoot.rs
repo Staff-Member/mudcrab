@@ -1,0 +1,257 @@
+//! Arrows: drawn with the bow, loosed, and on their way.
+//!
+//! STAND-IN(#1321): only the player shoots, and only with bows. The bow does not bend, the view does
+//! not come nearer, and an arrow that has hit something cannot be taken back.
+
+use super::{Hands, Standing, Struck, View, WIDTH, dice, strike_other};
+use crate::{
+    actor_behavior::{Behaving, OwnArms},
+    actors::Actor,
+    physics::{PlayerBody, render_origin_displacement},
+    streaming::{ActiveSpace, RenderOrigin},
+    things::{Holders, Things},
+};
+use bevy::{prelude::*, world_serialization::WorldAssetRoot};
+use bevy_rapier3d::prelude::*;
+use combat_rules::{
+    flight::{Flight, shot},
+    weapon::{Hold, Weapon},
+};
+
+/// Seconds until a bow is drawn as far as it goes: the length of the animation.
+const DRAWN: f32 = 1.67;
+/// How tall people are.
+const TALL: f32 = 130.0;
+/// Seconds for which an arrow stays where it hit.
+///
+/// STAND-IN(#1321): the time of the game is unverified.
+const STAYS: f32 = 60.0;
+
+/// An arrow on its way or in a wall.
+#[derive(Component)]
+pub(super) struct Arrow {
+    flight: Flight,
+    velocity: Vec3,
+    /// Units that it has flown.
+    flown: f32,
+    /// The bow, with the damage of this shot.
+    weapon: Weapon,
+    /// Where the middle of the world was when the arrow was moved last.
+    origin: IVec2,
+    /// Seconds until it goes, once it has hit something.
+    stays: Option<f32>,
+}
+
+/// The bow part of what the player's hands do. Answers `false` if they hold no bow.
+pub(super) fn use_bow(
+    hands: &mut Hands,
+    arms: &mut Behaving,
+    (is_bow, has_arrow): (bool, bool),
+    (pressed, holds): (bool, bool),
+    seconds: f32,
+) -> bool {
+    if !is_bow {
+        hands.draws = None;
+        return false;
+    }
+    match &mut hands.draws {
+        None if pressed && has_arrow => {
+            hands.draws = Some(0.0);
+            arms.send("bowAttackStart");
+        }
+        Some(draws) if holds => *draws += seconds,
+        Some(draws) => {
+            hands.drew = (*draws / DRAWN).min(1.0);
+            hands.draws = None;
+            arms.send("attackRelease");
+        }
+        None => {}
+    }
+    true
+}
+
+/// Lets an arrow go in the moment that the animation has for it.
+pub(super) fn loose(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    arms: Query<&Behaving, With<OwnArms>>,
+    view: View,
+    origin: Option<Res<RenderOrigin>>,
+    (things, mut holders): (Res<Things>, ResMut<Holders>),
+    mut hands: ResMut<Hands>,
+) {
+    let has = |word: &str| arms.iter().any(|arms| arms.has(word));
+    if has("arrowAttach") {
+        hands.nocked = true;
+    }
+    if !has("arrowRelease") || !std::mem::take(&mut hands.nocked) {
+        return;
+    }
+    let (Ok(view), Some((_, bow))) = (view.single(), things.held_weapon(&holders)) else {
+        return;
+    };
+    let Some((form, arrow)) = things.arrow_for(&holders, bow.hold) else {
+        return;
+    };
+    let Some((flight, model)) = things.flight(arrow.projectile) else {
+        debug!("the arrow {form:08X} cannot fly");
+        return;
+    };
+    holders.player.take(form, 1, None);
+    let damage = shot(
+        bow.damage,
+        arrow.damage,
+        hands.drew,
+        things.fight_settings(),
+    );
+    debug!(
+        "an arrow flies with {damage:.1} damage, drawn {:.2}",
+        hands.drew
+    );
+    let (_, turn, from) = view.to_scale_rotation_translation();
+    let arrow = Arrow {
+        flight: *flight,
+        velocity: turn * Vec3::NEG_Z * flight.speed * hands.drew.max(LEAST),
+        flown: 0.0,
+        weapon: Weapon { damage, ..bow },
+        origin: origin.map_or(IVec2::ZERO, |origin| origin.0),
+        stays: None,
+    };
+    let place = Transform::from_translation(from).with_rotation(turn);
+    let model = WorldAssetRoot(crate::held::scene(&server, model));
+    commands.spawn((
+        Name::new("Arrow"),
+        arrow,
+        place,
+        Visibility::default(),
+        model,
+    ));
+}
+
+/// The part of its speed that an arrow from a bow has that is hardly drawn.
+///
+/// STAND-IN(#1321): how the speed depends on the drawing is unverified.
+const LEAST: f32 = 0.3;
+
+/// Where a way first meets somebody who stands at `feet`, as a part of the way.
+fn meets(from: Vec3, to: Vec3, feet: Vec3) -> Option<f32> {
+    let (way, off) = (to - from, from - feet);
+    let (along, aside) = (way.xz(), off.xz());
+    let (a, b) = (along.length_squared(), along.dot(aside));
+    let c = aside.length_squared() - WIDTH * WIDTH;
+    let at = if c <= 0.0 {
+        0.0
+    } else {
+        let root = b * b - a * c;
+        if a < 1e-6 || root < 0.0 {
+            return None;
+        }
+        (-b - root.sqrt()) / a
+    };
+    let height = (off + way * at).y;
+    ((0.0..=1.0).contains(&at) && (0.0..=TALL).contains(&height)).then_some(at)
+}
+
+/// Moves the arrows until they hit something.
+pub(super) fn fly(
+    mut commands: Commands,
+    (time, things): (Res<Time>, Res<Things>),
+    (origin, space): (Option<Res<RenderOrigin>>, Option<Res<ActiveSpace>>),
+    physics: ReadRapierContext,
+    players: Query<Entity, With<PlayerBody>>,
+    others: Query<(Entity, &GlobalTransform, &Actor), Standing>,
+    mut arrows: Query<(Entity, &mut Arrow, &mut Transform)>,
+    (mut struck, mut seed): (MessageWriter<Struck>, Local<u32>),
+) {
+    let Ok(player) = players.single() else {
+        return;
+    };
+    // What flew in another place is not here.
+    let is_elsewhere = space.is_some_and(|space| space.is_changed());
+    let seconds = time.delta_secs();
+    for (entity, mut arrow, mut place) in &mut arrows {
+        if is_elsewhere {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        if let Some(origin) = &origin
+            && origin.0 != arrow.origin
+        {
+            place.translation -= render_origin_displacement(arrow.origin, origin.0);
+            arrow.origin = origin.0;
+        }
+        if let Some(stays) = &mut arrow.stays {
+            *stays -= seconds;
+            if *stays <= 0.0 {
+                commands.entity(entity).despawn();
+            }
+            continue;
+        }
+        let from = place.translation;
+        let (to, velocity) =
+            (arrow.flight).step(from.to_array(), arrow.velocity.to_array(), seconds);
+        let (to, way) = (Vec3::from_array(to), Vec3::from_array(to) - from);
+        arrow.velocity = Vec3::from_array(velocity);
+        arrow.flown += way.length();
+        let Ok(ahead) = Dir3::new(way) else {
+            continue;
+        };
+        let people = others
+            .iter()
+            .filter_map(|(who, at, actor)| Some((meets(from, to, at.translation())?, who, actor)));
+        let person = people.min_by(|a, b| a.0.total_cmp(&b.0));
+        // silent-ok: without solid things nothing is in the way.
+        let solid = physics.single().ok().and_then(|solid| {
+            let filter = QueryFilter::default()
+                .exclude_rigid_body(player)
+                .exclude_sensors();
+            solid.cast_ray(from, *ahead, way.length(), true, filter)
+        });
+        let wall = solid.map(|(_, far)| far / way.length());
+        // People are solid too, and their bodies are not exactly round.
+        let person = person
+            .filter(|(at, ..)| wall.is_none_or(|wall| *at <= wall + 2.0 * WIDTH / way.length()));
+        if let Some((_, who, actor)) = person {
+            let weapon = Some(arrow.weapon);
+            if let Some(harm) = strike_other(&things, actor, weapon, None, dice(&mut seed)) {
+                struck.write(Struck {
+                    who,
+                    by: player,
+                    health: harm.health,
+                    blocked: harm.blocked,
+                });
+            }
+            commands.entity(entity).despawn();
+        } else if let Some(wall) = wall {
+            place.translation = from + way * wall;
+            arrow.stays = Some(STAYS);
+        } else if arrow.flown > arrow.flight.range {
+            commands.entity(entity).despawn();
+        } else {
+            *place = Transform::from_translation(to).looking_to(ahead, Vec3::Y);
+        }
+    }
+}
+
+/// Whether the player can shoot with what they hold.
+pub(super) fn is_bow(hold: Option<Hold>) -> bool {
+    hold == Some(Hold::Bow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_arrow_meets_whom_it_passes_at_their_height() {
+        let (from, feet) = (Vec3::new(0.0, 100.0, 0.0), Vec3::new(0.0, 0.0, -500.0));
+        let to = |x: f32, y: f32| Vec3::new(x, y, -1_000.0);
+        let at = meets(from, to(0.0, 100.0), feet).unwrap();
+        assert!((at - 0.48).abs() < 1e-3, "{at}");
+        assert_eq!(meets(from, to(100.0, 100.0), feet), None, "beside");
+        assert_eq!(meets(from, to(0.0, 400.0), feet), None, "over the head");
+        let short = Vec3::new(0.0, 100.0, -400.0);
+        assert_eq!(meets(from, short, feet), None, "not there yet");
+        assert_eq!(meets(feet + Vec3::Y * 50.0, short, feet), Some(0.0));
+    }
+}

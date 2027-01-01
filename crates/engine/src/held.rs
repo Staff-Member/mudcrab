@@ -23,6 +23,14 @@ use std::{collections::HashMap, f32::consts::FRAC_PI_2};
 
 const HAND: &str = "weapon";
 
+/// The bone that carries a drawn weapon. A bow is in the left hand.
+fn hand(hold: Hold) -> &'static str {
+    match hold {
+        Hold::Bow => "shield",
+        _ => HAND,
+    }
+}
+
 /// The bone that carries a weapon which is not drawn. The names of bones are in small letters here.
 fn rest(hold: Hold) -> &'static str {
     match hold {
@@ -57,7 +65,7 @@ fn under_a_bone() -> Transform {
     Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2))
 }
 
-fn scene(server: &AssetServer, model: &str) -> Handle<WorldAsset> {
+pub(crate) fn scene(server: &AssetServer, model: &str) -> Handle<WorldAsset> {
     server.load(GltfAssetLabel::Scene(0).from_asset(model.to_owned()))
 }
 
@@ -85,6 +93,8 @@ struct Carries {
 #[derive(Component, Default)]
 struct HeldModel {
     scabbard: Option<Scabbard>,
+    /// Is only seen drawn, so its scabbard never is.
+    is_own: bool,
 }
 
 struct Scabbard {
@@ -140,7 +150,9 @@ fn arm(
             continue;
         };
         // Animals have neither of them.
-        if let (Some(rest), Some(hand)) = (bones.get(rest(weapon.hold)), bones.get(HAND)) {
+        if let (Some(rest), Some(hand)) =
+            (bones.get(rest(weapon.hold)), bones.get(hand(weapon.hold)))
+        {
             person.insert(Fetches {
                 model: scene(&server, model),
                 rest: *rest,
@@ -175,7 +187,8 @@ fn fetch(mut commands: Commands, server: Res<AssetServer>, fetching: Query<(Enti
     }
 }
 
-/// Hides the blood of a model that has come, and finds its scabbard.
+/// Hides the blood of a model that has come, and finds its scabbard. The one of the player's own
+/// weapon is hidden too.
 fn prepare(
     In(whole): In<Entity>,
     mut commands: Commands,
@@ -192,9 +205,10 @@ fn prepare(
         let Ok(name) = names.get(entity) else {
             continue;
         };
-        if name.starts_with("Blood") {
+        let is_scabbard = name.eq_ignore_ascii_case("Scb");
+        if name.starts_with("Blood") || (is_scabbard && model.is_own) {
             commands.entity(entity).insert(Visibility::Hidden);
-        } else if name.eq_ignore_ascii_case("Scb")
+        } else if is_scabbard
             && let (Ok(place), Ok(parent)) = (places.get(entity), parents.get(entity))
         {
             let above = parents.iter_ancestors(entity);

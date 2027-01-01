@@ -28,6 +28,8 @@ pub struct Person {
     /// A list that only the dead have.
     pub death_list: Option<u32>,
     factions: Vec<u32>,
+    /// The color of the skin.
+    skin: Option<[f32; 3]>,
     /// The field that says how ready for a fight somebody is.
     temper: Vec<u8>,
     template: NpcTemplate,
@@ -87,6 +89,12 @@ impl Person {
                     person.own = three(data, [36, 38, 40]).zip(skills);
                 }
                 b"SNAM" => person.factions.extend(long(data, 0)),
+                b"QNAM" => {
+                    let color = [0, 4, 8].map(|at| long(data, at).map(f32::from_bits));
+                    if let [Some(red), Some(green), Some(blue)] = color {
+                        person.skin = Some([red, green, blue]);
+                    }
+                }
                 b"AIDT" => person.temper = data.to_vec(),
                 b"INAM" => person.death_list = long(data, 0).filter(|id| *id != 0),
                 b"ACBS" => {
@@ -155,6 +163,12 @@ fn pick(world: &impl World, id: u32) -> Option<TemplatePick> {
         |id| world.person(id).map(|person| person.template),
         |id| world.people(id),
     )
+}
+
+/// The color of somebody's skin.
+pub fn skin(world: &impl World, id: u32) -> Option<[f32; 3]> {
+    let giver = giver(world, id, USE_TRAITS, pick(world, id));
+    world.person(giver)?.skin
 }
 
 /// The factions of somebody.

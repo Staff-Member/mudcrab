@@ -3,9 +3,10 @@
 //! The game's own animation graphs decide when a blow lands: they send `HitFrame` in the middle of
 //! it. The player has the graph of the first person.
 //!
-//! STAND-IN(#1321): whoever fights does it until one of both is dead or far away. Nobody flees or
-//! shoots, and only the player blocks and strikes with power.
+//! STAND-IN(#1321): whoever fights does it until one of both is dead or far away. Nobody flees, and
+//! only the player shoots, blocks and strikes with power.
 
+mod shoot;
 mod watch;
 
 use crate::{
@@ -24,8 +25,8 @@ use crate::{
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 use combat_rules::{
-    hit::{Blow, Difficulty, Striker, Target, block_cost, fall, power_cost, strike},
-    weapon::{Attack, Hold},
+    hit::{Blow, Difficulty, Harm, Striker, Target, block_cost, fall, power_cost, strike},
+    weapon::{Attack, Hold, Weapon},
 };
 use std::f32::consts::PI;
 
@@ -58,6 +59,12 @@ pub struct Hands {
     /// The blow with power that was the last one. `None` after a usual one.
     power: Option<Attack>,
     blocks: bool,
+    /// Seconds since the bow is being drawn.
+    draws: Option<f32>,
+    /// How far it was drawn for the last shot, from 0 to 1.
+    drew: f32,
+    /// Whether an arrow is on the string.
+    nocked: bool,
 }
 
 /// Seconds that the button is down before a blow has power.
@@ -127,7 +134,7 @@ impl Plugin for FightPlugin {
                 (
                     use_hands,
                     hit_the_ground,
-                    (player_strikes, others_strike),
+                    (shoot::loose, shoot::fly, player_strikes, others_strike).chain(),
                     watch::watch,
                     name_foe,
                     hold_off,
@@ -185,6 +192,7 @@ fn use_hands(
     }
     if turns || changes {
         (hands.holds, hands.waits, hands.blocks) = (form, None, false);
+        (hands.draws, hands.nocked) = (None, false);
         arms.set("iRightHandType", hand_type(weapon.map(|it| it.hold)));
         arms.set("iRightHandEquipped", 1.0);
         debug!(
@@ -195,6 +203,17 @@ fn use_hands(
         return;
     }
     if !hands.drawn {
+        return;
+    }
+    let hold = weapon.map(|weapon| weapon.hold);
+    let has_arrow = hold.is_some_and(|hold| things.arrow_for(&holders, hold).is_some());
+    if shoot::use_bow(
+        &mut hands,
+        &mut arms,
+        (shoot::is_bow(hold), has_arrow),
+        (strikes, buttons.pressed(MouseButton::Left)),
+        time.delta_secs(),
+    ) {
         return;
     }
     let blocks = buttons.pressed(MouseButton::Right) && things.guard(&holders).is_some();
@@ -305,7 +324,7 @@ fn player_strikes(
     };
     let settings = things.fight_settings();
     let weapon = things.held_weapon(&holders).map(|(_, weapon)| weapon);
-    let Some((skills, unarmed)) = things.fight_skills(PLAYER_BASE) else {
+    let Some((_, unarmed)) = things.fight_skills(PLAYER_BASE) else {
         debug!("the player cannot strike: the strength is not known");
         return;
     };
@@ -333,6 +352,32 @@ fn player_strikes(
             return;
         }
     }
+    let harm = strike_other(
+        &things,
+        actor,
+        weapon,
+        hands.power.as_ref(),
+        dice(&mut seed),
+    );
+    let Some(harm) = harm else { return };
+    struck.write(Struck {
+        who,
+        by: player,
+        health: harm.health,
+        blocked: harm.blocked,
+    });
+}
+
+/// What a blow or a shot of the player does to somebody. `None` if nobody knows how strong they are.
+fn strike_other(
+    things: &Things,
+    actor: &Actor,
+    weapon: Option<Weapon>,
+    power: Option<&Attack>,
+    dice: f32,
+) -> Option<Harm> {
+    let settings = things.fight_settings();
+    let (skills, unarmed) = things.fight_skills(PLAYER_BASE)?;
     let skill =
         |number: Option<usize>| number.and_then(|number| skills.get(number.checked_sub(6)?));
     let striker = Striker {
@@ -344,20 +389,19 @@ fn player_strikes(
         unarmed: unarmed.damage,
         critical: 0.0,
     };
-    let power = hands.power.as_ref();
     let blow = Blow {
         weapon,
         mult: power.map_or(1.0, |power| power.damage_mult),
         is_power: power.is_some(),
         is_sneak: false,
-        dice: dice(&mut seed),
+        dice,
     };
     let other = things.fight_skills(actor.base_form_id);
     // silent-ok: animals have no armour.
     let (armor, pieces) = other.map_or((0.0, 0), |(skills, _)| {
         things.own_armor(actor.base_form_id, &skills)
     });
-    let harm = strike(
+    Some(strike(
         &striker,
         &blow,
         &Target {
@@ -367,13 +411,7 @@ fn player_strikes(
         },
         Difficulty::default(),
         settings,
-    );
-    struck.write(Struck {
-        who,
-        by: player,
-        health: harm.health,
-        blocked: harm.blocked,
-    });
+    ))
 }
 
 fn others_strike(

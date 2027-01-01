@@ -36,6 +36,7 @@ use bevy_rapier3d::prelude::{
 use color_eyre::eyre::{Result, eyre};
 use combat_rules::{
     actor::{Class, Race, SKILLS, Three},
+    flight::{Ammo, Flight},
     hit::{Guard, Striker},
     side::{self, Faction, Stance, Temper},
     weapon::{Attack, Hold, Weapon},
@@ -169,6 +170,8 @@ pub struct Things {
     books: HashMap<u32, Book>,
     magic: HashMap<u32, MagicEffect>,
     factions: HashMap<u32, Faction>,
+    arrows: HashMap<u32, Ammo>,
+    flights: HashMap<u32, (Flight, String)>,
     people_lists: HashMap<u32, LeveledList>,
     outfits: HashMap<u32, Vec<u32>>,
     races: HashMap<u32, Race>,
@@ -381,6 +384,18 @@ impl Things {
                 models[1] = model;
             }
         }
+        each("AMMO", &mut |id, record| {
+            let data = fields(record).find(|(tag, _)| *tag == b"DATA");
+            let arrow = data.and_then(|(_, data)| Ammo::read(data));
+            things.arrows.extend(arrow.map(|arrow| (id, arrow)));
+        })?;
+        each("PROJ", &mut |id, record| {
+            let data = fields(record).find(|(tag, _)| *tag == b"DATA");
+            let flight = data.and_then(|(_, data)| Flight::read(data));
+            if let (Some(flight), Some(model)) = (flight, model(record)) {
+                things.flights.insert(id, (flight, model));
+            }
+        })?;
         each("CONT", &mut |id, record| {
             things
                 .containers
@@ -648,6 +663,11 @@ impl Things {
         stats.map_or((true, false), |it| (!it.is_protected, it.is_essential))
     }
 
+    /// The color of somebody's skin.
+    pub fn skin(&self, base: u32) -> Option<[f32; 3]> {
+        person::skin(self, base)
+    }
+
     /// How ready for a fight somebody is.
     pub fn temper(&self, base: u32) -> Temper {
         // silent-ok: somebody without the field only defends themselves.
@@ -740,6 +760,25 @@ impl Things {
     pub fn held_weapon(&self, holders: &Holders) -> Option<(u32, Weapon)> {
         let mut weapons = holders.worn.forms();
         weapons.find_map(|form| Some((form, *self.weapons.get(&form)?)))
+    }
+
+    /// The arrow that the player shoots from a bow or crossbow: the one in use, or the first that
+    /// fits.
+    ///
+    /// STAND-IN(#1321): which arrow the game takes when none is chosen is unverified.
+    pub fn arrow_for(&self, holders: &Holders, hold: Hold) -> Option<(u32, Ammo)> {
+        let fits = |form: u32| {
+            let arrow = self.arrows.get(&form).copied()?;
+            (arrow.is_bolt == (hold == Hold::Crossbow)).then_some((form, arrow))
+        };
+        let held = holders.player.stacks().iter().map(|stack| stack.form);
+        holders.worn.forms().chain(held).find_map(fits)
+    }
+
+    /// How a projectile flies, and its model.
+    pub fn flight(&self, projectile: u32) -> Option<(&Flight, &str)> {
+        let (flight, model) = self.flights.get(&projectile)?;
+        Some((flight, model))
     }
 
     /// The sentences about what a thing does to whoever eats, drinks or reads it.

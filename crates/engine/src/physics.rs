@@ -4216,7 +4216,7 @@ pub(crate) fn rebase_rapier_bodies(
 
 /// The displacement of the floating origin from `old` to `new`, in render-space units. The
 /// streamer subtracts it from the body and the view when it rebases.
-fn render_origin_displacement(old: IVec2, new: IVec2) -> Vec3 {
+pub(crate) fn render_origin_displacement(old: IVec2, new: IVec2) -> Vec3 {
     let shift = new - old;
     Vec3::new(
         shift.x as f32 * crate::world::components::CELL_SIZE,

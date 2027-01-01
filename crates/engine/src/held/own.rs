@@ -6,13 +6,15 @@
 //! STAND-IN(#1321): they are the bare arms of a man of the north, whoever plays and whatever is
 //! worn. They are drawn with the view of the world and can reach into a wall.
 
-use super::{HAND, HeldModel, bones, scene, under_a_bone};
+use super::{HAND, HeldModel, bones, hand, scene, under_a_bone};
 use crate::{
     actor_animation::ANIMATION_ROOT_NODE,
     actor_behavior::{Behaving, OwnArms},
     actor_head::{AttachmentLoad, RehostedSkins, attachment_load, rehost_scene_skins},
+    actor_skin_tone::ActorSkinTone,
     fight::Hands,
     things::{Holders, Things},
+    vitals::PLAYER_BASE,
     world::components::StreamingCamera,
 };
 use bevy::{
@@ -66,7 +68,7 @@ pub(super) fn build(app: &mut App) {
 fn raise(
     mut commands: Commands,
     server: Res<AssetServer>,
-    hands: Res<Hands>,
+    (hands, things): (Res<Hands>, Res<Things>),
     models: Option<Res<Models>>,
     arms: Query<(), With<Arms>>,
     cameras: Query<Entity, (With<StreamingCamera>, With<Camera3d>)>,
@@ -91,7 +93,7 @@ fn raise(
         }
     }
     debug!("the player's arms are made");
-    commands.spawn((
+    let mut made = commands.spawn((
         Name::new("Own arms"),
         Arms::default(),
         Visibility::Hidden,
@@ -99,6 +101,14 @@ fn raise(
         WorldAssetRoot(models.0[0].clone()),
         ChildOf(camera),
     ));
+    if let Some(skin) = players_skin(&things) {
+        made.insert(skin);
+    }
+}
+
+/// The color that the hands and the arms take, as those of other people.
+fn players_skin(things: &Things) -> Option<ActorSkinTone> {
+    ActorSkinTone::new(things.skin(PLAYER_BASE)?)
 }
 
 fn bind_arms(
@@ -165,7 +175,7 @@ fn add_bones<'a>(
 fn show(
     mut commands: Commands,
     server: Res<AssetServer>,
-    hands: Res<Hands>,
+    (hands, things): (Res<Hands>, Res<Things>),
     models: Option<Res<Models>>,
     rules: Query<&Behaving, With<OwnArms>>,
     mut arms: Query<(Entity, &mut Arms, &mut Visibility)>,
@@ -186,7 +196,10 @@ fn show(
             && let AttachmentLoad::Ready = attachment_load(&server, &models.0[1])
         {
             let hands = (HandsOf(entity), WorldAssetRoot(models.0[1].clone()));
-            let hands = commands.spawn((hands, Transform::default(), ChildOf(entity)));
+            let mut hands = commands.spawn((hands, Transform::default(), ChildOf(entity)));
+            if let Some(skin) = players_skin(&things) {
+                hands.insert(skin);
+            }
             arms.hands = Some(hands.id());
         }
     }
@@ -231,10 +244,12 @@ fn hold(
     mut arms: Query<&mut Arms>,
 ) {
     for mut arms in &mut arms {
-        let Some(hand) = arms.bones.get(HAND).copied() else {
+        let weapon = things.held_weapon(&holders);
+        let bone = weapon.map_or(HAND, |(_, weapon)| hand(weapon.hold));
+        let weapon = weapon.map(|(form, _)| form);
+        let Some(hand) = arms.bones.get(bone).copied() else {
             continue;
         };
-        let weapon = things.held_weapon(&holders).map(|(form, _)| form);
         if weapon == arms.weapon.map(|(form, _)| form) {
             continue;
         }
@@ -246,7 +261,11 @@ fn hold(
             continue;
         };
         let model = WorldAssetRoot(scene(&server, model));
-        let model = (model, HeldModel::default(), under_a_bone(), ChildOf(hand));
+        let held = HeldModel {
+            is_own: true,
+            ..default()
+        };
+        let model = (model, held, under_a_bone(), ChildOf(hand));
         arms.weapon = Some((form, commands.spawn(model).id()));
     }
 }

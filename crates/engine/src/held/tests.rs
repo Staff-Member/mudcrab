@@ -27,6 +27,7 @@ fn the_scabbard_stays_where_the_weapon_was() {
         let model = world.get::<HeldModel>(weapon).unwrap();
         let model = HeldModel {
             scabbard: model.scabbard.as_ref().map(|it| Scabbard { ..*it }),
+            is_own: false,
         };
         pass(&mut world.commands(), &carries, Some(&model), draws);
         world.flush();
@@ -41,4 +42,19 @@ fn the_scabbard_stays_where_the_weapon_was() {
     let (weapon_at, scabbard_at, at) = pass_it(false);
     assert_eq!((weapon_at, scabbard_at), (rest, whole));
     assert_eq!(at, place.translation);
+}
+
+#[test]
+fn the_players_own_weapon_has_no_scabbard() {
+    let mut world = World::new();
+    let held = HeldModel {
+        is_own: true,
+        ..default()
+    };
+    let weapon = world.spawn((held, under_a_bone())).id();
+    let scabbard = (Name::new("Scb"), Transform::default(), ChildOf(weapon));
+    let scabbard = world.spawn(scabbard).id();
+    world.run_system_cached_with(prepare, weapon).unwrap();
+    world.flush();
+    assert_eq!(world.get::<Visibility>(scabbard), Some(&Visibility::Hidden));
 }

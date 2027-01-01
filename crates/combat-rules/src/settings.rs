@@ -76,6 +76,9 @@ settings! {
     fall_harmless = "fJumpFallHeightMin", 600.0;
     fall_mult = "fJumpFallHeightMult", 0.1;
     fall_exponent = "fJumpFallHeightExponent", 1.45;
+    /// The damage of an arrow from a bow that is hardly drawn, and what drawing it adds.
+    draw_base = "fDamageGunWeapCondBase", 0.66;
+    draw_mult = "fDamageGunWeapCondMult", 0.34;
     notice_distance = "fSneakMaxDistance", 2_500.0;
     notice_outside = "fSneakExteriorDistanceMult", 2.1;
     notice_falloff = "fSneakDistanceAttenuationExponent", 2.0;

@@ -10,6 +10,9 @@ pub struct Places {
     pub body: u32,
     pub right: bool,
     pub left: bool,
+    /// Arrows and bolts.
+    #[serde(default)]
+    pub quiver: bool,
 }
 
 impl Places {
@@ -17,11 +20,19 @@ impl Places {
         body: 0,
         right: true,
         left: false,
+        quiver: false,
     };
     pub const BOTH: Self = Self {
         body: 0,
         right: true,
         left: true,
+        quiver: false,
+    };
+    pub const QUIVER: Self = Self {
+        body: 0,
+        right: false,
+        left: false,
+        quiver: true,
     };
     /// The part of the body that is the shield.
     const SHIELD: u32 = 1 << 9;
@@ -32,11 +43,15 @@ impl Places {
             body,
             right: false,
             left: body & Self::SHIELD != 0,
+            quiver: false,
         }
     }
 
     fn meets(self, other: Self) -> bool {
-        self.body & other.body != 0 || (self.right && other.right) || (self.left && other.left)
+        self.body & other.body != 0
+            || (self.right && other.right)
+            || (self.left && other.left)
+            || (self.quiver && other.quiver)
     }
 
     fn is_none(self) -> bool {
@@ -98,6 +113,9 @@ mod tests {
         worn.put_on(6, Places::of_body(0x6));
         worn.put_on(7, Places::BOTH);
         assert_eq!(worn.forms().collect::<Vec<_>>(), [6, 7]);
+        worn.put_on(8, Places::QUIVER);
+        worn.put_on(9, Places::QUIVER);
+        assert_eq!(worn.forms().collect::<Vec<_>>(), [6, 7, 9]);
         worn.take_off(6);
         let mut held = Inventory::default();
         held.add(7, 1, None);
