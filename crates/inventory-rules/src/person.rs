@@ -83,10 +83,9 @@ impl Person {
 
 /// Who gives `id` the fields of a template group: the person, or somebody up the chain.
 fn giver(world: &impl World, id: u32, group: u16, pick: Option<TemplatePick>) -> u32 {
-    if let Some(pick) = pick.filter(|pick| pick.supplies(group)) {
-        return pick.npc_id;
-    }
-    let mut seen = vec![id];
+    // The one that a list picks can have a template as well.
+    let pick = pick.filter(|pick| pick.supplies(group));
+    let mut seen = vec![pick.map_or(id, |pick| pick.npc_id)];
     loop {
         let current = seen[seen.len() - 1];
         let template = world.person(current).map(|person| person.template);
@@ -165,6 +164,7 @@ mod tests {
         people: HashMap<u32, Person>,
         outfits: HashMap<u32, Vec<u32>>,
         lists: HashMap<u32, LeveledList>,
+        groups: HashMap<u32, LeveledList>,
     }
 
     impl World for Small {
@@ -177,8 +177,8 @@ mod tests {
         fn things(&self, id: u32) -> Option<LeveledList> {
             self.lists.get(&id).cloned()
         }
-        fn people(&self, _id: u32) -> Option<LeveledList> {
-            None
+        fn people(&self, id: u32) -> Option<LeveledList> {
+            self.groups.get(&id).cloned()
         }
     }
 
@@ -224,6 +224,7 @@ mod tests {
             outfits: [(0x50, vec![robe])].into(),
             // The second one asks for a higher level than the guard has.
             lists: [(0x60, list(5, teeth)), (0x61, list(6, 9))].into(),
+            ..Small::default()
         };
         for id in [0x10, 0x11] {
             let has = belongings(&world, id);
@@ -235,5 +236,23 @@ mod tests {
         assert_eq!(name(&world, 0x12), "Guard");
         assert_eq!(belongings(&world, 0x99), Inventory::default());
         assert_eq!(name(&world, 0x99), "");
+    }
+    #[test]
+    fn the_one_that_a_list_picks_can_have_a_template_too() {
+        let template = |id| (&b"TPLT"[..], bytes(&[id]));
+        let entry = bytes(&[1, 0x11, 1]);
+        let group = LeveledList::read([(&b"LVLO"[..], &entry[..])], |_| None);
+        let rich = person("Rich", 1, 0, &[(b"CNTO", bytes(&[0xF, 7]))]);
+        let world = Small {
+            people: [
+                (0x10, person("First", 1, USE_INVENTORY, &[template(0x70)])),
+                (0x11, person("Picked", 1, USE_INVENTORY, &[template(0x12)])),
+                (0x12, rich),
+            ]
+            .into(),
+            groups: [(0x70, group)].into(),
+            ..Small::default()
+        };
+        assert_eq!(belongings(&world, 0x10).count(0xF), 7);
     }
 }

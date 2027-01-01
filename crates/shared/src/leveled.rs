@@ -24,6 +24,8 @@ pub const USE_INVENTORY: u16 = 0x0100;
 /// Rolls of one list for one entry of a container. The game's own lists ask for far fewer; lists
 /// inside each other could otherwise ask for billions.
 const MOST_ROLLS: u32 = 1_000;
+/// Rolls of all the lists together for one entry of a container.
+const MOST_ROLLS_IN_ALL: u32 = 100_000;
 
 /// The level at which a leveled actor template is resolved.
 ///
@@ -109,6 +111,8 @@ pub struct Draw<F> {
     level: u16,
     /// SplitMix64 state.
     state: u64,
+    /// How many more rolls the entry that is being filled may take.
+    rolls_left: u32,
 }
 
 impl<F: Fn(u32) -> Option<LeveledList>> Draw<F> {
@@ -117,6 +121,7 @@ impl<F: Fn(u32) -> Option<LeveledList>> Draw<F> {
             lists,
             level,
             state: u64::from(seed),
+            rolls_left: 0,
         }
     }
 
@@ -131,6 +136,7 @@ impl<F: Fn(u32) -> Option<LeveledList>> Draw<F> {
     /// the draws. A form can come more than once.
     pub fn stacks(&mut self, list: u32, count: u32) -> Vec<(u32, u32)> {
         let mut stacks = Vec::new();
+        self.rolls_left = MOST_ROLLS_IN_ALL;
         self.fill(list, self.level, count, &mut Vec::new(), &mut stacks);
         stacks
     }
@@ -205,6 +211,10 @@ impl<F: Fn(u32) -> Option<LeveledList>> Draw<F> {
             (count.min(1), count)
         };
         for _ in 0..rolls {
+            let Some(left) = self.rolls_left.checked_sub(1) else {
+                break;
+            };
+            self.rolls_left = left;
             let (entries, level) = self.roll(found.clone(), level, false);
             for entry in entries {
                 let count = each.saturating_mul(entry.count.into());
@@ -395,6 +405,22 @@ mod tests {
         );
         assert_eq!(give(0, &[(1, 0x700, 1)], 1), [], "a list inside itself");
         assert_eq!(give(0, &[(1, 5, 1)], 0), []);
+    }
+
+    #[test]
+    fn lists_in_each_other_come_to_an_end() {
+        let lists = |id: u32| {
+            let next = id + 1;
+            let mut data = 1u32.to_le_bytes().to_vec();
+            data.extend(next.to_le_bytes());
+            data.extend(1_000u32.to_le_bytes());
+            let flags = [EACH_IN_COUNT];
+            let fields = [(&b"LVLO"[..], &data[..]), (&b"LVLF"[..], &flags[..])];
+            (id < 0x703).then(|| LeveledList::read(fields, |_| None))
+        };
+        let stacks = Draw::new(3, 1, lists).stacks(0x700, 1_000);
+        assert!(stacks.len() <= MOST_ROLLS_IN_ALL as usize);
+        assert!(!stacks.is_empty());
     }
 
     #[test]

@@ -333,6 +333,10 @@ fn scripts_and_the_player_move_the_same_things() {
     // The player gets the two swords that lie as reference 1.
     give(&mut game, None, Some(PLAYER_REFERENCE), 1, 2);
     assert_eq!(game.holders().player.count(SWORD), 2);
+    assert!(
+        game.holders().taken.contains(&1),
+        "they lie there no longer"
+    );
     let overloaded = |game: &Game| game.app.world().resource::<Overloaded>().0;
     assert!(!overloaded(&game));
     give(&mut game, None, Some(PLAYER_REFERENCE), SWORD, 1);

@@ -32,11 +32,14 @@ impl Container {
     pub fn read<'a>(fields: impl IntoIterator<Item = (&'a [u8], &'a [u8])>) -> Self {
         const REFILLS: u8 = 0x2;
         let mut read = Self::default();
+        let mut last_was_read = false;
         for (tag, data) in fields {
             match tag {
                 b"FULL" => read.name = text(data),
                 b"CNTO" => {
-                    if let (Some(form), Some(count)) = (long(data, 0), long(data, 4)) {
+                    let line = long(data, 0).zip(long(data, 4));
+                    last_was_read = line.is_some();
+                    if let Some((form, count)) = line {
                         read.holds.push(Holds {
                             form,
                             count: count.cast_signed().unsigned_abs(),
@@ -46,7 +49,7 @@ impl Container {
                 }
                 // It belongs to the line before it.
                 b"COED" => {
-                    if let Some(line) = read.holds.last_mut() {
+                    if let Some(line) = read.holds.last_mut().filter(|_| last_was_read) {
                         line.owner = long(data, 0).filter(|owner| *owner != 0);
                     }
                 }
@@ -96,17 +99,20 @@ mod tests {
         let pair = |a: u32, b: u32| [a.to_le_bytes(), b.to_le_bytes()].concat();
         let (gold, list, owner) = (pair(0xF, 20), pair(0x700, 2), pair(0x77, 0));
         let sound = 5u32.to_le_bytes();
-        let fields: [(&[u8], &[u8]); 7] = [
+        let fields: [(&[u8], &[u8]); 8] = [
             (b"FULL", b"Chest\0"),
             (b"CNTO", &gold),
             (b"COED", &owner),
             (b"CNTO", &list),
+            // The owner of a line that cannot be read owns nothing else.
             (b"CNTO", &[1, 2]),
+            (b"COED", &owner),
             (b"DATA", &[2, 0, 0, 0, 0]),
             (b"SNAM", &sound),
         ];
         let chest = Container::read(fields);
         assert_eq!((chest.name.as_str(), chest.holds.len()), ("Chest", 2));
+        assert_eq!(chest.holds[1].owner, None);
         assert!(chest.refills);
         assert_eq!((chest.opens, chest.closes), (Some(5), None));
 
