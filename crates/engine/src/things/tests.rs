@@ -307,6 +307,8 @@ fn a_chest_keeps_what_is_left_and_what_is_put_in() {
     assert_eq!(game.holders().player.count(SWORD), 1);
     game.press(KeyCode::KeyR);
     assert_eq!(game.holders().player.count(0xF), 20);
+    // Nothing is left on the shelves of the chest, and those of the player come below them.
+    game.press(KeyCode::KeyS);
     game.press(KeyCode::KeyD);
     game.press(KeyCode::KeyE);
     assert_eq!(game.holders().player.count(SWORD), 0);

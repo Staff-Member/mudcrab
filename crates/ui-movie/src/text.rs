@@ -284,7 +284,7 @@ pub fn lay_out(library: &Library, movie: &Arc<Movie>, field: &Field, words: &str
             page.picture(picture, style);
             continue;
         }
-        for letter in words.chars() {
+        for letter in library.words(words).chars() {
             match letter {
                 '\r' | '\n' if !field.has_lines && !field.is_html => {}
                 '\r' | '\n' => page.end(style, true),

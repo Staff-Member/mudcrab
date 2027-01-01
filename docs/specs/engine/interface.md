@@ -46,3 +46,16 @@ list. The last words, after the player has the control back, are a subtitle of t
 
 STAND-IN(#569): the list does not slide, the key that leaves has no picture, and topics that were already spoken about look
 like the others. Whether the name of the speaker stands before a subtitle of the HUD is not observed.
+
+## Things and containers
+
+`things/bag/screen.rs` fills `inventorymenu.swf` and `containermenu.swf`, which have the same parts. On the left are the
+shelves, one for each kind of thing, with the titles from the game's settings. Next to them are the things on the open
+shelf. In both lists the chosen line stays in its row. A container shows its own shelves first and those of the player
+below a line. Left and right move between shelves and things, `E` takes, puts away or reads, and `R` takes everything.
+The card shows name, weight and value, and the damage or armour of the record. The bar shows weight and gold.
+
+Words that begin with `$` come from `translate_english.txt`.
+
+STAND-IN(#569): the chosen thing is not shown in space, its effects are not named, and damage and armour are those without
+skills. Shelves without things are left out. Other languages than English are not chosen yet.

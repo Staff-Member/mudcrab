@@ -1,0 +1,250 @@
+//! Shows the lists of things with the game's own movies, `inventorymenu.swf` and
+//! `containermenu.swf`. Both have the same parts: the shelves, the things on the open one, a card
+//! for the chosen thing, and a bar with the keys, the weight and the gold.
+//!
+//! STAND-IN(#569): the chosen thing is not shown in space, effects are not named, damage and armour
+//! are those without skills, and shelves without things are left out. The places of the keys in the
+//! bar are this engine's own.
+
+use super::{
+    Bag, Holders, Shows, Things,
+    shelves::{Shelf, View},
+};
+use crate::interface::{CONTAINER, INVENTORY};
+use bevy::prelude::*;
+use inventory_rules::{
+    inventory::{GOLD, Stack},
+    item::{Kind, Strength},
+};
+use ui::{Layer, Library, Rows, Screen};
+
+/// Over the HUD and below the console.
+const DEPTH: i32 = 3;
+
+const LISTS: &str = "Menu_mc.InventoryLists_mc";
+const TITLE: &str = "Menu_mc.InventoryLists_mc.CategoriesListHolder.CategoryLabel.textField";
+pub(super) const SHELVES: Rows = Rows {
+    list: "Menu_mc.InventoryLists_mc.CategoriesListHolder.List_mc",
+    count: 15,
+    chosen: 7,
+};
+pub(super) const THINGS: Rows = Rows {
+    list: "Menu_mc.InventoryLists_mc.ItemsListHolder.List_mc",
+    count: 16,
+    chosen: 9,
+};
+const CARD_HOLDER: &str = "Menu_mc.ItemCardFadeHolder_mc";
+const CARD: &str = "Menu_mc.ItemCardFadeHolder_mc.ItemCard_mc";
+const STEALS: &str = "Menu_mc.ItemCardFadeHolder_mc.StealTextInstance";
+const BAR: &str = "Menu_mc.BottomBar_mc";
+/// The notes for translators in the movie of containers.
+const NOTES: &str = "TranslationBass";
+const BUTTONS: usize = 4;
+/// How far the picture of a key lies left of its words, and how far the next key is, on the stage.
+const KEY_WIDTH: f32 = 28.0;
+const BUTTON_GAP: f32 = 20.0;
+
+/// What of the movie is open.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Open {
+    movie: &'static str,
+    on_shelves: bool,
+}
+
+pub(super) fn movie_of(shows: &Shows) -> &'static str {
+    match shows.container {
+        Some(_) => CONTAINER,
+        None => INVENTORY,
+    }
+}
+
+/// Runs when the lists may have changed.
+pub(super) fn draw(
+    bag: Res<Bag>,
+    holders: Res<Holders>,
+    things: Res<Things>,
+    screen: Option<ResMut<Screen>>,
+    mut open: Local<Option<Open>>,
+) {
+    let Some(mut screen) = screen else { return };
+    let wanted = bag.shows.as_ref().map(movie_of);
+    if let Some(before) = open.filter(|before| Some(before.movie) != wanted) {
+        screen.close(before.movie);
+        *open = None;
+    }
+    let (Some(shows), Some(movie)) = (&bag.shows, wanted) else {
+        return;
+    };
+    let library = screen.library().clone();
+    if open.is_none() {
+        let Some(layer) = screen.open(movie, DEPTH) else {
+            warn!("the things are not shown: the game has no {movie}");
+            return;
+        };
+        prepare(layer);
+    }
+    let Some(layer) = screen.layer_mut(movie) else {
+        return;
+    };
+    let view = View::new(shows, &things, &holders);
+    let now = Open {
+        movie,
+        on_shelves: view.on_shelves,
+    };
+    if *open != Some(now) {
+        let label = match (*open, view.on_shelves) {
+            (None, true) => "Panel1Show",
+            (_, false) => "Panel2Show",
+            (Some(_), true) => "Panel2Hide",
+        };
+        layer.change().go_to(LISTS, label, true);
+        *open = Some(now);
+    }
+    fill(layer, &things, shows, &view);
+    fill_card(layer, &things, view.stack().filter(|_| !view.on_shelves));
+    fill_bar(layer, &library, &things, &holders, &view);
+}
+
+fn prepare(layer: &mut Layer) {
+    for part in [STEALS, NOTES] {
+        layer.set_visible(part, false);
+    }
+    for row in 0..THINGS.count {
+        layer.set_visible(&format!("{}.EquipIcon", THINGS.path(row)), false);
+    }
+    layer
+        .change()
+        .go_to(&format!("{BAR}.PlayerInfoCard_mc"), "Default", false);
+    for at in 0..BUTTONS {
+        layer.set_visible(&format!("{BAR}.Button{at}.border"), false);
+    }
+}
+
+fn fill(layer: &mut Layer, things: &Things, shows: &Shows, view: &View) {
+    let name = shows.container.as_ref().map(|(_, name, _)| name.as_str());
+    layer.say(TITLE, name.unwrap_or_default()); // silent-ok: the player's own things have no title.
+    let title = |shelf: &Option<Shelf>| shelf.map_or_else(String::new, |it| it.title(things));
+    let titles: Vec<_> = view.shelves.iter().map(title).collect();
+    SHELVES.fill(layer, view.at, &titles);
+    for row in 0..SHELVES.count {
+        let line = SHELVES.line(row, view.at, view.shelves.len());
+        let is_line = line.is_some_and(|line| view.shelves.get(line) == Some(&None));
+        let label = if is_line { "Divider" } else { "Normal" };
+        layer.change().go_to(&SHELVES.path(row), label, false);
+    }
+    let names: Vec<_> = view.stacks.iter().map(|it| called(things, it)).collect();
+    THINGS.fill(layer, view.marked, &names);
+}
+
+fn called(things: &Things, stack: &Stack) -> String {
+    // silent-ok: only things with a name are in the lists.
+    let name = things.item(stack.form).map_or("", |item| &item.name);
+    match stack.count {
+        1 => name.to_owned(),
+        count => format!("{name} ({count})"),
+    }
+}
+
+/// A number without a fraction of nothing.
+fn number(value: f32) -> String {
+    let tenths = (value * 10.0).round() / 10.0;
+    format!("{tenths}")
+}
+
+fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
+    let item = stack.and_then(|stack| Some((stack, things.item(stack.form)?)));
+    layer.set_visible(CARD_HOLDER, item.is_some());
+    let Some((stack, item)) = item else {
+        return;
+    };
+    let label = match item.kind {
+        Kind::Weapon | Kind::Ammo => "Weapons_reg",
+        Kind::Armor => "Apparel_reg",
+        Kind::Potion | Kind::Scroll => "Potions_reg",
+        Kind::Ingredient => "Ingredients_reg",
+        Kind::Book => "Books_reg",
+        Kind::Key | Kind::SoulGem | Kind::Light | Kind::Misc => "Misc_reg",
+    };
+    layer.change().go_to(CARD, label, false);
+    let strength = match item.strength {
+        Some(Strength::Damage(damage)) => Some(("WeaponDamageValue", damage)),
+        Some(Strength::Armor(armor)) => Some(("ApparelArmorValue", armor)),
+        None => None,
+    };
+    let strength = strength.map(|(field, value)| (field, number(value.round())));
+    let texts = [
+        ("ItemText.ItemTextField", called(things, &stack)),
+        ("ItemWeightText", number(item.weight)),
+        ("ItemValueText", item.value.to_string()),
+    ];
+    for (field, words) in texts.into_iter().chain(strength) {
+        layer.say(&format!("{CARD}.{field}"), &words);
+    }
+    let is_stolen = stack.owner.is_some();
+    layer.set_visible(&format!("{CARD}.StolenTextInstance"), is_stolen);
+    let unknown = [
+        "PotionsLabel",
+        "SkillTextInstance",
+        "EffectLabel0",
+        "EffectLabel1",
+        "EffectLabel2",
+        "EffectLabel3",
+        "PoisonInstance",
+        "ButtonRect",
+    ];
+    for part in unknown {
+        layer.set_visible(&format!("{CARD}.{part}"), false);
+    }
+}
+
+/// What the keys do at the moment, by the names that the movies give to their pictures.
+fn keys_of(things: &Things, view: &View, is_container: bool) -> Vec<[String; 2]> {
+    let mut keys = Vec::new();
+    let mut add = |key: &str, words: &str| keys.push([key.to_owned(), words.to_owned()]);
+    if let Some(stack) = view.stack().filter(|_| !view.on_shelves) {
+        match (is_container, view.shelf().own) {
+            (true, true) => add("E", things.word("sPlace")),
+            (true, false) => add("E", things.word("sTake")),
+            (false, _) if things.books.contains_key(&stack.form) => add("E", things.word("sRead")),
+            (false, _) => {}
+        }
+    }
+    if is_container && !view.shelf().own && !view.stacks.is_empty() {
+        add("R", things.word("sTakeAll"));
+    }
+    add("Tab", "$Exit");
+    keys
+}
+
+fn fill_bar(layer: &mut Layer, library: &Library, things: &Things, holders: &Holders, view: &View) {
+    let card = format!("{BAR}.PlayerInfoCard_mc");
+    let gold = holders.player.count(GOLD);
+    let held = holders.player.weight(|form| things.weight(form));
+    let limit = things.limit.map(|limit| format!("/{limit:.0}"));
+    let limit = limit.unwrap_or_default(); // silent-ok: nobody knows how much the player can carry.
+    layer.say(&format!("{card}.PlayerGoldValue"), &gold.to_string());
+    layer.say(
+        &format!("{card}.CarryWeightValue"),
+        &format!("{held:.0}{limit}"),
+    );
+    let keys = keys_of(things, view, view.shelves.contains(&None));
+    let mut x = None;
+    for at in 0..BUTTONS {
+        let button = format!("{BAR}.Button{at}");
+        let picture = format!("{button}.key");
+        layer.detach(&picture);
+        let key = keys.get(at);
+        layer.set_visible(&button, key.is_some());
+        let Some([key, words]) = key else { continue };
+        if layer.attach(&button, key, "key") {
+            layer.set_x(&picture, -KEY_WIDTH);
+        }
+        layer.say(&format!("{button}.textField"), words);
+        let begin = layer.player().find(&button).map(|it| it.matrix.0[4]);
+        let begin = x.or(begin).unwrap_or_default(); // silent-ok: the movie has no such button.
+        layer.set_x(&button, begin);
+        let text = layer.player().find(&format!("{button}.textField"));
+        let end = text.and_then(|text| text.text_end(library));
+        x = Some(begin + end.unwrap_or(0.0) + BUTTON_GAP + KEY_WIDTH);
+    }
+}

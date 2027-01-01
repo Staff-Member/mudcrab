@@ -1,15 +1,59 @@
 //! Reads the movies of the game's interface and lets the main camera show them.
 
 use crate::{config::EngineConfig, world::components::StreamingCamera};
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, input::mouse::MouseWheel, prelude::*, window::PrimaryWindow};
 use color_eyre::eyre::{Result, eyre};
-use crossbeam_channel::{Receiver, bounded};
+use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use game_files::files::{GameFiles, interface_key};
 use std::sync::Arc;
-use ui::{InterfacePlugin, Library, Screen, ShowsInterface};
+use ui::{InterfacePlugin, Library, Rows, Screen, ShowsInterface, movie::raster::view};
 
 /// The movies that the engine opens so far. What they need themselves comes with them.
-const MOVIES: [&str; 2] = [crate::hud::MOVIE, crate::conversation::MOVIE];
+const MOVIES: [&str; 4] = [HUD, CONVERSATION, INVENTORY, CONTAINER];
+pub const HUD: &str = "hudmenu.swf";
+pub const CONVERSATION: &str = "dialoguemenu.swf";
+pub const INVENTORY: &str = "inventorymenu.swf";
+pub const CONTAINER: &str = "containermenu.swf";
+
+/// The mouse over the menus.
+#[derive(SystemParam)]
+pub struct Pointer<'w, 's> {
+    buttons: Option<Res<'w, ButtonInput<MouseButton>>>,
+    wheel: MessageReader<'w, 's, MouseWheel>,
+    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    screen: Option<Res<'w, Screen>>,
+}
+
+impl Pointer<'_, '_> {
+    /// By how many lines the wheel moves a list in this frame.
+    pub fn turned(&mut self) -> isize {
+        let turned: f32 = self.wheel.read().map(|turn| turn.y).sum();
+        match turned {
+            up if up > 0.0 => -1,
+            down if down < 0.0 => 1,
+            _ => 0,
+        }
+    }
+
+    /// Whether the player has just clicked anywhere.
+    pub fn clicks(&self) -> bool {
+        let buttons = self.buttons.as_deref();
+        buttons.is_some_and(|buttons| buttons.just_pressed(MouseButton::Left))
+    }
+
+    /// The row of a list that the player has just clicked on.
+    pub fn clicked(&self, movie: &str, rows: &Rows) -> Option<usize> {
+        if !self.clicks() {
+            return None;
+        }
+        let layer = self.screen.as_deref()?.layer(movie)?;
+        let window = self.windows.iter().next()?;
+        let cursor = window.physical_cursor_position()?;
+        let size = window.physical_size().to_array().map(|side| side as usize);
+        let stage = view(layer.player().movie().stage, size).back()?;
+        rows.at(layer, stage.apply(cursor.to_array()))
+    }
+}
 
 type Movies = Result<(Library, Vec<String>)>;
 
@@ -24,7 +68,7 @@ impl Plugin for GameInterfacePlugin {
         let (answer, reading) = bounded(1);
         let started = std::thread::Builder::new()
             .name("interface".into())
-            .spawn(move || answer.send(read(&config)));
+            .spawn(move || answer.send(read(&config)).is_ok());
         if let Err(error) = started {
             warn!("the game's interface is not shown: {error}");
             return;
@@ -47,8 +91,10 @@ fn read(config: &EngineConfig) -> Movies {
 }
 
 fn take_movies(mut commands: Commands, reading: Option<Res<Reading>>, mut screen: ResMut<Screen>) {
-    let Some(movies) = reading.and_then(|reading| reading.0.try_recv().ok()) else {
-        return;
+    let movies = match reading.map(|reading| reading.0.try_recv()) {
+        Some(Ok(movies)) => movies,
+        Some(Err(TryRecvError::Disconnected)) => Err(eyre!("the thread that reads it has stopped")),
+        Some(Err(TryRecvError::Empty)) | None => return,
     };
     commands.remove_resource::<Reading>();
     match movies {

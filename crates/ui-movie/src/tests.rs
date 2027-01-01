@@ -341,3 +341,16 @@ fn every_movie_of_the_game_can_be_read() {
     assert!(movies >= 45, "{movies}");
     assert_eq!(totals["open outlines"], 0);
 }
+
+#[test]
+fn words_that_begin_with_a_sign_come_from_the_language() {
+    let file = "\u{feff}$Exit\tLeave\r\n$Two Words \tBoth of them\r\nno name\tnothing\r\n";
+    let bytes: Vec<u8> = file.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut library = crate::library::Library::default();
+    library.read_words(&bytes);
+    let said = ["$Exit", "$EXIT", "$Two Words", "$Unknown", "no name"].map(|it| library.words(it));
+    assert_eq!(
+        said,
+        ["Leave", "Leave", "Both of them", "$Unknown", "no name"]
+    );
+}

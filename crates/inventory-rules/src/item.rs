@@ -36,6 +36,13 @@ impl Kind {
     }
 }
 
+/// What a thing is good for in a fight, before the skills of who uses it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Strength {
+    Damage(f32),
+    Armor(f32),
+}
+
 /// One thing, apart from who has it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
@@ -44,6 +51,9 @@ pub struct Item {
     pub name: String,
     pub value: u32,
     pub weight: f32,
+    pub strength: Option<Strength>,
+    /// Whether it is eaten or drunk as a meal, and no potion.
+    pub is_food: bool,
     /// Sounds of taking it and of putting it down.
     pub taken: Option<u32>,
     pub put: Option<u32>,
@@ -58,12 +68,14 @@ impl Item {
         let kind = Kind::of(record_type)?;
         let (mut name, mut data, mut potion) = (None, None, None);
         let (mut taken, mut put) = (None, None);
+        let mut armor = None;
         for (tag, field) in fields {
             match tag {
                 b"FULL" => name = name.or(Some(text(field))),
                 b"DATA" => data = data.or(Some(field)),
                 b"YNAM" => taken = long(field, 0).filter(|sound| *sound != 0),
                 b"ZNAM" => put = long(field, 0).filter(|sound| *sound != 0),
+                b"DNAM" if kind == Kind::Armor => armor = long(field, 0),
                 b"ENIT" => potion = potion.or(Some(field)),
                 _ => {}
             }
@@ -84,15 +96,31 @@ impl Item {
             }
             _ => (long(data, 0), float(data, 4)),
         };
+        const FOOD: u32 = 0x2;
+        let potion = long(potion.unwrap_or_default(), 4).filter(|_| kind == Kind::Potion);
+        let strength = match kind {
+            Kind::Weapon => short(data, 8).map(|damage| Strength::Damage(damage.into())),
+            Kind::Ammo => float(data, 8).map(Strength::Damage),
+            // The record counts in hundredths.
+            Kind::Armor => armor.map(|armor| Strength::Armor(armor as f32 / 100.0)),
+            _ => None,
+        };
         Some(Self {
             kind,
             name: name.unwrap_or_default(),
             value: value.unwrap_or(0),
             weight: weight.filter(|weight| weight.is_finite()).unwrap_or(0.0),
+            strength,
+            is_food: potion.is_some_and(|flags| flags & FOOD != 0),
             taken,
             put,
         })
     }
+}
+
+fn short(data: &[u8], at: usize) -> Option<u16> {
+    let bytes = data.get(at..)?.first_chunk()?;
+    Some(u16::from_le_bytes(*bytes))
 }
 
 pub(crate) fn long(data: &[u8], at: usize) -> Option<u32> {
@@ -161,11 +189,30 @@ mod tests {
                 name: "Thing".into(),
                 value: 7,
                 weight: 0.5,
+                strength: (kind == Kind::Ammo).then_some(Strength::Damage(f32::from_bits(3))),
+                is_food: false,
                 taken: Some(9),
                 put: None,
             };
             assert_eq!(item, expected);
         }
+    }
+
+    #[test]
+    fn weapons_and_armor_have_a_strength() {
+        let sword = [bytes(&[25, 9.0f32.to_bits()]), vec![7, 0]].concat();
+        let sword = read(b"WEAP", &[(b"DATA", sword)]).unwrap();
+        assert_eq!(sword.strength, Some(Strength::Damage(7.0)));
+        let armor = read(b"ARMO", &[(b"DNAM", bytes(&[2050]))]).unwrap();
+        assert_eq!(armor.strength, Some(Strength::Armor(20.5)));
+    }
+
+    #[test]
+    fn a_meal_is_no_potion() {
+        let bread = read(b"ALCH", &[(b"ENIT", bytes(&[2, 0x3]))]).unwrap();
+        assert!(bread.is_food);
+        let potion = read(b"ALCH", &[(b"ENIT", bytes(&[2, 0x1]))]).unwrap();
+        assert!(!potion.is_food);
     }
 
     #[test]

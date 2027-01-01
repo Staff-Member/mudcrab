@@ -9,8 +9,10 @@
 mod notices;
 
 use crate::{
+    conversation::Conversation,
     door_crossing::{DoorCrossing, DoorCrossingSet, DoorTarget},
     doors::LoadDoor,
+    interface::HUD as MOVIE,
     objectives::ObjectiveNotice,
     physics::CursorCapture,
     settings::RenderingSettings,
@@ -20,7 +22,6 @@ use crate::{
 use bevy::prelude::*;
 use ui::{Layer, Library, Screen, ShowInterface};
 
-pub const MOVIE: &str = "hudmenu.swf";
 /// Below every menu.
 const DEPTH: i32 = 2;
 
@@ -72,7 +73,14 @@ impl Plugin for HudPlugin {
             .add_systems(
                 PostUpdate,
                 // After this frame's door target.
-                (open, fill, turn, notices::take, notices::show)
+                (
+                    open,
+                    fill,
+                    turn,
+                    show_subtitle,
+                    notices::take,
+                    notices::show,
+                )
                     .chain()
                     .after(DoorCrossingSet)
                     .before(ShowInterface)
@@ -169,10 +177,12 @@ fn fill(
     say(layer, &library, lines);
 }
 
-/// Words that somebody says while the player has the control. No words take them away.
-pub fn set_subtitle(screen: &mut Screen, words: &str) {
-    if let Some(layer) = screen.layer_mut(MOVIE) {
-        layer.say(&path(&format!("{SUBTITLE}.textField")), words);
+/// Shows what somebody says while the player has the control.
+fn show_subtitle(conversation: Option<Res<Conversation>>, mut screen: ResMut<Screen>) {
+    let words = conversation.as_deref().map(Conversation::subtitle);
+    let words = words.unwrap_or_default(); // silent-ok: nobody can speak.
+    if let Some(layer) = screen.bypass_change_detection().layer_mut(MOVIE) {
+        layer.say(&path(&format!("{SUBTITLE}.textField")), &words);
         layer.set_visible(&path(SUBTITLE), !words.is_empty());
     }
 }

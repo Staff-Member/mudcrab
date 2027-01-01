@@ -6,6 +6,7 @@
 
 mod pages;
 mod pass;
+mod rows;
 #[cfg(test)]
 mod tests;
 
@@ -16,6 +17,7 @@ use bevy::{
     window::{PrimaryWindow, WindowRef},
 };
 use pages::Pages;
+pub use rows::Rows;
 use std::sync::Arc;
 pub use ui_movie as movie;
 pub use ui_movie::Library;

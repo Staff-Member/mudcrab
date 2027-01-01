@@ -97,7 +97,20 @@ impl Lock {
 
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 24] = [
+const WORDS: [(&str, &str); 37] = [
+    ("sAll", "All"),
+    ("sWeapons", "Weapons"),
+    ("sApparel", "Apparel"),
+    ("sPotions", "Potions"),
+    ("sScrolls", "Scrolls"),
+    ("sFood", "Food"),
+    ("sIngredients", "Ingredients"),
+    ("sBooks", "Books"),
+    ("sKeys", "Keys"),
+    ("sMisc", "Misc"),
+    ("sPlace", "Place"),
+    ("sRead", "Read"),
+    ("sTakeAll", "Take All"),
     ("sQuickSaving", "Quicksaving..."),
     ("sAutoSaving", "Autosaving..."),
     ("sSaveFailed", "Save failed."),

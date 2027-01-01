@@ -125,6 +125,17 @@ impl Node {
         Some(self.matrix.apply(first.at)[0])
     }
 
+    /// About where the last row of a text field ends, in the space that the field lies in.
+    pub fn text_end(&self, library: &Library) -> Option<f32> {
+        let Some(Part::Field(field)) = self.what.part() else {
+            return None;
+        };
+        let words = self.text.as_deref().unwrap_or(&field.text);
+        let letters = text::lay_out(library, &self.what.movie, field, words);
+        let [x, y] = letters.last()?.at;
+        Some(self.matrix.apply([x + field.height * 0.5, y])[0])
+    }
+
     /// The shape that it shows, if it is one.
     pub fn shape(&self) -> Option<&Shape> {
         match self.what.part() {

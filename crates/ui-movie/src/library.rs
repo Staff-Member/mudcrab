@@ -23,6 +23,9 @@ impl Found {
     }
 }
 
+/// The words of the interface. The game has one such file for each language.
+const WORDS: &str = "translate_english.txt";
+
 /// How many movies a part can be passed through before it counts as missing.
 const DEEPEST: usize = 8;
 
@@ -31,6 +34,8 @@ pub struct Library {
     movies: HashMap<String, Arc<Movie>>,
     /// Names that the movies use for fonts, in small letters, with the names of the fonts.
     fonts: HashMap<String, String>,
+    /// What stands for the words that begin with `$`, by their names in small letters.
+    words: HashMap<String, String>,
 }
 
 /// The name of a file without its folders, in small letters.
@@ -51,6 +56,10 @@ impl Library {
         let mut wanted: Vec<String> = names.iter().map(|name| key(name)).collect();
         match read("fontconfig.txt") {
             Ok(config) => wanted.extend(library.read_fonts(&String::from_utf8_lossy(&config))),
+            Err(problem) => problems.push(problem),
+        }
+        match read(WORDS) {
+            Ok(words) => library.read_words(&words),
             Err(problem) => problems.push(problem),
         }
         let mut asked = HashSet::new();
@@ -117,6 +126,31 @@ impl Library {
             }
         }
         movies
+    }
+
+    /// Reads the words of a language: in each line a name that begins with `$`, a tab and the words.
+    /// The game keeps them in UTF-16.
+    pub fn read_words(&mut self, file: &[u8]) {
+        let (pairs, _) = file.as_chunks();
+        let text: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+        let text = String::from_utf16_lossy(&text);
+        for line in text.trim_start_matches('\u{feff}').lines() {
+            if let Some((name, words)) = line.split_once('\t')
+                && name.starts_with('$')
+            {
+                self.words
+                    .insert(name.trim_end().to_lowercase(), words.to_owned());
+            }
+        }
+    }
+
+    /// What is shown for some text: the words that it names, or the text itself.
+    pub fn words<'a>(&'a self, text: &'a str) -> &'a str {
+        if !text.starts_with('$') {
+            return text;
+        }
+        let words = self.words.get(&text.trim_end().to_lowercase());
+        words.map_or(text, String::as_str)
     }
 
     /// The font that a part of a movie stands for. Most movies only name theirs.
