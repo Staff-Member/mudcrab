@@ -8,7 +8,7 @@
 //! hides them once the cell's own models are drawn, and shows them again when the cell unloads.
 //!
 //! The distant land is coarser than the land the roads were laid on and covers them in places, so
-//! the merged meshes are laid on top of it ([`DistantLand`]).
+//! the merged meshes are laid on top of it ([`lay_on_top`]).
 
 use super::{
     ActiveSpace, PendingAssetProfile, PendingModel, RenderOrigin, StreamingCamera, StreamingWorld,
@@ -238,18 +238,17 @@ fn in_reach(cell: IVec2, center: IVec2) -> bool {
     cell.chebyshev_distance(center) <= REACH.unsigned_abs()
 }
 
-/// The distant land around one cell, for looking up heights.
-struct DistantLand {
+/// Triangles around one cell, for looking up how high they reach: distant land or roads.
+#[derive(Default)]
+struct Heights {
     /// Triangles by the grid square their box touches, relative to the cell's corner in Bevy axes.
     squares: HashMap<IVec2, Vec<[Vec3; 3]>>,
 }
 
-impl DistantLand {
+impl Heights {
     /// Reads the land files of the cell and its neighbours, whose land road ends reach.
     fn read(cell: IVec2, files: &[LandFile]) -> Self {
-        let mut land = Self {
-            squares: HashMap::new(),
-        };
+        let mut land = Self::default();
         for file in files {
             let offset = (file.corner - cell).as_vec2() * CELL_SIZE;
             match read_triangles(&file.path) {
@@ -266,6 +265,28 @@ impl DistantLand {
             }
         }
         land
+    }
+
+    /// The road pieces of a cell and its neighbours, relative to the cell's corner.
+    fn of_roads(pieces: &[(Transform, Arc<[Part]>)]) -> Self {
+        let mut roads = Self::default();
+        for (transform, parts) in pieces {
+            for part in parts.iter() {
+                match part.mesh.triangles() {
+                    Ok(triangles) => {
+                        for triangle in triangles {
+                            roads.add(
+                                triangle
+                                    .vertices
+                                    .map(|point| transform.transform_point(point)),
+                            );
+                        }
+                    }
+                    Err(error) => warn!(%error, "distant road pieces may cover each other"),
+                }
+            }
+        }
+        roads
     }
 
     fn add(&mut self, triangle: [Vec3; 3]) {
@@ -312,23 +333,29 @@ impl DistantLand {
             })
             .reduce(f32::max)
     }
+}
 
-    /// Raises the points of a road that the distant land would cover.
-    fn lay_on_top(&self, road: &mut Mesh) {
-        let Some(VertexAttributeValues::Float32x3(points)) =
-            road.attribute_mut(Mesh::ATTRIBUTE_POSITION)
-        else {
-            return;
-        };
-        for [x, y, z] in points {
-            // A crest between two points of the road would still show, so look around the point.
-            let highest = [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
-                .into_iter()
-                .filter_map(|(dx, dz)| self.height(*x + dx * LAND_LOOK, *z + dz * LAND_LOOK))
-                .reduce(f32::max);
-            if let Some(height) = highest {
-                *y = y.max(height + LAND_GAP);
-            }
+/// Raises a road where the distant land would cover it.
+///
+/// Pieces overlap where they meet, also across cells: the dirt edge of one lies just below the
+/// stones of the next. Raising each point to the land would put both at one height, where they
+/// flicker. So everything at one place rises by the same amount, by what the topmost of all `roads`
+/// there needs, and the layers keep their order.
+fn lay_on_top(road: &mut Mesh, land: &Heights, roads: &Heights) {
+    let Some(VertexAttributeValues::Float32x3(points)) =
+        road.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return;
+    };
+    for [x, y, z] in points {
+        // A crest between two points of the road would still show, so look around the point.
+        let highest = [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
+            .into_iter()
+            .filter_map(|(dx, dz)| land.height(*x + dx * LAND_LOOK, *z + dz * LAND_LOOK))
+            .reduce(f32::max);
+        if let Some(height) = highest {
+            let top = roads.height(*x, *z).map_or(*y, |top| top.max(*y));
+            *y += (height + LAND_GAP - top).max(0.0);
         }
     }
 }
@@ -504,8 +531,25 @@ pub(super) fn update(
         if merging >= MERGES_AT_ONCE {
             break;
         }
-        let pieces = &roads.map.pieces[&cell];
-        for base in pieces.iter().map(|piece| piece.base) {
+        // The pieces of the neighbours too: they reach over the border.
+        let pieces: Vec<(bool, Piece)> = (-1..=1)
+            .flat_map(|x| (-1..=1).map(move |y| IVec2::new(x, y)))
+            .flat_map(|step| {
+                let offset = Vec3::new(step.x as f32, 0.0, -step.y as f32) * CELL_SIZE;
+                roads
+                    .map
+                    .pieces
+                    .get(&(cell + step))
+                    .into_iter()
+                    .flatten()
+                    .map(move |piece| {
+                        let mut piece = *piece;
+                        piece.transform.translation += offset;
+                        (step == IVec2::ZERO, piece)
+                    })
+            })
+            .collect();
+        for base in pieces.iter().map(|(_, piece)| piece.base) {
             if !roads.models.contains_key(&base) {
                 let template = spawn_template(
                     &mut commands,
@@ -522,19 +566,25 @@ pub(super) fn update(
         }
         let ready: Option<Vec<_>> = pieces
             .iter()
-            .filter_map(|piece| match &roads.models[&piece.base] {
+            .filter_map(|(own, piece)| match &roads.models[&piece.base] {
                 Model::Loading(_) => Some(None),
-                Model::Ready(parts) => Some(Some((piece.transform, parts.clone()))),
+                Model::Ready(parts) => Some(Some((*own, (piece.transform, parts.clone())))),
                 Model::Failed => None,
             })
             .collect();
         if let Some(ready) = ready {
             let land = land_files(&roads.map.land, cell);
             let task = AsyncComputeTaskPool::get().spawn(async move {
-                let mut merged = merge_cell(ready);
-                let land = DistantLand::read(cell, &land);
+                let own = ready
+                    .iter()
+                    .filter(|(own, _)| *own)
+                    .map(|(_, piece)| piece.clone())
+                    .collect();
+                let around: Vec<_> = ready.into_iter().map(|(_, piece)| piece).collect();
+                let mut merged = merge_cell(own);
+                let (land, around) = (Heights::read(cell, &land), Heights::of_roads(&around));
                 for (_, road) in &mut merged {
-                    land.lay_on_top(road);
+                    lay_on_top(road, &land, &around);
                 }
                 merged
             });
@@ -758,9 +808,7 @@ mod tests {
 
     #[test]
     fn a_road_lies_on_top_of_the_distant_land() {
-        let mut land = DistantLand {
-            squares: HashMap::new(),
-        };
+        let mut land = Heights::default();
         // Flat land at height 50 under the south-west half of the cell.
         land.add([
             Vec3::new(0.0, 50.0, 0.0),
@@ -779,7 +827,7 @@ mod tests {
                 [4000.0, 0.0, -4000.0],
             ],
         );
-        land.lay_on_top(&mut road);
+        lay_on_top(&mut road, &land, &Heights::default());
         let heights: Vec<f32> = road
             .attribute(Mesh::ATTRIBUTE_POSITION)
             .unwrap()
@@ -789,6 +837,49 @@ mod tests {
             .map(|point| point[1])
             .collect();
         assert_eq!(heights, [50.0 + LAND_GAP, 90.0, 0.0]);
+    }
+
+    #[test]
+    fn road_pieces_that_overlap_keep_their_order_on_the_distant_land() {
+        let mut land = Heights::default();
+        land.add([
+            Vec3::new(0.0, 50.0, 0.0),
+            Vec3::new(CELL_SIZE, 80.0, 0.0),
+            Vec3::new(0.0, 60.0, -CELL_SIZE),
+        ]);
+        // The stones of one cell, and below them the dirt edge that reaches over from the next.
+        let piece = |height| {
+            let mesh = Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::default(),
+            )
+            .with_inserted_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![
+                    [500.0, height, -500.0],
+                    [700.0, height, -500.0],
+                    [500.0, height, -700.0],
+                ],
+            )
+            .with_inserted_indices(Indices::U32(vec![0, 1, 2]));
+            let parts: Arc<[Part]> = Arc::from([Part {
+                mesh: Arc::new(mesh),
+                surface: 0,
+            }]);
+            (Transform::IDENTITY, parts)
+        };
+        let (stones, dirt) = (piece(20.0), piece(0.0));
+        let roads = Heights::of_roads(&[stones.clone(), dirt.clone()]);
+        let laid = |piece| {
+            let mut road = merge_cell(vec![piece]).remove(0).1;
+            lay_on_top(&mut road, &land, &roads);
+            let points = road.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+            points.as_float3().unwrap().to_vec()
+        };
+        for (stone, dirt) in laid(stones).into_iter().zip(laid(dirt)) {
+            assert!((stone[1] - dirt[1] - 20.0).abs() < 0.01);
+            assert!(stone[1] >= land.height(stone[0], stone[2]).unwrap() + LAND_GAP);
+        }
     }
 
     #[test]
@@ -836,11 +927,11 @@ mod tests {
         let plain = Look::of(&StandardMaterial::default());
         let snow = Look {
             textures: [Some(AssetId::invalid()), None],
-            ..plain.clone()
+            ..plain
         };
         let wider = Look {
             uv_transform: Affine2::from_scale(Vec2::splat(2.0)),
-            ..plain.clone()
+            ..plain
         };
         assert_eq!(roads.surface(plain.clone(), first), 0);
         assert_eq!(roads.surface(snow, second), 1);
