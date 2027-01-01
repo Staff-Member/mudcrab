@@ -28,6 +28,8 @@ pub struct RuntimeConditions {
     pub(super) growth: Option<inventory_rules::growth::Growth>,
     pub(super) learned_spells: Vec<u32>,
     pools: HashMap<u32, [Pool; 3]>,
+    /// What people are about.
+    pub(super) duties: crate::routines::Duties,
     functions: Arc<BTreeMap<u16, Arc<Provider>>>,
 }
 
@@ -87,6 +89,9 @@ impl RuntimeConditions {
             .get_resource::<Vitals>()
             .map(Vitals::pools)
             .unwrap_or_default();
+        if let Some(routines) = world.get_resource::<crate::routines::Routines>() {
+            snapshot.duties = routines.duties();
+        }
         snapshot.inputs.capture(world, days);
         snapshot
     }

@@ -263,15 +263,22 @@ fn menu_keyboard(
     focus_pause: Option<Res<crate::focus_pause::FocusPause>>,
     mut options: Query<&mut CursorOptions, With<PrimaryWindow>>,
     mut focus: ResMut<InputFocus>,
-    conversation: Option<Res<crate::conversation::Conversation>>,
+    others: (
+        Option<Res<crate::conversation::Conversation>>,
+        Option<Res<crate::things::Bag>>,
+        Option<Res<crate::things::Picks>>,
+    ),
 ) {
     if menu.closing {
         menu.closing = false;
         *capture = menu.previous_capture;
     }
-    // Escape leaves a conversation first, but the settings can be open in front of one.
-    if console.is_some_and(|console| console.open || console.closing)
-        || !menu.open && conversation.is_some_and(|conversation| conversation.blocks_gameplay())
+    // Escape leaves a conversation or a list first, but the settings can be open in front of one.
+    let (conversation, bag, picks) = others;
+    let is_for_others = conversation.is_some_and(|conversation| conversation.blocks_gameplay())
+        || bag.is_some_and(|bag| bag.has_keys())
+        || picks.is_some_and(|picks| picks.has_keys());
+    if console.is_some_and(|console| console.open || console.closing) || !menu.open && is_for_others
     {
         return;
     }

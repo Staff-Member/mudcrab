@@ -57,6 +57,22 @@ fn place(part: u16) -> Place {
     }
 }
 
+#[test]
+fn a_curve_reaches_farther_than_its_ends() {
+    let edge = |bend, to| Edge { bend, to };
+    let path = Path {
+        from: [0.0, 0.0],
+        edges: vec![
+            edge(Some([10.0, 20.0]), [20.0, 0.0]),
+            edge(None, [0.0, 0.0]),
+        ],
+    };
+    let Part::Shape(shape) = filled(path, [1.0; 4]) else {
+        unreachable!("it is a shape")
+    };
+    assert_eq!(shape.extents(), [[[0.0, 0.0], [20.0, 10.0]]]);
+}
+
 fn play(movie: Movie) -> (Arc<Library>, Player) {
     let mut library = Library::default();
     let movie = library.add("test.swf", movie);

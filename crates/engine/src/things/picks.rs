@@ -119,6 +119,17 @@ impl Picks {
         open.picking.turned = 1.0;
     }
 
+    /// Whether the keys are for the lock. They still are in the frame after it was left.
+    pub fn has_keys(&self) -> bool {
+        self.is_open() || self.closing
+    }
+
+    /// Leaves the lock as it is.
+    pub(super) fn stop(&mut self) {
+        self.wants = None;
+        self.closing |= self.open.take().is_some();
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
@@ -190,6 +201,8 @@ fn work(
     if std::mem::take(&mut picks.closing) {
         input.give_back();
         if std::mem::take(&mut picks.enters) {
+            // It can still be down from the first time, and then it would not count as pressed.
+            keys.release(KeyCode::KeyE);
             keys.press(KeyCode::KeyE);
             picks.entered = true;
         }
@@ -343,10 +356,12 @@ fn hold(
                 // Most locks are in the dark.
                 (
                     PointLight {
-                        intensity: 400_000.0,
+                        intensity: crate::lights::retail_intensity(1.0),
                         range: 4.0 * AWAY,
                         ..default()
                     },
+                    // It fades as the lamps of the game do. Otherwise it is far too bright so near.
+                    bevy::pbr::RetailPointFalloff,
                     Transform::from_xyz(-6.0, 9.0, 16.0),
                 ),
             ],

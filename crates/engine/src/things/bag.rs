@@ -14,7 +14,7 @@ use super::{
 use crate::{
     console::ConsoleState,
     conversation::Conversation,
-    interface::Pointer,
+    interface::{MoviesAreHere, Pointer},
     objectives::ObjectiveNotice,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     physics::PlayerInput,
@@ -142,7 +142,11 @@ impl Plugin for BagPlugin {
                 PostUpdate,
                 screen::draw
                     .run_if(resource_exists::<Things>)
-                    .run_if(resource_changed::<Bag>.or_else(resource_changed::<Holders>))
+                    .run_if(
+                        resource_changed::<Bag>
+                            .or_else(resource_changed::<Holders>)
+                            .or_else(resource_added::<MoviesAreHere>),
+                    )
                     .before(ShowInterface),
             );
     }
@@ -444,11 +448,17 @@ fn keys(
                 let mut count = if all { stack.count } else { 1 };
                 if let (Some(deal), Some((chest, ..))) = (&shows.deal, &shows.container) {
                     let what = (stack.form, own, count);
-                    count = deal.pay(&things, &mut holders, *chest, what);
+                    let gold;
+                    (count, gold) = deal.pay(&things, &mut holders, *chest, what);
                     if count == 0 {
                         let words = things.word("sNotEnoughGold").to_owned();
                         notices.write(ObjectiveNotice::words(words));
                         return;
+                    }
+                    if gold > 0 {
+                        let sides = [Some(*chest), Some(PLAYER_REFERENCE)];
+                        let [from, to] = if own { sides } else { [sides[1], sides[0]] };
+                        moved.write(PlayerMoved(ItemsMoved::between(from, to, GOLD, gold)));
                     }
                     let price = deal.price(&things, stack.form, own).saturating_mul(count);
                     #[allow(clippy::cast_precision_loss, reason = "it is only practice")]

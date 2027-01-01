@@ -259,11 +259,19 @@ fn change_player(world: &mut World, vital: Vital, amount: f32) -> Result<String,
 fn renew(
     mut gained: MessageReader<LevelGained>,
     mut rests: MessageReader<HourPasses>,
+    things: Option<Res<Things>>,
     mut vitals: ResMut<Vitals>,
 ) {
-    if gained.read().count() + rests.read().count() > 0 {
+    let rests = rests.read().count() > 0;
+    if gained.read().count() > 0 || rests {
         // Whoever is not listed has lost nothing.
-        vitals.0.remove(&PLAYER_REFERENCE);
+        let before = vitals.0.remove(&PLAYER_REFERENCE);
+        // What goes on for some time goes on, and an hour is longer than all of it.
+        if let (Some(before), Some(things), false) = (before, things, rests)
+            && let Some(body) = vitals.body(&things, PLAYER_REFERENCE, PLAYER_BASE)
+        {
+            body.lasting = before.lasting;
+        }
     }
 }
 

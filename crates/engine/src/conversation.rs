@@ -22,6 +22,7 @@ use crate::door_crossing::{
     DOOR_BLOCKER_SLACK, DOOR_REACH, DoorCrossing, no_door_crossing, ray_hits_door,
 };
 use crate::fight::sneak::Sneaking;
+use crate::interface::MoviesAreHere;
 use crate::line_scripts::LineSaid;
 use crate::physics::{PlayerBody, PlayerInput};
 use crate::saving::AppSavingExt;
@@ -330,6 +331,11 @@ impl Conversation {
         Some(talk)
     }
 
+    /// Whether the last words of a conversation are still to come. They can run scripts.
+    pub fn says_farewell(&self) -> bool {
+        self.farewell.is_some()
+    }
+
     /// Whether the thread has a farewell with this number to answer.
     fn awaits_farewell(&self, number: u64) -> bool {
         let farewell = self.farewell.as_ref();
@@ -425,7 +431,9 @@ impl Plugin for ConversationPlugin {
                     send_question,
                     receive_replies.in_set(ConversationReplySet),
                     fade_last_words,
-                    screen::draw.run_if(resource_changed::<Conversation>),
+                    screen::draw.run_if(
+                        resource_changed::<Conversation>.or_else(resource_added::<MoviesAreHere>),
+                    ),
                 )
                     .chain(),
             );
@@ -633,7 +641,8 @@ fn receive_replies(
                 }
                 *memory = told.memory;
                 let spoken = std::mem::take(&mut told.step.spoken);
-                if !spoken.is_empty() {
+                // New words without a voice still end those before them.
+                if !spoken.is_empty() || !told.step.said.is_empty() {
                     says.write(Says(spoken));
                 }
                 let said = std::mem::take(&mut told.step.scripts).into_iter();

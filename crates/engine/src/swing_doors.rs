@@ -440,7 +440,7 @@ fn use_door(
         return;
     };
     if fact.locked && !door.open {
-        if !locks.open(id.0) {
+        if !locks.are_known() || !locks.open(id.0) {
             return;
         }
         fact.locked = false;

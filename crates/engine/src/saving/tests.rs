@@ -78,6 +78,18 @@ fn a_game_that_could_not_be_loaded_again_is_not_saved() {
 }
 
 #[test]
+fn what_cannot_be_taken_is_no_empty_part() {
+    let mut app = app();
+    app.try_add_saved(
+        "scripts",
+        |_| Err::<Gold, _>("the scripts are gone".to_owned()),
+        |_, _| {},
+    );
+    let error = collect(app.world_mut()).unwrap_err();
+    assert_eq!(error, "scripts: the scripts are gone");
+}
+
+#[test]
 fn a_written_game_replaces_the_one_before() {
     let directory = tempfile::tempdir().unwrap();
     let file = folder(&directory.path().join("saves")).file("save-example");

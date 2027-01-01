@@ -52,6 +52,131 @@ enum SavedValue {
     Array(usize),
 }
 
+impl SavedValue {
+    /// The quest or other form to which an object belongs. An alias belongs to its quest.
+    fn quest(&self) -> Option<u32> {
+        match self {
+            Self::Form { form, .. } | Self::Script { form, .. } => Some(*form),
+            Self::Alias { quest, .. } => Some(*quest),
+            Self::None
+            | Self::Bool(_)
+            | Self::Number(_)
+            | Self::Odd(_)
+            | Self::Text(_)
+            | Self::Array(_) => None,
+        }
+    }
+}
+
+/// What started the quests that run. The types of the conditions know nothing of files.
+pub(super) mod events {
+    use crate::conditions::StoryMember;
+    use condition_rules::FormId;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::HashMap;
+
+    type Events = HashMap<u32, HashMap<u16, StoryMember>>;
+
+    #[derive(Serialize, Deserialize)]
+    enum Member {
+        Reference(u32),
+        EmptyReference,
+        Form(u32),
+        /// The bits of the number, since JSON cannot write every one.
+        Number(u32),
+    }
+
+    pub fn serialize<S: Serializer>(events: &Events, serializer: S) -> Result<S::Ok, S::Error> {
+        let member = |(name, member): (&u16, &StoryMember)| {
+            let member = match member {
+                StoryMember::Reference(form) => Member::Reference(form.0),
+                StoryMember::EmptyReference => Member::EmptyReference,
+                StoryMember::Form(form) => Member::Form(form.0),
+                StoryMember::Number(number) => Member::Number(number.to_bits()),
+            };
+            (*name, member)
+        };
+        let events = events.iter().map(|(quest, members)| {
+            let members: Vec<_> = members.iter().map(member).collect();
+            (*quest, members)
+        });
+        serializer.collect_seq(events)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Events, D::Error> {
+        let events = Vec::<(u32, Vec<(u16, Member)>)>::deserialize(deserializer)?;
+        let member = |(name, member)| {
+            let member = match member {
+                Member::Reference(form) => StoryMember::Reference(FormId(form)),
+                Member::EmptyReference => StoryMember::EmptyReference,
+                Member::Form(form) => StoryMember::Form(FormId(form)),
+                Member::Number(bits) => StoryMember::Number(f32::from_bits(bits)),
+            };
+            (name, member)
+        };
+        let events = events.into_iter();
+        let events = events.map(|(quest, members)| {
+            let members = members.into_iter().map(member).collect();
+            (quest, members)
+        });
+        Ok(events.collect())
+    }
+}
+
+/// Numbers of scripts that JSON writes as nothing, such as infinity, are written as their bits.
+pub(super) mod odd {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Plain(f32),
+        Odd { bits: u32 },
+    }
+
+    pub trait Number: Copy {
+        fn given(self) -> Option<f32>;
+        fn from_given(given: Option<f32>) -> Option<Self>;
+    }
+
+    impl Number for f32 {
+        fn given(self) -> Option<f32> {
+            Some(self)
+        }
+        fn from_given(given: Option<f32>) -> Option<Self> {
+            given
+        }
+    }
+
+    impl Number for Option<f32> {
+        fn given(self) -> Option<f32> {
+            self
+        }
+        fn from_given(given: Option<f32>) -> Option<Self> {
+            Some(given)
+        }
+    }
+
+    pub fn serialize<N: Number, S: Serializer>(number: &N, to: S) -> Result<S::Ok, S::Error> {
+        let written = number.given().map(|number| match number.is_finite() {
+            true => Written::Plain(number),
+            false => Written::Odd {
+                bits: number.to_bits(),
+            },
+        });
+        written.serialize(to)
+    }
+
+    pub fn deserialize<'de, N: Number, D: Deserializer<'de>>(from: D) -> Result<N, D::Error> {
+        let written = Option::<Written>::deserialize(from)?;
+        let given = written.map(|written| match written {
+            Written::Plain(number) => number,
+            Written::Odd { bits } => f32::from_bits(bits),
+        });
+        N::from_given(given).ok_or_else(|| D::Error::custom("a number is missing"))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SavedTimer {
     target: SavedValue,
@@ -118,6 +243,10 @@ impl PapyrusHost {
                 .extend(self.saved_timers(in_game_time, &mut arrays)?);
         }
         saved.arrays = arrays.saved;
+        let lost = saved.world.end_lost_stops();
+        saved
+            .timers
+            .retain(|timer| timer.target.quest().is_none_or(|it| !lost.contains(&it)));
         Ok(saved)
     }
 

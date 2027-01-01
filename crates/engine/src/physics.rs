@@ -6851,7 +6851,11 @@ fn cursor_lifecycle_system(
     mut motion: MotionReset,
     console: Option<Res<ConsoleState>>,
     menu: Option<Res<crate::settings_ui::SettingsMenuState>>,
-    conversation: Option<Res<crate::conversation::Conversation>>,
+    (conversation, bag, picks): (
+        Option<Res<crate::conversation::Conversation>>,
+        Option<Res<crate::things::Bag>>,
+        Option<Res<crate::things::Picks>>,
+    ),
     control: Option<Res<crate::live_control::LiveControl>>,
 ) {
     let controlled = control.is_some_and(|control| control.is_on());
@@ -6867,7 +6871,9 @@ fn cursor_lifecycle_system(
     let console_owns_capture = console
         .is_some_and(|console| console.open || console.closing || console.capture_suppressed)
         || menu.is_some_and(|menu| menu.blocks_gameplay())
-        || conversation.is_some_and(|conversation| conversation.blocks_gameplay());
+        || conversation.is_some_and(|conversation| conversation.blocks_gameplay())
+        || bag.is_some_and(|bag| bag.has_keys())
+        || picks.is_some_and(|picks| picks.has_keys());
     if reporting_capture || !focused {
         *capture = CursorCapture::Released;
         motion.clear_input();
