@@ -108,6 +108,8 @@ pub enum Effect {
     },
     /// A script gave or took things.
     Items(ItemsMoved),
+    /// This merchant shows what they sell.
+    Trade(u32),
 }
 
 /// Things that go from one holder to another. `None` is out of the world.
@@ -2590,6 +2592,18 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
                 .effects
                 .push(Effect::PlayAnimation { reference, event });
             Ok(Value::Boolean(false))
+        },
+    )?;
+    let state = world.clone();
+    native(
+        lua,
+        runtime,
+        "Actor",
+        "ShowBarterMenu",
+        move |_, target, _| {
+            let merchant = form_of(target)?;
+            state.borrow_mut().effects.push(Effect::Trade(merchant));
+            Ok(Value::Nil)
         },
     )?;
     let state = world.clone();

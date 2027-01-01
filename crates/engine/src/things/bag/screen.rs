@@ -109,8 +109,20 @@ pub(super) fn draw(
         *open = Some(now);
     }
     fill(layer, &things, shows, &view);
+    if let (Some(_), Some((chest, name, _))) = (&shows.deal, &shows.container) {
+        let till = holders
+            .containers
+            .get(chest)
+            .map_or(0, |till| till.count(GOLD));
+        layer.say(TITLE, &format!("{name} ({till} {})", things.word("sGold")));
+    }
     mark_worn(layer, &things, &holders, &view);
-    fill_card(layer, &things, view.stack().filter(|_| !view.on_shelves));
+    let chosen = view.stack().filter(|_| !view.on_shelves);
+    fill_card(layer, &things, chosen);
+    if let Some((deal, stack)) = shows.deal.as_ref().zip(chosen) {
+        let price = deal.price(&things, stack.form, view.shelf().own);
+        layer.say(&format!("{CARD}.ItemValueText"), &price.to_string());
+    }
     fill_state(layer, &things, &holders, &view);
     fill_health(layer, vitals.as_deref());
     fill_bar(layer, &library, &things, &holders, &view);

@@ -135,7 +135,10 @@ impl View {
             }
             let list = shows.list(*own, holders);
             // silent-ok: a container that has gone is empty.
-            let all = list.map(|list| listed(things, list)).unwrap_or_default();
+            let mut all = list.map(|list| listed(things, list)).unwrap_or_default();
+            if let Some(deal) = &shows.deal {
+                all.retain(|stack| deal.has(things, stack, *own));
+            }
             for kind in 0..KINDS.len() {
                 let shelf = Shelf {
                     magic: false,

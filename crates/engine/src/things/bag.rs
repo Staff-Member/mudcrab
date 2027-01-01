@@ -1,7 +1,6 @@
 //! What a container and the player hold, as lists between which things move.
 //!
-//! STAND-IN(#563): things are only taken, put away, worn, eaten, drunk and read here.
-//! Dropping them comes later, and favourites with it.
+//! STAND-IN(#563): nothing can be a favourite yet.
 
 mod screen;
 mod shelves;
@@ -9,9 +8,11 @@ mod shelves;
 use super::{
     Holders, PlayerMoved, Things,
     pages::{Pages, PagesPlugin},
+    shop::Deal,
 };
 use crate::{
     console::ConsoleState,
+    conversation::Conversation,
     interface::Pointer,
     objectives::ObjectiveNotice,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
@@ -42,6 +43,8 @@ pub struct Bag {
 #[derive(Debug)]
 struct Shows {
     container: Option<(u32, String, Option<u32>)>,
+    /// The container is a shop.
+    deal: Option<Deal>,
     shelf: Shelf,
     /// Whether the keys move through the shelves, and not through the things.
     on_shelves: bool,
@@ -52,10 +55,23 @@ impl Bag {
     pub fn open(&mut self, reference: u32, name: String, closes: Option<u32>) {
         self.shows = Some(Shows {
             container: Some((reference, name, closes)),
+            deal: None,
             shelf: Shelf::all(false),
             on_shelves: false,
             marked: 0,
         });
+    }
+
+    pub(super) fn trade(&mut self, (chest, name): (u32, String), deal: Deal) {
+        self.open(chest, name, None);
+        if let Some(shows) = &mut self.shows {
+            shows.deal = Some(deal);
+        }
+    }
+
+    /// Whether the keys belong to the lists, also in the moment in which they close.
+    pub fn has_keys(&self) -> bool {
+        self.is_open() || self.closing
     }
 
     pub fn is_open(&self) -> bool {
@@ -207,7 +223,11 @@ fn keys(
     mut holders: ResMut<Holders>,
     mut input: PlayerInput,
     things: Res<Things>,
-    (console, menu): (Option<Res<ConsoleState>>, Option<Res<SettingsMenuState>>),
+    (console, menu, talks): (
+        Option<Res<ConsoleState>>,
+        Option<Res<SettingsMenuState>>,
+        Option<Res<Conversation>>,
+    ),
     mut vitals: Option<ResMut<Vitals>>,
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
     mut notices: MessageWriter<ObjectiveNotice>,
@@ -221,7 +241,9 @@ fn keys(
     }
     if bag.closing {
         bag.closing = false;
-        input.give_back();
+        if !talks.is_some_and(|talks| talks.blocks_gameplay()) {
+            input.give_back();
+        }
     }
     if !bag.is_open() {
         let shelf = if keys.just_pressed(KeyCode::KeyI) {
@@ -232,6 +254,7 @@ fn keys(
         if let Some(shelf) = shelf.filter(|_| input.moves_player() && !time.is_paused()) {
             bag.shows = Some(Shows {
                 container: None,
+                deal: None,
                 shelf,
                 on_shelves: true,
                 marked: 0,
@@ -262,6 +285,7 @@ fn keys(
             bag.closing = true;
             return;
         }
+        Wish::TakeAll if shows.deal.is_some() => return,
         Wish::TakeAll if !own => {
             let list = shows.list(false, &holders);
             // silent-ok: a container that has gone is empty.
@@ -345,7 +369,16 @@ fn keys(
             } else {
                 // Gold never moves piece by piece.
                 let all = all || stack.form == GOLD;
-                let count = if all { stack.count } else { 1 };
+                let mut count = if all { stack.count } else { 1 };
+                if let (Some(deal), Some((chest, ..))) = (&shows.deal, &shows.container) {
+                    let what = (stack.form, own, count);
+                    count = deal.pay(&things, &mut holders, *chest, what);
+                    if count == 0 {
+                        let words = things.word("sNotEnoughGold").to_owned();
+                        notices.write(ObjectiveNotice::words(words));
+                        return;
+                    }
+                }
                 moved.write_batch(shows.give(&mut holders, own, stack, count));
                 let item = things.item(stack.form);
                 let sound = item.and_then(|item| if own { item.put } else { item.taken });

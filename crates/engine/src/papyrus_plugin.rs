@@ -31,7 +31,7 @@ use crate::{
     },
     physics::{CursorCapture, PlayerBody},
     saving::AppSavingExt,
-    things::{PlayerMoved, ScriptMoved},
+    things::{PlayerMoved, ScriptMoved, WantsTrade},
     world::components::{ExpectedModelBounds, FormId, StreamingCamera},
 };
 use bevy::prelude::*;
@@ -145,6 +145,7 @@ pub fn install(app: &mut App, host: PapyrusHost) {
         .add_message::<LineSaid>()
         .add_message::<ObjectiveNotice>()
         .add_message::<ScriptMoved>()
+        .add_message::<WantsTrade>()
         .add_message::<PlayerMoved>()
         .add_systems(Update, run_line_scripts.after(begin_script_frame))
         .add_systems(
@@ -449,6 +450,9 @@ fn apply_effects(
             },
             Effect::Items(moved) => {
                 commands.write_message(ScriptMoved(moved));
+            }
+            Effect::Trade(merchant) => {
+                commands.write_message(WantsTrade(merchant));
             }
             Effect::AddToMap { reference } => debug!(
                 target: "papyrus",

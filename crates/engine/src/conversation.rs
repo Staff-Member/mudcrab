@@ -26,6 +26,7 @@ use crate::line_scripts::LineSaid;
 use crate::physics::{PlayerBody, PlayerInput};
 use crate::saving::AppSavingExt;
 use crate::settings_ui::SettingsMenuState;
+use crate::things::Bag;
 use crate::world::components::{ExpectedModelBounds, FormId, StreamingCamera};
 
 /// The box around an actor that the player aims at, in game units from its feet. A person is about
@@ -426,7 +427,12 @@ fn conversation_keys(
     mut input: PlayerInput,
     console: Option<Res<ConsoleState>>,
     menu: Option<Res<SettingsMenuState>>,
+    bag: Option<Res<Bag>>,
 ) {
+    // A shop is open over the conversation.
+    if bag.is_some_and(|bag| bag.has_keys()) {
+        return;
+    }
     // An open console keeps the cursor and the keys until it closes.
     if others_have_input(console.as_deref(), menu.as_deref()) {
         // The player freed the cursor after the conversation ended.

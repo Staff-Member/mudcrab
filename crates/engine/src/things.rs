@@ -11,9 +11,12 @@ mod bag;
 mod drops;
 mod pages;
 mod picks;
+mod shop;
 
+pub use bag::Bag;
 pub use bag::BagPlugin;
 use picks::{Picks, PicksPlugin};
+pub use shop::WantsTrade;
 
 use crate::{
     config::EngineConfig,
@@ -55,6 +58,7 @@ use inventory_rules::{
     person::{self, Person},
     plant::Plant,
     spell::{self, Spell},
+    trade::Shop,
     worn::Worn,
 };
 use serde::{Deserialize, Serialize};
@@ -118,7 +122,9 @@ fn level_name(level: u8) -> &'static str {
 
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 51] = [
+const WORDS: [(&str, &str); 53] = [
+    ("sGold", "gold"),
+    ("sNotEnoughGold", "You do not have enough gold."),
     ("sAlteration", "Alteration"),
     ("sConjuration", "Conjuration"),
     ("sDestruction", "Destruction"),
@@ -202,6 +208,11 @@ pub struct Things {
     /// What a race gives to all of its people.
     gifts: HashMap<u32, Vec<u32>>,
     factions: HashMap<u32, Faction>,
+    /// The factions of merchants.
+    shops: HashMap<u32, Shop>,
+    /// Those of the things.
+    keywords: HashMap<u32, Vec<u32>>,
+    form_lists: HashMap<u32, Vec<u32>>,
     arrows: HashMap<u32, Ammo>,
     flights: HashMap<u32, (Flight, String)>,
     people_lists: HashMap<u32, LeveledList>,
@@ -322,6 +333,7 @@ impl Plugin for ThingsPlugin {
             .add_message::<ObjectiveNotice>()
             .add_message::<PlayerMoved>()
             .add_message::<ScriptMoved>()
+            .add_message::<WantsTrade>()
             .add_plugins((BagPlugin, PicksPlugin))
             .add_saved(
                 "things",
@@ -337,7 +349,7 @@ impl Plugin for ThingsPlugin {
                         follow_scripts,
                         spend_arrows,
                         weigh.run_if(resource_changed::<Holders>),
-                        (drops::fall, drops::show).chain(),
+                        (drops::fall, drops::show, shop::trade).chain(),
                         mark,
                         keep_taken_away,
                         look,
@@ -364,6 +376,12 @@ fn number(record: &ArchivedRecordData, tag: &[u8; 4]) -> Option<u32> {
 }
 
 /// The converted model of a record.
+/// The forms that stand one after the other in a field.
+fn forms_in(data: &[u8]) -> Vec<u32> {
+    let forms = data.as_chunks::<4>().0.iter();
+    forms.map(|form| u32::from_le_bytes(*form)).collect()
+}
+
 /// The model of a thing that lies somewhere. Clothes have one of their own for it.
 fn ground_model(record: &ArchivedRecordData) -> Option<String> {
     let clothes = || fields(record).find(|(tag, _)| *tag == b"MOD2");
@@ -425,6 +443,9 @@ impl Things {
                     things
                         .looks
                         .insert(id, (ground_model(record), bounds(record)));
+                    let words = fields(record).filter(|(tag, _)| *tag == b"KWDA");
+                    let words = words.flat_map(|(_, data)| forms_in(data)).collect();
+                    things.keywords.insert(id, words);
                 }
             })?;
         }
@@ -525,6 +546,13 @@ impl Things {
         })?;
         each("FACT", &mut |id, record| {
             things.factions.insert(id, Faction::read(fields(record)));
+            let shop = Shop::read(fields(record));
+            things.shops.extend(shop.map(|shop| (id, shop)));
+        })?;
+        each("FLST", &mut |id, record| {
+            let forms = fields(record).filter(|(tag, _)| *tag == b"LNAM");
+            let forms = forms.flat_map(|(_, data)| forms_in(data)).collect();
+            things.form_lists.insert(id, forms);
         })?;
         each("CLAS", &mut |id, record| {
             let data = fields(record).find(|(tag, _)| *tag == b"DATA");
