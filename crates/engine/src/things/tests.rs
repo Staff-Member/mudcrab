@@ -420,6 +420,20 @@ fn a_chest_keeps_what_is_left_and_what_is_put_in() {
 }
 
 #[test]
+fn a_gift_of_a_script_counts_once_wherever_it_is_taken_over() {
+    let mut world = World::new();
+    world.insert_resource(things());
+    world.init_resource::<Holders>();
+    world.init_resource::<Messages<ScriptMoved>>();
+    let gift = ItemsMoved::between(None, Some(PLAYER_REFERENCE), SWORD, 1);
+    world.write_message(ScriptMoved(gift));
+    for _ in 0..2 {
+        world.run_system_cached(follow_scripts).unwrap();
+        assert_eq!(world.resource::<Holders>().player.count(SWORD), 1);
+    }
+}
+
+#[test]
 fn scripts_and_the_player_move_the_same_things() {
     let (mut game, _) = Game::before(2);
     let give = |game: &mut Game, from, to, item, count| {

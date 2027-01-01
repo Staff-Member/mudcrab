@@ -549,7 +549,29 @@ fn preserve(file: &Path, plugins: &[String], checks: &[(&str, Read)]) -> std::io
     }
     let staged = file.with_extension("bak.new");
     stage(&staged, &bytes)?;
-    fs::rename(staged, file.with_extension("bak"))
+    // The copy is as old as the game in it, or it would pass for the newest one.
+    let saved = fs::metadata(file)?.modified()?;
+    fs::File::options()
+        .write(true)
+        .open(&staged)?
+        .set_modified(saved)?;
+    fs::rename(staged, file.with_extension("bak"))?;
+    keep_names(file)
+}
+
+/// Makes the new names in the folder of a file last through a power cut.
+#[cfg(unix)]
+fn keep_names(file: &Path) -> std::io::Result<()> {
+    match file.parent() {
+        Some(folder) => fs::File::open(folder)?.sync_all(),
+        None => Ok(()),
+    }
+}
+
+/// Windows cannot sync a folder.
+#[cfg(not(unix))]
+fn keep_names(_: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Both replacements happen beside their destinations, backup first.

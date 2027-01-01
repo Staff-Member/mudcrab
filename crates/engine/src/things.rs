@@ -1689,12 +1689,17 @@ fn weigh(
 
 /// STAND-IN(#563): what scripts give to or take from people other than the player is only known to
 /// the scripts.
-fn follow_scripts(
+///
+/// Each message is taken out, so this can run wherever the things have to be counted right.
+pub(crate) fn follow_scripts(
     things: Res<Things>,
     mut holders: ResMut<Holders>,
-    mut moved: MessageReader<ScriptMoved>,
+    mut moved: ResMut<Messages<ScriptMoved>>,
 ) {
-    for ScriptMoved(moved) in moved.read() {
+    if moved.is_empty() {
+        return;
+    }
+    for ScriptMoved(moved) in moved.drain() {
         // A script can also name a thing that lies somewhere.
         let lies = things.placed.get(&moved.item);
         let form = lies.map_or(moved.item, |lies| lies.base);
