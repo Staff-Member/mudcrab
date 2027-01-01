@@ -15,6 +15,8 @@ const USE_BASE_DATA: u16 = 0x0080;
 /// `ACBS` template flags: the factions and the temper come from the template.
 const USE_FACTIONS: u16 = 0x0004;
 const USE_TEMPER: u16 = 0x0010;
+/// `ACBS` template flag: the spells come from the template.
+const USE_SPELLS: u16 = 0x0008;
 /// `ACBS` flag: the level is a multiple of the player's.
 const PLAYER_LEVEL_TIMES: u32 = 0x80;
 
@@ -28,6 +30,7 @@ pub struct Person {
     /// A list that only the dead have.
     pub death_list: Option<u32>,
     factions: Vec<u32>,
+    spells: Vec<u32>,
     /// The color of the skin.
     skin: Option<[f32; 3]>,
     /// The field that says how ready for a fight somebody is.
@@ -91,6 +94,7 @@ impl Person {
                     person.own = three(data, [36, 38, 40]).zip(skills);
                 }
                 b"SNAM" => person.factions.extend(long(data, 0)),
+                b"SPLO" => person.spells.extend(long(data, 0)),
                 b"QNAM" => {
                     let color = [0, 4, 8].map(|at| long(data, at).map(f32::from_bits));
                     if let [Some(red), Some(green), Some(blue)] = color {
@@ -187,6 +191,13 @@ pub fn temper(world: &impl World, id: u32) -> &[u8] {
     let giver = giver(world, id, USE_TEMPER, pick(world, id));
     // silent-ok: as above.
     world.person(giver).map_or(&[], |person| &person.temper[..])
+}
+
+/// The spells and abilities that somebody has besides those of their race.
+pub fn spells(world: &impl World, id: u32) -> &[u32] {
+    let giver = giver(world, id, USE_SPELLS, pick(world, id));
+    // silent-ok: as above.
+    world.person(giver).map_or(&[], |person| &person.spells[..])
 }
 
 /// The record of how somebody fights. It comes with their temper.

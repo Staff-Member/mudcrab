@@ -231,6 +231,26 @@ mod tests {
         assert_eq!(cost(spell(1, 2)).0, 0.0, "a power costs nothing");
     }
 
+    /// What the game stores for its own spells of one effect.
+    #[test]
+    fn the_costs_are_those_of_the_game() {
+        let rules = Rules::default();
+        for (base, magnitude, seconds, lasts, cost) in [
+            (1.2, 25.0, 0, false, 41.0),    // Firebolt
+            (1.5, 8.0, 0, true, 14.0),      // Flames
+            (1.0, 10.0, 0, true, 12.0),     // Healing
+            (0.25, 40.0, 60, false, 103.0), // Oakflesh
+        ] {
+            let effect = Effect {
+                kind: 0,
+                magnitude,
+                area: 0,
+                seconds,
+            };
+            assert_eq!(rules.effect_cost(base, &effect, lasts).floor(), cost);
+        }
+    }
+
     #[test]
     fn practice_makes_it_cheaper() {
         let rules = Rules::default();

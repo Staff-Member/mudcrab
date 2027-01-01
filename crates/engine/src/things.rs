@@ -46,19 +46,20 @@ use combat_rules::{
 };
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use inventory_rules::{
-    book::Book,
+    book::{Book, Teaches},
     container::Container,
     effect::{Change, MagicEffect},
     inventory::Inventory,
     item::{Item, Kind, Strength},
     person::{self, Person},
     plant::Plant,
+    spell::{self, Spell},
     worn::Worn,
 };
 use serde::{Deserialize, Serialize};
 use shared::{leveled::LeveledList, records::ArchivedRecordData};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::Path,
 };
 use world_data::tables::WorldTables;
@@ -114,7 +115,8 @@ fn level_name(level: u8) -> &'static str {
 
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 44] = [
+const WORDS: [(&str, &str); 45] = [
+    ("sSpellAdded", "New Spell Learned"),
     ("sOutOfLockpicks", "You are out of lockpicks."),
     ("sSneakHidden", "HIDDEN"),
     ("sSneakDetected", "DETECTED"),
@@ -185,6 +187,9 @@ pub struct Things {
     plants: HashMap<u32, Plant>,
     books: HashMap<u32, Book>,
     magic: HashMap<u32, MagicEffect>,
+    spells: HashMap<u32, Spell>,
+    /// What a race gives to all of its people.
+    gifts: HashMap<u32, Vec<u32>>,
     factions: HashMap<u32, Faction>,
     arrows: HashMap<u32, Ammo>,
     flights: HashMap<u32, (Flight, String)>,
@@ -238,6 +243,8 @@ pub struct Holders {
     read: HashSet<u32>,
     /// The references whose locks were opened.
     unlocked: HashSet<u32>,
+    /// The spells that the player learned from books.
+    learned: BTreeSet<u32>,
 }
 
 /// What the player took or put away, for the scripts.
@@ -432,6 +439,9 @@ impl Things {
         each("MGEF", &mut |id, record| {
             things.magic.insert(id, MagicEffect::read(fields(record)));
         })?;
+        each("SPEL", &mut |id, record| {
+            things.spells.insert(id, Spell::read(fields(record)));
+        })?;
         each("BOOK", &mut |id, record| {
             things.books.insert(id, Book::read(fields(record)));
         })?;
@@ -469,6 +479,10 @@ impl Things {
                 }
             }
             things.attacks.insert(id, attacks);
+            let gifts = fields(record).filter(|(tag, _)| *tag == b"SPLO");
+            let gifts = gifts.filter_map(|(_, data)| data.first_chunk());
+            let gifts = gifts.map(|form| u32::from_le_bytes(*form)).collect();
+            things.gifts.insert(id, gifts);
         })?;
         each("FACT", &mut |id, record| {
             things.factions.insert(id, Faction::read(fields(record)));
@@ -811,6 +825,56 @@ impl Things {
             .iter()
             .rfind(|(_, weight)| *weight > 0.0)
             .map(|(attack, _)| *attack)
+    }
+
+    /// The name of the spell that a book teaches, if the player does not know it yet. They know it
+    /// from now on, and the book is used up.
+    fn learn(&self, holders: &mut Holders, book: u32) -> Option<&str> {
+        let Some(Teaches::Spell(spell)) = self.books.get(&book)?.teaches else {
+            return None;
+        };
+        let name = &self.spells.get(&spell)?.name;
+        let learned = holders.learned.iter().copied();
+        if self.castable(PLAYER, learned).contains(&spell) {
+            return None;
+        }
+        holders.learned.insert(spell);
+        Some(name)
+    }
+
+    /// The spells that somebody can cast, in the order of their names. `learned` are those that they
+    /// read in books.
+    pub fn castable(&self, base: u32, learned: impl IntoIterator<Item = u32>) -> Vec<u32> {
+        let race = person::stats(self, base).and_then(|stats| stats.race);
+        let gifts = race.and_then(|race| self.gifts.get(&race));
+        let own = person::spells(self, base).iter().copied();
+        let all = own
+            .chain(gifts.into_iter().flatten().copied())
+            .chain(learned);
+        let named = all.filter_map(|form| {
+            let spell = self.spells.get(&form)?;
+            let is_cast = matches!(spell.kind, spell::Kind::Spell | spell::Kind::Power(_));
+            (is_cast && !spell.name.is_empty()).then_some((&spell.name, form))
+        });
+        let named: BTreeSet<_> = named.collect();
+        named.into_iter().map(|(_, form)| form).collect()
+    }
+
+    /// What a spell costs somebody with these skills, as their magicka counts it.
+    pub fn spell_cost(&self, form: u32, base: u32) -> Option<f32> {
+        let rules = spell::Rules::default();
+        let (cost, skill) = self
+            .spells
+            .get(&form)?
+            .cost(|kind| self.magic.get(&kind), &rules);
+        let Some(skill) = skill else {
+            return Some(cost);
+        };
+        let (skills, _) = self.fight_skills(base)?;
+        let at = skill
+            .checked_sub(6)
+            .and_then(|at| usize::try_from(at).ok())?;
+        Some(rules.with_skill(cost, *skills.get(at)?, base == PLAYER))
     }
 
     /// How somebody fights. Whoever has no style of their own has the default one of the game.

@@ -458,6 +458,28 @@ fn a_lockpick_lets_the_player_try_the_lock() {
 }
 
 #[test]
+fn a_book_teaches_its_spell_once() {
+    const TOME: u32 = 0x70;
+    const FIRE: u32 = 0x71;
+    let mut things = Things::two_people(0x80, 0);
+    let data = [4u32, FIRE].map(u32::to_le_bytes).concat();
+    let book: [(&[u8], &[u8]); 1] = [(b"DATA", &data)];
+    things.books.insert(TOME, Book::read(book));
+    let spell = Spell {
+        name: "Firebolt".into(),
+        ..Spell::default()
+    };
+    things.spells.insert(FIRE, spell);
+    let mut holders = Holders::default();
+    let castable = |holders: &Holders| things.castable(PLAYER, holders.learned.iter().copied());
+    assert!(castable(&holders).is_empty());
+    assert_eq!(things.learn(&mut holders, TOME), Some("Firebolt"));
+    assert_eq!(castable(&holders), [FIRE]);
+    assert_eq!(things.learn(&mut holders, TOME), None);
+    assert_eq!(things.spell_cost(FIRE, PLAYER), Some(0.0));
+}
+
+#[test]
 fn a_record_names_its_converted_model() {
     let named = |path: &str| {
         let data = blob(&[(b"MODL", format!("{path}\0").into_bytes())]);

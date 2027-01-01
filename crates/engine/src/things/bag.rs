@@ -13,6 +13,7 @@ use super::{
 use crate::{
     console::ConsoleState,
     interface::Pointer,
+    objectives::ObjectiveNotice,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     physics::PlayerInput,
     settings_ui::SettingsMenuState,
@@ -203,6 +204,7 @@ fn keys(
     (console, menu): (Option<Res<ConsoleState>>, Option<Res<SettingsMenuState>>),
     mut vitals: Option<ResMut<Vitals>>,
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
+    mut notices: MessageWriter<ObjectiveNotice>,
     mut pages: ResMut<Pages>,
 ) {
     let turned = pointer.turned();
@@ -266,7 +268,15 @@ fn keys(
                 return;
             };
             if shows.container.is_none() {
-                if things.books.contains_key(&stack.form) {
+                if let Some(spell) = things.learn(&mut holders, stack.form) {
+                    let words = format!("{}: {spell}", things.word("sSpellAdded"));
+                    notices.write(ObjectiveNotice::words(words));
+                    holders.player.take(stack.form, 1, stack.owner);
+                    let gone = ItemsMoved::between(Some(PLAYER_REFERENCE), None, stack.form, 1);
+                    moved.write(PlayerMoved(gone));
+                    let left = view.stacks.len() - usize::from(stack.count <= 1);
+                    next.2 = marked.min(left.saturating_sub(1));
+                } else if things.books.contains_key(&stack.form) {
                     pages.open(&things, &mut holders, stack.form, None);
                 } else if let Some((item, changes)) = things
                     .item(stack.form)
