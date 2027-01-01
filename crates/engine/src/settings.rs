@@ -65,6 +65,8 @@ pub struct RenderingSettings {
     /// Both apply on the next start.
     pub distant_grass_radius: i32,
     pub detailed_ground_radius: i32,
+    /// See [`EngineConfig::real_cities`]. Applies on the next start.
+    pub real_cities: bool,
     pub point_lights: bool,
     pub point_light_budget: usize,
     pub point_light_shadows: bool,
@@ -176,6 +178,7 @@ impl Default for RenderingSettings {
             grass_radius: config.grass_radius,
             distant_grass_radius: config.distant_grass_radius,
             detailed_ground_radius: config.detailed_ground_radius,
+            real_cities: config.real_cities,
             // Retail lights every placed LIGH reference and has no INI key to turn them off (#955).
             point_lights: config.lights,
             point_light_budget: crate::lights::ENABLED_LIGHT_BUDGET,
@@ -392,6 +395,7 @@ pub static SETTING_SPECS: &[SettingSpec] = &[
     number!(Graphics, "Distance (applies on next start)", "Distant grass (cells, 0 is Skyrim's)", distant_grass_radius; 0.0, 8.0, 1.0)
         .when(|s| s.grass),
     number!(Graphics, "Distance (applies on next start)", "Detailed ground (cells, 0 is Skyrim's)", detailed_ground_radius; 0.0, 8.0, 1.0),
+    toggle!("Distance (applies on next start)", "Real Whiterun from outside", real_cities),
     toggle!("Sun and ambient light", "Sun lighting", sun),
     number!(Graphics, "Sun and ambient light", "Sun illuminance (lux)", sun_illuminance; 0.0, 100_000.0, 1000.0)
         .when(|s| s.sun),
@@ -751,6 +755,7 @@ impl RenderingSettings {
         self.grass_radius = config.grass_radius;
         self.distant_grass_radius = config.distant_grass_radius;
         self.detailed_ground_radius = config.detailed_ground_radius;
+        self.real_cities = config.real_cities;
         self.color_grade = config.color_grade.index();
         self.visual_preset =
             usize::from(config.visual_preset == crate::color_pipeline::SceneVisualPreset::CoolGray);
@@ -831,6 +836,7 @@ impl RenderingSettings {
                 "--detailed-ground-radius" => {
                     self.detailed_ground_radius = source.detailed_ground_radius;
                 }
+                "--real-cities" | "--no-real-cities" => self.real_cities = source.real_cities,
                 "--lights" | "--no-lights" => self.point_lights = source.point_lights,
                 "ini:fov" => self.horizontal_fov_degrees = source.horizontal_fov_degrees,
                 "--stream-radius" => {
@@ -1251,6 +1257,7 @@ pub(crate) fn prepare_settings_at(
     config.detailed_ground_radius = settings
         .detailed_ground_radius
         .clamp(*cells.start(), *cells.end());
+    config.real_cities = settings.real_cities;
     config.grass_disabled_by_terrain = false;
     config.disable_grass_outside_explicit_terrain();
     config.discard_inactive_grass_imports();
@@ -2198,7 +2205,13 @@ mod tests {
     /// Menu radius changes keep the existing grass fade inside the newly generated ring.
     #[test]
     fn g3_interactive_radius_updates_grass_fade_with_its_generated_ring() {
-        let arguments = ["--grass", "--stream-radius", "3", "--distant-grass-radius", "0"];
+        let arguments = [
+            "--grass",
+            "--stream-radius",
+            "3",
+            "--distant-grass-radius",
+            "0",
+        ];
         let mut config = launch(&arguments.map(String::from));
         let (start, end) = config.effective_grass_fade();
         let (settings, file) = prepare_settings_at(&mut config, None);

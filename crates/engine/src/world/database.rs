@@ -1,3 +1,5 @@
+mod city;
+
 use bevy::prelude::{IVec2, Resource};
 use color_eyre::{Result, eyre::WrapErr};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
@@ -220,6 +222,7 @@ pub struct WorldDatabase {
     lod_worker_stopped: Arc<AtomicBool>,
     lod_tree_disconnect_warned: AtomicBool,
     source: (std::path::PathBuf, WorldDatabaseFeatures),
+    real_cities: Arc<AtomicBool>,
 }
 
 /// A water's above-water fog, read from its WATR `DNAM` in the record bytes (`waters.data`), so it
@@ -919,6 +922,7 @@ impl WorldDatabase {
                 lod_worker_stopped: Arc::new(AtomicBool::new(true)),
                 lod_tree_disconnect_warned: AtomicBool::new(false),
                 source: Default::default(),
+                real_cities: Arc::default(),
             },
             request_rx,
             response_tx,
@@ -950,6 +954,7 @@ impl WorldDatabase {
                 lod_worker_stopped: Arc::new(AtomicBool::new(true)),
                 lod_tree_disconnect_warned: AtomicBool::new(false),
                 source: Default::default(),
+                real_cities: Arc::default(),
             },
             request_rx,
             lod_object_tx,
@@ -981,6 +986,7 @@ impl WorldDatabase {
                 lod_worker_stopped: Arc::new(AtomicBool::new(true)),
                 lod_tree_disconnect_warned: AtomicBool::new(false),
                 source: Default::default(),
+                real_cities: Arc::default(),
             },
             request_rx,
             lod_tree_tx,
@@ -1007,6 +1013,8 @@ impl WorldDatabase {
         let path = path.to_owned();
         let lod_path = path.clone();
         let source = (path.clone(), features);
+        let real_cities = Arc::new(AtomicBool::new(false));
+        let worker_cities = real_cities.clone();
         let (request_tx, request_rx) = bounded(128);
         let (lod_request_tx, lod_request_rx) = bounded(128);
         // Responses must not block shutdown if the main world stops polling.
@@ -1030,6 +1038,7 @@ impl WorldDatabase {
                     worker_lod_response_tx,
                     worker_lod_object_tx,
                     worker_lod_tree_tx,
+                    worker_cities,
                 );
                 stopped.store(true, Ordering::Release);
             })
@@ -1070,7 +1079,13 @@ impl WorldDatabase {
             lod_worker_stopped,
             lod_tree_disconnect_warned: AtomicBool::new(false),
             source,
+            real_cities,
         })
+    }
+
+    /// Whether the cells around a walled city hold its real buildings. It starts off.
+    pub(crate) fn show_real_cities(&self, show: bool) {
+        self.real_cities.store(show, Ordering::Relaxed);
     }
 
     /// A read of every exterior placement whose model lies in `folder`, and of the finest distant
@@ -1440,6 +1455,7 @@ fn worker(
     lod_responses: Sender<LodChunkResponse>,
     lod_object_responses: Sender<LodObjectResponse>,
     lod_tree_responses: Sender<LodTreeResponse>,
+    real_cities: Arc<AtomicBool>,
 ) {
     // Which optional tables and columns this database has does not change while it is open, so
     // the reference query is built once for the connection. If the database cannot be opened or
@@ -1461,6 +1477,15 @@ fn worker(
             None
         }
     };
+    let cities = match setup.as_ref().map(|(connection, _)| city::read(connection)) {
+        Ok(Ok(cities)) => cities,
+        Ok(Err(error)) => {
+            bevy::log::warn!("the cities keep their stand-ins outside: {error:#}");
+            HashMap::new()
+        }
+        // Every request reports this error.
+        Err(_) => HashMap::new(),
+    };
     while let Ok(request) = requests.recv() {
         match request {
             DatabaseRequest::Shutdown => break,
@@ -1472,7 +1497,7 @@ fn worker(
                 let queue_wait_micros = elapsed_micros(queued_at);
                 let started = Instant::now();
                 let mut no_cell_record = false;
-                let loaded = match (&areas, &mut setup) {
+                let mut load = |key| match (&areas, &mut setup) {
                     (Some(areas), setup) => {
                         areas.cell(features, generation, key).or_else(|error| {
                             let (connection, query) = after_damage(error, setup, key)?;
@@ -1484,6 +1509,12 @@ fn worker(
                     }
                     (None, Err(error)) => Err(color_eyre::eyre::eyre!(error.clone())),
                 };
+                let mut loaded = load(key);
+                if real_cities.load(Ordering::Relaxed)
+                    && let Ok(payload) = &mut loaded
+                {
+                    city::show(payload, &cities, load);
+                }
                 let result = loaded.map_err(|error| {
                     no_cell_record = error.downcast_ref::<NoExteriorCell>().is_some();
                     format!("{error:#}")
@@ -2720,6 +2751,7 @@ pub(crate) mod tests {
                 unbounded().0,
                 unbounded().0,
                 unbounded().0,
+                Arc::default(),
             );
         });
         let diagnostics = app.world().resource::<RecentLogs>().snapshot();
@@ -4421,6 +4453,7 @@ pub(crate) mod tests {
             lod_response_tx,
             unbounded().0,
             unbounded().0,
+            Arc::default(),
         );
 
         let responses: Vec<DatabaseResponse> = response_rx.try_iter().collect();
@@ -4475,6 +4508,7 @@ pub(crate) mod tests {
             unbounded().0,
             unbounded().0,
             unbounded().0,
+            Arc::default(),
         );
 
         let responses: Vec<DatabaseResponse> = response_rx.try_iter().collect();
@@ -4514,6 +4548,7 @@ pub(crate) mod tests {
             lod_response_tx,
             unbounded().0,
             unbounded().0,
+            Arc::default(),
         );
 
         let response = lod_response_rx.try_recv().unwrap();
@@ -4555,6 +4590,7 @@ pub(crate) mod tests {
             lod_response_tx,
             object_tx,
             unbounded().0,
+            Arc::default(),
         );
 
         let with_chunks = object_rx.try_recv().unwrap();
@@ -4650,6 +4686,7 @@ pub(crate) mod tests {
             lod_response_tx,
             object_tx,
             tree_tx,
+            Arc::default(),
         );
 
         let with_chunks = tree_rx.try_recv().unwrap();
@@ -5657,6 +5694,7 @@ pub(crate) mod tests {
                     lod_tx,
                     lod_obj_tx,
                     lod_tree_tx,
+                    Arc::default(),
                 );
                 cell_stopped_flag.store(true, Ordering::Release);
             })
@@ -5674,6 +5712,7 @@ pub(crate) mod tests {
             lod_worker_stopped: Arc::new(AtomicBool::new(true)),
             lod_tree_disconnect_warned: AtomicBool::new(false),
             source: Default::default(),
+            real_cities: Arc::default(),
         };
 
         isolated

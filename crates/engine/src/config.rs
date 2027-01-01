@@ -631,6 +631,8 @@ pub struct EngineConfig {
     /// Cells around the camera with grass, thinning out from Skyrim's fade start on. 0 restores
     /// Skyrim's own distance.
     pub distant_grass_radius: i32,
+    /// Show the real buildings of Whiterun from outside its walls. Skyrim shows rough stand-ins.
+    pub real_cities: bool,
     /// Species batches admitted to the renderer each frame. Zero is unlimited.
     pub grass_uploads_per_frame: usize,
     pub grass_density_multiplier: f32,
@@ -972,6 +974,7 @@ impl Default for EngineConfig {
             grass_radius: grass.cell_radius,
             detailed_ground_radius: 4,
             distant_grass_radius: 4,
+            real_cities: true,
             grass_uploads_per_frame: 64,
             grass_density_multiplier: 1.0,
             grass_min_spacing: grass.min_grass_size as f32,
@@ -1136,6 +1139,7 @@ Grass (enabled by default with a valid cache):
                                        0 is Skyrim's own: the loaded cells only
   --distant-grass-radius <cells>       thin the grass out to this cell (default: 4, maximum: 8);
                                        0 is Skyrim's own distance
+  --no-real-cities                     show Skyrim's rough stand-ins for Whiterun from outside
   --grass                              force authored grass on for this session
   --no-grass                           force grass off for this session (last switch wins)
   --grass-tuning <path>                hot-reload appearance TOML (or MUDCRAB_GRASS_TUNING)
@@ -1940,6 +1944,8 @@ impl EngineConfig {
                     config.detailed_ground_radius =
                         detail_radius("--detailed-ground-radius", args.next())?;
                 }
+                "--real-cities" => config.real_cities = true,
+                "--no-real-cities" => config.real_cities = false,
                 "--distant-grass-radius" => {
                     config.distant_grass_radius =
                         detail_radius("--distant-grass-radius", args.next())?;

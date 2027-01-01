@@ -13,8 +13,8 @@ use super::{
 };
 use crate::{
     config::EngineConfig,
-    grass::GrassTerrain,
     fade_in::{GroundArriving, Leaving, ground_arriving},
+    grass::GrassTerrain,
     render::{TerrainExtension, TerrainMaterial},
     swap_bridge::{SwapPrepared, SwapSurface, SwapWaiting},
     visual_profile::VisualProfile,
@@ -77,9 +77,7 @@ impl FarGround {
     pub(super) fn arriving(&self) -> impl Iterator<Item = IVec2> {
         self.cells
             .iter()
-            .filter(|(cell, state)| {
-                matches!(state, Cell::Drawn(..)) && !self.solid.contains(*cell)
-            })
+            .filter(|(cell, state)| matches!(state, Cell::Drawn(..)) && !self.solid.contains(*cell))
             .map(|(&cell, _)| cell)
     }
 
@@ -119,7 +117,10 @@ fn build(terrain: &TerrainSnapshot, grass: bool) -> Built {
         build_terrain_quadrant_mesh(terrain, 2)?,
         build_terrain_quadrant_mesh(terrain, 3)?,
     ];
-    Ok((quarters, grass.then(|| GrassTerrain::from_snapshot(terrain))))
+    Ok((
+        quarters,
+        grass.then(|| GrassTerrain::from_snapshot(terrain)),
+    ))
 }
 
 type Parts<'w, 's> = Query<
@@ -367,7 +368,11 @@ mod tests {
         let cells = ring(center, 2, 4);
         assert_eq!(cells.len(), 9 * 9 - 5 * 5);
         assert_eq!(distance(cells[0], center), 3);
-        assert!(cells.iter().all(|&cell| (3..=4).contains(&distance(cell, center))));
+        assert!(
+            cells
+                .iter()
+                .all(|&cell| (3..=4).contains(&distance(cell, center)))
+        );
         assert!(ring(center, 4, 4).is_empty());
     }
 }

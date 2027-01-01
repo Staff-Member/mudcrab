@@ -7,8 +7,8 @@ use crate::{
     config::{
         EngineConfig, LOD_LAND_DROP_AMOUNT, LodFadeSettings, TerrainBlock, TerrainLodDistances,
     },
-    profiling::ProfilingState,
     fade_in::{Arriving, GroundArriving},
+    profiling::ProfilingState,
     render::{WATER_LAYER, WaterMaterial, WaterReflectionTexture},
     retail_lighting::LightUnits,
     swap_bridge::{SwapDrawn, SwapPrepared, SwapWaiting},
@@ -1227,7 +1227,9 @@ impl LodWaterMaterials<'_, '_> {
             }
         }
         // Equal counts go to one fixed type, so the colour does not change between runs.
-        let (kind, _) = counts.into_iter().max_by_key(|(kind, count)| (*count, *kind))?;
+        let (kind, _) = counts
+            .into_iter()
+            .max_by_key(|(kind, count)| (*count, *kind))?;
         kind
     }
 
@@ -3621,16 +3623,15 @@ impl TerrainOverlapInputs<'_, '_> {
                     ready && waiting && prepared && !drawn && !latched.contains(&entity)
                 };
             let any_unadmitted_waiting_prepared = culled == CulledPatches::LowerWhenPrepared
-                && (quadrant_patches
-                    .iter()
-                    .any(|(entity, _, ready, waiting, prepared, drawn, _)| {
+                && (quadrant_patches.iter().any(
+                    |(entity, _, ready, waiting, prepared, drawn, _)| {
                         needs_visibility_check(entity, ready, waiting, prepared, drawn)
-                    })
-                    || merged_patches.iter().any(
-                        |(entity, _, ready, waiting, prepared, drawn)| {
-                            needs_visibility_check(entity, ready, waiting, prepared, drawn)
-                        },
-                    ));
+                    },
+                ) || merged_patches.iter().any(
+                    |(entity, _, ready, waiting, prepared, drawn)| {
+                        needs_visibility_check(entity, ready, waiting, prepared, drawn)
+                    },
+                ));
             let visible_entities: Option<HashSet<Entity>> = any_unadmitted_waiting_prepared
                 .then(|| {
                     camera_entry

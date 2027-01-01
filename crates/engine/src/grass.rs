@@ -261,10 +261,10 @@ impl Plugin for GrassPlugin {
         }
         let fade = GrassFade::of(config);
         app.insert_resource(fade)
-        .init_resource::<GrassState>()
-        .init_resource::<GrassMetrics>()
-        .add_systems(PostUpdate, stream_grass.in_set(GrassStreaming))
-        .add_plugins(GrassRenderPlugin);
+            .init_resource::<GrassState>()
+            .init_resource::<GrassMetrics>()
+            .add_systems(PostUpdate, stream_grass.in_set(GrassStreaming))
+            .add_plugins(GrassRenderPlugin);
     }
 }
 
@@ -512,7 +512,10 @@ fn stream_grass(
             // The same ground under another root: the grass stays and only changes its parent.
             if let Some((root, _)) = desired.get(&id)
                 && state.pool.contains_key(&id)
-                && attached.entities.iter().all(|&entity| planted.contains(entity))
+                && attached
+                    .entities
+                    .iter()
+                    .all(|&entity| planted.contains(entity))
             {
                 for &entity in &attached.entities {
                     commands.entity(entity).insert(ChildOf(*root));
