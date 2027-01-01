@@ -1739,7 +1739,10 @@ fn use_thing(
         return;
     }
     if things.beds.contains_key(&lies.base) {
-        if lies.owner.is_some_and(|owner| owner != PLAYER_BASE) {
+        if lies
+            .owner
+            .is_some_and(|owner| owner != crate::vitals::PLAYER_BASE)
+        {
             notices.write(say(things.word("sNoSleepInOwnedBed").to_owned()));
         } else {
             sleeps.write(GoesToBed);
