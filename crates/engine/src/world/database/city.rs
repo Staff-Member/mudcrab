@@ -6,12 +6,15 @@
 //! gate keeps its loading screen.
 
 use super::{
-    CellKey, CellPayload, CellReader, LargeReferenceRows, NoExteriorCell, ReferenceRow,
+    CellKey, CellPayload, LargeReferenceRows, NoExteriorCell, ReferenceRow,
     large_reference_in_bucket,
 };
 use color_eyre::Result;
-use rusqlite::{Connection, OptionalExtension as _};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use world_data::{
+    cells::Cells,
+    tables::{Result as TableResult, WorldTables},
+};
 
 /// The city worlds that were compared with the world around them, and the folder that holds the
 /// stand-ins. Only names with `LOD` in them are stand-ins.
@@ -33,42 +36,35 @@ const GATE_STEP: [f32; 3] = [2.0, 0.7, 1.0];
 /// The city inside each world, with the folder of its stand-ins.
 pub(super) type Cities = HashMap<u32, (u32, &'static str)>;
 
-fn read(connection: &Connection) -> Result<Cities> {
-    let known: bool = connection.query_row(
-        "SELECT COUNT(*)=3 FROM pragma_table_info('worldspaces') \
-         WHERE name IN ('id','editor_id','parent_world')",
-        [],
-        |row| row.get(0),
-    )?;
+fn read(tables: &WorldTables) -> TableResult<Cities> {
     let mut cities = Cities::new();
     // The small databases of some tests have no worlds.
-    if !known {
+    let Some(worlds) = tables
+        .optional("worldspaces")
+        .filter(|worlds| worlds.has_column("editor_id") && worlds.has_column("parent_world"))
+    else {
         return Ok(cities);
-    }
-    for (name, folder) in CITIES {
-        let city = connection
-            .query_row(
-                "SELECT parent_world,id FROM worldspaces \
-                 WHERE editor_id=?1 AND parent_world IS NOT NULL",
-                [name],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        if let Some((outside, city)) = city {
-            cities.insert(outside, (city, folder));
+    };
+    for row in worlds.rows() {
+        let name: Option<&str> = row.get("editor_id")?;
+        let Some(&(_, folder)) = CITIES.iter().find(|(city, _)| name == Some(*city)) else {
+            continue;
+        };
+        if let Some(outside) = row.get("parent_world")? {
+            cities.insert(outside, (row.get("id")?, folder));
         }
     }
     Ok(cities)
 }
 
-/// The cities of a database, or none when it cannot say.
-pub(super) fn read_or_none(connection: std::result::Result<&Connection, &str>) -> Cities {
-    // silent-ok: every cell request reports a database that does not open.
-    let Ok(connection) = connection else {
+/// The cities of a world, or none when it cannot say.
+pub(super) fn read_or_none(tables: std::result::Result<&WorldTables, &str>) -> Cities {
+    // silent-ok: every cell request reports files that do not open.
+    let Ok(tables) = tables else {
         return Cities::new();
     };
-    read(connection).unwrap_or_else(|error| {
-        bevy::log::warn!("the cities keep their stand-ins outside: {error:#}");
+    read(tables).unwrap_or_else(|error| {
+        bevy::log::warn!("the cities keep their stand-ins outside: {error}");
         Cities::new()
     })
 }
@@ -102,7 +98,7 @@ fn square(key: CellKey, cities: &Cities) -> Option<Square> {
 }
 
 /// Puts the real city into an outside cell, in place of its stand-ins.
-pub(super) fn show(outside: &mut CellPayload, cities: &Cities, reader: &mut CellReader) {
+pub(super) fn show(outside: &mut CellPayload, cities: &Cities, reader: &mut Cells) {
     let Some(square) = square(outside.key, cities) else {
         return;
     };
@@ -129,7 +125,7 @@ pub(super) fn large_references(
     key: CellKey,
     omissions: usize,
     cities: &Cities,
-    reader: &mut CellReader,
+    reader: &mut Cells,
 ) -> Result<LargeReferenceRows> {
     let own = reader.large_references(key, omissions)?;
     let (Some(square), CellKey::Exterior { grid_x, grid_y, .. }) = (square(key, cities), key)
@@ -165,21 +161,17 @@ pub(super) fn large_references(
 /// [`large_references`] of every outside cell that a city changes. A cell can end up with none.
 pub(super) fn all_large_references(
     cities: &Cities,
-    reader: &mut CellReader,
+    tables: &WorldTables,
+    reader: &mut Cells,
 ) -> Vec<(CellKey, Vec<ReferenceRow>)> {
     let mut changed = Vec::new();
     for (&outside, &(city, _)) in cities {
-        let squares = match reader
-            .connection()
-            .map(|connection| squares_of(connection, city))
-        {
-            Ok(Ok(squares)) => squares,
-            Ok(Err(error)) => {
-                bevy::log::warn!("the city {city:08X} has no list of squares: {error:#}");
+        let squares = match squares_of(tables, city) {
+            Ok(squares) => squares,
+            Err(error) => {
+                bevy::log::warn!("the city {city:08X} has no list of squares: {error}");
                 continue;
             }
-            // silent-ok: every cell request reports a database that does not open.
-            Err(_) => continue,
         };
         for (grid_x, grid_y) in squares {
             let key = CellKey::Exterior {
@@ -203,14 +195,13 @@ pub(super) fn all_large_references(
     changed
 }
 
-fn squares_of(connection: &Connection, city: u32) -> Result<Vec<(i32, i32)>> {
-    let squares = connection
-        .prepare(
-            "SELECT DISTINCT grid_x,grid_y FROM cells
-             WHERE worldspace_id=?1 AND grid_x IS NOT NULL AND grid_y IS NOT NULL",
-        )?
-        .query_map([city], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
+fn squares_of(tables: &WorldTables, city: u32) -> TableResult<BTreeSet<(i32, i32)>> {
+    let mut squares = BTreeSet::new();
+    for cell in tables.table("cells")?.rows_where("worldspace_id", city)? {
+        if let (Some(x), Some(y)) = (cell.get("grid_x")?, cell.get("grid_y")?) {
+            squares.insert((x, y));
+        }
+    }
     Ok(squares)
 }
 
@@ -500,7 +491,7 @@ mod tests {
     /// wall placed in both, and the gate that leads out.
     fn database(folder: &std::path::Path) -> std::path::PathBuf {
         let path = folder.join("skyrim_world.db");
-        Connection::open(&path)
+        rusqlite::Connection::open(&path)
             .unwrap()
             .execute_batch(
                 "CREATE TABLE worldspaces (id INTEGER PRIMARY KEY, editor_id TEXT, parent_world INTEGER);
@@ -551,9 +542,10 @@ mod tests {
                 let file = path.with_file_name(world_data::packed::FILE_NAME);
                 world_data::packed::write(&path, &file).unwrap();
             }
-            let mut reader = CellReader::open(&path, Default::default());
-            assert_eq!(reader.areas.is_ok(), packed);
-            let cities = read_or_none(reader.connection());
+            assert_eq!(world_data::packed::Areas::open(&path).is_ok(), packed);
+            let mut reader = Cells::open(&path, Default::default()).unwrap();
+            let tables = world_data::tables::open(&path).unwrap();
+            let cities = read_or_none(Ok(&tables));
             let key = CellKey::Exterior {
                 worldspace_id: 60,
                 grid_x: 2,
@@ -570,7 +562,7 @@ mod tests {
             assert_eq!(ids(&cell.references), [21, 23, 31]);
             let large = large_references(key, 0, &cities, &mut reader).unwrap();
             assert_eq!((ids(&large.references), large.missing), (vec![21, 31], 0));
-            let all = all_large_references(&cities, &mut reader);
+            let all = all_large_references(&cities, &tables, &mut reader);
             let (filled, emptied): (Vec<_>, Vec<_>) =
                 all.iter().partition(|(_, rows)| !rows.is_empty());
             assert_eq!(filled.len(), 1);

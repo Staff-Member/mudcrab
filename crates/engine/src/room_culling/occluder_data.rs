@@ -1,60 +1,51 @@
 //! Optional, source-versioned occluder facts. Unsupported ownership and state never hide meshes.
 
 use super::{PortalSide, RoomGraph, assignment::master_side, occlusion::Occluder};
-use rusqlite::{Connection, Error, Result};
 use std::collections::HashMap;
+use world_data::tables::{Error, Result, Row, WorldTables};
 
-fn supported(conn: &Connection) -> Result<bool> {
-    let tables: bool = conn.query_row(
-        "SELECT count(*)=4 FROM sqlite_master WHERE type='table' AND name IN \
-         ('room_occluders','room_occluder_links','room_graph_stats','room_graph_cells')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !tables {
+fn supported(tables: &WorldTables) -> Result<bool> {
+    let needed = [
+        "room_occluders",
+        "room_occluder_links",
+        "room_graph_stats",
+        "room_graph_cells",
+    ];
+    if !needed.iter().all(|name| tables.has_table(name)) {
         return Ok(false);
     }
-    conn.query_row(
-        "SELECT count(*)=2 FROM room_graph_stats WHERE name IN ('occlusion_version','occlusion_links_verified') AND value=1",
-        [],
-        |row| row.get(0),
-    )
+    let stats = tables.table("room_graph_stats")?;
+    for wanted in ["occlusion_version", "occlusion_links_verified"] {
+        let is_one = |row: Row<'_>| matches!(row.get::<Option<i64>>("value"), Ok(Some(1)));
+        if !stats.rows_where("name", wanted)?.any(is_one) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A roomless interior can still have a source-verified occluder graph.
-pub(super) fn has_occluders(conn: &Connection, cell: u32) -> Result<bool> {
-    if !supported(conn)? {
+pub(super) fn has_occluders(tables: &WorldTables, cell: u32) -> Result<bool> {
+    if !supported(tables)? {
         return Ok(false);
     }
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM room_occluders WHERE cell_id=?1)",
-        [cell],
-        |row| row.get(0),
-    )
+    let occluders = tables.table("room_occluders")?;
+    Ok(occluders.rows_where("cell_id", cell)?.next().is_some())
 }
 
 /// Retail renders both members of isolated one-way and reciprocal pairs. Record each
 /// authored edge at both endpoints so a disabled or missing peer also disables its neighbor.
-fn plane_neighbors(conn: &Connection) -> Result<HashMap<u32, Option<u32>>> {
-    let verified_column: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('room_occluder_links') WHERE name='single_target_verified')",
-        [], |row| row.get(0),
-    )?;
-    let query = if verified_column {
-        "SELECT ref_id,linked_ref,single_target_verified=1 AND link_index BETWEEN 0 AND 3 FROM room_occluder_links"
-    } else {
-        "SELECT ref_id,linked_ref,0 FROM room_occluder_links"
-    };
+fn plane_neighbors(tables: &WorldTables) -> Result<HashMap<u32, Option<u32>>> {
+    let links = tables.table("room_occluder_links")?;
+    let verified_column = links.has_column("single_target_verified");
     let mut neighbors = HashMap::new();
-    let mut statement = conn.prepare_cached(query)?;
-    for edge in statement.query_map([], |row| {
-        Ok((
-            row.get::<_, u32>(0)?,
-            row.get::<_, u32>(1)?,
-            row.get::<_, bool>(2)?,
-        ))
-    })? {
-        let (a, b, verified) = edge?;
+    for row in links.rows() {
+        let (a, b): (u32, u32) = (row.get("ref_id")?, row.get("linked_ref")?);
+        let verified = verified_column
+            && row.get::<Option<i64>>("single_target_verified")? == Some(1)
+            && row
+                .get::<Option<i64>>("link_index")?
+                .is_some_and(|index| (0..=3).contains(&index));
         for (id, neighbor) in [(a, b), (b, a)] {
             let candidate = (verified && a != b).then_some(neighbor);
             neighbors
@@ -71,12 +62,12 @@ fn plane_neighbors(conn: &Connection) -> Result<HashMap<u32, Option<u32>>> {
 }
 
 pub(super) fn load(
-    conn: &Connection,
+    tables: &WorldTables,
     cell: u32,
     graph: &RoomGraph,
     room_index: &HashMap<u32, usize>,
 ) -> Result<Vec<Occluder>> {
-    if !supported(conn)? || !graph.supports_unbounded {
+    if !supported(tables)? || !graph.supports_unbounded {
         return Ok(Vec::new());
     }
     let Some(authored) = &graph.authored else {
@@ -85,29 +76,37 @@ pub(super) fn load(
     if !authored.complete || authored.masters.iter().any(Option::is_none) {
         return Ok(Vec::new());
     }
-    let neighbors = plane_neighbors(conn)?;
-    let mut statement = conn.prepare_cached(
-        "SELECT ref_id,shape,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,half_x,half_y,half_z,scale,\
-         header_flags,has_enable_parent,has_links,o.target_ref,
-                EXISTS(SELECT 1 FROM room_reference_rules r WHERE r.reference_id=o.ref_id
-                       AND r.cell_id=o.cell_id AND r.assignment='target' AND r.target_ref=o.target_ref)
-         FROM room_occluders o WHERE cell_id=?1 ORDER BY ref_id",
-    )?;
-    let rows = statement.query_map([cell], |row| {
+    let neighbors = plane_neighbors(tables)?;
+    let rules = tables.optional("room_reference_rules");
+    let read = |row: Row<'_>| -> Result<_> {
+        let (id, target): (u32, Option<u32>) = (row.get("ref_id")?, row.get("target_ref")?);
+        let mut verified_target = false;
+        if let (Some(target), Some(rules)) = (target, &rules) {
+            for rule in rules.rows_where("reference_id", id)? {
+                verified_target |= rule.get::<Option<u32>>("cell_id")? == Some(cell)
+                    && rule.get::<Option<&str>>("assignment")? == Some("target")
+                    && rule.get::<Option<u32>>("target_ref")? == Some(target);
+            }
+        }
         Ok((
-            row.get::<_, u32>(0)?,
-            row.get::<_, u32>(1)?,
-            [row.get(2)?, row.get(3)?, row.get(4)?],
-            [row.get(5)?, row.get(6)?, row.get(7)?],
-            [row.get(8)?, row.get(9)?, row.get(10)?],
-            row.get::<_, f32>(11)?,
-            row.get::<_, u32>(12)?,
-            row.get::<_, bool>(13)?,
-            row.get::<_, bool>(14)?,
-            row.get::<_, Option<u32>>(15)?,
-            row.get::<_, bool>(16)?,
+            id,
+            row.get::<u32>("shape")?,
+            [row.get("pos_x")?, row.get("pos_y")?, row.get("pos_z")?],
+            [row.get("rot_x")?, row.get("rot_y")?, row.get("rot_z")?],
+            [row.get("half_x")?, row.get("half_y")?, row.get("half_z")?],
+            row.get::<f32>("scale")?,
+            row.get::<u32>("header_flags")?,
+            row.get::<bool>("has_enable_parent")?,
+            row.get::<bool>("has_links")?,
+            target,
+            verified_target,
         ))
-    })?;
+    };
+    let mut rows: Vec<_> = tables
+        .table("room_occluders")?
+        .rows_where("cell_id", cell)?
+        .collect();
+    rows.sort_by_key(|row| row.get::<u32>("ref_id").ok()); // silent-ok: `read` reports it.
     let mut occluders = Vec::new();
     let mut unusable_rows = 0usize;
     for row in rows {
@@ -123,9 +122,9 @@ pub(super) fn load(
             links,
             target,
             verified_target,
-        ) = match row {
+        ) = match read(row) {
             Ok(values) => values,
-            Err(Error::InvalidColumnType(..) | Error::IntegralValueOutOfRange(..)) => {
+            Err(Error::Value { .. }) => {
                 unusable_rows += 1;
                 continue;
             }

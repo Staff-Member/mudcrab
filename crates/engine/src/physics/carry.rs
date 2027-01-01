@@ -216,14 +216,12 @@ impl CarryTuning {
     /// the two that `Skyrim.esm` overrides. A pack without GMST records, or with undecodable ones,
     /// keeps the defaults. Read-only.
     pub fn from_world_database(path: &Path) -> Result<Self> {
-        let connection = shared::database::open_read_only(path)
+        let tables = world_data::tables::open(path)
             .wrap_err_with(|| format!("opening carry settings in {}", path.display()))?;
-        let mut statement = connection
-            .prepare("SELECT data FROM records WHERE record_type='GMST'")
-            .wrap_err("reading GMST records")?;
+        let records = tables.table("records").wrap_err("reading GMST records")?;
         let mut values: HashMap<String, f32> = HashMap::new();
-        for row in statement.query_map([], |row| row.get::<_, Vec<u8>>(0))? {
-            if let Some((name, value)) = decode_carry_gmst(&row?) {
+        for row in records.rows_where("record_type", "GMST")? {
+            if let Some((name, value)) = decode_carry_gmst(row.get("data")?) {
                 values.insert(name, value);
             }
         }

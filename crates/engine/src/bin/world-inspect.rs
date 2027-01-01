@@ -4,7 +4,6 @@ use engine::world::{
     components::{InstanceBounds, WorldPosition},
 };
 use game_files::textures::{GameTextures, TextureSources, source_key};
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::Digest;
@@ -12,6 +11,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
+};
+use world_data::{
+    areas::exterior_cell_id_at,
+    tables::{Result as TableResult, Row, Table, WorldTables},
 };
 
 const FORMAT_VERSION: u32 = 1;
@@ -318,12 +321,9 @@ fn inspect_world(options: &Options) -> Result<InspectionReport> {
         .canonicalize()
         .unwrap_or_else(|_| options.assets.clone());
     let database_path = assets.join("skyrim_world.db");
-    let connection = shared::database::open_read_only(&database_path)
+    let tables = world_data::tables::open(&database_path)
         .wrap_err_with(|| format!("failed to open {}", database_path.display()))?;
-    let database_schema: u32 = connection
-        .query_row("SELECT version FROM schema_info LIMIT 1", [], |row| {
-            row.get(0)
-        })
+    let database_schema = world_data::assets::schema_version(&tables)
         .wrap_err("world database has no schema version")?;
     color_eyre::eyre::ensure!(
         shared::supports_runtime_world_database_schema(database_schema),
@@ -333,36 +333,25 @@ fn inspect_world(options: &Options) -> Result<InspectionReport> {
         shared::WORLD_DATABASE_SCHEMA_VERSION
     );
     let cache = CellCache::open(&assets.join("cell_cache.rkyv"))?;
-    let lod_manifest = lod_contract_status(&assets, &connection);
+    let lod_manifest = lod_contract_status(&assets, &tables);
     let mut cells = Vec::new();
     let mut rows = Vec::new();
     let mut interior_cell = None;
     let (worldspace_id, center_grid, lod_chunks) = match options.target {
         Target::Exterior { worldspace, grid } => {
-            let lod_chunks = load_lod_chunks(&connection, &assets, worldspace)?;
+            let lod_chunks = load_lod_chunks(&tables, &assets, worldspace)?;
             for y in -options.radius..=options.radius {
                 for x in -options.radius..=options.radius {
                     let grid_x = grid[0] + x;
                     let grid_y = grid[1] + y;
-                    let cell_id = connection
-                        .query_row(
-                            "SELECT id FROM cells WHERE worldspace_id=?1 AND grid_x=?2 AND grid_y=?3",
-                            params![worldspace, grid_x, grid_y],
-                            |row| row.get::<_, u32>(0),
-                        )
-                        .optional()?
+                    let cell_id = exterior_cell_id_at(&tables, worldspace, grid_x, grid_y)?
                         .ok_or_else(|| {
                             color_eyre::eyre::eyre!(
                                 "cell was not found: worldspace={worldspace:08X} grid=({grid_x},{grid_y})"
                             )
                         })?;
-                    let mut cell_rows = load_references(
-                        &connection,
-                        worldspace,
-                        grid_x,
-                        grid_y,
-                        options.reference,
-                    )?;
+                    let mut cell_rows =
+                        load_references(&tables, worldspace, grid_x, grid_y, options.reference)?;
                     cells.push(CellReport {
                         cell_id: hex_id(cell_id),
                         grid: [grid_x, grid_y],
@@ -377,7 +366,7 @@ fn inspect_world(options: &Options) -> Result<InspectionReport> {
         Target::Cell { cell } => {
             // One named cell, interior or exterior. An interior cell has no
             // worldspace or grid, so the row also records what it does have.
-            let found = find_cell(&connection, cell)?;
+            let found = find_cell(&tables, cell)?;
             let (cell_id, worldspace, interior_name, full_name) = (
                 found.id,
                 found.worldspace,
@@ -385,7 +374,7 @@ fn inspect_world(options: &Options) -> Result<InspectionReport> {
                 found.full_name,
             );
             let grid = found.grid;
-            rows = load_references_in_cell(&connection, cell_id, options.reference)?;
+            rows = load_references_in_cell(&tables, cell_id, options.reference)?;
             let reference_count = rows.len();
             cells.push(CellReport {
                 cell_id: hex_id(cell_id),
@@ -494,44 +483,27 @@ struct CellRow {
     full_name: Option<String>,
 }
 
-/// Whether `table` has `column`. `cells.full_name` is optional in the supported database
-/// schemas, so a reader checks for it, as the engine's other readers do for optional columns.
-fn has_column(connection: &Connection, table: &str, column: &str) -> Result<bool> {
-    let count: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name=?2",
-        params![table, column],
-        |row| row.get(0),
-    )?;
-    Ok(count > 0)
-}
-
 /// The cell with this FormID, or an error that names it. A database without the optional
 /// `full_name` column answers with no full name.
-fn find_cell(connection: &Connection, cell: u32) -> Result<CellRow> {
-    let full_name = if has_column(connection, "cells", "full_name")? {
-        "full_name"
-    } else {
-        "NULL"
-    };
-    let sql = format!(
-        "SELECT id, worldspace_id, grid_x, grid_y, interior_name, {full_name}
-         FROM cells WHERE id=?1"
-    );
-    connection
-        .query_row(&sql, params![cell], |row| {
-            Ok(CellRow {
-                id: row.get(0)?,
-                worldspace: row.get(1)?,
-                grid: [
-                    row.get::<_, Option<i32>>(2)?.unwrap_or(0),
-                    row.get::<_, Option<i32>>(3)?.unwrap_or(0),
-                ],
-                interior_name: row.get(4)?,
-                full_name: row.get(5)?,
-            })
-        })
-        .optional()?
-        .ok_or_else(|| color_eyre::eyre::eyre!("cell was not found: id={cell:08X}"))
+fn find_cell(tables: &WorldTables, cell: u32) -> Result<CellRow> {
+    let row = tables
+        .table("cells")?
+        .first("id", cell)?
+        .ok_or_else(|| color_eyre::eyre::eyre!("cell was not found: id={cell:08X}"))?;
+    Ok(CellRow {
+        id: row.get("id")?,
+        worldspace: row.get("worldspace_id")?,
+        grid: [
+            row.get::<Option<i32>>("grid_x")?.unwrap_or(0),
+            row.get::<Option<i32>>("grid_y")?.unwrap_or(0),
+        ],
+        interior_name: row.get("interior_name")?,
+        full_name: if tables.has_column("cells", "full_name") {
+            row.get("full_name")?
+        } else {
+            None
+        },
+    })
 }
 
 /// Terrain for one cell. Interior cells have none, and the cache says so.
@@ -551,7 +523,7 @@ fn terrain_report(cache: &CellCache, cell_id: u32) -> Option<TerrainReport> {
     })
 }
 
-fn lod_contract_status(assets: &Path, connection: &Connection) -> LodContractStatus {
+fn lod_contract_status(assets: &Path, tables: &WorldTables) -> LodContractStatus {
     let path = assets.join("lod-manifest.json");
     let manifest_identity = fs::read(&path)
         .ok()
@@ -562,18 +534,11 @@ fn lod_contract_status(assets: &Path, connection: &Connection) -> LodContractSta
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         });
-    let database_identity: Option<String> = connection
-        .query_row(
-            "SELECT build_identity FROM lod_build WHERE id = 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .unwrap_or(None)
-        .flatten();
-    let chunks: usize = connection
-        .query_row("SELECT count(*) FROM lod_chunks", [], |row| row.get(0))
-        .unwrap_or(0);
+    // silent-ok: the report shows that the data has no identity.
+    let database_identity = world_data::assets::build_identity(tables).ok().flatten();
+    let chunks = tables
+        .optional("lod_chunks")
+        .map_or(0, |chunks| chunks.len());
     let identities_match = manifest_identity.is_some() && manifest_identity == database_identity;
     LodContractStatus {
         path: path.display().to_string(),
@@ -586,44 +551,44 @@ fn lod_contract_status(assets: &Path, connection: &Connection) -> LodContractSta
 }
 
 fn load_lod_chunks(
-    connection: &Connection,
+    tables: &WorldTables,
     assets: &Path,
     worldspace: u32,
 ) -> Result<Vec<LodChunkReport>> {
-    let has_lod_table: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='lod_chunks')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !has_lod_table {
+    let Some(table) = tables.optional("lod_chunks") else {
         return Ok(Vec::new());
-    }
-    let mut statement = connection.prepare(
-        "SELECT tier, anchor_x, anchor_y, payload_path, content_hash,
-                bounds_min_x, bounds_min_y, bounds_min_z,
-                bounds_max_x, bounds_max_y, bounds_max_z, source_cells
-         FROM lod_chunks WHERE worldspace_id = ?1 ORDER BY tier, anchor_x, anchor_y",
-    )?;
-    let rows = statement.query_map([worldspace], |row| {
-        Ok((
-            row.get::<_, i32>(0)?,
-            row.get::<_, i32>(1)?,
-            row.get::<_, i32>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-            [
-                row.get::<_, f32>(5)?,
-                row.get::<_, f32>(6)?,
-                row.get::<_, f32>(7)?,
-            ],
-            [
-                row.get::<_, f32>(8)?,
-                row.get::<_, f32>(9)?,
-                row.get::<_, f32>(10)?,
-            ],
-            row.get::<_, String>(11)?,
-        ))
-    })?;
+    };
+    // A table of another shape is an error also where no row shows it.
+    table.columns([
+        "tier",
+        "anchor_x",
+        "anchor_y",
+        "payload_path",
+        "content_hash",
+        "bounds_min_x",
+        "bounds_min_y",
+        "bounds_min_z",
+        "bounds_max_x",
+        "bounds_max_y",
+        "bounds_max_z",
+        "source_cells",
+    ])?;
+    let mut rows = table
+        .rows_where("worldspace_id", worldspace)?
+        .map(|row| {
+            Ok((
+                row.get::<i32>("tier")?,
+                row.get::<i32>("anchor_x")?,
+                row.get::<i32>("anchor_y")?,
+                row.get::<String>("payload_path")?,
+                row.get::<String>("content_hash")?,
+                vector(row, "bounds_min_")?,
+                vector(row, "bounds_max_")?,
+                row.get::<String>("source_cells")?,
+            ))
+        })
+        .collect::<TableResult<Vec<_>>>()?;
+    rows.sort_by_key(|(tier, x, y, ..)| (*tier, *x, *y));
     let mut chunks = Vec::new();
     for row in rows {
         let (
@@ -635,7 +600,7 @@ fn load_lod_chunks(
             bounds_min,
             bounds_max,
             source_cells,
-        ) = row?;
+        ) = row;
         let payload = assets.join(&payload_path);
         let content_hash_matches = fs::read(&payload).ok().map(|bytes| {
             let digest = sha2::Sha256::digest(&bytes);
@@ -661,93 +626,116 @@ fn load_lod_chunks(
 }
 
 fn load_references(
-    connection: &Connection,
+    tables: &WorldTables,
     worldspace: u32,
     grid_x: i32,
     grid_y: i32,
     reference: Option<u32>,
 ) -> Result<Vec<ReferenceRow>> {
-    let sql = "SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,
-                r.pos_x,r.pos_y,r.pos_z,r.rot_x,r.rot_y,r.rot_z,r.scale,
-                s.bounds_min_x,s.bounds_min_y,s.bounds_min_z,
-                s.bounds_max_x,s.bounds_max_y,s.bounds_max_z,
-                s.bounds_valid
-         FROM exterior_spatial x JOIN \"references\" r ON r.id=x.id
-         LEFT JOIN statics s ON s.id=r.base_form_id
-         LEFT JOIN records rec ON rec.form_id=r.base_form_id
-         WHERE x.worldspace_id=?1 AND x.minX>=?2 AND x.minX<?3 AND x.minY>=?4 AND x.minY<?5
-           AND (?6 IS NULL OR r.id=?6)
-         ORDER BY r.id";
-    let min_x = grid_x as f32 * CELL_SIZE;
-    let min_y = grid_y as f32 * CELL_SIZE;
-    connection
-        .prepare(sql)?
-        .query_map(
-            params![
-                worldspace,
-                min_x,
-                min_x + CELL_SIZE,
-                min_y,
-                min_y + CELL_SIZE,
-                reference
-            ],
-            reference_row,
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+    // A reference belongs to the square that it stands on, not to the one that stores it.
+    let corner = [grid_x as f32 * CELL_SIZE, grid_y as f32 * CELL_SIZE];
+    let references = tables.table("references")?;
+    let columns = ["id", "worldspace_id", "pos_x", "pos_y"];
+    let [id, world, x, y] = references.columns(columns)?;
+    let near: Vec<Row<'_>> = match tables.optional("exterior_spatial") {
+        Some(spatial) => {
+            // The index rounds a place to a smaller number, so the search begins a little earlier.
+            let from = (corner[0] - 1.0).next_down();
+            let (from, to) = (f64::from(from), f64::from(corner[0] + CELL_SIZE));
+            let world = [worldspace.into()];
+            let columns = ["worldspace_id", "minX"];
+            let places = spatial.find_range(&columns, &world, from.into(), to.into())?;
+            let rows = places.map(|place| references.first("id", place.get::<u32>("id")?));
+            let rows = rows.collect::<TableResult<Vec<_>>>()?;
+            rows.into_iter().flatten().collect()
+        }
+        None => references.rows().collect(),
+    };
+    let mut found = Vec::new();
+    for row in near {
+        if row.at::<Option<u32>>(world)? != Some(worldspace)
+            || reference.is_some_and(|wanted| !matches!(row.at::<u32>(id), Ok(id) if id == wanted))
+        {
+            continue;
+        }
+        let at: [Option<f32>; 2] = [row.at(x)?, row.at(y)?];
+        let inside = |axis: usize| {
+            at[axis].is_some_and(|at| at >= corner[axis] && at < corner[axis] + CELL_SIZE)
+        };
+        if inside(0) && inside(1) {
+            found.push(row);
+        }
+    }
+    reference_rows(tables, found)
 }
 
 /// Every reference in one cell, interior or exterior. Interior references are
 /// not in `exterior_spatial`, so the cell id is the only selector.
 fn load_references_in_cell(
-    connection: &Connection,
+    tables: &WorldTables,
     cell_id: u32,
     reference: Option<u32>,
 ) -> Result<Vec<ReferenceRow>> {
-    let sql = "SELECT r.id,r.cell_id,r.base_form_id,rec.record_type,s.editor_id,s.model_path,
-                r.pos_x,r.pos_y,r.pos_z,r.rot_x,r.rot_y,r.rot_z,r.scale,
-                s.bounds_min_x,s.bounds_min_y,s.bounds_min_z,
-                s.bounds_max_x,s.bounds_max_y,s.bounds_max_z,
-                s.bounds_valid
-         FROM \"references\" r
-         LEFT JOIN statics s ON s.id=r.base_form_id
-         LEFT JOIN records rec ON rec.form_id=r.base_form_id
-         WHERE r.cell_id=?1 AND (?2 IS NULL OR r.id=?2)
-         ORDER BY r.id";
-    connection
-        .prepare(sql)?
-        .query_map(params![cell_id, reference], reference_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+    let references = tables.table("references")?;
+    let mut found = Vec::new();
+    for row in references.rows_where("cell_id", cell_id)? {
+        if reference.is_none_or(|wanted| matches!(row.get::<u32>("id"), Ok(id) if id == wanted)) {
+            found.push(row);
+        }
+    }
+    reference_rows(tables, found)
 }
 
-fn reference_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReferenceRow> {
-    let valid_flag: Option<i32> = row.get(19)?;
-    let raw_bounds = (
-        row.get::<_, Option<f32>>(13)?,
-        row.get::<_, Option<f32>>(14)?,
-        row.get::<_, Option<f32>>(15)?,
-        row.get::<_, Option<f32>>(16)?,
-        row.get::<_, Option<f32>>(17)?,
-        row.get::<_, Option<f32>>(18)?,
-    );
-    let bounds = match (valid_flag == Some(1), raw_bounds) {
-        (true, (Some(min_x), Some(min_y), Some(min_z), Some(max_x), Some(max_y), Some(max_z))) => {
-            Some(([min_x, min_y, min_z], [max_x, max_y, max_z]))
+fn reference_rows(tables: &WorldTables, found: Vec<Row<'_>>) -> Result<Vec<ReferenceRow>> {
+    let (statics, records) = (tables.table("statics")?, tables.table("records")?);
+    let mut rows = found
+        .into_iter()
+        .map(|row| reference_row(row, &statics, &records))
+        .collect::<TableResult<Vec<_>>>()?;
+    rows.sort_by_key(|row| row.form_id);
+    Ok(rows)
+}
+
+/// The three values of the columns that begin alike and end in `x`, `y` and `z`.
+fn vector(row: Row<'_>, name: &str) -> TableResult<[f32; 3]> {
+    let axis = |axis: &str| row.get(&format!("{name}{axis}"));
+    Ok([axis("x")?, axis("y")?, axis("z")?])
+}
+
+fn reference_row(
+    row: Row<'_>,
+    statics: &Table<'_>,
+    records: &Table<'_>,
+) -> TableResult<ReferenceRow> {
+    let base_form_id = row.get("base_form_id")?;
+    let model = statics.first("id", base_form_id)?;
+    let bounds = match model {
+        Some(model) if model.get::<Option<i32>>("bounds_valid")? == Some(1) => {
+            // silent-ok: a model without all six values has no bounds, and the report says so.
+            vector(model, "bounds_min_")
+                .ok()
+                .zip(vector(model, "bounds_max_").ok())
         }
         _ => None,
     };
     let (bounds_min, bounds_max) = bounds.unwrap_or_default();
+    let text = |column: &str| match model {
+        Some(model) => model.get::<Option<String>>(column),
+        None => Ok(None),
+    };
     Ok(ReferenceRow {
-        form_id: row.get(0)?,
-        cell_id: row.get(1)?,
-        base_form_id: row.get(2)?,
-        base_type: row.get(3)?,
-        editor_id: row.get(4)?,
-        model_path: row.get(5)?,
-        position: [row.get(6)?, row.get(7)?, row.get(8)?],
-        rotation: [row.get(9)?, row.get(10)?, row.get(11)?],
-        scale: row.get(12)?,
+        form_id: row.get("id")?,
+        cell_id: row.get("cell_id")?,
+        base_form_id,
+        base_type: records
+            .first("form_id", base_form_id)?
+            .map(|record| record.get("record_type"))
+            .transpose()?,
+        editor_id: text("editor_id")?,
+        model_path: text("model_path")?,
+        position: vector(row, "pos_")?,
+        rotation: vector(row, "rot_")?,
+        scale: row.get("scale")?,
         bounds_min,
         bounds_max,
         bounds_valid: bounds.is_some(),
@@ -1109,6 +1097,12 @@ fn parse_i32(value: Option<std::ffi::OsString>, name: &str) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
+
+    /// A fixture is a small database, which the converter would pack.
+    pub(super) fn packed(connection: &Connection) -> WorldTables {
+        world_tables::export::in_memory(connection).unwrap()
+    }
 
     #[test]
     fn legacy_database_without_lod_table_has_no_lod_chunks() {
@@ -1121,7 +1115,7 @@ mod tests {
                 ))
                 .unwrap();
             assert!(
-                load_lod_chunks(&connection, Path::new("unused"), 1)
+                load_lod_chunks(&packed(&connection), Path::new("unused"), 1)
                     .unwrap()
                     .is_empty()
             );
@@ -1134,7 +1128,7 @@ mod tests {
         connection
             .execute_batch("CREATE TABLE lod_chunks(worldspace_id INTEGER);")
             .unwrap();
-        assert!(load_lod_chunks(&connection, Path::new("unused"), 1).is_err());
+        assert!(load_lod_chunks(&packed(&connection), Path::new("unused"), 1).is_err());
     }
 
     fn glb(json: Value) -> Vec<u8> {
@@ -1273,7 +1267,8 @@ mod tests {
 
 #[cfg(test)]
 mod interior_tests {
-    use super::*;
+    use super::{tests::packed, *};
+    use rusqlite::Connection;
     use std::ffi::OsString;
 
     fn args(values: &[&str]) -> Vec<OsString> {
@@ -1346,14 +1341,14 @@ mod interior_tests {
     #[test]
     fn one_interior_container_is_inspected_by_cell_id() {
         let connection = interior_database();
-        let rows = load_references_in_cell(&connection, 0x133C6, None).unwrap();
+        let rows = load_references_in_cell(&packed(&connection), 0x133C6, None).unwrap();
         assert_eq!(rows.len(), 2, "both references in the interior cell");
         let container = rows.iter().find(|row| row.base_form_id == 0x2A).unwrap();
         assert_eq!(container.base_type.as_deref(), Some("CONT"));
         assert_eq!(container.cell_id, 0x133C6);
         assert_eq!(container.position, [10.0, 20.0, 30.0]);
 
-        let one = load_references_in_cell(&connection, 0x133C6, Some(0x1)).unwrap();
+        let one = load_references_in_cell(&packed(&connection), 0x133C6, Some(0x1)).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].form_id, 0x1);
     }
@@ -1361,7 +1356,7 @@ mod interior_tests {
     #[test]
     fn a_known_cell_is_found_and_an_unknown_cell_is_an_error_naming_it() {
         let connection = interior_database();
-        let found = find_cell(&connection, 0x133C6).unwrap();
+        let found = find_cell(&packed(&connection), 0x133C6).unwrap();
         assert_eq!(found.worldspace, None, "an interior has no worldspace");
         assert_eq!(found.grid, [0, 0]);
         assert_eq!(
@@ -1369,10 +1364,12 @@ mod interior_tests {
             Some("RiverwoodSleepingGiantInn")
         );
 
-        let error = find_cell(&connection, 0xDEAD).unwrap_err().to_string();
+        let error = find_cell(&packed(&connection), 0xDEAD)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("0000DEAD"), "{error}");
         assert!(
-            load_references_in_cell(&connection, 0xDEAD, None)
+            load_references_in_cell(&packed(&connection), 0xDEAD, None)
                 .unwrap()
                 .is_empty()
         );
@@ -1389,15 +1386,15 @@ mod interior_tests {
                     0, NULL);",
             )
             .unwrap();
-        assert!(!has_column(&connection, "cells", "full_name").unwrap());
-        let found = find_cell(&connection, 0x133C6).unwrap();
+        assert!(!packed(&connection).has_column("cells", "full_name"));
+        let found = find_cell(&packed(&connection), 0x133C6).unwrap();
         assert_eq!(found.full_name, None);
         assert_eq!(
             found.interior_name.as_deref(),
             Some("RiverwoodSleepingGiantInn")
         );
         assert!(
-            find_cell(&interior_database(), 0x133C6)
+            find_cell(&packed(&interior_database()), 0x133C6)
                 .unwrap()
                 .full_name
                 .is_some(),
@@ -1426,7 +1423,7 @@ mod interior_tests {
             )
             .unwrap();
         assert_eq!(stored, [-10.0, -20.0, 30.0]);
-        let row = load_references_in_cell(&connection, 0x133C6, Some(0x3))
+        let row = load_references_in_cell(&packed(&connection), 0x133C6, Some(0x3))
             .unwrap()
             .remove(0);
         let assets = BTreeMap::new();
@@ -1452,7 +1449,7 @@ mod interior_tests {
                 [],
             )
             .unwrap();
-        let far = load_references_in_cell(&connection, 0x133C6, Some(0x4))
+        let far = load_references_in_cell(&packed(&connection), 0x133C6, Some(0x4))
             .unwrap()
             .remove(0);
         assert_eq!(

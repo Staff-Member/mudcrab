@@ -30,7 +30,6 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use game_files::detection;
 pub use planner::Stand;
 use planner::{Errand, Planner, Space, Table, put};
-use rusqlite::{Connection, OpenFlags};
 use seats::Use;
 use std::{
     collections::HashSet,
@@ -225,10 +224,7 @@ fn plan(
 
 /// The plugins that the converted data was made of, in their order.
 pub fn load_order(database: &Path) -> Result<Vec<String>> {
-    let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut names = connection.prepare("SELECT name FROM plugins ORDER BY priority")?;
-    let names = names.query_map([], |row| row.get(0))?;
-    Ok(names.collect::<rusqlite::Result<_>>()?)
+    world_data::assets::load_order(&*world_data::tables::open(database)?)
 }
 
 impl Routines {

@@ -1,5 +1,6 @@
 //! Database and LOD package startup contracts shared by the runtime and launcher.
 use color_eyre::{Result, eyre::WrapErr};
+#[cfg(feature = "sqlite")]
 use rusqlite::Connection;
 use serde::Deserialize;
 use std::path::Path;
@@ -99,6 +100,7 @@ fn is_safe_relative_asset_path(path: &str) -> bool {
         .all(|component| matches!(component, std::path::Component::Normal(_)))
 }
 
+#[cfg(feature = "sqlite")]
 pub fn validate_world_database(path: &Path) -> Result<u32> {
     let connection = crate::database::open_read_only(path)
         .wrap_err_with(|| format!("failed to open {}", path.display()))?;
@@ -107,6 +109,11 @@ pub fn validate_world_database(path: &Path) -> Result<u32> {
             row.get(0)
         })
         .wrap_err("world database has no schema version")?;
+    check_schema(version)
+}
+
+/// Gives the version back when this program reads it.
+pub fn check_schema(version: u32) -> Result<u32> {
     color_eyre::eyre::ensure!(
         crate::supports_runtime_world_database_schema(version),
         "world database schema {version} is unsupported; supported versions are {} through {}",
@@ -116,23 +123,69 @@ pub fn validate_world_database(path: &Path) -> Result<u32> {
     Ok(version)
 }
 
+/// What the converted world says of its distant land.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LodFacts {
+    pub schema_version: u32,
+    /// How many chunks are listed, or `None` without a list.
+    pub chunks: Option<u64>,
+    pub build_identity: Option<String>,
+}
+
+#[cfg(feature = "sqlite")]
+fn lod_facts(connection: &Connection) -> Result<LodFacts> {
+    use rusqlite::OptionalExtension as _;
+    let has_table = |name: &str| -> Result<bool> {
+        Ok(connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [name],
+            |row| row.get(0),
+        )?)
+    };
+    let chunks = if has_table("lod_chunks")? {
+        Some(connection.query_row("SELECT count(*) FROM lod_chunks", [], |row| row.get(0))?)
+    } else {
+        None
+    };
+    let build_identity = if has_table("lod_build")? {
+        let sql = "SELECT build_identity FROM lod_build WHERE id=1";
+        connection.query_row(sql, [], |row| row.get(0)).optional()?
+    } else {
+        None
+    };
+    Ok(LodFacts {
+        schema_version: connection
+            .query_row("SELECT version FROM schema_info", [], |row| row.get(0))?,
+        chunks,
+        build_identity,
+    })
+}
+
+#[cfg(feature = "sqlite")]
 pub fn validate_lod_build_contract(assets_dir: &Path, converter_schema: u32) -> Result<u32> {
     let database_path = assets_dir.join("skyrim_world.db");
-    let version = validate_world_database(&database_path)?;
+    validate_world_database(&database_path)?;
     let connection = crate::database::open_read_only(&database_path)
         .wrap_err_with(|| format!("failed to open {}", database_path.display()))?;
+    check_lod_package(assets_dir, converter_schema, &lod_facts(&connection)?)
+}
+
+/// Checks the files of the distant land against what the world says of them.
+pub fn check_lod_package(
+    assets_dir: &Path,
+    converter_schema: u32,
+    facts: &LodFacts,
+) -> Result<u32> {
+    let version = facts.schema_version;
     let manifest_path = assets_dir.join("lod-manifest.json");
-    if !has_lod_table(&connection)? {
-        let version: u32 =
-            connection.query_row("SELECT version FROM schema_info", [], |row| row.get(0))?;
+    let Some(chunk_count) = facts.chunks else {
         color_eyre::eyre::ensure!(
             version < crate::WORLD_DATABASE_LOD_SCHEMA_VERSION && !manifest_path.exists(),
             "world database has no LOD chunk table"
         );
         return Ok(version);
-    }
+    };
     if !manifest_path.is_file() {
-        let chunk_count = lod_chunk_count(&connection)?;
         color_eyre::eyre::ensure!(
             chunk_count == 0,
             "world database contains {chunk_count} LOD chunks but {} is missing",
@@ -154,18 +207,25 @@ pub fn validate_lod_build_contract(assets_dir: &Path, converter_schema: u32) -> 
 
     let bytes = std::fs::read(&manifest_path)
         .wrap_err_with(|| format!("failed to read {}", manifest_path.display()))?;
-    validate_lod_manifest(&connection, &bytes, converter_schema)?;
+    check_lod_manifest(facts, &bytes, converter_schema)?;
     Ok(version)
 }
 
 /// Checks the manifest against database rows, including rows in an uncommitted generation.
 /// The caller checks the conversion producer manifest separately.
+#[cfg(feature = "sqlite")]
 pub fn validate_lod_manifest(
     connection: &Connection,
     bytes: &[u8],
     converter_schema: u32,
 ) -> Result<()> {
-    let chunk_count = lod_chunk_count(connection)?;
+    check_lod_manifest(&lod_facts(connection)?, bytes, converter_schema)
+}
+
+fn check_lod_manifest(facts: &LodFacts, bytes: &[u8], converter_schema: u32) -> Result<()> {
+    let chunk_count = facts
+        .chunks
+        .ok_or_else(|| color_eyre::eyre::eyre!("world database has no LOD chunk table"))?;
     let manifest: LodBuildManifest =
         serde_json::from_slice(bytes).wrap_err("invalid LOD build manifest")?;
     color_eyre::eyre::ensure!(
@@ -177,9 +237,7 @@ pub fn validate_lod_manifest(
         converter_schema == crate::LOD_CONVERTER_SCHEMA_VERSION
             && manifest.converter_schema == converter_schema
             && manifest.world_database_schema == crate::WORLD_DATABASE_SCHEMA_VERSION
-            && connection.query_row("SELECT version FROM schema_info", [], |row| row
-                .get::<_, u32>(0))?
-                == crate::WORLD_DATABASE_SCHEMA_VERSION,
+            && facts.schema_version == crate::WORLD_DATABASE_SCHEMA_VERSION,
         "LOD manifest schema is stale; reconvert assets with converter schema {converter_schema} and world database schema {}",
         crate::WORLD_DATABASE_SCHEMA_VERSION
     );
@@ -187,29 +245,20 @@ pub fn validate_lod_manifest(
         is_canonical_sha256(&manifest.build_identity),
         "LOD manifest build identity is not a lowercase SHA-256 digest"
     );
-    let database_identity: String = connection
-        .query_row(
-            "SELECT build_identity FROM lod_build WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .wrap_err("world database has no LOD build identity")?;
+    let database_identity = facts
+        .build_identity
+        .as_ref()
+        .ok_or_else(|| color_eyre::eyre::eyre!("world database has no LOD build identity"))?;
     color_eyre::eyre::ensure!(
-        database_identity == manifest.build_identity,
+        *database_identity == manifest.build_identity,
         "LOD database and manifest build identities do not match"
     );
     color_eyre::eyre::ensure!(
-        u64::try_from(chunk_count).ok() == Some(manifest.chunks),
+        chunk_count == manifest.chunks,
         "LOD manifest declares {} chunks but the world database contains {chunk_count}",
         manifest.chunks
     );
     Ok(())
-}
-
-fn lod_chunk_count(connection: &Connection) -> Result<i64> {
-    connection
-        .query_row("SELECT count(*) FROM lod_chunks", [], |row| row.get(0))
-        .wrap_err("world database has no LOD chunk table")
 }
 
 #[derive(Deserialize)]
@@ -225,14 +274,6 @@ struct LodBuildManifest {
     chunks: u64,
     #[serde(default)]
     land_texture_repeats_per_cell: f32,
-}
-
-fn has_lod_table(connection: &Connection) -> Result<bool> {
-    Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='lod_chunks')",
-        [],
-        |row| row.get(0),
-    )?)
 }
 
 fn is_canonical_sha256(value: &str) -> bool {

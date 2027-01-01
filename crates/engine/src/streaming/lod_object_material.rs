@@ -268,13 +268,14 @@ struct LodAtlases {
 }
 
 pub(super) fn world_editor_id(pack: &std::path::Path, world: u32) -> String {
-    let editor_id = shared::database::open_read_only(pack.join("skyrim_world.db")).and_then(|db| {
-        db.query_row(
-            "SELECT editor_id FROM worldspaces WHERE id=?1",
-            [world],
-            |row| row.get::<_, String>(0),
-        )
-    });
+    let read = || -> color_eyre::Result<String> {
+        let tables = world_data::tables::open(&pack.join("skyrim_world.db"))?;
+        Ok(tables
+            .table("worldspaces")?
+            .only("id", world)?
+            .get("editor_id")?)
+    };
+    let editor_id = read();
     match editor_id {
         Ok(name) => name,
         Err(error) => {

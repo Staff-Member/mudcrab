@@ -3,7 +3,6 @@ mod city;
 use bevy::prelude::{IVec2, Resource};
 use color_eyre::{Result, eyre::WrapErr};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
-use rusqlite::{Connection, params};
 use shared::lod::{
     ChunkAnchor, ChunkKey, LodOrigin, LodTier, chunk_payload_path, object_chunk_payload_path,
 };
@@ -17,21 +16,19 @@ use std::{
     thread,
     time::Instant,
 };
-use world_data::packed::Areas;
+use world_data::{
+    cells::Cells,
+    tables::{Result as TableResult, Row, WorldTables},
+};
 
+use world_data::areas::decode_cell_land_hide_flags;
+pub(crate) use world_data::areas::{NoExteriorCell, large_reference_in_bucket};
 pub use world_data::{
     areas::{
-        CellKey, CellPayload, DoorLinkRow, LargeReferenceRows, LightRow, ReferenceLightRow,
-        ReferenceRow, exterior_cell_id_at,
+        ACTOR_STARTS_DEAD, CellKey, CellPayload, DoorLinkRow, DoorLinksAccess, LargeReferenceRows,
+        LightRow, ReferenceLightRow, ReferenceRow, WorldDatabaseFeatures,
     },
-    database::{ACTOR_STARTS_DEAD, DoorLinksAccess, WorldDatabaseFeatures},
-};
-pub(crate) use world_data::{
-    areas::{EXTERIOR_CELL_ID_SQL, NoExteriorCell},
-    database::{
-        ReferenceQuery, decode_cell_land_hide_flags, has_door_links, large_reference_in_bucket,
-        load_cell, load_large_references, load_placed_models,
-    },
+    assets::validate_lod_build_contract,
 };
 
 #[derive(Debug)]
@@ -196,12 +193,9 @@ pub struct LodQueryFailure {
 
 impl LodQueryFailure {
     fn from_error(error: color_eyre::Report) -> Self {
-        let transient = error.downcast_ref::<rusqlite::Error>().is_some_and(|error| {
-            matches!(error, rusqlite::Error::SqliteFailure(code, _) if matches!(code.code,
-                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked | rusqlite::ErrorCode::SystemIoFailure))
-        });
         Self {
-            transient,
+            // The tables are in a file that is open and does not change, so asking again cannot help.
+            transient: false,
             reason: format!("{error:#}"),
         }
     }
@@ -511,38 +505,37 @@ fn read_flow_map_cells(pack: &Path) -> std::collections::HashSet<(i32, i32)> {
 /// A cell and its place: world and grid square.
 type PlacedCell = ((u32, i32, i32), u32);
 
-/// The cells at each grid square of each world. The index of the table answers this alone.
-fn read_exterior_cells(connection: &Connection) -> Result<Vec<PlacedCell>> {
+/// The cells at each grid square of each world.
+fn read_exterior_cells(tables: &WorldTables) -> TableResult<Vec<PlacedCell>> {
     // The small databases of some tests have no cells.
-    if !connection.table_exists(None, "cells")? {
+    let Some(table) = tables.optional("cells") else {
         return Ok(Vec::new());
+    };
+    let [world, x, y, id] = table.columns(["worldspace_id", "grid_x", "grid_y", "id"])?;
+    let mut cells = Vec::new();
+    for row in table.rows() {
+        if let (Some(world), Some(x), Some(y)) = (row.at(world)?, row.at(x)?, row.at(y)?) {
+            cells.push(((world, x, y), row.at(id)?));
+        }
     }
-    let mut cells: Vec<_> = connection
-        .prepare(
-            "SELECT worldspace_id,grid_x,grid_y,id FROM cells
-             WHERE worldspace_id IS NOT NULL AND grid_x IS NOT NULL AND grid_y IS NOT NULL",
-        )?
-        .query_map([], |row| {
-            Ok(((row.get(0)?, row.get(1)?, row.get(2)?), row.get(3)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
     cells.sort_unstable();
     Ok(cells)
 }
 
 /// The cells whose record hides a part of their ground.
-fn read_cut_ground(connection: &Connection, worldspace_id: u32) -> Result<HashSet<IVec2>> {
-    let mut statement = connection.prepare(
-        "SELECT id,grid_x,grid_y,data FROM cells
-         WHERE worldspace_id=?1 AND grid_x IS NOT NULL AND grid_y IS NOT NULL",
-    )?;
-    let mut rows = statement.query(params![worldspace_id])?;
+fn read_cut_ground(tables: &WorldTables, worldspace_id: u32) -> TableResult<HashSet<IVec2>> {
     let mut warnings = HashSet::new();
     let mut cut = HashSet::new();
-    while let Some(row) = rows.next()? {
-        let data = row.get_ref(3)?.as_blob_or_null()?;
-        if decode_cell_land_hide_flags(row.get(0)?, data, &mut warnings) & 0x0F != 0 {
-            cut.insert(IVec2::new(row.get(1)?, row.get(2)?));
+    for row in tables
+        .table("cells")?
+        .rows_where("worldspace_id", worldspace_id)?
+    {
+        let (Some(x), Some(y)) = (row.get("grid_x")?, row.get("grid_y")?) else {
+            continue;
+        };
+        if decode_cell_land_hide_flags(row.get("id")?, row.get("data")?, &mut warnings) & 0x0F != 0
+        {
+            cut.insert(IVec2::new(x, y));
         }
     }
     Ok(cut)
@@ -558,59 +551,43 @@ fn flow_map_cell(file_name: &str) -> Option<(i32, i32)> {
 
 impl AssetCatalog {
     pub fn open(path: &Path) -> Result<Self> {
-        let connection = shared::database::open_read_only(path)?;
-        let mut statement = connection.prepare(
-            "SELECT l.id,t.diffuse_path FROM landscape_textures l JOIN texture_sets t ON t.id=l.texture_set_id WHERE t.diffuse_path IS NOT NULL",
-        )?;
-        let landscape_diffuse = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?))
-            })?
-            .filter_map(std::result::Result::ok)
-            .filter_map(|(id, path)| converted_texture_path(path).map(|path| (id, path)))
+        let tables = world_data::tables::open(path)?;
+        let sets = tables.table("texture_sets")?;
+        let sets: HashMap<u32, Row<'_>> = sets
+            .rows()
+            .filter_map(|set| Some((set.get("id").ok()?, set))) // silent-ok: a set without an ID belongs to nothing.
             .collect();
-        drop(statement);
-        // Each landscape texture's normal map, where its texture set has one. A database written
-        // before `texture_sets` carried `normal_path` (the in-memory fixtures) has none, and the
-        // terrain then draws with the geometric normal alone.
-        let landscape_normal = connection
-            .prepare(
-                "SELECT l.id,t.normal_path FROM landscape_textures l JOIN texture_sets t ON t.id=l.texture_set_id WHERE t.normal_path IS NOT NULL AND t.normal_path <> ''",
-            )
-            .map(|mut statement| {
-                statement
-                    .query_map([], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)))
-                    .map(|rows| {
-                        rows.filter_map(std::result::Result::ok)
-                            .filter_map(|(id, path)| converted_texture_path(path).map(|path| (id, path)))
-                            .collect()
-                    })
-                    .unwrap_or_default()
+        // The converted path of one texture of every landscape texture that has it.
+        let landscape = |column: &str| -> Result<HashMap<u32, String>> {
+            let rows = tables.table("landscape_textures")?.rows();
+            Ok(rows
+                .filter_map(|row| {
+                    let set = sets.get(&row.get::<u32>("texture_set_id").ok()?)?; // silent-ok: no set, no texture.
+                    let path: String = set.get(column).ok()?; // silent-ok: this texture is absent.
+                    let path = (!path.is_empty()).then_some(path)?;
+                    Some((row.get("id").ok()?, converted_texture_path(path)?)) // silent-ok: as above.
+                })
+                .collect())
+        };
+        let landscape_diffuse = landscape("diffuse_path")?;
+        // Each landscape texture's normal map, where its texture set has one. Without one the terrain
+        // draws with the geometric normal alone.
+        let landscape_normal = landscape("normal_path")?;
+        let waters = tables.table("waters")?;
+        let flow = waters.column("flow_normal_path")?;
+        let water_flow = waters
+            .rows()
+            .filter_map(|row| {
+                let path: String = row.at(flow).ok()?; // silent-ok: this water does not flow.
+                let path = (!path.is_empty()).then_some(path)?;
+                Some((row.get("id").ok()?, converted_texture_path(path)?)) // silent-ok: as above.
             })
-            .unwrap_or_default();
-        let mut statement = connection.prepare(
-            "SELECT id,flow_normal_path FROM waters WHERE flow_normal_path IS NOT NULL AND flow_normal_path <> ''",
-        )?;
-        let water_flow = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?))
-            })?
-            .filter_map(std::result::Result::ok)
-            .filter_map(|(id, path)| converted_texture_path(path).map(|path| (id, path)))
             .collect();
-        drop(statement);
-        // A database converted before `fresnel`/`reflectivity` existed has no such columns, and
-        // `prepare` fails with a "no such column" error rather than an empty result. Treat that
+        // A database converted before `fresnel`/`reflectivity` existed has no such columns. Treat that
         // the same as no water colours at all instead of refusing to open the catalog. The fog is
         // not a column: it is read from the record bytes in `data`, so a database of any age that
         // still has them yields fog, and one that does not yields the default.
-        let has_column = |name: &str| {
-            connection
-                .prepare("SELECT COUNT(*) FROM pragma_table_info('waters') WHERE name=?1")
-                .and_then(|mut statement| statement.query_row([name], |row| row.get::<_, i64>(0)))
-                .unwrap_or(0)
-                > 0
-        };
+        let has_column = |name: &str| waters.has_column(name);
         let has_color_columns = [
             "shallow_color",
             "deep_color",
@@ -621,7 +598,7 @@ impl AssetCatalog {
         .into_iter()
         .all(&has_column);
         let has_opacity_column = has_column("opacity");
-        let record_column = if has_column("data") { "data" } else { "NULL" };
+        let has_data_column = has_column("data");
         let mut startup_diagnostics = super::startup_diagnostics::StartupDiagnostics::default();
         let mut water_colors = std::collections::HashMap::new();
         let mut water_noise = std::collections::HashMap::new();
@@ -632,29 +609,37 @@ impl AssetCatalog {
                     "World database `waters` table lacks `opacity` column (legacy schema); using DefaultWater opacity",
                 );
             }
-            let opacity_column = if has_opacity_column {
-                "opacity"
-            } else {
-                "NULL"
-            };
-            let water_colors_query = format!(
-                "SELECT id,shallow_color,deep_color,reflection_color,fresnel,reflectivity,{opacity_column},{record_column} FROM waters"
+            type WaterRow = (
+                u32,
+                [Option<u32>; 3],
+                [Option<f32>; 2],
+                Option<i64>,
+                Option<Vec<u8>>,
             );
-            let mut statement = connection.prepare(&water_colors_query)?;
-            let rows = statement.query_map([], |row| {
+            let read = |row: Row<'_>| -> world_data::tables::Result<WaterRow> {
                 Ok((
-                    row.get::<_, u32>(0)?,
-                    row.get::<_, Option<u32>>(1)?,
-                    row.get::<_, Option<u32>>(2)?,
-                    row.get::<_, Option<u32>>(3)?,
-                    row.get::<_, Option<f32>>(4)?,
-                    row.get::<_, Option<f32>>(5)?,
-                    row.get::<_, Option<i64>>(6)?,
-                    row.get::<_, Option<Vec<u8>>>(7)?,
+                    row.get("id")?,
+                    [
+                        row.get("shallow_color")?,
+                        row.get("deep_color")?,
+                        row.get("reflection_color")?,
+                    ],
+                    [row.get("fresnel")?, row.get("reflectivity")?],
+                    if has_opacity_column {
+                        row.get("opacity")?
+                    } else {
+                        None
+                    },
+                    if has_data_column {
+                        row.get("data")?
+                    } else {
+                        None
+                    },
                 ))
-            })?;
+            };
+            let rows = waters.rows().map(read);
             for row_result in rows {
-                let (id, shallow, deep, reflection, fresnel, reflectivity, opacity, record) =
+                let (id, [shallow, deep, reflection], [fresnel, reflectivity], opacity, record) =
                     match row_result {
                         Ok(row) => row,
                         Err(error) => {
@@ -729,22 +714,16 @@ impl AssetCatalog {
                 "World database `waters` table lacks water colour columns (legacy schema); falling back to DefaultWater styling",
             );
         }
-        let has_default_land: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='terrain_default_texture')",
-            [],
-            |row| row.get(0),
-        )?;
-        let default_land = if has_default_land {
-            match connection.query_row(
-                "SELECT diffuse_path,normal_path FROM terrain_default_texture WHERE id=0",
-                [],
-                |row| {
-                    Ok((
-                        row.get::<_, Option<String>>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                    ))
-                },
-            ) {
+        let default_land = if let Some(table) = tables.optional("terrain_default_texture") {
+            let found = table.rows().find(|row| matches!(row.get("id"), Ok(0_u32)));
+            let read =
+                |row: Row<'_>| -> world_data::tables::Result<(Option<String>, Option<String>)> {
+                    Ok((row.get("diffuse_path")?, row.get("normal_path")?))
+                };
+            match found
+                .ok_or_else(|| world_data::tables::Error::NoRow("terrain_default_texture".into()))
+                .and_then(read)
+            {
                 Ok((diffuse, normal)) => {
                     let mut valid = |path: String| {
                         if !is_safe_relative_asset_path(&path)
@@ -773,11 +752,11 @@ impl AssetCatalog {
         } else {
             (None, None)
         };
-        let large_references = large_reference_index(&connection, Some(&mut startup_diagnostics))?;
+        let large_references = large_reference_index(&tables, Some(&mut startup_diagnostics))?;
         Ok(Self {
             large_references,
             default_land,
-            object_texture_swaps: crate::object_materials::ObjectTextureCatalog::read(&connection)?,
+            object_texture_swaps: crate::object_materials::ObjectTextureCatalog::read(&tables)?,
             landscape_diffuse,
             landscape_normal,
             water_flow,
@@ -786,7 +765,7 @@ impl AssetCatalog {
             water_colors_schema_present: has_color_columns,
             partial_waters,
             water_flow_maps: path.parent().map(read_flow_map_cells).unwrap_or_default(),
-            exterior_cells: read_exterior_cells(&connection)?,
+            exterior_cells: read_exterior_cells(&tables)?,
             game_textures: None,
             startup_diagnostics,
         })
@@ -848,9 +827,17 @@ impl AssetCatalog {
         if members.is_empty() {
             return;
         }
-        let mut reader = CellReader::open(path, features);
-        let cities = city::read_or_none(reader.connection());
-        for (key, rows) in city::all_large_references(&cities, &mut reader) {
+        let opened = world_data::tables::open(path)
+            .and_then(|tables| Ok((tables, Cells::open(path, features)?)));
+        let (tables, mut cells) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                bevy::log::warn!("the large references of the cities are unknown: {error:#}");
+                return;
+            }
+        };
+        let cities = city::read_or_none(Ok(&tables));
+        for (key, rows) in city::all_large_references(&cities, &tables, &mut cells) {
             if rows.is_empty() {
                 // Its stand-ins are gone, and nothing large took their place.
                 members.remove(&key);
@@ -1031,9 +1018,8 @@ impl WorldDatabase {
         validate(path)?;
         if features.door_links == DoorLinksAccess::LegacyExtension {
             require_table(path, "door_links", crate::extensions::Feature::DoorLinks)?;
-            let connection = shared::database::open_read_only(path)?;
             color_eyre::eyre::ensure!(
-                has_door_links(&connection)?,
+                world_data::areas::has_door_links(&*world_data::tables::open(path)?),
                 "extension {} is listed but its door_links table lacks columns",
                 shared::extensions::DOOR_LINKS
             );
@@ -1116,7 +1102,7 @@ impl WorldDatabase {
     }
 
     /// A read of every exterior placement whose model lies in `folder`, and of the finest distant
-    /// land files with the cells each covers, on a connection of its own.
+    /// land files with the cells each covers.
     /// It covers a whole worldspace, so it must run on a task and not hold up a database worker.
     pub(crate) fn placed_models_reader(
         &self,
@@ -1125,10 +1111,10 @@ impl WorldDatabase {
     ) -> impl FnOnce() -> Result<PlacedModels> + Send + 'static {
         let (path, features) = self.source.clone();
         move || {
-            let connection = shared::database::open_read_only(&path)?;
-            let mut query = ReferenceQuery::for_connection(&connection, features)?;
-            let placements = load_placed_models(&connection, &mut query, worldspace_id, folder)?;
-            Ok((placements, land_files(&connection, worldspace_id)?))
+            let tables = world_data::tables::open(&path)?;
+            let placements =
+                Cells::open(&path, features)?.placed_models(&tables, worldspace_id, folder)?;
+            Ok((placements, land_files(&tables, worldspace_id)?))
         }
     }
 
@@ -1138,7 +1124,10 @@ impl WorldDatabase {
         worldspace_id: u32,
     ) -> impl FnOnce() -> Result<HashSet<IVec2>> + Send + 'static {
         let path = self.source.0.clone();
-        move || read_cut_ground(&shared::database::open_read_only(&path)?, worldspace_id)
+        move || {
+            let tables = world_data::tables::open(&path)?;
+            Ok(read_cut_ground(&tables, worldspace_id)?)
+        }
     }
 
     pub fn request(&self, request: DatabaseRequest) -> Result<()> {
@@ -1259,15 +1248,11 @@ impl Drop for WorldDatabase {
 }
 
 fn require_table(path: &Path, table: &str, feature: crate::extensions::Feature) -> Result<()> {
-    let connection = shared::database::open_read_only(path)
-        .wrap_err_with(|| format!("failed to open {}", path.display()))?;
-    let found: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1 COLLATE NOCASE",
-        [table],
-        |row| row.get(0),
-    )?;
+    let found = world_data::tables::open(path)?
+        .table_names()
+        .any(|name| name.eq_ignore_ascii_case(table));
     color_eyre::eyre::ensure!(
-        found > 0,
+        found,
         "extension {} is listed but {} has no `{table}` table",
         feature.extension(),
         path.display()
@@ -1276,10 +1261,13 @@ fn require_table(path: &Path, table: &str, feature: crate::extensions::Feature) 
 }
 
 fn validate(path: &Path) -> Result<()> {
-    shared::world_assets::validate_world_database(path).map(|_| ())
+    world_data::assets::validate_world_database(path).map(|_| ())
 }
 
-pub(crate) use shared::world_assets::validate_lod_build_contract;
+fn open_tables(path: &Path) -> std::result::Result<Arc<WorldTables>, String> {
+    world_data::tables::open(path)
+        .map_err(|error| format!("world database {} is unusable: {error:#}", path.display()))
+}
 
 fn lod_worker(
     path: std::path::PathBuf,
@@ -1288,8 +1276,7 @@ fn lod_worker(
     lod_object_responses: Sender<LodObjectResponse>,
     lod_tree_responses: Sender<LodTreeResponse>,
 ) {
-    let setup = shared::database::open_read_only(&path)
-        .map_err(|error| format!("world database {} is unusable: {error:#}", path.display()));
+    let setup = open_tables(&path);
     while let Ok(request) = requests.recv() {
         match request {
             DatabaseRequest::Shutdown => break,
@@ -1299,7 +1286,7 @@ fn lod_worker(
                 queued_at,
             } => {
                 if !handle_lod_chunks_request(
-                    setup.as_ref().map_err(String::as_str),
+                    setup.as_deref().map_err(String::as_str),
                     &lod_responses,
                     generation,
                     query,
@@ -1314,7 +1301,7 @@ fn lod_worker(
                 queued_at: _,
             } => {
                 if !handle_lod_object_chunks_request(
-                    setup.as_ref().map_err(String::as_str),
+                    setup.as_deref().map_err(String::as_str),
                     &lod_object_responses,
                     generation,
                     worldspace_id,
@@ -1328,7 +1315,7 @@ fn lod_worker(
                 queued_at: _,
             } => {
                 if !handle_lod_tree_chunks_request(
-                    setup.as_ref().map_err(String::as_str),
+                    setup.as_deref().map_err(String::as_str),
                     &lod_tree_responses,
                     generation,
                     worldspace_id,
@@ -1370,7 +1357,7 @@ fn is_flora(row: &ReferenceRow) -> bool {
 }
 
 fn handle_lod_chunks_request(
-    connection: std::result::Result<&Connection, &str>,
+    connection: std::result::Result<&WorldTables, &str>,
     lod_responses: &Sender<LodChunkResponse>,
     generation: u64,
     query: LodChunkQuery,
@@ -1402,10 +1389,10 @@ fn handle_lod_chunks_request(
 }
 
 fn load_world_lod_chunks_and_atlas(
-    connection: std::result::Result<&Connection, &str>,
+    connection: std::result::Result<&WorldTables, &str>,
     worldspace_id: u32,
-    load_chunks: fn(&Connection, u32) -> Result<Vec<LodChunkMetadata>>,
-    load_atlas: fn(&Connection, u32) -> Result<Option<LodObjectAtlas>>,
+    load_chunks: fn(&WorldTables, u32) -> Result<Vec<LodChunkMetadata>>,
+    load_atlas: fn(&WorldTables, u32) -> Result<Option<LodObjectAtlas>>,
 ) -> (
     std::result::Result<Vec<LodChunkMetadata>, LodQueryFailure>,
     std::result::Result<Option<LodObjectAtlas>, LodQueryFailure>,
@@ -1429,7 +1416,7 @@ fn load_world_lod_chunks_and_atlas(
 }
 
 fn handle_lod_object_chunks_request(
-    connection: std::result::Result<&Connection, &str>,
+    connection: std::result::Result<&WorldTables, &str>,
     lod_object_responses: &Sender<LodObjectResponse>,
     generation: u64,
     worldspace_id: u32,
@@ -1451,7 +1438,7 @@ fn handle_lod_object_chunks_request(
 }
 
 fn handle_lod_tree_chunks_request(
-    connection: std::result::Result<&Connection, &str>,
+    connection: std::result::Result<&WorldTables, &str>,
     lod_tree_responses: &Sender<LodTreeResponse>,
     generation: u64,
     worldspace_id: u32,
@@ -1472,82 +1459,39 @@ fn handle_lod_tree_chunks_request(
         .is_ok()
 }
 
-/// Reads cells from the packed areas, or from the database without them.
+/// Reads cells, with the real city in those around a walled one.
 struct CellReader {
-    features: WorldDatabaseFeatures,
-    /// If the database cannot be opened or probed, every request is still answered, with that
-    /// error, so the cells fail visibly instead of waiting forever.
-    setup: std::result::Result<(Connection, ReferenceQuery), String>,
-    areas: Result<Areas>,
+    /// When the files cannot be opened, every request is still answered, with that error, so the
+    /// cells fail visibly instead of waiting forever.
+    cells: std::result::Result<Cells, String>,
+    cities: city::Cities,
+    real_cities: Arc<AtomicBool>,
 }
 
 impl CellReader {
-    /// Which optional tables and columns this database has does not change while it is open, so
-    /// the reference query is built once for the connection.
-    fn open(path: &Path, features: WorldDatabaseFeatures) -> Self {
-        Self {
-            features,
-            setup: shared::database::open_read_only(path)
-                .map_err(color_eyre::eyre::Report::from)
-                .and_then(|connection| {
-                    let query = ReferenceQuery::for_connection(&connection, features)?;
-                    Ok((connection, query))
-                })
-                .map_err(|error| {
-                    format!("world database {} is unusable: {error:#}", path.display())
-                }),
-            areas: Areas::open(path),
-        }
-    }
-
     fn cell(&mut self, generation: u64, key: CellKey) -> Result<CellPayload> {
-        if let Ok(areas) = &self.areas {
-            match areas.cell(self.features, generation, key) {
-                Ok(payload) => return Ok(payload),
-                Err(error) => self.after_damage(error, key)?,
-            }
+        let cells = opened(&mut self.cells)?;
+        let mut payload = cells.cell(generation, key)?;
+        if self.real_cities.load(Ordering::Relaxed) {
+            city::show(&mut payload, &self.cities, cells);
         }
-        let (connection, query) = self.database()?;
-        load_cell(connection, query, generation, key)
+        Ok(payload)
     }
 
     fn large_references(&mut self, key: CellKey, omissions: usize) -> Result<LargeReferenceRows> {
-        if let Ok(areas) = &self.areas {
-            match areas.large_references(self.features, key, omissions) {
-                Ok(rows) => return Ok(rows),
-                Err(error) => self.after_damage(error, key)?,
-            }
+        let cells = opened(&mut self.cells)?;
+        if self.real_cities.load(Ordering::Relaxed) {
+            city::large_references(key, omissions, &self.cities, cells)
+        } else {
+            cells.large_references(key, omissions)
         }
-        let (connection, query) = self.database()?;
-        load_large_references(connection, query, key, omissions)
     }
+}
 
-    fn connection(&self) -> std::result::Result<&Connection, &str> {
-        match &self.setup {
-            Ok((connection, _)) => Ok(connection),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn database(&mut self) -> Result<(&Connection, &mut ReferenceQuery)> {
-        match &mut self.setup {
-            Ok((connection, query)) => Ok((connection, query)),
-            Err(error) => Err(color_eyre::eyre::eyre!(error.clone())),
-        }
-    }
-
-    /// Lets the database answer what the packed file could not. A place without a cell is an
-    /// answer, not damage.
-    fn after_damage(&self, error: color_eyre::Report, key: CellKey) -> Result<()> {
-        if error.downcast_ref::<NoExteriorCell>().is_some() || self.setup.is_err() {
-            return Err(error);
-        }
-        bevy::log::warn!(
-            ?key,
-            "the packed areas cannot answer ({error:#}); the database is asked instead"
-        );
-        Ok(())
-    }
+fn opened(cells: &mut std::result::Result<Cells, String>) -> Result<&mut Cells> {
+    cells
+        .as_mut()
+        .map_err(|error| color_eyre::eyre::eyre!(error.clone()))
 }
 
 fn worker(
@@ -1559,13 +1503,13 @@ fn worker(
     lod_tree_responses: Sender<LodTreeResponse>,
     real_cities: Arc<AtomicBool>,
 ) {
-    let mut reader = CellReader::open(&path, features);
-    if let Err(error) = &reader.areas {
-        bevy::log::warn!(
-            "no usable packed areas ({error:#}); cells load more slowly from the database. `converter pack` writes them"
-        );
-    }
-    let cities = city::read_or_none(reader.connection());
+    let tables = open_tables(&path);
+    let mut reader = CellReader {
+        cells: Cells::open(&path, features)
+            .map_err(|error| format!("world database {} is unusable: {error:#}", path.display())),
+        cities: city::read_or_none(tables.as_deref().map_err(String::as_str)),
+        real_cities,
+    };
     while let Ok(request) = requests.recv() {
         match request {
             DatabaseRequest::Shutdown => break,
@@ -1577,12 +1521,7 @@ fn worker(
                 let queue_wait_micros = elapsed_micros(queued_at);
                 let started = Instant::now();
                 let mut no_cell_record = false;
-                let mut loaded = reader.cell(generation, key);
-                if real_cities.load(Ordering::Relaxed)
-                    && let Ok(payload) = &mut loaded
-                {
-                    city::show(payload, &cities, &mut reader);
-                }
+                let loaded = reader.cell(generation, key);
                 let result = loaded.map_err(|error| {
                     no_cell_record = error.downcast_ref::<NoExteriorCell>().is_some();
                     format!("{error:#}")
@@ -1616,12 +1555,9 @@ fn worker(
                 if cancelled.load(Ordering::Relaxed) {
                     continue;
                 }
-                let result = if real_cities.load(Ordering::Relaxed) {
-                    city::large_references(key, omissions, &cities, &mut reader)
-                } else {
-                    reader.large_references(key, omissions)
-                }
-                .map_err(|error| format!("{error:#}"));
+                let result = reader
+                    .large_references(key, omissions)
+                    .map_err(|error| format!("{error:#}"));
                 // A demotion can drop the receiver while SQL is running. Keep SQL failures.
                 if let Err(crossbeam_channel::SendError(Err(error))) = reply.send(result) {
                     bevy::log::warn!(?key, %error, "large-reference request failed after cancellation");
@@ -1629,9 +1565,6 @@ fn worker(
             }
             DatabaseRequest::LoadFlora { key, reply } => {
                 let result = reader.cell(0, key).map(|mut payload| {
-                    if real_cities.load(Ordering::Relaxed) {
-                        city::show(&mut payload, &cities, &mut reader);
-                    }
                     payload.references.retain(is_flora);
                     payload.references
                 });
@@ -1644,7 +1577,7 @@ fn worker(
                 queued_at,
             } => {
                 if !handle_lod_chunks_request(
-                    reader.connection(),
+                    tables.as_deref().map_err(String::as_str),
                     &lod_responses,
                     generation,
                     query,
@@ -1659,7 +1592,7 @@ fn worker(
                 queued_at: _,
             } => {
                 if !handle_lod_object_chunks_request(
-                    reader.connection(),
+                    tables.as_deref().map_err(String::as_str),
                     &lod_object_responses,
                     generation,
                     worldspace_id,
@@ -1673,7 +1606,7 @@ fn worker(
                 queued_at: _,
             } => {
                 if !handle_lod_tree_chunks_request(
-                    reader.connection(),
+                    tables.as_deref().map_err(String::as_str),
                     &lod_tree_responses,
                     generation,
                     worldspace_id,
@@ -1689,75 +1622,64 @@ fn elapsed_micros(started: Instant) -> u64 {
     started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64
 }
 
-/// Force SQLite to enter through the spatial R-tree before looking up chunk rows by primary key,
-/// while preserving primary-key row order.
-const LOAD_LOD_CHUNKS_SQL: &str = "SELECT DISTINCT c.worldspace_id,c.tier,c.anchor_x,c.anchor_y,c.payload_path,c.content_hash,\
-     c.bounds_min_x,c.bounds_min_y,c.bounds_min_z,c.bounds_max_x,c.bounds_max_y,c.bounds_max_z,\
-     c.source_cells FROM lod_chunks_spatial r \
-     CROSS JOIN lod_chunks c ON c.worldspace_id=r.worldspace_id AND c.tier=r.tier \
-     AND c.anchor_x=r.anchor_x AND c.anchor_y=r.anchor_y \
-     WHERE r.worldspace_id=?1 AND r.tier=?2 \
-     AND r.minX<=?4 AND r.maxX>=?3 AND r.minY<=?6 AND r.maxY>=?5 \
-     ORDER BY c.worldspace_id,c.tier,c.anchor_x,c.anchor_y";
-
-fn load_lod_chunks(connection: &Connection, query: LodChunkQuery) -> Result<Vec<LodChunkMetadata>> {
+fn load_lod_chunks(tables: &WorldTables, query: LodChunkQuery) -> Result<Vec<LodChunkMetadata>> {
     validate_lod_query(query)?;
 
-    if !has_lod_table(connection)? {
-        let version: u32 =
-            connection.query_row("SELECT version FROM schema_info", [], |row| row.get(0))?;
+    let Some(chunks) = tables.optional("lod_chunks") else {
+        let version: u32 = world_data::assets::schema_version(tables)?;
         color_eyre::eyre::ensure!(
             version < shared::WORLD_DATABASE_LOD_SCHEMA_VERSION,
             "world database has no LOD chunk table"
         );
         return Ok(Vec::new());
-    }
-    let has_chunks: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM lod_chunks WHERE worldspace_id=?1)",
-        [query.worldspace_id],
-        |row| row.get(0),
-    )?;
-    if !has_chunks {
+    };
+    let world = query.worldspace_id.into();
+    if chunks.find(&["worldspace_id"], &[world])?.len() == 0 {
         return Ok(Vec::new());
     }
 
-    let origin = lod_worldspace_origin(connection, query.worldspace_id)?;
-    let build_identity = lod_build_identity(connection)?;
+    let origin = lod_worldspace_origin(tables, query.worldspace_id)?;
+    let build_identity = lod_build_identity(tables)?;
 
-    let mut statement = connection.prepare_cached(LOAD_LOD_CHUNKS_SQL)?;
-    let rows = statement.query_map(
-        params![
-            query.worldspace_id,
-            query.tier.side_cells(),
-            query.bounds_min[0],
-            query.bounds_max[0],
-            query.bounds_min[1],
-            query.bounds_max[1],
-        ],
-        RawLodChunk::from_row,
-    )?;
-
-    rows.map(|row| {
-        let raw = row?;
-        validate_lod_chunk(
-            raw,
-            query.worldspace_id,
-            origin,
-            &build_identity,
-            chunk_payload_path,
-        )
-    })
-    .collect()
+    let spatial = tables.table("lod_chunks_spatial")?;
+    let [tier, min_x, max_x, min_y, max_y, anchor_x, anchor_y] = spatial.columns([
+        "tier", "minX", "maxX", "minY", "maxY", "anchor_x", "anchor_y",
+    ])?;
+    let mut anchors: BTreeSet<(i64, i64)> = BTreeSet::new();
+    for row in spatial.find(&["worldspace_id"], &[world])? {
+        if row.at::<i64>(tier)? == i64::from(query.tier.side_cells())
+            && row.at::<f64>(min_x)? <= query.bounds_max[0]
+            && row.at::<f64>(max_x)? >= query.bounds_min[0]
+            && row.at::<f64>(min_y)? <= query.bounds_max[1]
+            && row.at::<f64>(max_y)? >= query.bounds_min[1]
+        {
+            anchors.insert((row.at(anchor_x)?, row.at(anchor_y)?));
+        }
+    }
+    let mut found = Vec::with_capacity(anchors.len());
+    for (x, y) in anchors {
+        let key = [world, query.tier.side_cells().into(), x.into(), y.into()];
+        for row in chunks.find(&["worldspace_id", "tier", "anchor_x", "anchor_y"], &key)? {
+            found.push(validate_lod_chunk(
+                RawLodChunk::from_row(row)?,
+                query.worldspace_id,
+                origin,
+                &build_identity,
+                chunk_payload_path,
+            )?);
+        }
+    }
+    Ok(found)
 }
 
 /// The LOD grid origin of a worldspace, from its `worldspaces` row.
-fn lod_worldspace_origin(connection: &Connection, worldspace_id: u32) -> Result<LodOrigin> {
-    let (origin_x, origin_y): (Option<i32>, Option<i32>) = connection
-        .query_row(
-            "SELECT lod_origin_x,lod_origin_y FROM worldspaces WHERE id=?1",
-            [worldspace_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+fn lod_worldspace_origin(tables: &WorldTables, worldspace_id: u32) -> Result<LodOrigin> {
+    let origin = |column: &str| -> Result<Option<i32>> {
+        let row = tables.table("worldspaces")?.only("id", worldspace_id)?;
+        Ok(row.get(column)?)
+    };
+    let (origin_x, origin_y) = origin("lod_origin_x")
+        .and_then(|x| Ok((x, origin("lod_origin_y")?)))
         .wrap_err_with(|| {
             format!(
                 "LOD worldspace {worldspace_id} is missing from worldspaces or has invalid origin columns"
@@ -1774,13 +1696,10 @@ fn lod_worldspace_origin(connection: &Connection, worldspace_id: u32) -> Result<
 }
 
 /// The pack's LOD build identity (`lod_build`), which every chunk row is checked against.
-fn lod_build_identity(connection: &Connection) -> Result<String> {
-    let build_identity: String = connection
-        .query_row(
-            "SELECT build_identity FROM lod_build WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
+fn lod_build_identity(tables: &WorldTables) -> Result<String> {
+    let build_identity: String = tables
+        .table("lod_build")
+        .and_then(|table| table.only("id", 1_u32)?.get("build_identity"))
         .wrap_err("LOD build identity is missing from lod_build")?;
     color_eyre::eyre::ensure!(
         is_canonical_sha256(&build_identity),
@@ -1790,83 +1709,61 @@ fn lod_build_identity(connection: &Connection) -> Result<String> {
 }
 
 fn load_named_lod_chunks(
-    connection: &Connection,
+    tables: &WorldTables,
     worldspace_id: u32,
     table: &str,
     required_tier: Option<LodTier>,
     canonical_payload_path: fn(ChunkKey) -> String,
 ) -> Result<Vec<LodChunkMetadata>> {
-    let has_table: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-        [table],
-        |row| row.get(0),
-    )?;
-    if !has_table {
+    let Some(chunks) = tables.optional(table) else {
+        return Ok(Vec::new());
+    };
+    let rows = chunks.find(&["worldspace_id"], &[worldspace_id.into()])?;
+    if rows.len() == 0 {
         return Ok(Vec::new());
     }
-    let exists_sql = format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE worldspace_id=?1)");
-    let has_chunks: bool = connection.query_row(&exists_sql, [worldspace_id], |row| row.get(0))?;
-    if !has_chunks {
-        return Ok(Vec::new());
-    }
-    let origin = lod_worldspace_origin(connection, worldspace_id)?;
-    let build_identity = lod_build_identity(connection)?;
-    let select_sql = format!(
-        "SELECT worldspace_id,tier,anchor_x,anchor_y,payload_path,content_hash,\
-         bounds_min_x,bounds_min_y,bounds_min_z,bounds_max_x,bounds_max_y,bounds_max_z,\
-         source_cells FROM {table} WHERE worldspace_id=?1 ORDER BY tier,anchor_x,anchor_y"
-    );
-    let mut statement = connection.prepare_cached(&select_sql)?;
-    let rows = statement.query_map([worldspace_id], RawLodChunk::from_row)?;
-    rows.map(|row| {
-        let raw = row?;
-        if let Some(expected_tier) = required_tier {
-            let tier = lod_tier_from_database(raw.tier)?;
-            color_eyre::eyre::ensure!(
-                tier == expected_tier,
-                "LOD chunk in {table} has unexpected tier {tier:?}; expected {expected_tier:?}"
-            );
-        }
-        validate_lod_chunk(
-            raw,
-            worldspace_id,
-            origin,
-            &build_identity,
-            canonical_payload_path,
-        )
-    })
-    .collect()
+    let origin = lod_worldspace_origin(tables, worldspace_id)?;
+    let build_identity = lod_build_identity(tables)?;
+    let mut found = rows
+        .map(RawLodChunk::from_row)
+        .collect::<Result<Vec<_>>>()?;
+    found.sort_by_key(|chunk| (chunk.tier, chunk.anchor_x, chunk.anchor_y));
+    found
+        .into_iter()
+        .map(|raw| {
+            if let Some(expected_tier) = required_tier {
+                let tier = lod_tier_from_database(raw.tier)?;
+                color_eyre::eyre::ensure!(
+                    tier == expected_tier,
+                    "LOD chunk in {table} has unexpected tier {tier:?}; expected {expected_tier:?}"
+                );
+            }
+            validate_lod_chunk(
+                raw,
+                worldspace_id,
+                origin,
+                &build_identity,
+                canonical_payload_path,
+            )
+        })
+        .collect()
 }
 
 fn load_named_lod_atlas(
-    connection: &Connection,
+    tables: &WorldTables,
     worldspace_id: u32,
     table: &str,
     kind: &str,
     canonical_atlas_path: fn(u32) -> String,
 ) -> Result<Option<LodObjectAtlas>> {
-    let has_table: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-        [table],
-        |row| row.get(0),
-    )?;
-    if !has_table {
-        return Ok(None);
-    }
-    let select_sql =
-        format!("SELECT payload_path, content_hash FROM {table} WHERE worldspace_id=?1");
-    let row: Option<(String, String)> = connection
-        .query_row(&select_sql, [worldspace_id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .map(Some)
-        .or_else(|error| match error {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(other),
-        })?;
-    let Some((payload_path, content_hash)) = row else {
+    let Some(atlases) = tables.optional(table) else {
         return Ok(None);
     };
+    let Some(row) = atlases.first("worldspace_id", worldspace_id)? else {
+        return Ok(None);
+    };
+    let (payload_path, content_hash): (String, String) =
+        (row.get("payload_path")?, row.get("content_hash")?);
     let canonical = canonical_atlas_path(worldspace_id);
     color_eyre::eyre::ensure!(
         is_safe_relative_asset_path(&payload_path) && payload_path == canonical,
@@ -1924,11 +1821,11 @@ fn verify_named_lod_payloads(assets: &Path, chunks: &[LodChunkMetadata], kind: &
 /// `lod_build` is an error, never a skipped row. Use [`verify_lod_object_payloads`] to check that
 /// every listed file exists and matches its hash.
 pub fn load_lod_object_chunks(
-    connection: &Connection,
+    tables: &WorldTables,
     worldspace_id: u32,
 ) -> Result<Vec<LodChunkMetadata>> {
     load_named_lod_chunks(
-        connection,
+        tables,
         worldspace_id,
         "lod_object_chunks",
         None,
@@ -1938,11 +1835,11 @@ pub fn load_lod_object_chunks(
 
 /// Tree LOD chunks of a worldspace, from the additive `lod_tree_chunks` table.
 pub fn load_lod_tree_chunks(
-    connection: &Connection,
+    tables: &WorldTables,
     worldspace_id: u32,
 ) -> Result<Vec<LodChunkMetadata>> {
     load_named_lod_chunks(
-        connection,
+        tables,
         worldspace_id,
         "lod_tree_chunks",
         Some(LodTier::Tier4),
@@ -1955,11 +1852,11 @@ pub fn load_lod_tree_chunks(
 /// `Ok(None)` for a pack without that table or without a row for the worldspace: its chunks embed
 /// the atlas. A row with a non-canonical path or hash is an error.
 pub fn load_lod_object_atlas(
-    connection: &Connection,
+    tables: &WorldTables,
     worldspace_id: u32,
 ) -> Result<Option<LodObjectAtlas>> {
     load_named_lod_atlas(
-        connection,
+        tables,
         worldspace_id,
         "lod_object_atlases",
         "object",
@@ -1969,11 +1866,11 @@ pub fn load_lod_object_atlas(
 
 /// The shared tree LOD atlas of a worldspace, from the additive `lod_tree_atlases` table.
 pub fn load_lod_tree_atlas(
-    connection: &Connection,
+    tables: &WorldTables,
     worldspace_id: u32,
 ) -> Result<Option<LodTreeAtlas>> {
     load_named_lod_atlas(
-        connection,
+        tables,
         worldspace_id,
         "lod_tree_atlases",
         "tree",
@@ -2004,14 +1901,6 @@ pub fn verify_lod_tree_payloads(assets: &Path, chunks: &[LodChunkMetadata]) -> R
     verify_named_lod_payloads(assets, chunks, "tree")
 }
 
-fn has_lod_table(connection: &Connection) -> Result<bool> {
-    Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='lod_chunks')",
-        [],
-        |row| row.get(0),
-    )?)
-}
-
 fn validate_lod_query(query: LodChunkQuery) -> Result<()> {
     for (axis, min, max) in [
         ("X", query.bounds_min[0], query.bounds_max[0]),
@@ -2038,17 +1927,25 @@ struct RawLodChunk {
 }
 
 impl RawLodChunk {
-    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+    fn from_row(row: Row<'_>) -> Result<Self> {
         Ok(Self {
-            worldspace_id: row.get(0)?,
-            tier: row.get(1)?,
-            anchor_x: row.get(2)?,
-            anchor_y: row.get(3)?,
-            payload_path: row.get(4)?,
-            content_hash: row.get(5)?,
-            bounds_min: [row.get(6)?, row.get(7)?, row.get(8)?],
-            bounds_max: [row.get(9)?, row.get(10)?, row.get(11)?],
-            source_cells: row.get(12)?,
+            worldspace_id: row.get("worldspace_id")?,
+            tier: row.get("tier")?,
+            anchor_x: row.get("anchor_x")?,
+            anchor_y: row.get("anchor_y")?,
+            payload_path: row.get("payload_path")?,
+            content_hash: row.get("content_hash")?,
+            bounds_min: [
+                row.get("bounds_min_x")?,
+                row.get("bounds_min_y")?,
+                row.get("bounds_min_z")?,
+            ],
+            bounds_max: [
+                row.get("bounds_max_x")?,
+                row.get("bounds_max_y")?,
+                row.get("bounds_max_z")?,
+            ],
+            source_cells: row.get("source_cells")?,
         })
     }
 }
@@ -2185,19 +2082,18 @@ fn rnam_cell(worldspace_id: u32, grid_x: i16, grid_y: i16) -> CellKey {
 }
 
 fn large_reference_index(
-    connection: &Connection,
+    tables: &WorldTables,
     mut diagnostics: Option<&mut super::startup_diagnostics::StartupDiagnostics>,
 ) -> Result<LargeReferenceIndex> {
     let mut index = LargeReferenceIndex::default();
-    let (membership, omissions, world_flags): (bool, bool, bool) = connection.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='large_references'),
-                EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='large_reference_omissions'),
-                EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='worldspace_environment')",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
-    if !(membership && omissions && world_flags) {
-        if membership || omissions {
+    let members = tables.optional("large_references");
+    let omissions = tables.optional("large_reference_omissions");
+    let (Some(members), Some(omissions), Some(worlds)) = (
+        members,
+        omissions,
+        tables.optional("worldspace_environment"),
+    ) else {
+        if members.is_some() || omissions.is_some() {
             super::startup_diagnostics::record_or_emit(
                 diagnostics.as_deref_mut(),
                 super::startup_diagnostics::StartupLogLevel::Warn,
@@ -2205,34 +2101,38 @@ fn large_reference_index(
             );
         }
         return Ok(index);
-    }
+    };
     let mut malformed = 0;
     let mut unknown_flags = HashSet::new();
-    let mut members = connection.prepare(
-        "SELECT l.worldspace_id,l.grid_x,l.grid_y,l.reference_id,e.data_flags
-         FROM large_references l LEFT JOIN worldspace_environment e ON e.worldspace_id=l.worldspace_id",
-    )?;
-    let mut rows = members.query([])?;
-    while let Some(row) = rows.next()? {
-        let Ok(worldspace_id) = row.get::<_, u32>(0) else {
+    let flags: HashMap<u32, _> = worlds
+        .rows()
+        .filter_map(|world| {
+            let id = world.get("worldspace_id").ok()?; // silent-ok: no reference names it then.
+            Some((id, world.get::<Option<u32>>("data_flags")))
+        })
+        .collect();
+    let [world, grid_x, grid_y, reference] =
+        members.columns(["worldspace_id", "grid_x", "grid_y", "reference_id"])?;
+    for row in members.rows() {
+        let Ok(worldspace_id) = row.at::<u32>(world) else {
             malformed += 1;
             index.unlocated_omissions += 1;
             continue;
         };
-        let (Ok(x), Ok(y)) = (row.get::<_, i16>(1), row.get::<_, i16>(2)) else {
+        let (Ok(x), Ok(y)) = (row.at::<i16>(grid_x), row.at::<i16>(grid_y)) else {
             malformed += 1;
             index.omit(worldspace_id, None, 1);
             continue;
         };
         let key = rnam_cell(worldspace_id, x, y);
-        match (row.get::<_, u32>(3), row.get::<_, Option<u32>>(4)) {
+        match (row.at::<u32>(reference), flags.get(&worldspace_id)) {
             // skyrim_decomp#821 G02: fixed-center worldspaces skip per-cell promotion.
-            (Ok(id), Ok(Some(flags))) if id != 0 => {
+            (Ok(id), Some(Ok(Some(flags)))) if id != 0 => {
                 if flags & 0x40 == 0 {
                     index.members.entry(key).or_default().insert(id);
                 }
             }
-            (_, Ok(None)) => {
+            (_, None | Some(Ok(None))) => {
                 unknown_flags.insert(worldspace_id);
             }
             _ => {
@@ -2241,30 +2141,17 @@ fn large_reference_index(
             }
         }
     }
-    let has_removals: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('large_reference_omissions')
-          WHERE name='confirmed_removed_count')",
-        [],
-        |row| row.get(0),
-    )?;
-    let mut omissions = if has_removals {
-        connection.prepare(
-            "SELECT worldspace_id,grid_x,grid_y,omitted_count,confirmed_removed_count
-             FROM large_reference_omissions",
-        )?
-    } else {
-        connection.prepare(
-            "SELECT worldspace_id,grid_x,grid_y,omitted_count,0 FROM large_reference_omissions",
-        )?
-    };
-    let mut rows = omissions.query([])?;
-    while let Some(row) = rows.next()? {
-        let Ok(worldspace_id) = row.get::<_, u32>(0) else {
+    let has_removals = omissions.has_column("confirmed_removed_count");
+    for row in omissions.rows() {
+        let Ok(worldspace_id) = row.get::<u32>("worldspace_id") else {
             malformed += 1;
             index.unlocated_omissions += 1;
             continue;
         };
-        let key = match (row.get::<_, Option<i16>>(1), row.get::<_, Option<i16>>(2)) {
+        let key = match (
+            row.get::<Option<i16>>("grid_x"),
+            row.get::<Option<i16>>("grid_y"),
+        ) {
             (Ok(Some(x)), Ok(Some(y))) => Some(rnam_cell(worldspace_id, x, y)),
             (Ok(None), Ok(None)) => None,
             _ => {
@@ -2273,7 +2160,12 @@ fn large_reference_index(
                 continue;
             }
         };
-        match (row.get::<_, usize>(3), row.get::<_, usize>(4)) {
+        let removed = if has_removals {
+            row.get::<usize>("confirmed_removed_count")
+        } else {
+            Ok(0)
+        };
+        match (row.get::<usize>("omitted_count"), removed) {
             (Ok(0), Ok(removed)) if removed > 0 && key.is_some() => {}
             (Ok(omitted), Ok(removed)) if omitted > 0 && (removed == 0 || key.is_some()) => {
                 index.omit(worldspace_id, key, omitted);
@@ -2323,28 +2215,20 @@ pub(crate) struct PlacedLand {
 }
 
 /// The tier-4 terrain chunks of a worldspace. A pack without terrain LOD has none.
-fn land_files(connection: &Connection, worldspace_id: u32) -> Result<Vec<PlacedLand>> {
-    let has_land: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='lod_chunks')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !has_land {
+fn land_files(tables: &WorldTables, worldspace_id: u32) -> Result<Vec<PlacedLand>> {
+    let Some(chunks) = tables.optional("lod_chunks") else {
         return Ok(Vec::new());
+    };
+    let mut rows = Vec::new();
+    for chunk in chunks.rows_where("worldspace_id", worldspace_id)? {
+        if chunk.get::<i32>("tier")? == LodTier::Tier4.side_cells() {
+            rows.push((
+                chunk.get::<String>("payload_path")?,
+                chunk.get::<&str>("source_cells")?,
+                IVec2::new(chunk.get("anchor_x")?, chunk.get("anchor_y")?),
+            ));
+        }
     }
-    let rows = connection
-        .prepare(
-            "SELECT payload_path,source_cells,anchor_x,anchor_y FROM lod_chunks
-             WHERE worldspace_id=?1 AND tier=4",
-        )?
-        .query_map([worldspace_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                IVec2::new(row.get(2)?, row.get(3)?),
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut files = rows
         .into_iter()
         .map(|(path, cells, anchor)| {
@@ -2493,29 +2377,55 @@ pub(crate) mod tests {
         NoiseFixture, water_record, water_record_with_fog, water_record_with_noise,
     };
     use super::*;
-    use rusqlite::OptionalExtension;
+    use rusqlite::{Connection, OptionalExtension, params};
     use shared::initial_enable::InitialEnableInputs;
+    use world_data::areas::has_door_links;
     use world_data::database::{
-        ABSENT_DOOR_COLUMNS, ABSENT_EMITTANCE_COLUMNS, CellXclcWarning,
-        decode_cell_land_hide_flags, door_flags_from_record, has_emittance, has_lights,
-        has_radius_override, map_reference,
+        self, ABSENT_DOOR_COLUMNS, ABSENT_EMITTANCE_COLUMNS, CellXclcWarning, ReferenceQuery,
+        door_flags_from_record, has_emittance, has_lights, has_radius_override,
+        load_large_references, map_reference,
     };
+    use world_data::packed::Areas;
 
-    #[test]
-    fn lod_query_classification_preserves_transient_sqlite_causes_through_context() {
-        for code in [
-            rusqlite::ffi::SQLITE_BUSY,
-            rusqlite::ffi::SQLITE_LOCKED,
-            rusqlite::ffi::SQLITE_IOERR,
-        ] {
-            let error = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
-            let wrapped = color_eyre::Report::from(error).wrap_err("query context");
-            assert!(LodQueryFailure::from_error(wrapped).transient);
-        }
-        assert!(
-            !LodQueryFailure::from_error(color_eyre::eyre::eyre!("invalid LOD path")).transient
-        );
-        assert!(!LodQueryFailure::from_error(rusqlite::Error::InvalidQuery.into()).transient);
+    // The fixtures are databases. These pack them first, as the converter does.
+    fn load_lod_chunks(
+        connection: &Connection,
+        query: LodChunkQuery,
+    ) -> Result<Vec<LodChunkMetadata>> {
+        super::load_lod_chunks(&crate::test_tables(connection), query)
+    }
+
+    fn load_lod_object_chunks(
+        connection: &Connection,
+        world: u32,
+    ) -> Result<Vec<LodChunkMetadata>> {
+        super::load_lod_object_chunks(&crate::test_tables(connection), world)
+    }
+
+    fn load_lod_tree_chunks(connection: &Connection, world: u32) -> Result<Vec<LodChunkMetadata>> {
+        super::load_lod_tree_chunks(&crate::test_tables(connection), world)
+    }
+
+    fn load_lod_object_atlas(
+        connection: &Connection,
+        world: u32,
+    ) -> Result<Option<LodObjectAtlas>> {
+        super::load_lod_object_atlas(&crate::test_tables(connection), world)
+    }
+
+    fn lod_worldspace_origin(connection: &Connection, world: u32) -> Result<LodOrigin> {
+        super::lod_worldspace_origin(&crate::test_tables(connection), world)
+    }
+
+    fn lod_build_identity(connection: &Connection) -> Result<String> {
+        super::lod_build_identity(&crate::test_tables(connection))
+    }
+
+    fn large_reference_index(
+        connection: &Connection,
+        diagnostics: Option<&mut super::super::startup_diagnostics::StartupDiagnostics>,
+    ) -> Result<LargeReferenceIndex> {
+        super::large_reference_index(&crate::test_tables(connection), diagnostics)
     }
 
     /// `load_cell` with the reference query built for `connection` as it is now, the way the
@@ -2527,7 +2437,7 @@ pub(crate) mod tests {
         key: CellKey,
     ) -> Result<CellPayload> {
         let features = WorldDatabaseFeatures::default();
-        let wanted = super::load_cell(
+        let wanted = database::load_cell(
             connection,
             &mut ReferenceQuery::for_connection(connection, features)?,
             generation,
@@ -2677,7 +2587,7 @@ pub(crate) mod tests {
                  (61,4,0,0,'other','9,9');",
             )
             .unwrap();
-        let files = land_files(&connection, 60).unwrap();
+        let files = land_files(&crate::test_tables(&connection), 60).unwrap();
         let corners: Vec<_> = files
             .iter()
             .map(|file| (file.path.as_str(), file.corner))
@@ -2704,10 +2614,24 @@ pub(crate) mod tests {
                  INSERT INTO exterior_spatial VALUES(33,8200,8200,-12200,-12200,50,50,10,61);",
             )
             .unwrap();
-        let mut query =
-            ReferenceQuery::for_connection(&connection, WorldDatabaseFeatures::default()).unwrap();
-        let rows = load_placed_models(&connection, &mut query, 60, "landscape\\roads\\").unwrap();
-        assert_eq!(rows.iter().map(|row| row.form_id).collect::<Vec<_>>(), [32]);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("skyrim_world.db");
+        connection
+            .execute("VACUUM INTO ?1", [path.to_string_lossy()])
+            .unwrap();
+        let tables = world_data::tables::open(&path).unwrap();
+        for packed in [false, true] {
+            if packed {
+                let file = path.with_file_name(world_data::packed::FILE_NAME);
+                world_data::packed::write(&path, &file).unwrap();
+            }
+            assert_eq!(Areas::open(&path).is_ok(), packed);
+            let rows = Cells::open(&path, WorldDatabaseFeatures::default())
+                .unwrap()
+                .placed_models(&tables, 60, "landscape\\roads\\")
+                .unwrap();
+            assert_eq!(rows.iter().map(|row| row.form_id).collect::<Vec<_>>(), [32]);
+        }
     }
 
     fn large_reference_rows(connection: &Connection, key: CellKey) -> LargeReferenceRows {
@@ -2913,7 +2837,8 @@ pub(crate) mod tests {
                 Ok(())
             })
             .unwrap();
-        let payload = super::load_cell(&connection, &mut denied, 1, CellKey::Interior(99)).unwrap();
+        let payload =
+            database::load_cell(&connection, &mut denied, 1, CellKey::Interior(99)).unwrap();
         assert!(
             payload
                 .references
@@ -2983,7 +2908,7 @@ pub(crate) mod tests {
                 grid_y: -3,
             },
         ] {
-            let payload = super::load_cell(&connection, &mut query, 1, key).unwrap();
+            let payload = database::load_cell(&connection, &mut query, 1, key).unwrap();
             let child = payload
                 .references
                 .iter()
@@ -2999,7 +2924,8 @@ pub(crate) mod tests {
         fixture(&connection);
         let mut legacy =
             ReferenceQuery::for_connection(&connection, WorldDatabaseFeatures::default()).unwrap();
-        let payload = super::load_cell(&connection, &mut legacy, 1, CellKey::Interior(10)).unwrap();
+        let payload =
+            database::load_cell(&connection, &mut legacy, 1, CellKey::Interior(10)).unwrap();
         assert!(!payload.references.is_empty());
         assert!(payload.references.iter().all(|row| !row.starts_dead));
         enable_columns(&connection);
@@ -3012,7 +2938,8 @@ pub(crate) mod tests {
             .unwrap();
         let mut query =
             ReferenceQuery::for_connection(&connection, WorldDatabaseFeatures::default()).unwrap();
-        let payload = super::load_cell(&connection, &mut query, 1, CellKey::Interior(10)).unwrap();
+        let payload =
+            database::load_cell(&connection, &mut query, 1, CellKey::Interior(10)).unwrap();
         for row in &payload.references {
             assert_eq!(row.starts_dead, row.form_id == 30, "{:08X}", row.form_id);
         }
@@ -3035,10 +2962,10 @@ pub(crate) mod tests {
             ReferenceQuery::for_connection(&connection, WorldDatabaseFeatures::default()).unwrap();
         for _ in 0..2 {
             let interior =
-                super::load_cell(&connection, &mut query, 1, CellKey::Interior(99)).unwrap();
+                database::load_cell(&connection, &mut query, 1, CellKey::Interior(99)).unwrap();
             assert_eq!(interior.references.len(), 1);
             assert!(!interior.references[0].initially_enabled);
-            let exterior = super::load_cell(
+            let exterior = database::load_cell(
                 &connection,
                 &mut query,
                 2,
@@ -3091,7 +3018,7 @@ pub(crate) mod tests {
                 ReferenceQuery::for_connection(&connection, WorldDatabaseFeatures::default())
                     .unwrap();
             for _ in 0..2 {
-                let payload = super::load_cell(
+                let payload = database::load_cell(
                     &connection,
                     &mut query,
                     1,
@@ -3145,7 +3072,7 @@ pub(crate) mod tests {
             ReferenceQuery::for_connection(&connection, WorldDatabaseFeatures::default()).unwrap();
         for _ in 0..2 {
             let payload =
-                super::load_cell(&connection, &mut query, 1, CellKey::Interior(600)).unwrap();
+                database::load_cell(&connection, &mut query, 1, CellKey::Interior(600)).unwrap();
             assert_eq!(payload.references.len(), 16);
             for &(id, _, _, _, enabled) in rows {
                 let reference = payload
@@ -5213,7 +5140,7 @@ pub(crate) mod tests {
         fixture(&connection);
         add_door_links(&connection);
 
-        assert!(has_door_links(&connection).unwrap());
+        assert!(has_door_links(&crate::test_tables(&connection)));
         let payload = exterior_payload(&connection);
         let door = |form_id: u32| {
             payload
@@ -5447,7 +5374,7 @@ pub(crate) mod tests {
             )
             .unwrap();
 
-        assert!(!has_door_links(&connection).unwrap());
+        assert!(!has_door_links(&crate::test_tables(&connection)));
         let payload = exterior_payload(&connection);
         assert_eq!(payload.references.len(), 2);
         assert!(
@@ -5463,7 +5390,7 @@ pub(crate) mod tests {
         let connection = Connection::open_in_memory().unwrap();
         fixture(&connection);
 
-        assert!(!has_door_links(&connection).unwrap());
+        assert!(!has_door_links(&crate::test_tables(&connection)));
         let payload = exterior_payload(&connection);
         assert_eq!(payload.references.len(), 2);
         assert!(
@@ -5634,42 +5561,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn load_lod_chunks_query_plan_uses_rtree_as_outer_loop() {
-        let connection = Connection::open_in_memory().unwrap();
-        lod_fixture(&connection);
-        let plan_sql = format!("EXPLAIN QUERY PLAN {LOAD_LOD_CHUNKS_SQL}");
-        let mut statement = connection.prepare(&plan_sql).unwrap();
-        let details: Vec<String> = statement
-            .query_map(
-                params![
-                    60u32,
-                    4i32,
-                    -50000.0f64,
-                    -40000.0f64,
-                    50000.0f64,
-                    60000.0f64
-                ],
-                |row| row.get::<_, String>(3),
-            )
-            .unwrap()
-            .collect::<std::result::Result<_, _>>()
-            .unwrap();
-
-        let rtree_step = details
-            .iter()
-            .position(|detail| detail.contains("SCAN r VIRTUAL TABLE INDEX"))
-            .unwrap_or_else(|| panic!("expected R-tree scan in query plan: {details:?}"));
-        let chunk_step = details
-            .iter()
-            .position(|detail| detail.contains("SEARCH c USING INDEX"))
-            .unwrap_or_else(|| panic!("expected indexed chunk lookup in query plan: {details:?}"));
-        assert!(
-            rtree_step < chunk_step,
-            "R-tree scan must precede chunk lookup: {details:?}"
-        );
-    }
-
-    #[test]
     fn load_lod_chunks_matches_unconstrained_join_for_tiers_4_8_16() {
         let connection = Connection::open_in_memory().unwrap();
         lod_fixture(&connection);
@@ -5730,7 +5621,19 @@ pub(crate) mod tests {
                         query.bounds_min[1],
                         query.bounds_max[1],
                     ],
-                    RawLodChunk::from_row,
+                    |row| {
+                        Ok(RawLodChunk {
+                            worldspace_id: row.get(0)?,
+                            tier: row.get(1)?,
+                            anchor_x: row.get(2)?,
+                            anchor_y: row.get(3)?,
+                            payload_path: row.get(4)?,
+                            content_hash: row.get(5)?,
+                            bounds_min: [row.get(6)?, row.get(7)?, row.get(8)?],
+                            bounds_max: [row.get(9)?, row.get(10)?, row.get(11)?],
+                            source_cells: row.get(12)?,
+                        })
+                    },
                 )
                 .unwrap()
                 .map(|row| {

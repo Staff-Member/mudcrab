@@ -12,7 +12,7 @@ use std::path::Path;
 
 use bevy::prelude::*;
 use color_eyre::eyre::{Result, WrapErr};
-use shared::extensions::{DOOR_LINKS, DataExtensions, ExtensionStatus, core_build_identity};
+use shared::extensions::{DOOR_LINKS, DataExtensions, ExtensionStatus};
 
 use crate::world::database::{DoorLinksAccess, WorldDatabaseFeatures};
 
@@ -126,9 +126,8 @@ pub fn read_data_extensions(assets_dir: &Path) -> Result<DataExtensions> {
     }
     let database = assets_dir.join("skyrim_world.db");
     let core_identity = if database.is_file() {
-        let connection = shared::database::open_read_only(&database)
-            .wrap_err_with(|| format!("opening {}", database.display()))?;
-        core_build_identity(&connection)
+        world_data::tables::open(&database)
+            .and_then(|tables| world_data::assets::build_identity(&tables))
             .wrap_err_with(|| format!("cannot read the extensions of {}", assets_dir.display()))?
     } else {
         None
@@ -564,33 +563,6 @@ mod tests {
             ExtensionStatus::UnsupportedVersion { .. }
         ));
         assert!(notices.for_feature(Feature::DoorLinks).is_some());
-    }
-
-    #[test]
-    fn legacy_door_open_accepts_sqlite_table_case_aliases() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("skyrim_world.db");
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        converter::esm::exporter::create_tables(&connection).unwrap();
-        connection
-            .execute_batch(
-                "ALTER TABLE door_links RENAME TO renamed_door_links;
-             ALTER TABLE renamed_door_links RENAME TO DOOR_LINKS;",
-            )
-            .unwrap();
-        drop(connection);
-        std::fs::write(
-            directory.path().join("conversion-manifest.json"),
-            only(Feature::DoorLinks, 1, "core"),
-        )
-        .unwrap();
-        let (_, notices, database_features) = open(&directory).unwrap();
-        assert!(notices.is_empty());
-        assert_eq!(
-            database_features.door_links,
-            DoorLinksAccess::LegacyExtension
-        );
-        crate::world::database::WorldDatabase::open_with(&path, database_features).unwrap();
     }
 
     #[test]

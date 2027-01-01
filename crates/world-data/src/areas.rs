@@ -1,30 +1,10 @@
 //! The placed references of one cell, with everything the game needs to spawn them.
 
-use rusqlite::{Connection, params};
+use crate::tables::{Result as TableResult, Row, WorldTables};
+use std::collections::HashSet;
 
-pub const EXTERIOR_CELL_ID_SQL: &str = "SELECT c.id FROM cells c
-     LEFT JOIN land l ON l.cell_id=c.id
-     WHERE c.worldspace_id=?1 AND c.grid_x=?2 AND c.grid_y=?3
-     ORDER BY (l.cell_id IS NOT NULL) DESC, c.id DESC
-     LIMIT 1";
-
-/// Resolves the winning exterior `CELL` FormID for `(worldspace_id, grid_x, grid_y)` on an open
-/// read-only connection, preferring rows with terrain when multiple `CELL` records share a grid.
-pub fn exterior_cell_id_at(
-    connection: &Connection,
-    worldspace_id: u32,
-    grid_x: i32,
-    grid_y: i32,
-) -> rusqlite::Result<Option<u32>> {
-    use rusqlite::OptionalExtension as _;
-    connection
-        .query_row(
-            EXTERIOR_CELL_ID_SQL,
-            params![worldspace_id, grid_x, grid_y],
-            |row| row.get::<_, u32>(0),
-        )
-        .optional()
-}
+/// The edge of an exterior cell in Creation units.
+pub(crate) const CELL_SIZE: f32 = 4096.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CellKey {
@@ -175,7 +155,7 @@ pub struct CellPayload {
     /// and no terrain snapshot has land that the pack omitted (#1210).
     pub authors_land: bool,
     /// References that are only seen here: copies of objects of another worldspace.
-    pub for_looks: std::collections::HashSet<u32>,
+    pub for_looks: HashSet<u32>,
 }
 
 #[derive(Debug)]
@@ -204,3 +184,243 @@ impl std::fmt::Display for NoExteriorCell {
 }
 
 impl std::error::Error for NoExteriorCell {}
+
+/// Which door-link contract the worker may read. Core packs discover the optional table;
+/// legacy extension packs require a valid declaration and may explicitly disable the reader.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DoorLinksAccess {
+    /// Upstream core output; older core packs may have no door table.
+    #[default]
+    Core,
+    /// A validated legacy extension declaration requires a complete door table.
+    LegacyExtension,
+    /// A stale or unsupported legacy declaration must not be read as core data.
+    Disabled,
+}
+
+/// Dataset capabilities used by the world database worker (`crate::extensions`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorldDatabaseFeatures {
+    /// Ownership and validation policy for the promoted `door_links` table.
+    pub door_links: DoorLinksAccess,
+}
+
+impl WorldDatabaseFeatures {
+    /// Whether a reference may read its `door_links` row.
+    pub fn reads_doors(self) -> bool {
+        self.door_links != DoorLinksAccess::Disabled
+    }
+}
+
+/// `ACHR` record header flag: the actor is placed as a corpse.
+pub const ACTOR_STARTS_DEAD: u32 = 0x200;
+
+/// The columns of a load door.
+pub(crate) const DOOR_LINK_COLUMN_NAMES: [&str; 10] = [
+    "ref_id",
+    "destination_ref_id",
+    "destination_cell_id",
+    "destination_worldspace_id",
+    "pos_x",
+    "pos_y",
+    "pos_z",
+    "rot_x",
+    "rot_y",
+    "rot_z",
+];
+
+/// Check the winning placement before converting to grid coordinates or doing cell arithmetic.
+pub fn large_reference_in_bucket(reference: &ReferenceRow, x: i32, y: i32) -> bool {
+    reference
+        .position
+        .iter()
+        .chain(&reference.rotation)
+        .all(|value| value.is_finite())
+        && reference.scale.is_finite()
+        && [(x, reference.position[0]), (y, reference.position[1])]
+            .into_iter()
+            .all(|(grid, position)| {
+                let min = f64::from(grid) * f64::from(CELL_SIZE);
+                (min..min + f64::from(CELL_SIZE)).contains(&f64::from(position))
+            })
+}
+
+/// Whether the tables hold load doors with every column that the game reads.
+pub fn has_door_links(tables: &WorldTables) -> bool {
+    tables.optional("door_links").is_some_and(|links| {
+        DOOR_LINK_COLUMN_NAMES
+            .iter()
+            .all(|name| links.has_column(name))
+    })
+}
+
+/// The cell of a square of a worldspace. Of several the one with land wins, then the highest ID.
+pub fn exterior_cell_id_at(
+    tables: &WorldTables,
+    worldspace_id: u32,
+    grid_x: i32,
+    grid_y: i32,
+) -> TableResult<Option<u32>> {
+    let land = tables.optional("land");
+    let is_here = |row: &Row<'_>| -> TableResult<bool> {
+        Ok(
+            row.get::<Option<u32>>("worldspace_id")? == Some(worldspace_id)
+                && row.get::<Option<i32>>("grid_x")? == Some(grid_x)
+                && row.get::<Option<i32>>("grid_y")? == Some(grid_y),
+        )
+    };
+    let cells = tables.table("cells")?;
+    let key = [worldspace_id.into(), grid_x.into(), grid_y.into()];
+    let columns = ["worldspace_id", "grid_x", "grid_y"];
+    let rows: Vec<Row<'_>> = match cells.find(&columns, &key) {
+        Ok(rows) => rows.collect(),
+        // A small table without that order.
+        Err(_) => {
+            cells.columns(columns)?;
+            let here = cells.rows().map(|row| Ok(is_here(&row)?.then_some(row)));
+            let here = here.collect::<TableResult<Vec<_>>>()?;
+            here.into_iter().flatten().collect()
+        }
+    };
+    let mut best = None;
+    for row in rows {
+        let id: u32 = row.get("id")?;
+        let has_land = match &land {
+            Some(land) => land.rows_where("cell_id", id)?.next().is_some(),
+            None => false,
+        };
+        best = best.max(Some((has_land, id)));
+    }
+    Ok(best.map(|(_, id)| id))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CellXclcWarning {
+    MissingDataColumn,
+    NullData,
+    CorruptRecord,
+    MissingXclc,
+    TruncatedXclc,
+    LegacyEightByteXclc,
+    UnexpectedXclcLength,
+    UpperNibbleBits,
+}
+
+pub fn decode_cell_land_hide_flags(
+    cell_id: u32,
+    record: Option<&[u8]>,
+    warnings: &mut HashSet<CellXclcWarning>,
+) -> u8 {
+    let Some(bytes) = record else {
+        if warnings.insert(CellXclcWarning::NullData) {
+            tracing::warn!(
+                cell = format_args!("{cell_id:08X}"),
+                "exterior CELL has NULL data; hiding no terrain quadrants"
+            );
+        }
+        return 0;
+    };
+    let mut aligned = rkyv::util::AlignedVec::<16>::with_capacity(bytes.len());
+    aligned.extend_from_slice(bytes);
+    let Ok(record) =
+        rkyv::from_bytes::<shared::records::ArchivedRecordData, rkyv::rancor::Error>(&aligned)
+    else {
+        if warnings.insert(CellXclcWarning::CorruptRecord) {
+            tracing::warn!(
+                cell = format_args!("{cell_id:08X}"),
+                "failed to decode exterior CELL record data; hiding no terrain quadrants"
+            );
+        }
+        return 0;
+    };
+    let Some(xclc) = record
+        .subrecords
+        .iter()
+        .find(|subrecord| &subrecord.tag == b"XCLC")
+        .map(|subrecord| subrecord.data.as_slice())
+    else {
+        if warnings.insert(CellXclcWarning::MissingXclc) {
+            tracing::warn!(
+                cell = format_args!("{cell_id:08X}"),
+                "exterior CELL has no XCLC subrecord; hiding no terrain quadrants"
+            );
+        }
+        return 0;
+    };
+    let parsed = shared::xclc_land_hide_flags(xclc);
+    match parsed.issue {
+        Some(shared::XclcIssue::Truncated(len))
+            if warnings.insert(CellXclcWarning::TruncatedXclc) =>
+        {
+            tracing::warn!(
+                cell = format_args!("{cell_id:08X}"),
+                len,
+                "exterior CELL XCLC is shorter than 8 bytes; hiding no terrain quadrants"
+            );
+        }
+        Some(shared::XclcIssue::LegacyNoFlags)
+            if warnings.insert(CellXclcWarning::LegacyEightByteXclc) =>
+        {
+            tracing::info!(
+                cell = format_args!("{cell_id:08X}"),
+                "exterior CELL has 8-byte XCLC without land-hide flags; hiding no terrain quadrants"
+            );
+        }
+        Some(shared::XclcIssue::UnexpectedLength(len))
+            if warnings.insert(CellXclcWarning::UnexpectedXclcLength) =>
+        {
+            tracing::warn!(
+                cell = format_args!("{cell_id:08X}"),
+                len,
+                "exterior CELL XCLC has unexpected length"
+            );
+        }
+        Some(shared::XclcIssue::UpperNibbleBits(bits))
+            if warnings.insert(CellXclcWarning::UpperNibbleBits) =>
+        {
+            tracing::warn!(
+                cell = format_args!("{cell_id:08X}"),
+                bits = format_args!("{bits:#04x}"),
+                "exterior CELL XCLC has non-zero upper land-flag bits; ignoring them"
+            );
+        }
+        None | Some(_) => {}
+    }
+    if parsed.upper_nibble_bits != 0
+        && !matches!(parsed.issue, Some(shared::XclcIssue::UpperNibbleBits(_)))
+        && warnings.insert(CellXclcWarning::UpperNibbleBits)
+    {
+        tracing::warn!(
+            cell = format_args!("{cell_id:08X}"),
+            bits = format_args!("{:#04x}", parsed.upper_nibble_bits),
+            "exterior CELL XCLC has non-zero upper land-flag bits; ignoring them"
+        );
+    }
+    parsed.flags
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_without_their_square_are_an_error_and_not_an_empty_answer() {
+        let tables = |sql: &str| {
+            let connection = rusqlite::Connection::open_in_memory().unwrap();
+            connection.execute_batch(sql).unwrap();
+            world_tables::export::in_memory(&connection).unwrap()
+        };
+        let whole = tables(
+            "CREATE TABLE cells (id INTEGER PRIMARY KEY, worldspace_id INTEGER, grid_x INTEGER,
+                grid_y INTEGER);
+             INSERT INTO cells VALUES (5, 60, 1, 2), (6, 60, NULL, NULL)",
+        );
+        assert_eq!(exterior_cell_id_at(&whole, 60, 1, 2).unwrap(), Some(5));
+        assert_eq!(exterior_cell_id_at(&whole, 60, 2, 2).unwrap(), None);
+        let cut = tables(
+            "CREATE TABLE cells (id INTEGER PRIMARY KEY, worldspace_id INTEGER, grid_x INTEGER);
+             INSERT INTO cells VALUES (5, 60, 1)",
+        );
+        assert!(exterior_cell_id_at(&cut, 60, 1, 2).is_err());
+    }
+}

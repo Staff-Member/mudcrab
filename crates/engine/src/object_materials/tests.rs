@@ -15,6 +15,7 @@ use converter::{
     texture::{TextureConverter, TextureEncoding},
 };
 use dummy_content::{dds, nif, rng::Rng};
+use rusqlite::Connection;
 use std::{fs, path::Path};
 
 fn record(id: u32, tag: &[u8; 4], fields: &[(&[u8; 4], Vec<u8>)]) -> RawRecord {
@@ -75,8 +76,11 @@ const NULL_TEXTURE_SET: u32 = 0x28;
 #[test]
 fn a_database_from_an_older_converter_is_marked() {
     let connection = Connection::open_in_memory().unwrap();
-    let shortfall =
-        |connection: &Connection| ObjectTextureCatalog::read(connection).unwrap().shortfall;
+    let shortfall = |connection: &Connection| {
+        ObjectTextureCatalog::read(&crate::test_tables(connection))
+            .unwrap()
+            .shortfall
+    };
     assert_eq!(shortfall(&connection), Some(NO_SWAP_TABLE));
     connection
         .execute_batch(
@@ -495,7 +499,7 @@ fn retail_stat_examples_replace_the_whole_texture_set_per_instance() {
     fixture(directory.path());
     let original_glb = fs::read(directory.path().join("meshes/shared.glb")).unwrap();
     let (conn, _) = database();
-    let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     let mut app = object_app(directory.path());
     let awaiting_scene = app.world_mut().spawn(catalog.get(PINE).unwrap()).id();
     for _ in 0..3 {
@@ -606,7 +610,7 @@ fn a_model_with_havok_collision_receives_its_swap() {
     );
     alias_texture_dependencies(directory.path(), &glb);
     let (conn, _) = database();
-    let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     let mut app = object_app(directory.path());
     let scene = load_scene(&mut app, "collidable.glb");
     let swapped = spawn(&mut app, &scene, catalog.get(1));
@@ -640,7 +644,7 @@ fn an_empty_txst_slot_stays_empty_instead_of_keeping_the_model_texture() {
     let directory = tempfile::tempdir().unwrap();
     fixture(directory.path());
     let (conn, _) = database();
-    let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     let mut app = object_app(directory.path());
     let scene = load_scene(&mut app, "shared.glb");
     let blue = spawn(&mut app, &scene, catalog.get(2));
@@ -691,7 +695,7 @@ fn every_entry_applies_by_geometry_index_with_minus_one_skipped_and_the_later_du
         records.insert(record.form_id, record);
     }
     export_to_db(&conn, &records).unwrap();
-    let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     let mut app = object_app(directory.path());
     let scene = load_scene(&mut app, "multi.glb");
     let control = spawn(&mut app, &scene, None);
@@ -750,7 +754,7 @@ fn a_null_texture_set_entry_hides_the_shape() {
     let hide = stat(30, &[("H:1", NULL_TEXTURE_SET, 1), ("A:0", 101, 0)]);
     records.insert(hide.form_id, hide);
     export_to_db(&conn, &records).unwrap();
-    let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     let mut app = object_app(directory.path());
     let scene = load_scene(&mut app, "multi.glb");
     let root = spawn(&mut app, &scene, catalog.get(30));
@@ -782,7 +786,7 @@ fn partial_unload_preserves_live_shared_material_and_reuse() {
     let directory = tempfile::tempdir().unwrap();
     fixture(directory.path());
     let (connection, _) = database();
-    let catalog = ObjectTextureCatalog::read(&connection).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&connection)).unwrap();
     let mut app = object_app(directory.path());
     let scene = load_scene(&mut app, "shared.glb");
     let first = spawn(&mut app, &scene, catalog.get(1));
@@ -847,7 +851,7 @@ fn last_unload_releases_requests_materials_images_and_cache_entries() {
     let directory = tempfile::tempdir().unwrap();
     fixture(directory.path());
     let (connection, _) = database();
-    let catalog = ObjectTextureCatalog::read(&connection).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&connection)).unwrap();
     let mut app = object_app(directory.path());
     let scene = load_scene(&mut app, "shared.glb");
     let roots = [
@@ -985,7 +989,7 @@ fn unsupported_inputs_keep_the_model_material_and_say_why() {
         records.insert(record.form_id, record);
     }
     export_to_db(&conn, &records).unwrap();
-    let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     let mut app = object_app(directory.path());
     let scene = load_scene(&mut app, "shared.glb");
     let control = spawn(&mut app, &scene, None);
@@ -1042,7 +1046,7 @@ fn the_skyrim_profile_swaps_texture_sets_with_raw_colour_views() {
     let directory = tempfile::tempdir().unwrap();
     fixture(directory.path());
     let (conn, _) = database();
-    let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     let mut app = object_app(directory.path());
     app.insert_resource(crate::visual_profile::VisualProfile::Skyrim);
     let scene = load_scene(&mut app, "shared.glb");
@@ -1092,7 +1096,7 @@ fn a_swapped_set_without_a_base_map_takes_the_default_texel() {
         record(101, b"TXST", &[(b"TX01", b"blue.dds\0".to_vec())]),
     );
     export_to_db(&conn, &records).unwrap();
-    let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     let mut app = object_app(directory.path());
     app.insert_resource(crate::visual_profile::VisualProfile::Skyrim);
     let scene = load_scene(&mut app, "shared.glb");
@@ -1139,7 +1143,7 @@ fn the_skyrim_profile_swaps_the_environment_cube_and_mask() {
             ),
         );
         export_to_db(&conn, &records).unwrap();
-        let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+        let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
         let mut app = object_app(directory.path());
         if skyrim {
             app.insert_resource(crate::visual_profile::VisualProfile::Skyrim);
@@ -1217,7 +1221,7 @@ fn a_swap_requests_only_the_slots_its_surface_reads() {
             ),
         );
         export_to_db(&conn, &records).unwrap();
-        let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+        let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
         let mut app = object_app(directory.path());
         app.insert_resource(crate::visual_profile::VisualProfile::Skyrim);
         let scene = load_scene(&mut app, "shared.glb");
@@ -1295,7 +1299,7 @@ fn a_height_swap_requires_a_flat_image_and_keeps_the_model_sampler() {
             ),
         );
         export_to_db(&conn, &records).unwrap();
-        let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+        let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
         let mut app = object_app(directory.path());
         app.insert_resource(crate::visual_profile::VisualProfile::Skyrim);
         let scene = load_scene(&mut app, "shared.glb");
@@ -1418,7 +1422,7 @@ fn projection_rows_resolve_texture_sets_and_keep_other_txst_consumers() {
     );
     records.insert(102, record(102, b"MISC", &[]));
     export_to_db(&conn, &records).unwrap();
-    let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     assert!(matches!(
         &catalog.get(1).unwrap().swaps[0].kind,
         SwapKind::Textures { unapplied, .. } if unapplied == &["specular"]
@@ -1446,10 +1450,18 @@ fn projection_rows_resolve_texture_sets_and_keep_other_txst_consumers() {
     ));
     records.insert(1, record(1, b"STAT", &[]));
     export_to_db(&conn, &records).unwrap();
-    assert!(ObjectTextureCatalog::read(&conn).unwrap().get(1).is_none());
+    assert!(
+        ObjectTextureCatalog::read(&crate::test_tables(&conn))
+            .unwrap()
+            .get(1)
+            .is_none()
+    );
     conn.execute_batch("DROP TABLE base_texture_swaps").unwrap();
     assert!(
-        ObjectTextureCatalog::read(&conn).unwrap().get(2).is_none(),
+        ObjectTextureCatalog::read(&crate::test_tables(&conn))
+            .unwrap()
+            .get(2)
+            .is_none(),
         "old packs remain compatible"
     );
 }
@@ -1462,7 +1474,7 @@ fn refusals_warn_once_per_base_record_and_reason() {
     let other = stat(6, &[("Rock:0", 0xBEEF, 0)]);
     records.insert(other.form_id, other);
     export_to_db(&conn, &records).unwrap();
-    let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     let mut app = object_app(directory.path());
     let scene = load_scene(&mut app, "shared.glb");
     // Many placements of one refused base record, one placement of another, one applied.
@@ -1514,7 +1526,7 @@ fn a_shared_normal_map_loads_linear_whichever_consumer_asks_first() {
         fixture(directory.path());
         native_normal_glb(directory.path());
         let (conn, _) = database();
-        let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+        let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
         let mut app = object_app(directory.path());
         let donor = load_scene(&mut app, "shared.glb");
         let (swapped, native);
@@ -1560,7 +1572,7 @@ fn a_swap_normal_is_linear_even_when_another_loader_claimed_the_path_as_srgb() {
     let directory = tempfile::tempdir().unwrap();
     fixture(directory.path());
     let (conn, _) = database();
-    let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     let mut app = object_app(directory.path());
     let claimed = app
         .world()
@@ -1620,7 +1632,7 @@ fn joined_read_handles_missing_and_reduced_texture_sets_tables() {
             (902, 0, 'Hide:0', 0, 0, 'null_texture_set');",
     )
     .unwrap();
-    let catalog = ObjectTextureCatalog::read(&conn).unwrap();
+    let catalog = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     assert!(matches!(
         &catalog.get(1).unwrap().swaps[0].kind,
         SwapKind::Textures {
@@ -1644,7 +1656,7 @@ fn joined_read_handles_missing_and_reduced_texture_sets_tables() {
          CREATE TABLE texture_sets(id INTEGER PRIMARY KEY, diffuse_path TEXT);",
     )
     .unwrap();
-    let reduced = ObjectTextureCatalog::read(&conn).unwrap();
+    let reduced = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     assert!(matches!(
         &reduced.get(1).unwrap().swaps[0].kind,
         SwapKind::Missing(reason) if reason == "no usable texture_sets table"
@@ -1660,7 +1672,7 @@ fn joined_read_handles_missing_and_reduced_texture_sets_tables() {
 
     // Missing `texture_sets` table altogether behaves identically.
     conn.execute_batch("DROP TABLE texture_sets;").unwrap();
-    let missing_table = ObjectTextureCatalog::read(&conn).unwrap();
+    let missing_table = ObjectTextureCatalog::read(&crate::test_tables(&conn)).unwrap();
     assert_eq!(missing_table, reduced);
     let _ = &mut records;
 }

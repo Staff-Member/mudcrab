@@ -646,6 +646,7 @@ impl AssetPipeline {
         for name in [
             world_data::packed::FILE_NAME,
             world_data::records::FILE_NAME,
+            world_data::tables::FILE_NAME,
         ] {
             if config.output_dir.join(name).is_file() {
                 report.artifacts.push(PathBuf::from(name));
@@ -4818,6 +4819,8 @@ pub(crate) fn write_streaming_cost_catalog(pack: &Path) -> Result<()> {
 pub struct PackedWorld {
     pub areas: world_data::packed::Packed,
     pub records: world_data::records::Packed,
+    /// The bytes of the tables.
+    pub tables: u64,
 }
 
 /// Packs the areas and the records of the world for direct reading, see [`world_data::packed`] and
@@ -4830,17 +4833,40 @@ pub fn write_packed_world(pack: &Path) -> Result<Option<PackedWorld>> {
     }
     let areas_path = pack.join(world_data::packed::FILE_NAME);
     let records_path = pack.join(world_data::records::FILE_NAME);
-    let (areas, records) = std::thread::scope(|scope| {
+    let tables_path = pack.join(world_data::tables::FILE_NAME);
+    let (areas, tables, records) = std::thread::scope(|scope| {
         let areas = scope.spawn(|| world_data::packed::write(&database, &areas_path));
+        let tables = scope.spawn(|| world_data::tables::write(&database, &tables_path));
         let records = world_data::records::write(&database, &records_path);
-        (areas.join(), records)
+        (areas.join(), tables.join(), records)
     });
+    let tables = tables.map_err(|_| color_eyre::eyre::eyre!("packing the tables panicked"))??;
     let areas = areas.map_err(|_| color_eyre::eyre::eyre!("packing the areas panicked"))??;
     let records = records?;
     for absent in &records.absent {
         eprintln!("warning: the packed records leave out {absent}");
     }
-    Ok(Some(PackedWorld { areas, records }))
+    Ok(Some(PackedWorld {
+        areas,
+        records,
+        tables,
+    }))
+}
+
+/// Packs the world again after a command changed the database in place. Call it under the lock of the
+/// folder, with the database closed. A folder that was never packed stays as it is.
+pub(crate) fn renew_packed_world(pack: &Path) -> Result<()> {
+    let files = [
+        world_data::packed::FILE_NAME,
+        world_data::records::FILE_NAME,
+        world_data::tables::FILE_NAME,
+    ];
+    if files.iter().any(|name| pack.join(name).exists()) {
+        write_packed_world(pack).wrap_err(
+            "the database is changed, but not packed again. Run `converter pack` on the folder",
+        )?;
+    }
+    Ok(())
 }
 
 /// Publishes ingestion blobs into the persistent cache, repairing corrupt copies.

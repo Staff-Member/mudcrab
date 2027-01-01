@@ -12,12 +12,12 @@
 
 use super::ActorModel;
 use crate::actors::{ActorPart, ActorResolution, ActorSex, ActorSlot};
-use rusqlite::{Connection, OptionalExtension, params};
 use shared::actor_idle_catalog::{ActorIdleCatalog, canonical_body_path};
 use shared::actor_outfits::{ActorOutfit, ActorOutfitCatalog, OutfitPart};
 use shared::armature::ArmatureFit;
 use shared::records::ArchivedRecordData;
 use std::collections::HashMap;
+use world_data::tables::{Result as TableResult, Table, WorldTables};
 
 /// Biped slot 30, which many creatures use for their whole skin.
 const BIPED_HEAD: u32 = 1;
@@ -28,13 +28,13 @@ pub(super) type RaceSources = HashMap<(u32, String), (String, String)>;
 /// Gives a body to every model that has a race and no body, where the records hold one. An actor
 /// that is only armor gets its outfit too, and each new body the idle clip of its skeleton.
 pub(super) fn resolve(
-    connection: &Connection,
+    tables: &WorldTables,
     models: &mut HashMap<u32, ActorModel>,
     outfits: &mut ActorOutfitCatalog,
     idles: &mut ActorIdleCatalog,
     race_sources: &RaceSources,
     exists: impl Fn(&str) -> bool,
-) -> rusqlite::Result<()> {
+) -> TableResult<()> {
     let mut bodiless: Vec<&mut ActorModel> = models
         .values_mut()
         .filter(|model| {
@@ -45,7 +45,9 @@ pub(super) fn resolve(
         return Ok(());
     }
     bodiless.sort_by_key(|model| model.base_form_id);
-    let mut records = Records::open(connection)?;
+    let records = Records {
+        table: tables.table("records")?,
+    };
     for model in bodiless {
         let source = race_sources.get(&(model.race_id, model.sex.as_str().to_owned()));
         let creature =
@@ -54,12 +56,12 @@ pub(super) fn resolve(
         // A race with made faces is no creature, whatever its skeleton, as in the converter.
         let creature = creature && !race.as_ref().is_some_and(uses_facegen);
         let armor_race = race.and_then(|race| form_id(&race, b"RNAM"));
-        let fitting = |records: &mut Records, armor| {
+        let fitting = |records: &Records<'_>, armor| {
             records.fitting_armatures(armor, model.race_id, armor_race, model.sex)
         };
 
         let mut skin = match model.skin_armo_id {
-            Some(armor) => fitting(&mut records, armor)?,
+            Some(armor) => fitting(&records, armor)?,
             None => Vec::new(),
         };
         skin.retain(|(_, part)| exists(&part.scene));
@@ -96,7 +98,7 @@ pub(super) fn resolve(
                     .and_then(|npc| form_id(&npc, b"DOFT"));
                 for armor in records.outfit_items(outfit)? {
                     let mut covered = 0;
-                    for (_, part) in fitting(&mut records, armor)? {
+                    for (_, part) in fitting(&records, armor)? {
                         // The better fit wins its slots, as in the converter's outfits.
                         if covered & part.biped_mask == 0 && exists(&part.scene) {
                             covered |= part.biped_mask;
@@ -164,28 +166,23 @@ fn skin_slot(part: &OutfitPart) -> Option<ActorSlot> {
 }
 
 struct Records<'a> {
-    statement: rusqlite::Statement<'a>,
+    table: Table<'a>,
 }
 
-impl<'a> Records<'a> {
-    fn open(connection: &'a Connection) -> rusqlite::Result<Self> {
-        let statement = connection
-            .prepare("SELECT data FROM records WHERE form_id = ?1 AND record_type = ?2")?;
-        Ok(Self { statement })
-    }
-
+impl Records<'_> {
     /// A record that is missing, of another type or unreadable is `None`: it names no body.
-    fn get(&mut self, id: u32, kind: &str) -> rusqlite::Result<Option<ArchivedRecordData>> {
-        let data = self
-            .statement
-            .query_row(params![id, kind], |row| row.get::<_, Option<Vec<u8>>>(0))
-            .optional()?
-            .flatten();
-        let Some(data) = data else {
+    fn get(&self, id: u32, kind: &str) -> TableResult<Option<ArchivedRecordData>> {
+        let Some(row) = self.table.first("form_id", id)? else {
+            return Ok(None);
+        };
+        if row.get::<&str>("record_type")? != kind {
+            return Ok(None);
+        }
+        let Some(data) = row.get::<Option<&[u8]>>("data")? else {
             return Ok(None);
         };
         let mut aligned = rkyv::util::AlignedVec::<16>::new();
-        aligned.extend_from_slice(&data);
+        aligned.extend_from_slice(data);
         match rkyv::from_bytes::<ArchivedRecordData, rkyv::rancor::Error>(&aligned) {
             Ok(record) => Ok(Some(record)),
             Err(error) => {
@@ -196,7 +193,7 @@ impl<'a> Records<'a> {
     }
 
     /// The items of an `OTFT` that are armor. A leveled list in it needs the converter's draw.
-    fn outfit_items(&mut self, outfit: Option<u32>) -> rusqlite::Result<Vec<u32>> {
+    fn outfit_items(&self, outfit: Option<u32>) -> TableResult<Vec<u32>> {
         let Some(outfit) = outfit else {
             return Ok(Vec::new());
         };
@@ -209,12 +206,12 @@ impl<'a> Records<'a> {
 
     /// The armor models of an `ARMO` that fit a race, best fit first.
     fn fitting_armatures(
-        &mut self,
+        &self,
         armor: u32,
         race: u32,
         armor_race: Option<u32>,
         sex: ActorSex,
-    ) -> rusqlite::Result<Vec<(ArmatureFit, OutfitPart)>> {
+    ) -> TableResult<Vec<(ArmatureFit, OutfitPart)>> {
         let Some(record) = self.get(armor, "ARMO")? else {
             return Ok(Vec::new());
         };

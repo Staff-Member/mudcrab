@@ -15,9 +15,9 @@ use color_eyre::{
     Result,
     eyre::{WrapErr, bail, ensure},
 };
-use rusqlite::{Connection, OptionalExtension, params};
 use shared::{collision::CollisionBody, records::ArchivedRecordData};
 use std::path::Path;
+use world_data::{assets::plugins_with_priority, tables::WorldTables};
 
 mod camera_follow;
 mod camera_trace;
@@ -240,21 +240,11 @@ pub(crate) enum DefaultObjects {
 }
 
 impl DefaultObjects {
-    pub(crate) fn read(conn: &Connection) -> Result<Self> {
-        let has_table: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='default_objects')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_table {
+    pub(crate) fn read(tables: &WorldTables) -> Result<Self> {
+        let Some(objects) = tables.optional("default_objects") else {
             return Ok(Self::Absent);
-        }
-        let mut statement = conn.prepare("SELECT key, form_id FROM default_objects")?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        };
+        let rows = objects.read("key, form_id", |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(Self::Exported(rows))
     }
 
@@ -282,39 +272,31 @@ impl DefaultObjects {
 /// Load a MOVT's speeds. Retail profiles hold zero speeds in some directions, so every
 /// speed must be finite and non-negative. A zero forward speed is data, not an error;
 /// the caller flags it.
-fn load_movement_profile(conn: &Connection, form_id: u32, via: &str) -> Result<MovementProfile> {
-    let selected: Option<MovementProfile> = conn
-        .query_row(
-            "SELECT m.editor_id, m.left_walk, m.left_run, m.right_walk, m.right_run, \
-                m.forward_walk, m.forward_run, m.back_walk, m.back_run, \
-                COALESCE((SELECT MIN(p.name) FROM plugins p WHERE p.priority=m.load_order \
-                          HAVING COUNT(*)=1), '<unknown plugin>') \
-             FROM movement_types m \
-             WHERE m.id=?1",
-            params![form_id],
-            |row| {
-                Ok(MovementProfile {
-                    editor_id: row.get(0)?,
-                    values: [
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                        row.get(7)?,
-                        row.get(8)?,
-                    ],
-                    plugin: row.get(9)?,
-                })
-            },
-        )
-        .optional()?;
-    let profile = selected.ok_or_else(|| {
-        color_eyre::eyre::eyre!(
-            "{via}: MOVT {form_id:08X} is missing from movement_types. Run a metadata rebuild (--reuse-assets)"
-        )
-    })?;
+fn load_movement_profile(tables: &WorldTables, form_id: u32, via: &str) -> Result<MovementProfile> {
+    let row = tables
+        .table("movement_types")?
+        .first("id", form_id)?
+        .ok_or_else(|| {
+            color_eyre::eyre::eyre!(
+                "{via}: MOVT {form_id:08X} is missing from movement_types. Run a metadata rebuild (--reuse-assets)"
+            )
+        })?;
+    let mut plugins = plugins_with_priority(tables, row.get("load_order")?)?;
+    let plugin = plugins.pop().filter(|_| plugins.is_empty());
+    let profile = MovementProfile {
+        editor_id: row.get("editor_id")?,
+        values: [
+            row.get("left_walk")?,
+            row.get("left_run")?,
+            row.get("right_walk")?,
+            row.get("right_run")?,
+            row.get("forward_walk")?,
+            row.get("forward_run")?,
+            row.get("back_walk")?,
+            row.get("back_run")?,
+        ],
+        plugin: plugin.unwrap_or_else(|| "<unknown plugin>".into()),
+    };
     for (index, value) in profile.values.iter().enumerate() {
         ensure!(
             value.is_finite() && *value >= 0.0,
@@ -344,7 +326,7 @@ pub(crate) struct SelectedMovementType {
 /// error. No movement type is chosen for it. The one exception is a package without the
 /// `default_objects` table, which keeps the earlier rule and is flagged.
 pub(crate) fn load_race_movement_type(
-    conn: &Connection,
+    tables: &WorldTables,
     link: Option<u32>,
     slot: &str,
     defaults: &DefaultObjects,
@@ -359,7 +341,7 @@ pub(crate) fn load_race_movement_type(
             (id, format!("{slot} unset, {origin}"))
         }
     };
-    let profile = load_movement_profile(conn, id, &via)?;
+    let profile = load_movement_profile(tables, id, &via)?;
     if legacy_rule {
         ensure!(
             profile.editor_id == "NPC_Default_MT",
@@ -383,15 +365,6 @@ pub(crate) fn load_race_movement_type(
     })
 }
 
-fn has_movement_types_table(conn: &Connection) -> Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='movement_types')",
-        [],
-        |row| row.get(0),
-    )
-    .map_err(Into::into)
-}
-
 struct LoadedRaceSpeeds {
     walk_speed: f32,
     run_speed: f32,
@@ -399,24 +372,21 @@ struct LoadedRaceSpeeds {
 }
 
 fn load_race_directional_speeds(
-    conn: &Connection,
+    tables: &WorldTables,
     race_id: u32,
     speed_multiplier: SpeedMultiplier,
 ) -> Result<LoadedRaceSpeeds> {
-    let (walk_link, run_link): (Option<u32>, Option<u32>) = conn
-        .query_row(
-            "SELECT walk_movt_id, run_movt_id FROM race_movement_links WHERE id=?1",
-            [race_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+    let links = tables.table("race_movement_links")?;
+    let link = links.only("id", race_id).wrap_err_with(|| {
+        format!(
+            "RACE {race_id:08X} movement links missing; run a metadata rebuild (--reuse-assets)"
         )
-        .wrap_err_with(|| {
-            format!(
-                "RACE {race_id:08X} movement links missing; run a metadata rebuild (--reuse-assets)"
-            )
-        })?;
-    let defaults = DefaultObjects::read(conn)?;
-    let walk = load_race_movement_type(conn, walk_link, "WKMV", &defaults, FORWARD_WALK)?;
-    let run = load_race_movement_type(conn, run_link, "RNMV", &defaults, FORWARD_RUN)?;
+    })?;
+    let (walk_link, run_link): (Option<u32>, Option<u32>) =
+        (link.get("walk_movt_id")?, link.get("run_movt_id")?);
+    let defaults = DefaultObjects::read(tables)?;
+    let walk = load_race_movement_type(tables, walk_link, "WKMV", &defaults, FORWARD_WALK)?;
+    let run = load_race_movement_type(tables, run_link, "RNMV", &defaults, FORWARD_RUN)?;
     let mut warnings = Vec::new();
     if walk.legacy_rule || run.legacy_rule {
         warnings.push(
@@ -472,11 +442,10 @@ impl MovementTuning {
     /// profiles for the Player race's walk and run slots; otherwise it cannot claim record
     /// speeds. A slot that the race leaves unset takes its default object's movement type.
     pub fn from_world_database(path: &Path) -> Result<Self> {
-        let connection = shared::database::open_read_only(path)
+        let tables = world_data::tables::open(path)
             .wrap_err_with(|| format!("opening movement records in {}", path.display()))?;
-        let conn = connection.unchecked_transaction()?;
-        if !has_movement_types_table(&conn)? {
-            let speed_multiplier = legacy_player_speed_multiplier(&conn)?;
+        if !tables.has_table("movement_types") {
+            let speed_multiplier = legacy_player_speed_multiplier(&tables)?;
             if speed_multiplier.percent() == 0 {
                 warn!(
                     npc_id = "00000007",
@@ -491,24 +460,22 @@ impl MovementTuning {
                 ..Self::default()
             });
         }
-        let race_id: u32 = conn
-            .query_row("SELECT race_id FROM npcs WHERE id=7", [], |row| row.get(0))
+        let race_id: u32 = tables
+            .table("npcs")
+            .and_then(|npcs| npcs.only("id", 7_u32)?.get("race_id"))
             .wrap_err("record-backed movement needs Player NPC_ 00000007 RNAM")?;
-        let race_type: String = conn
-            .query_row(
-                "SELECT record_type FROM records WHERE form_id=?1",
-                [race_id],
-                |row| row.get(0),
-            )
+        let race_type: String = tables
+            .table("records")
+            .and_then(|records| records.only("form_id", race_id)?.get("record_type"))
             .wrap_err_with(|| format!("Player NPC_ 00000007 RNAM {race_id:08X} is missing"))?;
         ensure!(
             race_type == "RACE",
             "Player NPC_ 00000007 RNAM {race_id:08X} is {race_type}, expected RACE"
         );
-        let speed_multiplier = player_speed_multiplier(&conn)
+        let speed_multiplier = player_speed_multiplier(&tables)
             .wrap_err("Player NPC_ 00000007 ACBS speed multiplier is unreadable")?;
-        let loaded_speeds = load_race_directional_speeds(&conn, race_id, speed_multiplier)?;
-        let player_sizing = load_player_sizing(&conn, race_id)
+        let loaded_speeds = load_race_directional_speeds(&tables, race_id, speed_multiplier)?;
+        let player_sizing = load_player_sizing(&tables, race_id)
             .wrap_err("record-backed jump inputs are incomplete or unsupported")?;
         let mut tuning = Self {
             walk_speed: loaded_speeds.walk_speed,
@@ -615,13 +582,12 @@ impl MovementTuning {
     /// Switches the player to `race_id` in the world database and updates race movement speeds,
     /// capsule height, eye height, and jump height together. Leaves `self` unchanged on error.
     pub fn set_player_race_from_database(&mut self, path: &Path, race_id: u32) -> Result<()> {
-        let connection = shared::database::open_read_only(path)
+        let tables = world_data::tables::open(path)
             .wrap_err_with(|| format!("opening race records in {}", path.display()))?;
-        let conn = connection.unchecked_transaction()?;
-        let (race_heights, race_source) = load_race_heights(&conn, race_id)?;
-        let next_speeds = if has_movement_types_table(&conn)? {
+        let (race_heights, race_source) = load_race_heights(&tables, race_id)?;
+        let next_speeds = if tables.has_table("movement_types") {
             Some(load_race_directional_speeds(
-                &conn,
+                &tables,
                 race_id,
                 self.speed_multiplier,
             )?)
@@ -700,11 +666,8 @@ pub(crate) struct JumpInputRecord {
     source: String,
 }
 
-fn winning_plugin(conn: &Connection, priority: u32) -> Result<String> {
-    let mut statement = conn.prepare("SELECT name FROM plugins WHERE priority=?1")?;
-    let plugins = statement
-        .query_map([priority], |row| row.get::<_, String>(0))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+fn winning_plugin(tables: &WorldTables, priority: u32) -> Result<String> {
+    let plugins = plugins_with_priority(tables, priority)?;
     ensure!(
         plugins.len() <= 1,
         "winning priority {priority} matches multiple plugins"
@@ -716,23 +679,25 @@ fn winning_plugin(conn: &Connection, priority: u32) -> Result<String> {
 }
 
 pub(crate) fn jump_input_record(
-    conn: &Connection,
+    tables: &WorldTables,
     id: u32,
     expected: &str,
 ) -> Result<JumpInputRecord> {
-    let (kind, priority, bytes): (String, u32, Vec<u8>) = conn
-        .query_row(
-            "SELECT record_type,load_order,data FROM records WHERE form_id=?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
+    let row = tables
+        .table("records")
+        .and_then(|records| records.only("form_id", id))
         .wrap_err_with(|| format!("missing canonical {expected} {id:08X}"))?;
+    let (kind, priority, bytes): (&str, u32, &[u8]) = (
+        row.get("record_type")?,
+        row.get("load_order")?,
+        row.get("data")?,
+    );
     ensure!(
         kind == expected,
         "record {id:08X} is {kind}, expected {expected}"
     );
     let mut aligned = rkyv::util::AlignedVec::<16>::with_capacity(bytes.len());
-    aligned.extend_from_slice(&bytes);
+    aligned.extend_from_slice(bytes);
     let data = rkyv::from_bytes::<ArchivedRecordData, rkyv::rancor::Error>(&aligned)
         .wrap_err_with(|| format!("invalid canonical archive for {expected} {id:08X}"))?;
     Ok(JumpInputRecord {
@@ -740,7 +705,7 @@ pub(crate) fn jump_input_record(
         data,
         source: format!(
             "{expected} {id:08X} priority={priority} ({})",
-            winning_plugin(conn, priority)?
+            winning_plugin(tables, priority)?
         ),
     })
 }
@@ -784,34 +749,26 @@ impl JumpInputRecord {
 /// The player's own `NPC_.ACBS` speed multiplier on a legacy database without `movement_types`.
 /// When `records` holds Player `NPC_ 00000007`, its multiplier applies to the stand-in speeds; a
 /// package without a player archive keeps the neutral multiplier.
-fn legacy_player_speed_multiplier(conn: &Connection) -> Result<SpeedMultiplier> {
-    let has_records: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='records')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !has_records {
+fn legacy_player_speed_multiplier(tables: &WorldTables) -> Result<SpeedMultiplier> {
+    let Some(records) = tables.optional("records") else {
+        return Ok(SpeedMultiplier::NEUTRAL);
+    };
+    let player = records.first("form_id", 7_u32)?;
+    let kind = player
+        .map(|row| row.get::<&str>("record_type"))
+        .transpose()?;
+    if kind != Some("NPC_") {
         return Ok(SpeedMultiplier::NEUTRAL);
     }
-    let has_player: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM records WHERE form_id=7 AND record_type='NPC_'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if has_player.is_none() {
-        return Ok(SpeedMultiplier::NEUTRAL);
-    }
-    player_speed_multiplier(conn)
+    player_speed_multiplier(tables)
         .wrap_err("Player NPC_ 00000007 ACBS speed multiplier is unreadable")
 }
 
 /// The player's own `NPC_.ACBS` speed multiplier. The player record is read as authored, as the
 /// jump height does; a `Use Stats` template (`0x0002`, `docs/research/retail/q10-npc-templates.md`)
 /// is rejected instead of ignored.
-fn player_speed_multiplier(conn: &Connection) -> Result<SpeedMultiplier> {
-    let player = jump_input_record(conn, 7, "NPC_")?;
+fn player_speed_multiplier(tables: &WorldTables) -> Result<SpeedMultiplier> {
+    let player = jump_input_record(tables, 7, "NPC_")?;
     let acbs = player.required(b"ACBS", ACBS_SIZE)?;
     let template_flags = u16::from_le_bytes(
         acbs[ACBS_TEMPLATE_FLAGS_OFFSET..ACBS_TEMPLATE_FLAGS_OFFSET + 2].try_into()?,
@@ -832,8 +789,8 @@ fn player_speed_multiplier(conn: &Connection) -> Result<SpeedMultiplier> {
     SpeedMultiplier::from_acbs(acbs)
 }
 
-fn load_race_heights(conn: &Connection, race_id: u32) -> Result<(RaceHeights, String)> {
-    let race = jump_input_record(conn, race_id, "RACE")?;
+fn load_race_heights(tables: &WorldTables, race_id: u32) -> Result<(RaceHeights, String)> {
+    let race = jump_input_record(tables, race_id, "RACE")?;
     let data = race
         .field(b"DATA")?
         .ok_or_else(|| color_eyre::eyre::eyre!("RACE {race_id:08X} lacks DATA heights"))?;
@@ -855,8 +812,8 @@ fn load_race_heights(conn: &Connection, race_id: u32) -> Result<(RaceHeights, St
     Ok((heights, race.source))
 }
 
-fn load_player_sizing(conn: &Connection, race_id: u32) -> Result<PlayerSizing> {
-    let player = jump_input_record(conn, 7, "NPC_")?;
+fn load_player_sizing(tables: &WorldTables, race_id: u32) -> Result<PlayerSizing> {
+    let player = jump_input_record(tables, 7, "NPC_")?;
     let acbs = player.required(b"ACBS", 24)?;
     let acbs_flags = u32::from_le_bytes(acbs[..4].try_into()?);
     let sex = sex_index(true, acbs_flags);
@@ -882,19 +839,24 @@ fn load_player_sizing(conn: &Connection, race_id: u32) -> Result<PlayerSizing> {
         npc_height.is_finite() && npc_height > 0.0,
         "Player NPC_ NAM6 height is invalid: {npc_height}"
     );
-    let (race_heights, race_source) = load_race_heights(conn, race_id)?;
-    let mut query = conn.prepare(
-        "SELECT id,value,load_order FROM movement_game_settings WHERE editor_id='fJumpHeightMin' COLLATE NOCASE"
-    ).wrap_err("missing movement_game_settings; reconvert assets")?;
-    let settings = query
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, u32>(0)?,
-                row.get::<_, f32>(1)?,
-                row.get::<_, u32>(2)?,
-            ))
+    let (race_heights, race_source) = load_race_heights(tables, race_id)?;
+    let settings = tables
+        .table("movement_game_settings")
+        .wrap_err("missing movement_game_settings; reconvert assets")?;
+    let settings: Vec<(u32, f32, u32)> = settings
+        .read("editor_id, id, value, load_order", |row| {
+            let wanted = row
+                .get::<Option<&str>>(0)?
+                .is_some_and(|name| name.eq_ignore_ascii_case("fJumpHeightMin"));
+            Ok(if wanted {
+                Some((row.get(1)?, row.get(2)?, row.get(3)?))
+            } else {
+                None
+            })
         })?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+        .into_iter()
+        .flatten()
+        .collect();
     ensure!(
         !settings.is_empty(),
         "expected one effective fJumpHeightMin, found 0"
@@ -915,7 +877,7 @@ fn load_player_sizing(conn: &Connection, race_id: u32) -> Result<PlayerSizing> {
         jump_height_min: setting,
         jump_setting_source: format!(
             "GMST {setting_id:08X} fJumpHeightMin={setting} priority={priority} ({})",
-            winning_plugin(conn, priority)?
+            winning_plugin(tables, priority)?
         ),
         player_source: player.source,
         race_source,
@@ -1575,6 +1537,7 @@ fn validate_physics_fixture(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+    use rusqlite::{Connection, params};
 
     #[test]
     fn movement_tuning_preserves_spec_speed_ordering() {
@@ -2489,6 +2452,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("skyrim_world.db");
         let conn = Connection::open(&path).unwrap();
+        // A file without any table.
+        conn.execute_batch("PRAGMA user_version=1").unwrap();
         let legacy = MovementTuning::from_world_database(&path).unwrap();
         assert_eq!(legacy.run_speed, 300.0);
         assert!(legacy.record_speeds.is_none());

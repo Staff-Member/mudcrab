@@ -4,11 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# The converted world is built and checked in SQLite. The game itself reads packed files only.
+default = ["sqlite"]
+sqlite = ["dep:rusqlite"]
+
 [dependencies]
 rkyv.workspace = true
 serde.workspace = true
 color-eyre.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, optional = true }
 serde_json.workspace = true
 sha2.workspace = true
 

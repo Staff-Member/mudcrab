@@ -6,10 +6,7 @@ use crate::{
     physics::{MoveMode, PlayerBody},
     render::RendererMetrics,
     streaming::{ActiveSpace, RenderOrigin, StreamingMetrics},
-    world::{
-        components::{CELL_SIZE, StreamingCamera, WaterSurface},
-        database::exterior_cell_id_at,
-    },
+    world::components::{CELL_SIZE, StreamingCamera, WaterSurface},
 };
 use bevy::{
     camera::Exposure,
@@ -22,7 +19,8 @@ use bevy::{
 use bevy_rapier3d::prelude::RigidBodyDisabled;
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Map, Value, json};
-use std::{collections::VecDeque, fs, io::Read, path::Path, time::Duration};
+use std::{collections::VecDeque, fs, io::Read, path::Path, sync::Arc};
+use world_data::{areas::exterior_cell_id_at, tables::WorldTables};
 
 const MAX_FIELD_BYTES: usize = 1024;
 const MAX_FAILURES: usize = 32;
@@ -872,7 +870,7 @@ fn streaming_snapshot(metrics: &StreamingMetrics) -> Value {
     })
 }
 
-fn open_readonly_world_db(assets: &Path) -> Result<rusqlite::Connection, &'static str> {
+fn open_world_tables(assets: &Path) -> Result<Arc<WorldTables>, &'static str> {
     let path = assets.join("skyrim_world.db");
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() && !metadata.is_symlink() => {}
@@ -882,12 +880,7 @@ fn open_readonly_world_db(assets: &Path) -> Result<rusqlite::Connection, &'stati
         }
         Err(_) => return Err("world database metadata unreadable"),
     }
-    let connection =
-        shared::database::open_read_only(&path).map_err(|_| "read-only database open failed")?;
-    connection
-        .busy_timeout(Duration::from_millis(250))
-        .map_err(|_| "read-only database busy timeout failed")?;
-    Ok(connection)
+    world_data::tables::open(&path).map_err(|_| "world tables unusable")
 }
 
 #[derive(Clone, Default)]
@@ -898,128 +891,50 @@ struct LocationNames {
     full_name_truncated: bool,
 }
 
-fn read_bounded_col(
-    row: &rusqlite::Row<'_>,
-    text_idx: usize,
-    len_idx: usize,
-) -> rusqlite::Result<(Option<String>, bool)> {
-    let text = row.get::<_, Option<String>>(text_idx)?;
-    let byte_len = row.get::<_, Option<i64>>(len_idx)?;
-    let truncated = match (&text, byte_len) {
-        (Some(s), Some(len)) => len > MAX_FIELD_BYTES as i64 || s.len() > MAX_FIELD_BYTES,
-        (Some(s), None) => s.len() > MAX_FIELD_BYTES,
-        _ => false,
-    };
-    Ok((text, truncated))
-}
-
-fn table_has_column(
-    connection: &rusqlite::Connection,
+/// The names of a worldspace or a cell. Older data has no `full_name`.
+fn query_names(
+    tables: &WorldTables,
     table: &str,
-    column: &str,
-) -> Result<bool, &'static str> {
-    use rusqlite::OptionalExtension as _;
-    connection
-        .query_row(
-            "SELECT 1 FROM pragma_table_info(?1) WHERE name=?2 LIMIT 1",
-            [table, column],
-            |_| Ok(()),
-        )
-        .optional()
-        .map(|row| row.is_some())
-        .map_err(|_| "world database schema query failed")
+    editor_id: &str,
+    id: u32,
+) -> world_data::tables::Result<Option<LocationNames>> {
+    let table = tables.table(table)?;
+    let Some(row) = table.first("id", id)? else {
+        return Ok(None);
+    };
+    let text = |column: &str| -> world_data::tables::Result<(Option<String>, bool)> {
+        let text: Option<&str> = row.get(column)?;
+        let truncated = text.is_some_and(|text| text.len() > MAX_FIELD_BYTES);
+        Ok((text.map(|text| truncate(text, MAX_FIELD_BYTES)), truncated))
+    };
+    let (editor_id, editor_id_truncated) = text(editor_id)?;
+    let (full_name, full_name_truncated) = if table.has_column("full_name") {
+        text("full_name")?
+    } else {
+        (None, false)
+    };
+    Ok(Some(LocationNames {
+        editor_id,
+        editor_id_truncated,
+        full_name,
+        full_name_truncated,
+    }))
 }
 
 fn query_worldspace_names(
-    connection: &rusqlite::Connection,
+    tables: &WorldTables,
     worldspace_id: u32,
 ) -> Result<Option<LocationNames>, &'static str> {
-    use rusqlite::OptionalExtension as _;
-    if table_has_column(connection, "worldspaces", "full_name")? {
-        connection
-            .query_row(
-                "SELECT substr(editor_id, 1, 1024), length(CAST(editor_id AS BLOB)), \
-                        substr(full_name, 1, 1024), length(CAST(full_name AS BLOB)) \
-                 FROM worldspaces WHERE id=?1 LIMIT 1",
-                [worldspace_id],
-                |row| {
-                    let (editor_id, editor_id_truncated) = read_bounded_col(row, 0, 1)?;
-                    let (full_name, full_name_truncated) = read_bounded_col(row, 2, 3)?;
-                    Ok(LocationNames {
-                        editor_id,
-                        editor_id_truncated,
-                        full_name,
-                        full_name_truncated,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|_| "world database worldspace query failed")
-    } else {
-        connection
-            .query_row(
-                "SELECT substr(editor_id, 1, 1024), length(CAST(editor_id AS BLOB)) \
-                 FROM worldspaces WHERE id=?1 LIMIT 1",
-                [worldspace_id],
-                |row| {
-                    let (editor_id, editor_id_truncated) = read_bounded_col(row, 0, 1)?;
-                    Ok(LocationNames {
-                        editor_id,
-                        editor_id_truncated,
-                        full_name: None,
-                        full_name_truncated: false,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|_| "world database worldspace query failed")
-    }
+    query_names(tables, "worldspaces", "editor_id", worldspace_id)
+        .map_err(|_| "world database worldspace query failed")
 }
 
 fn query_cell_names(
-    connection: &rusqlite::Connection,
+    tables: &WorldTables,
     cell_id: u32,
 ) -> Result<Option<LocationNames>, &'static str> {
-    use rusqlite::OptionalExtension as _;
-    if table_has_column(connection, "cells", "full_name")? {
-        connection
-            .query_row(
-                "SELECT substr(interior_name, 1, 1024), length(CAST(interior_name AS BLOB)), \
-                        substr(full_name, 1, 1024), length(CAST(full_name AS BLOB)) \
-                 FROM cells WHERE id=?1 LIMIT 1",
-                [cell_id],
-                |row| {
-                    let (editor_id, editor_id_truncated) = read_bounded_col(row, 0, 1)?;
-                    let (full_name, full_name_truncated) = read_bounded_col(row, 2, 3)?;
-                    Ok(LocationNames {
-                        editor_id,
-                        editor_id_truncated,
-                        full_name,
-                        full_name_truncated,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|_| "world database cell query failed")
-    } else {
-        connection
-            .query_row(
-                "SELECT substr(interior_name, 1, 1024), length(CAST(interior_name AS BLOB)) \
-                 FROM cells WHERE id=?1 LIMIT 1",
-                [cell_id],
-                |row| {
-                    let (editor_id, editor_id_truncated) = read_bounded_col(row, 0, 1)?;
-                    Ok(LocationNames {
-                        editor_id,
-                        editor_id_truncated,
-                        full_name: None,
-                        full_name_truncated: false,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|_| "world database cell query failed")
-    }
+    query_names(tables, "cells", "interior_name", cell_id)
+        .map_err(|_| "world database cell query failed")
 }
 
 fn set_object_unknown(object: &mut Map<String, Value>, key: &str, reason: &str) {
@@ -1132,10 +1047,10 @@ fn mark_exterior_cell_unavailable(target: &mut Value, reason: &str) {
     }
 }
 
-/// Resolve worldspace and cell names/IDs on the packaging worker from the read-only world database.
+/// Resolve worldspace and cell names/IDs on the packaging worker from the packed world tables.
 pub(super) fn enrich_location(snapshot: &mut Value, assets: &Path) {
-    let connection = match open_readonly_world_db(assets) {
-        Ok(connection) => connection,
+    let tables = match open_world_tables(assets) {
+        Ok(tables) => tables,
         Err(reason) => {
             mark_exterior_cell_unavailable(snapshot, reason);
             if let Some(capture_context) = snapshot.get_mut("capture_context")
@@ -1146,15 +1061,15 @@ pub(super) fn enrich_location(snapshot: &mut Value, assets: &Path) {
             return;
         }
     };
-    enrich_location_with_connection(snapshot, &connection);
+    enrich_location_with_tables(snapshot, &tables);
     if let Some(capture_context) = snapshot.get_mut("capture_context")
         && capture_context.is_object()
     {
-        enrich_location_with_connection(capture_context, &connection);
+        enrich_location_with_tables(capture_context, &tables);
     }
 }
 
-fn enrich_location_with_connection(snapshot: &mut Value, connection: &rusqlite::Connection) {
+fn enrich_location_with_tables(snapshot: &mut Value, tables: &WorldTables) {
     let mut resolved_worldspace_names = None;
     let mut resolved_cell_id: Option<u32> = None;
     let mut resolved_cell_names: Option<Result<Option<LocationNames>, &'static str>> = None;
@@ -1165,7 +1080,7 @@ fn enrich_location_with_connection(snapshot: &mut Value, connection: &rusqlite::
     {
         match space.get("kind").and_then(Value::as_str) {
             Some("exterior") => match json_u32(space.get("worldspace_id")) {
-                Ok(worldspace_id) => match query_worldspace_names(connection, worldspace_id) {
+                Ok(worldspace_id) => match query_worldspace_names(tables, worldspace_id) {
                     Ok(Some(names)) => {
                         apply_names(space, &names, &format!("0x{worldspace_id:08X}"));
                         resolved_worldspace_names = Some(names);
@@ -1183,7 +1098,7 @@ fn enrich_location_with_connection(snapshot: &mut Value, connection: &rusqlite::
             },
             Some("interior") => match json_u32(space.get("cell_id")) {
                 Ok(cell_id) => {
-                    let result = query_cell_names(connection, cell_id);
+                    let result = query_cell_names(tables, cell_id);
                     match &result {
                         Ok(Some(names)) => {
                             apply_names(space, names, &format!("0x{cell_id:08X}"));
@@ -1224,13 +1139,13 @@ fn enrich_location_with_connection(snapshot: &mut Value, connection: &rusqlite::
                 })();
                 match coords {
                     Ok((worldspace_id, [gx, gy])) => {
-                        match exterior_cell_id_at(connection, worldspace_id, gx, gy) {
+                        match exterior_cell_id_at(tables, worldspace_id, gx, gy) {
                             Ok(Some(cell_id)) => {
                                 clear_object_unknown(cell, "cell_id");
                                 cell.insert("cell_id".into(), json!(cell_id));
                                 cell.insert("cell_hex".into(), json!(format!("0x{cell_id:08X}")));
                                 let fallback = format!("{gx}, {gy}, 0x{cell_id:08X}");
-                                match query_cell_names(connection, cell_id) {
+                                match query_cell_names(tables, cell_id) {
                                     Ok(Some(names)) => apply_names(cell, &names, &fallback),
                                     Ok(None) => {
                                         apply_names(cell, &LocationNames::default(), &fallback);
@@ -1261,7 +1176,7 @@ fn enrich_location_with_connection(snapshot: &mut Value, connection: &rusqlite::
                 Ok(cell_id) => {
                     let result = resolved_cell_names
                         .take()
-                        .unwrap_or_else(|| query_cell_names(connection, cell_id));
+                        .unwrap_or_else(|| query_cell_names(tables, cell_id));
                     match result {
                         Ok(Some(names)) => apply_names(cell, &names, &format!("0x{cell_id:08X}")),
                         Ok(None) => set_object_unknown(
@@ -1343,23 +1258,17 @@ pub(super) fn content_metadata(assets: &Path) -> Value {
         false,
     );
     let mut database = Section::default();
-    match open_readonly_world_db(assets) {
-        Ok(connection) => {
-            match connection.query_row("SELECT version FROM schema_info LIMIT 1", [], |row| {
-                row.get::<_, u32>(0)
-            }) {
+    match open_world_tables(assets) {
+        Ok(tables) => {
+            match world_data::assets::schema_version(&tables) {
                 Ok(version) => database.set("schema_version", version),
                 Err(_) => database.unknown(
                     "schema_version",
                     "read-only database schema query unavailable",
                 ),
             }
-            match connection.query_row(
-                "SELECT substr(build_identity,1,129) FROM lod_build WHERE id=1 LIMIT 1",
-                [],
-                |row| row.get::<_, String>(0),
-            ) {
-                Ok(identity) if canonical_hash(&identity) => {
+            match world_data::assets::build_identity(&tables) {
+                Ok(Some(identity)) if canonical_hash(&identity) => {
                     database.set("lod_build_identity", identity)
                 }
                 _ => database.unknown(

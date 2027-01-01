@@ -30,6 +30,7 @@ use converter::{
     texture::{TextureConverter, TextureEncoding},
 };
 use dummy_content::{dds, nif, rng::Rng};
+use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::{
     fs,

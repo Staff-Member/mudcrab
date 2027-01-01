@@ -29,7 +29,6 @@ use game_files::{
     skeleton::{BodyBox, body_box},
     source::ArchiveSource,
 };
-use rusqlite::{Connection, OpenFlags};
 use std::{collections::HashMap, fs::File, path::Path, thread::JoinHandle};
 
 const ARCHIVES: [&str; 2] = ["Skyrim - Meshes0.bsa", "Skyrim - Meshes1.bsa"];
@@ -77,20 +76,19 @@ impl Plugin for ActorBodiesPlugin {
 
 impl Sizes {
     fn read(data: &Path, database: &Path) -> Result<Self> {
-        let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let mut statement = connection.prepare(
-            "SELECT race_id, sex, skeleton_nif FROM race_animation_sources
-             WHERE skeleton_nif IS NOT NULL",
-        )?;
-        let races = statement
-            .query_map([], |row| {
-                Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?))
-            })?
-            .collect::<rusqlite::Result<Vec<(u32, String, String)>>>()?;
+        let tables = world_data::tables::open(database)?;
+        let races: Vec<(u32, String, Option<String>)> = tables
+            .table("race_animation_sources")?
+            .read("race_id, sex, skeleton_nif", |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
         let files = Skeletons::open(data)?;
         let mut known = HashMap::new();
         let mut sizes = HashMap::new();
         for (race, sex, skeleton) in races {
+            let Some(skeleton) = skeleton else {
+                continue;
+            };
             let size = known.entry(skeleton).or_insert_with_key(|skeleton| {
                 let size = files.read(skeleton).and_then(|file| body_box(&file));
                 size.unwrap_or_else(|error| {

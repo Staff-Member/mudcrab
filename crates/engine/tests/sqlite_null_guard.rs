@@ -1,13 +1,14 @@
-//! Guard: a SQL NULL column must stay absent in the engine's SQLite readers (#1095).
+//! Guard: a column without a value must stay absent in the engine's readers of the packed tables,
+//! and in the converter's readers of its database (#1095).
 //!
 //! The VMAD property reader once read every value column as `Option<_>` and then replaced
 //! NULL with `0`, `""` or `false` (`object.unwrap_or(0)`, `string.unwrap_or_default()`). A
 //! corrupt row then looked like a real zero value. This test parses the production code of
 //! `crates/engine/src` and `crates/world-data/src` and reports that shape: a fallback to a default value on a value that
-//! comes from a SQLite row.
+//! comes from a row.
 //!
 //! A value comes from a row when it is
-//! - a `get` on `row` (or `*_row`), or any `get::<_, Option<..>>`;
+//! - a `get` or an `at` on `row` (or `*_row`), or any `get::<_, Option<..>>`;
 //! - a binding made from such a value, also through a tuple pattern or `?`;
 //! - a field of a struct that is filled from row reads and declares that field `Option`.
 //!
@@ -43,12 +44,12 @@ const KNOWN: &[(&str, &str, &str)] = &[
     (
         "crates/engine/src/bin/world-inspect.rs",
         "find_cell",
-        "row.get::<_, Option<i32>>(2)?.unwrap_or(0),",
+        "row.get::<Option<i32>>(\"grid_x\")?.unwrap_or(0),",
     ),
     (
         "crates/engine/src/bin/world-inspect.rs",
         "find_cell",
-        "row.get::<_, Option<i32>>(3)?.unwrap_or(0),",
+        "row.get::<Option<i32>>(\"grid_y\")?.unwrap_or(0),",
     ),
     // The flags are read only with an enable parent, and `map_enable_inputs` rejects a parent
     // with no flags first.
@@ -215,9 +216,9 @@ fn local_name(expr: &Expr) -> Option<String> {
     }
 }
 
-/// Whether this call reads a column of a SQLite row.
+/// Whether this call reads a column of a row, of a packed table or of the database.
 fn is_row_get(call: &ExprMethodCall) -> bool {
-    if call.method != "get" {
+    if call.method != "get" && call.method != "at" {
         return false;
     }
     let on_row =

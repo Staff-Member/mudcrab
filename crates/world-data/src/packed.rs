@@ -1,13 +1,12 @@
-//! `world_areas.pack`: the finished answer of [`load_cell`] and [`load_large_references`] for every
+//! `world_areas.pack`: the finished answer of the converted database for every
 //! cell, side by side in one mapped file.
 //!
 //! A header, the packed cells, then two sorted lists: where each cell is, and in which cell each
 //! reference is. Finding a cell or a reference is a binary search in memory; nothing is parsed when
 //! the file is opened. All numbers are little-endian.
 
-use crate::{
-    areas::{CellKey, CellPayload, LargeReferenceRows, NoExteriorCell, ReferenceRow},
-    database::{ReferenceQuery, WorldDatabaseFeatures, load_cell, load_large_references},
+use crate::areas::{
+    CellKey, CellPayload, LargeReferenceRows, NoExteriorCell, ReferenceRow, WorldDatabaseFeatures,
 };
 use color_eyre::{
     Result,
@@ -15,13 +14,17 @@ use color_eyre::{
 };
 use memmap2::Mmap;
 use rkyv::{rancor::Error, util::AlignedVec};
-use rusqlite::Connection;
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{BufWriter, Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom},
     path::Path,
 };
+
+#[cfg(feature = "sqlite")]
+mod write;
+#[cfg(feature = "sqlite")]
+pub use write::{Packed, cell_keys, large_buckets, write};
 
 /// The name of the file beside the database.
 pub const FILE_NAME: &str = "world_areas.pack";
@@ -115,172 +118,6 @@ impl Stamp {
             sample,
         })
     }
-}
-
-/// How much [`write`] packed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Packed {
-    pub cells: usize,
-    pub references: usize,
-    pub bytes: u64,
-}
-
-/// Packs `database` into `path`, which appears under its name only when it is complete.
-pub fn write(database: &Path, path: &Path) -> Result<Packed> {
-    let connection = shared::database::open_read_only(database)?;
-    let stamp = Stamp::of(database)?;
-    let mut query = ReferenceQuery::for_connection(&connection, WorldDatabaseFeatures::default())?;
-    let partial = path.with_extension("partial");
-    let mut file = BufWriter::with_capacity(1 << 20, File::create(&partial)?);
-    file.write_all(&[0; HEADER])?;
-    let mut at = HEADER as u64;
-    let mut areas: Vec<(Key, u64, u64)> = Vec::new();
-    let mut places: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
-    let mut put = |key: Key, area: &Area| -> Result<()> {
-        let bytes = rkyv::to_bytes::<Error>(area)?;
-        file.write_all(&bytes)?;
-        let padding = bytes.len().next_multiple_of(16) - bytes.len();
-        file.write_all(&[0; 16][..padding])?;
-        areas.push((key, at, bytes.len() as u64));
-        at += (bytes.len() + padding) as u64;
-        Ok(())
-    };
-    let cells = cell_keys(&connection)?;
-    for (number, &key) in cells.iter().enumerate() {
-        let payload = load_cell(&connection, &mut query, 0, key)
-            .wrap_err_with(|| format!("cannot pack {key:?}"))?;
-        for (row, reference) in payload.references.iter().enumerate() {
-            places
-                .entry(reference.form_id)
-                .or_insert((u32::try_from(number)?, u32::try_from(row)?));
-        }
-        put(
-            key_of(key),
-            &Area {
-                cell_id: payload.cell_id,
-                land_hide_flags: payload.land_hide_flags,
-                authors_land: payload.authors_land,
-                missing: 0,
-                references: payload.references,
-            },
-        )?;
-    }
-    for (worldspace_id, grid_x, grid_y) in large_buckets(&connection)? {
-        let key = CellKey::Exterior {
-            worldspace_id,
-            grid_x,
-            grid_y,
-        };
-        let rows = load_large_references(&connection, &mut query, key, 0)?;
-        put(
-            (LARGE, worldspace_id, grid_x, grid_y),
-            &Area {
-                cell_id: 0,
-                land_hide_flags: 0,
-                authors_land: false,
-                missing: u32::try_from(rows.missing)?,
-                references: rows.references,
-            },
-        )?;
-    }
-    // The references name cells by their place in the sorted list.
-    let mut order: Vec<usize> = (0..areas.len()).collect();
-    order.sort_by_key(|&number| areas[number].0);
-    let mut sorted_place = vec![0_u32; areas.len()];
-    for (place, &number) in order.iter().enumerate() {
-        sorted_place[number] = u32::try_from(place)?;
-    }
-    let areas_at = at;
-    let mut lists = Vec::with_capacity(areas.len() * AREA_ENTRY + places.len() * REFERENCE_ENTRY);
-    for number in order {
-        let ((kind, id, x, y), start, length) = areas[number];
-        for value in [kind, id, x.cast_unsigned(), y.cast_unsigned()] {
-            lists.extend(value.to_le_bytes());
-        }
-        lists.extend(start.to_le_bytes());
-        lists.extend(length.to_le_bytes());
-    }
-    let references_at = areas_at + (areas.len() * AREA_ENTRY) as u64;
-    for (id, (number, row)) in &places {
-        for value in [*id, sorted_place[*number as usize], *row] {
-            lists.extend(value.to_le_bytes());
-        }
-    }
-    file.write_all(&lists)?;
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(&MAGIC)?;
-    file.write_all(&VERSION.to_le_bytes())?;
-    file.write_all(&stamp.changes.to_le_bytes())?;
-    for value in [
-        stamp.length,
-        areas_at,
-        areas.len() as u64,
-        references_at,
-        places.len() as u64,
-        stamp.sample,
-        sum(&lists),
-    ] {
-        file.write_all(&value.to_le_bytes())?;
-    }
-    file.into_inner()
-        .map_err(std::io::IntoInnerError::into_error)?
-        .sync_all()?;
-    ensure!(
-        Stamp::of(database)? == stamp,
-        "the database changed while it was packed"
-    );
-    std::fs::rename(&partial, path)?;
-    Ok(Packed {
-        cells: cells.len(),
-        references: places.len(),
-        bytes: std::fs::metadata(path)?.len(),
-    })
-}
-
-/// Every key that the game can ask for: one for each exterior square, and every other cell, also one
-/// that only its references name.
-pub fn cell_keys(connection: &Connection) -> Result<Vec<CellKey>> {
-    let mut statement = connection.prepare(
-        "SELECT DISTINCT worldspace_id,grid_x,grid_y,NULL FROM cells
-         WHERE worldspace_id IS NOT NULL AND grid_x IS NOT NULL AND grid_y IS NOT NULL
-         UNION ALL SELECT NULL,NULL,NULL,id FROM cells
-         WHERE worldspace_id IS NULL OR grid_x IS NULL OR grid_y IS NULL
-         UNION ALL SELECT DISTINCT NULL,NULL,NULL,r.cell_id FROM \"references\" r
-         WHERE r.cell_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM cells c WHERE c.id=r.cell_id)",
-    )?;
-    let keys = statement
-        .query_map([], |row| {
-            Ok(match row.get::<_, Option<u32>>(3)? {
-                Some(cell) => CellKey::Interior(cell),
-                None => CellKey::Exterior {
-                    worldspace_id: row.get(0)?,
-                    grid_x: row.get(1)?,
-                    grid_y: row.get(2)?,
-                },
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(keys)
-}
-
-/// The squares that have large references. A database from before them has none.
-pub fn large_buckets(connection: &Connection) -> Result<Vec<(u32, i32, i32)>> {
-    let present: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='large_references')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !present {
-        return Ok(Vec::new());
-    }
-    let mut statement = connection.prepare(
-        "SELECT DISTINCT worldspace_id,grid_x,grid_y FROM large_references
-         WHERE typeof(worldspace_id)='integer' AND typeof(grid_x)='integer' AND typeof(grid_y)='integer'",
-    )?;
-    let buckets = statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(buckets)
 }
 
 /// The mapped file.
@@ -391,7 +228,7 @@ impl Areas {
         Ok(rkyv::from_bytes::<Area, Error>(&aligned)?)
     }
 
-    /// The same answer as [`load_cell`], except that an interior cell which is not one is an error.
+    /// The same answer as the database gives, except that an interior cell which is not one is an error.
     pub fn cell(
         &self,
         features: WorldDatabaseFeatures,
@@ -430,7 +267,7 @@ impl Areas {
         })
     }
 
-    /// The same answer as [`load_large_references`].
+    /// The same answer as the database gives.
     pub fn large_references(
         &self,
         features: WorldDatabaseFeatures,
@@ -458,19 +295,63 @@ impl Areas {
         })
     }
 
-    /// One placed reference by its FormID.
-    pub fn reference(&self, id: u32) -> Result<Option<ReferenceRow>> {
+    /// The area that holds a reference, and its row there.
+    fn place_of(&self, id: u32) -> Option<(usize, usize)> {
         let (start, count) = self.references;
         let id_at = |place: usize| self.u32_at(start + place * REFERENCE_ENTRY);
         let place = first_not_before(count, |place| id_at(place) < id);
         if place == count || id_at(place) != id {
-            return Ok(None);
+            return None;
         }
         let at = start + place * REFERENCE_ENTRY;
-        let (area, row) = (self.u32_at(at + 4) as usize, self.u32_at(at + 8) as usize);
+        Some((self.u32_at(at + 4) as usize, self.u32_at(at + 8) as usize))
+    }
+
+    /// One placed reference by its FormID.
+    pub fn reference(&self, id: u32) -> Result<Option<ReferenceRow>> {
+        let Some((area, row)) = self.place_of(id) else {
+            return Ok(None);
+        };
         ensure!(area < self.areas.1, "a reference in no packed area");
         let references = self.area(area)?.references;
         Ok(references.into_iter().nth(row))
+    }
+}
+
+impl Areas {
+    /// The rows of `ids` that stand in an exterior cell of a worldspace, each area read once.
+    pub fn exterior_references(
+        &self,
+        features: WorldDatabaseFeatures,
+        worldspace_id: u32,
+        ids: impl IntoIterator<Item = u32>,
+    ) -> Result<Vec<ReferenceRow>> {
+        let mut wanted = BTreeMap::<usize, Vec<usize>>::new();
+        for id in ids {
+            let Some((area, row)) = self.place_of(id) else {
+                continue;
+            };
+            ensure!(area < self.areas.1, "a reference in no packed area");
+            let (kind, world, ..) = self.area_key(area);
+            if (kind, world) == (EXTERIOR, worldspace_id) {
+                wanted.entry(area).or_default().push(row);
+            }
+        }
+        let mut found = Vec::new();
+        for (area, mut rows) in wanted {
+            rows.sort_unstable();
+            let references = self.area(area)?.references;
+            let count = found.len() + rows.len();
+            found.extend(
+                references
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(row, _)| rows.binary_search(row).is_ok())
+                    .map(|(_, reference)| reference),
+            );
+            ensure!(found.len() == count, "a packed area lacks a reference");
+        }
+        Ok(with_features(found, features))
     }
 }
 
@@ -501,9 +382,10 @@ pub(crate) fn first_not_before(count: usize, before: impl Fn(usize) -> bool) -> 
     low
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
 
     const WORLD: u32 = 60;
     const HERE: CellKey = CellKey::Exterior {
@@ -564,7 +446,7 @@ mod tests {
             77
         );
         let no_doors = WorldDatabaseFeatures {
-            door_links: crate::database::DoorLinksAccess::Disabled,
+            door_links: crate::areas::DoorLinksAccess::Disabled,
         };
         let here = areas.cell(no_doors, 7, HERE).unwrap();
         assert!(here.references.iter().all(|row| row.door.is_none()));

@@ -1,5 +1,6 @@
 use super::*;
 use crate::world::actor_catalog::ActorCatalog;
+use rusqlite::{Connection, params};
 use shared::actor_idle_catalog::ActorIdleBinding;
 use shared::actor_outfits::{BIPED_BODY, BIPED_FEET, BIPED_HANDS};
 use shared::records::ArchivedSubRecord;

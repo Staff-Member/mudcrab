@@ -10,6 +10,7 @@ use converter::{
     records::read_plugins,
 };
 use dummy_content::inhouse_dialogue::{plugin, record, subrecord};
+use rusqlite::Connection;
 use std::{fs, path::Path};
 
 const FIRST: u32 = 0x900;
@@ -90,7 +91,7 @@ fn hides_mesh(conn: &Connection, cell: u32) -> bool {
     )
     .unwrap();
     let clip = Mat4::perspective_infinite_reverse_rh(std::f32::consts::FRAC_PI_3, 1.0, 0.1);
-    load_room_graph(conn, cell)
+    load_room_graph(&crate::test_tables(conn), cell)
         .unwrap()
         .visibility_volumes(Vec3::ZERO, Vec3::ZERO, clip)
         .is_some_and(|visible| !visible.unbounded.intersects(Some(&bounds)))
@@ -283,7 +284,7 @@ fn native_occluder_subset_adds_moves_and_deletes_an_active_shape() {
 }
 
 fn active_planes(conn: &Connection, cell: u32) -> Vec<u32> {
-    let mut ids: Vec<_> = load_room_graph(conn, cell)
+    let mut ids: Vec<_> = load_room_graph(&crate::test_tables(conn), cell)
         .unwrap()
         .occluders
         .values()

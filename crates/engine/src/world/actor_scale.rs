@@ -26,9 +26,9 @@ use retail_rules::{
     placement::ACHR_FORM_TYPE,
     scale::{NPC_FORM_TYPE, NpcHeights, RaceHeights, npc_scale, npc_sex_index},
 };
-use rusqlite::Connection;
 use shared::records::ArchivedRecordData;
 use std::collections::{HashMap, HashSet};
+use world_data::tables::{Result as TableResult, WorldTables};
 
 /// The `NPC_` base record type of every actor reference (`ACHR`) in the vanilla game.
 const NPC_RECORD_TYPE: &str = "NPC_";
@@ -328,35 +328,37 @@ pub(super) struct ActorHeightQuery {
 
 /// Checks whether the world database has a `records` table.
 pub(super) fn has_records_table(
-    connection: &Connection,
+    tables: &WorldTables,
     diagnostics: Option<&mut super::startup_diagnostics::StartupDiagnostics>,
 ) -> bool {
-    match connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='records')",
-        [],
-        |row| row.get::<_, bool>(0),
-    ) {
-        Ok(exists) => {
-            if !exists {
-                super::startup_diagnostics::record_or_emit(
-                    diagnostics,
-                    super::startup_diagnostics::StartupLogLevel::Info,
-                    "actors: no `records` table; actors keep their reference scale",
-                );
-            }
-            exists
-        }
-        Err(error) => {
-            super::startup_diagnostics::record_or_emit(
-                diagnostics,
-                super::startup_diagnostics::StartupLogLevel::Info,
-                format!(
-                    "actors: cannot check `records` table ({error}); actors keep their reference scale"
-                ),
-            );
-            false
-        }
+    let exists = tables.has_table("records");
+    if !exists {
+        super::startup_diagnostics::record_or_emit(
+            diagnostics,
+            super::startup_diagnostics::StartupLogLevel::Info,
+            "actors: no `records` table; actors keep their reference scale",
+        );
     }
+    exists
+}
+
+/// The records of some types, one after the other, each with its ID, its type and its data.
+pub(super) fn records_of<'a>(
+    tables: &'a WorldTables,
+    types: &'a [&'a str],
+) -> TableResult<impl Iterator<Item = TableResult<(u32, &'a str, &'a [u8])>>> {
+    let records = tables.table("records")?;
+    let mut rows = Vec::new();
+    for &record_type in types {
+        rows.extend(records.rows_where("record_type", record_type)?);
+    }
+    Ok(rows.into_iter().map(|row| {
+        Ok((
+            row.get("form_id")?,
+            row.get("record_type")?,
+            row.get("data")?,
+        ))
+    }))
 }
 
 /// Pre-parsed `NPC_` and `RACE` height inputs gathered from one `records` scan.
@@ -436,35 +438,19 @@ impl NpcHeightInputs {
 /// actor as before.
 #[cfg(test)]
 pub(super) fn read_npc_heights(
-    connection: &Connection,
+    connection: &rusqlite::Connection,
     actors: &[ActorHeightQuery],
 ) -> HashMap<u32, NpcHeights> {
-    if !has_records_table(connection, None) {
+    let tables = crate::test_tables(connection);
+    if !has_records_table(&tables, None) {
         return HashMap::new();
     }
     let mut inputs = NpcHeightInputs::default();
-    let mut statement = match connection.prepare(
-        "SELECT form_id, record_type, data FROM records WHERE record_type IN ('NPC_','RACE')",
-    ) {
-        Ok(statement) => statement,
+    let rows = match records_of(&tables, &[NPC_RECORD_TYPE, "RACE"]) {
+        Ok(rows) => rows,
         Err(error) => {
             bevy::log::info!(
                 "actors: cannot read NPC_ and RACE records ({error}); no height scale"
-            );
-            return HashMap::new();
-        }
-    };
-    let rows = match statement.query_map([], |row| {
-        Ok((
-            row.get::<_, u32>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, Vec<u8>>(2)?,
-        ))
-    }) {
-        Ok(rows) => rows,
-        Err(error) => {
-            bevy::log::warn!(
-                "actors: failed to query NPC_ and RACE records ({error}); no height scale"
             );
             return HashMap::new();
         }
@@ -479,7 +465,7 @@ pub(super) fn read_npc_heights(
             }
         };
         aligned.clear();
-        aligned.extend_from_slice(&data);
+        aligned.extend_from_slice(data);
         let Ok(record) = rkyv::from_bytes::<ArchivedRecordData, rkyv::rancor::Error>(&aligned)
         else {
             bevy::log::debug!("actors: {record_type} {form_id:08X} has an unreadable payload");
@@ -498,6 +484,7 @@ pub(super) fn read_npc_heights(
 mod tests {
     use super::*;
     use retail_rules::scale::placed_reference_scale;
+    use rusqlite::Connection;
     use shared::records::ArchivedSubRecord;
 
     /// The placed scale of a reference with scale 1.0 and these heights: the NPC factor, through

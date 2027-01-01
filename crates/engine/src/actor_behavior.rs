@@ -37,7 +37,6 @@ use game_files::{
     detection,
     source::ArchiveSource,
 };
-use rusqlite::{Connection, OpenFlags};
 use std::{
     collections::HashMap,
     fs::File,
@@ -237,20 +236,22 @@ struct Kinds {
 
 impl Kinds {
     fn open(data: &Path, database: &Path) -> Result<Self> {
-        let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let mut statement = connection.prepare(
-            "SELECT race_id, sex, project_hkx FROM race_animation_sources
-             WHERE project_hkx IS NOT NULL",
-        )?;
-        let rows = statement.query_map([], |row| {
-            let sex = match row.get::<_, String>(1)?.as_str() {
+        let tables = world_data::tables::open(database)?;
+        let races = tables.table("race_animation_sources")?;
+        let rows = races.read("race_id, sex, project_hkx", |row| {
+            let sex = match row.get(1)? {
                 "female" => ActorSex::Female,
                 _ => ActorSex::Male,
             };
-            Ok(((row.get(0)?, sex), plain(&row.get::<_, String>(2)?)))
+            let project: Option<&str> = row.get(2)?;
+            Ok(((row.get(0)?, sex), project.map(plain)))
         })?;
+        let projects = rows
+            .into_iter()
+            .filter_map(|(actor, project)| Some((actor, project?)))
+            .collect();
         Ok(Self {
-            projects: rows.collect::<rusqlite::Result<_>>()?,
+            projects,
             files: Arc::new(Files::open(data)?),
             slots: HashMap::new(),
         })

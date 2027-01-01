@@ -26,9 +26,9 @@ use color_eyre::{
     Result,
     eyre::{ensure, eyre},
 };
-use rusqlite::{Connection, OptionalExtension};
 use shared::records::ArchivedRecordData;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use world_data::tables::WorldTables;
 
 /// Size of the `NPC_.ACBS` payload; source: <https://en.uesp.net/wiki/Skyrim_Mod:Mod_File_Format/NPC_>.
 pub const ACBS_SIZE: usize = 24;
@@ -209,16 +209,14 @@ impl NpcSpeedTable {
         self.entries.insert(form_id, parsed);
     }
 
-    fn read(connection: &Connection) -> Result<Self> {
-        let mut statement =
-            connection.prepare("SELECT form_id, data FROM records WHERE record_type='NPC_'")?;
-        let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, u32>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })?;
+    fn read(tables: &WorldTables) -> Result<Self> {
         let mut table = Self::default();
         let mut aligned = rkyv::util::AlignedVec::<16>::new();
-        for row in rows {
-            let (form_id, bytes) = match row {
+        for row in tables.table("records")?.rows_where("record_type", "NPC_")? {
+            let read = || -> world_data::tables::Result<(u32, &[u8])> {
+                Ok((row.get("form_id")?, row.get("data")?))
+            };
+            let (form_id, bytes) = match read() {
                 Ok(row) => row,
                 Err(error) => {
                     warn!(
@@ -228,7 +226,7 @@ impl NpcSpeedTable {
                 }
             };
             aligned.clear();
-            aligned.extend_from_slice(&bytes);
+            aligned.extend_from_slice(bytes);
             let parsed = rkyv::from_bytes::<ArchivedRecordData, rkyv::rancor::Error>(&aligned);
             table.insert_record(form_id, parsed.as_ref());
         }
@@ -283,26 +281,10 @@ struct ResolvedRaceSpeeds {
 
 /// Checks movement-speed table prerequisites and loads `default_objects`.
 pub(crate) fn check_movement_prerequisites(
-    connection: &Connection,
-    mut diagnostics: Option<&mut crate::world::startup_diagnostics::StartupDiagnostics>,
+    tables: &WorldTables,
+    diagnostics: Option<&mut crate::world::startup_diagnostics::StartupDiagnostics>,
 ) -> Option<DefaultObjects> {
-    let mut has = |table: &str| -> bool {
-        match connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-            [table],
-            |row| row.get(0),
-        ) {
-            Ok(exists) => exists,
-            Err(error) => {
-                crate::world::startup_diagnostics::record_or_emit(
-                    diagnostics.as_deref_mut(),
-                    crate::world::startup_diagnostics::StartupLogLevel::Warn,
-                    format!("actors: cannot check `{table}` table ({error}); treating as absent"),
-                );
-                false
-            }
-        }
-    };
+    let has = |table: &str| tables.has_table(table);
     if !(has("movement_types") && has("race_movement_links") && has("records")) {
         crate::world::startup_diagnostics::record_or_emit(
             diagnostics,
@@ -311,7 +293,7 @@ pub(crate) fn check_movement_prerequisites(
         );
         return None;
     }
-    match DefaultObjects::read(connection) {
+    match DefaultObjects::read(tables) {
         Ok(defaults) => Some(defaults),
         Err(error) => {
             crate::world::startup_diagnostics::record_or_emit(
@@ -339,15 +321,15 @@ impl ActorMovementCatalog {
     /// gives an empty catalog. A race whose movement type is missing from `movement_types`, and
     /// an `NPC_` whose `ACBS` or `Use Stats` template chain is unreadable, leave those actors
     /// unresolved and count in the one warning that this call logs.
-    pub fn read(connection: &Connection, actors: impl IntoIterator<Item = (u32, u32)>) -> Self {
+    pub fn read(tables: &WorldTables, actors: impl IntoIterator<Item = (u32, u32)>) -> Self {
         let actors: Vec<(u32, u32)> = actors.into_iter().collect();
         if actors.is_empty() {
             return Self::default();
         }
-        let Some(defaults) = check_movement_prerequisites(connection, None) else {
+        let Some(defaults) = check_movement_prerequisites(tables, None) else {
             return Self::default();
         };
-        let npcs = match NpcSpeedTable::read(connection) {
+        let npcs = match NpcSpeedTable::read(tables) {
             Ok(npcs) => npcs,
             Err(error) => {
                 warn!(
@@ -356,12 +338,12 @@ impl ActorMovementCatalog {
                 return Self::default();
             }
         };
-        Self::resolve_with_table(connection, &actors, &defaults, &npcs, None)
+        Self::resolve_with_table(tables, &actors, &defaults, &npcs, None)
     }
 
     /// Resolves actor movement speeds using a pre-scanned [`NpcSpeedTable`].
     pub(crate) fn resolve_with_table(
-        connection: &Connection,
+        tables: &WorldTables,
         actors: &[(u32, u32)],
         defaults: &DefaultObjects,
         npcs: &NpcSpeedTable,
@@ -379,7 +361,7 @@ impl ActorMovementCatalog {
                 .entry(*race)
                 .or_insert_with(|| {
                     let result =
-                        race_walk_run(connection, *race, defaults).map_err(|e| format!("{e:#}"));
+                        race_walk_run(tables, *race, defaults).map_err(|e| format!("{e:#}"));
                     if let Ok(resolved) = &result {
                         if resolved.default_objects_absent {
                             default_objects_absent = true;
@@ -457,20 +439,18 @@ impl ActorMovementCatalog {
 
 /// The forward walk speed of a race's walk slot and the forward run speed of its run slot.
 fn race_walk_run(
-    connection: &Connection,
+    tables: &WorldTables,
     race: u32,
     defaults: &DefaultObjects,
 ) -> Result<ResolvedRaceSpeeds> {
-    let (walk_link, run_link): (Option<u32>, Option<u32>) = connection
-        .query_row(
-            "SELECT walk_movt_id, run_movt_id FROM race_movement_links WHERE id=?1",
-            [race],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?
+    let links = tables.table("race_movement_links")?;
+    let link = links
+        .first("id", race)?
         .ok_or_else(|| eyre!("RACE {race:08X} has no race_movement_links row"))?;
-    let walk = load_race_movement_type(connection, walk_link, "WKMV", defaults, FORWARD_WALK)?;
-    let run = load_race_movement_type(connection, run_link, "RNMV", defaults, FORWARD_RUN)?;
+    let (walk_link, run_link): (Option<u32>, Option<u32>) =
+        (link.get("walk_movt_id")?, link.get("run_movt_id")?);
+    let walk = load_race_movement_type(tables, walk_link, "WKMV", defaults, FORWARD_WALK)?;
+    let run = load_race_movement_type(tables, run_link, "RNMV", defaults, FORWARD_RUN)?;
     let mut warnings = walk.warnings;
     warnings.extend(run.warnings);
     Ok(ResolvedRaceSpeeds {
@@ -484,6 +464,7 @@ fn race_walk_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
     use shared::records::{ArchivedRecordData, ArchivedSubRecord};
 
     const NPC_DEFAULT_MT: u32 = 0x0003_580D;
@@ -629,8 +610,10 @@ mod tests {
         add_npc(&conn, 0x100, archive(&[(*b"ACBS", acbs(100))]));
         add_npc(&conn, 0x101, archive(&[(*b"ACBS", acbs(150))]));
         add_npc(&conn, 0x102, archive(&[(*b"ACBS", acbs(100))]));
-        let catalog =
-            ActorMovementCatalog::read(&conn, [(0x100, NORD), (0x101, NORD), (0x102, HORSE_RACE)]);
+        let catalog = ActorMovementCatalog::read(
+            &crate::test_tables(&conn),
+            [(0x100, NORD), (0x101, NORD), (0x102, HORSE_RACE)],
+        );
         let plain = catalog.get(0x100).unwrap();
         assert!(
             (plain.walk - 80.1).abs() < 1e-4 && plain.run == 370.0,
@@ -713,7 +696,7 @@ mod tests {
             ]),
         );
         let catalog = ActorMovementCatalog::read(
-            &conn,
+            &crate::test_tables(&conn),
             [
                 (0x201, NORD),
                 (0x202, NORD),
@@ -748,7 +731,7 @@ mod tests {
         .unwrap();
         add_npc(&conn, 0x105, archive(&[(*b"ACBS", acbs(100))]));
         let catalog = ActorMovementCatalog::read(
-            &conn,
+            &crate::test_tables(&conn),
             [
                 (0x100, 0x7777), // race has no race_movement_links row
                 (0x103, NORD),   // ACBS has the wrong size
@@ -778,7 +761,7 @@ mod tests {
     #[test]
     fn a_database_without_movement_tables_gives_an_empty_catalog() {
         let conn = Connection::open_in_memory().unwrap();
-        let catalog = ActorMovementCatalog::read(&conn, [(0x100, NORD)]);
+        let catalog = ActorMovementCatalog::read(&crate::test_tables(&conn), [(0x100, NORD)]);
         assert_eq!(catalog.resolved_count() + catalog.unresolved_count(), 0);
         assert!(catalog.get(0x100).is_none());
     }
@@ -789,7 +772,10 @@ mod tests {
         conn.execute("DELETE FROM default_objects", []).unwrap();
         add_npc(&conn, 0x100, archive(&[(*b"ACBS", acbs(100))]));
         add_npc(&conn, 0x101, archive(&[(*b"ACBS", acbs(100))]));
-        let catalog = ActorMovementCatalog::read(&conn, [(0x100, NORD), (0x101, HORSE_RACE)]);
+        let catalog = ActorMovementCatalog::read(
+            &crate::test_tables(&conn),
+            [(0x100, NORD), (0x101, HORSE_RACE)],
+        );
         assert!(catalog.get(0x100).is_none());
         let horse = catalog
             .get(0x101)
@@ -815,14 +801,15 @@ mod tests {
             .unwrap()
             .flatten()
             .collect();
-        let catalog = ActorMovementCatalog::read(&conn, actors.iter().copied());
+        let catalog =
+            ActorMovementCatalog::read(&crate::test_tables(&conn), actors.iter().copied());
         println!("npcs={}", actors.len());
         println!("resolved={}", catalog.resolved_count());
         println!("unresolved={}", catalog.unresolved_count());
         for (reason, count) in catalog.unresolved_reasons() {
             println!("unresolved_reason count={count} {reason}");
         }
-        let table = NpcSpeedTable::read(&conn).unwrap();
+        let table = NpcSpeedTable::read(&crate::test_tables(&conn)).unwrap();
         let mut multipliers: BTreeMap<u16, usize> = BTreeMap::new();
         let mut unreadable = 0_usize;
         for (id, _) in &actors {

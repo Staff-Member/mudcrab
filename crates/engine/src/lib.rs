@@ -144,6 +144,12 @@ pub mod world;
 
 pub use app::run;
 
+/// The tables of a small test world.
+#[cfg(test)]
+pub(crate) fn test_tables(connection: &rusqlite::Connection) -> world_data::tables::WorldTables {
+    world_tables::export::in_memory(connection).expect("pack the test world")
+}
+
 mod mesh_residency_audit;
 
 #[doc(hidden)]

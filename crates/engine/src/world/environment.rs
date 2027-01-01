@@ -10,8 +10,8 @@
 pub mod interior;
 
 use bevy::prelude::*;
-use rusqlite::{Connection, Row};
 use std::{collections::HashMap, path::Path};
+use world_data::tables::{Picked, Result as TableResult, Value, WorldTables};
 
 /// The four times of day Skyrim keys weather colours, image spaces and directional ambient by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -490,12 +490,12 @@ fn lighting_columns() -> String {
 const LIGHTING_WIDTH: usize = 44;
 const DALC_WIDTH: usize = 22;
 
-fn rgb(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<[u8; 3]>> {
+fn rgb(row: &Picked<'_, '_>, first: usize) -> TableResult<Option<[u8; 3]>> {
     Ok(
         match (
-            row.get::<_, Option<u8>>(first)?,
-            row.get::<_, Option<u8>>(first + 1)?,
-            row.get::<_, Option<u8>>(first + 2)?,
+            row.get::<Option<u8>>(first)?,
+            row.get::<Option<u8>>(first + 1)?,
+            row.get::<Option<u8>>(first + 2)?,
         ) {
             (Some(r), Some(g), Some(b)) => Some([r, g, b]),
             _ => None,
@@ -504,7 +504,7 @@ fn rgb(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<[u8; 3]>> {
 }
 
 /// A directional ambient block, or `None` unless all six directional colours are present.
-fn dalc(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<DirectionalAmbient>> {
+fn dalc(row: &Picked<'_, '_>, first: usize) -> TableResult<Option<DirectionalAmbient>> {
     let mut colors = [[0; 3]; 6];
     for (index, colour) in colors.iter_mut().enumerate() {
         let Some(value) = rgb(row, first + index * 3)? else {
@@ -519,7 +519,7 @@ fn dalc(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<DirectionalAmbie
     }))
 }
 
-fn lighting(row: &Row<'_>, first: usize) -> rusqlite::Result<Lighting> {
+fn lighting(row: &Picked<'_, '_>, first: usize) -> TableResult<Lighting> {
     let at = |offset: usize| first + offset;
     Ok(Lighting {
         ambient: rgb(row, at(0))?,
@@ -543,22 +543,26 @@ fn lighting(row: &Row<'_>, first: usize) -> rusqlite::Result<Lighting> {
 impl EnvironmentCatalog {
     /// Reads every environment table. A missing table, or one without every column read here,
     /// gives an empty map with one log line, never an error: the environment is optional.
-    pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        let connection = shared::database::open_read_only(path)?;
-        Ok(Self::from_connection(&connection))
+    pub fn open(path: &Path) -> color_eyre::Result<Self> {
+        Ok(Self::from_tables(&*world_data::tables::open(path)?))
+    }
+
+    #[cfg(test)]
+    pub fn from_connection(connection: &rusqlite::Connection) -> Self {
+        Self::from_tables(&crate::test_tables(connection))
     }
 
     /// Load optional authored tables and sun game settings without requiring a complete pack.
-    pub fn from_connection(connection: &Connection) -> Self {
+    pub fn from_tables(tables: &WorldTables) -> Self {
         let mut startup_diagnostics = super::startup_diagnostics::StartupDiagnostics::default();
-        let cell_lighting_sql = format!(
-            "SELECT cell_id, lighting_template_id, {}, inherit_flags, xcll_size FROM cell_lighting",
+        let cell_lighting_columns = format!(
+            "cell_id, lighting_template_id, {}, inherit_flags, xcll_size",
             lighting_columns()
         );
         // A pack converted before the environment tables, or one whose rows cannot be read, tells
         // the engine nothing about any cell. That is different from a cell without a row, which
         // the converter writes only for cells with an XCLL or LTMP.
-        let cells_read = try_read_rows(connection, &cell_lighting_sql, |row| {
+        let cells_read = try_read_rows(tables, "cell_lighting", &cell_lighting_columns, |row| {
             Ok((
                 row.get(0)?,
                 CellLighting {
@@ -581,17 +585,17 @@ impl EnvironmentCatalog {
             })
             .into_iter()
             .collect();
-        let cell_env_columns = table_column_names(connection, "cell_environment");
-        let (cell_flags, cell_image_spaces) = if cell_env_columns.iter().any(|c| c == "data_flags")
-            && cell_env_columns.iter().any(|c| c == "image_space_id")
+        let has_column = |table: &str, column: &str| tables.has_column(table, column);
+        let (cell_flags, cell_image_spaces) = if has_column("cell_environment", "data_flags")
+            && has_column("cell_environment", "image_space_id")
         {
             let mut flags = HashMap::new();
             let mut spaces = HashMap::new();
             for (cell_id, data_flags, image_space_id) in read_rows(
-                connection,
-                "SELECT cell_id, data_flags, image_space_id FROM cell_environment",
+                tables,
+                "cell_id, data_flags, image_space_id",
                 "cell_environment",
-                |row| Ok((row.get::<_, u32>(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get::<u32>(0)?, row.get(1)?, row.get(2)?)),
                 &mut startup_diagnostics,
             ) {
                 flags.insert(cell_id, data_flags);
@@ -600,8 +604,8 @@ impl EnvironmentCatalog {
             (flags, spaces)
         } else {
             let cell_flags = read(
-                connection,
-                "SELECT cell_id, data_flags FROM cell_environment",
+                tables,
+                "cell_id, data_flags",
                 "cell_environment",
                 |row| Ok((row.get(0)?, row.get(1)?)),
                 &mut startup_diagnostics,
@@ -609,30 +613,19 @@ impl EnvironmentCatalog {
             // A separate read: a database converted without the `image_space_id` column still loads
             // its flags, and reports the cell image space as missing.
             let cell_image_spaces = read(
-                connection,
-                "SELECT cell_id, image_space_id FROM cell_environment",
-                "cell_environment.image_space_id",
+                tables,
+                "cell_id, image_space_id",
+                "cell_environment",
                 |row| Ok((row.get(0)?, row.get(1)?)),
                 &mut startup_diagnostics,
             );
             (cell_flags, cell_image_spaces)
         };
-        let exterior_cell_image_spaces = read_rows(
-            connection,
-            "SELECT c.worldspace_id, c.grid_x, c.grid_y, e.image_space_id FROM cells c \
-             JOIN worldspace_environment w ON w.worldspace_id = c.worldspace_id \
-             LEFT JOIN cell_environment e ON e.cell_id = c.id \
-             WHERE w.lighting_template_id <> 0 AND c.grid_x IS NOT NULL AND c.grid_y IS NOT NULL",
-            "exterior cell image spaces",
-            |row| Ok(((row.get(0)?, row.get(1)?, row.get(2)?), row.get(3)?)),
-            &mut startup_diagnostics,
-        )
-        .into_iter()
-        .collect();
+        let exterior_cell_image_spaces =
+            exterior_cell_image_spaces(tables, &mut startup_diagnostics);
         let mut worldspaces = read(
-            connection,
-            "SELECT worldspace_id, data_flags, parent_flags, climate_id, water_id, \
-             lighting_template_id, music_id FROM worldspace_environment",
+            tables,
+            "worldspace_id, data_flags, parent_flags, climate_id, water_id, lighting_template_id, music_id",
             "worldspace_environment",
             |row| {
                 Ok((
@@ -653,13 +646,13 @@ impl EnvironmentCatalog {
         // Read optional NAMA separately so legacy databases without lod_multiplier still retain
         // the core worldspace_environment fields.
         for (id, multiplier) in read(
-            connection,
-            "SELECT worldspace_id, lod_multiplier FROM worldspace_environment",
-            "worldspace_environment.lod_multiplier",
+            tables,
+            "worldspace_id, lod_multiplier",
+            "worldspace_environment",
             |row| {
                 Ok((
                     row.get(0)?,
-                    row.get::<_, Option<f64>>(1)?.map(|value| value as f32),
+                    row.get::<Option<f64>>(1)?.map(|value| value as f32),
                 ))
             },
             &mut startup_diagnostics,
@@ -669,9 +662,9 @@ impl EnvironmentCatalog {
             }
         }
         let templates = read(
-            connection,
+            tables,
             &format!(
-                "SELECT id, {}, {} FROM lighting_templates",
+                "id, {}, {}",
                 lighting_columns(),
                 dalc_columns("subrecord_dalc_")
             ),
@@ -687,39 +680,33 @@ impl EnvironmentCatalog {
             },
             &mut startup_diagnostics,
         );
-        let image_space_columns = table_column_names(connection, "image_spaces");
         let has_image_space_dof = ["dof_strength", "dof_distance", "dof_range"]
             .iter()
-            .all(|col| image_space_columns.iter().any(|known| known == col));
+            .all(|column| has_column("image_spaces", column));
         let image_spaces = if has_image_space_dof {
             read(
-                connection,
-                "SELECT id, eye_adaptation_speed, bloom_blur_radius, bloom_threshold, bloom_scale, \
-                 receive_bloom_threshold, white, sunlight_scale, sky_scale, eye_adaptation_strength, \
-                 saturation, brightness, contrast, tint_amount, tint_r, tint_g, tint_b, \
-                 dof_strength, dof_distance, dof_range FROM image_spaces",
+                tables,
+                "id, eye_adaptation_speed, bloom_blur_radius, bloom_threshold, bloom_scale, receive_bloom_threshold, white, sunlight_scale, sky_scale, eye_adaptation_strength, saturation, brightness, contrast, tint_amount, tint_r, tint_g, tint_b, dof_strength, dof_distance, dof_range",
                 "image_spaces",
                 |row| image_space_from_row(row, true),
                 &mut startup_diagnostics,
             )
         } else {
             let mut image_spaces = read(
-                connection,
-                "SELECT id, eye_adaptation_speed, bloom_blur_radius, bloom_threshold, bloom_scale, \
-                 receive_bloom_threshold, white, sunlight_scale, sky_scale, eye_adaptation_strength, \
-                 saturation, brightness, contrast, tint_amount, tint_r, tint_g, tint_b FROM image_spaces",
+                tables,
+                "id, eye_adaptation_speed, bloom_blur_radius, bloom_threshold, bloom_scale, receive_bloom_threshold, white, sunlight_scale, sky_scale, eye_adaptation_strength, saturation, brightness, contrast, tint_amount, tint_r, tint_g, tint_b",
                 "image_spaces",
                 |row| image_space_from_row(row, false),
                 &mut startup_diagnostics,
             );
             // Older packs can still supply HDR values without the DNAM columns.
             for (id, depth_of_field) in read_rows(
-                connection,
-                "SELECT id, dof_strength, dof_distance, dof_range FROM image_spaces",
-                "image_spaces DNAM",
+                tables,
+                "id, dof_strength, dof_distance, dof_range",
+                "image_spaces",
                 |row| {
                     Ok((
-                        row.get::<_, u32>(0)?,
+                        row.get::<u32>(0)?,
                         [row.get(1)?, row.get(2)?, row.get(3)?, None],
                     ))
                 },
@@ -731,17 +718,20 @@ impl EnvironmentCatalog {
             }
             image_spaces
         };
-        let parent_worlds = read(
-            connection,
-            "SELECT id, parent_world FROM worldspaces WHERE parent_world IS NOT NULL",
+        let parent_worlds = read_rows(
+            tables,
+            "id, parent_world",
             "worldspaces",
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get::<u32>(0)?, row.get::<Option<u32>>(1)?)),
             &mut startup_diagnostics,
-        );
-        let sun_timings = read_sun_timings(connection, &mut startup_diagnostics);
+        )
+        .into_iter()
+        .filter_map(|(world, parent)| Some((world, parent?)))
+        .collect();
+        let sun_timings = read_sun_timings(tables, &mut startup_diagnostics);
         let climate_bodies = read_rows(
-            connection,
-            "SELECT id, sun_texture, sun_glare_texture, moon_phase FROM climates",
+            tables,
+            "id, sun_texture, sun_glare_texture, moon_phase",
             "climates",
             |row| {
                 let bodies = ClimateBodies {
@@ -749,22 +739,22 @@ impl EnvironmentCatalog {
                     glare: row.get(2)?,
                     moons: row.get(3)?,
                 };
-                Ok((row.get::<_, u32>(0)?, bodies))
+                Ok((row.get::<u32>(0)?, bodies))
             },
             &mut startup_diagnostics,
         );
-        let sun_settings = read_sun_settings(connection, &mut startup_diagnostics);
-        let (game_hour, timescale) = read_clock_globals(connection);
-        let weathers = read_weathers(connection, &mut startup_diagnostics);
+        let sun_settings = read_sun_settings(tables, &mut startup_diagnostics);
+        let (game_hour, timescale) = read_clock_globals(tables);
+        let weathers = read_weathers(tables, &mut startup_diagnostics);
         let mut climate_weathers: HashMap<u32, Vec<ClimateWeather>> = HashMap::new();
-        for (climate, entry) in read_rows(
-            connection,
-            "SELECT climate_id, weather_id, chance, chance_global_id FROM climate_weathers \
-             ORDER BY climate_id, position",
+        for (climate, entry) in read_rows_by(
+            tables,
+            "climate_id, weather_id, chance, chance_global_id",
             "climate_weathers",
+            &["climate_id", "position"],
             |row| {
                 Ok((
-                    row.get::<_, u32>(0)?,
+                    row.get::<u32>(0)?,
                     ClimateWeather {
                         weather: row.get(1)?,
                         chance: row.get(2)?,
@@ -787,25 +777,23 @@ impl EnvironmentCatalog {
             climate_weathers.len()
         ));
         let mut room_bounds: HashMap<u32, Vec<RoomBound>> = HashMap::new();
-        let room_image_space_column = if connection
-            .prepare("SELECT image_space_id FROM room_bounds LIMIT 0")
-            .is_ok()
-        {
+        let room_image_space_column = if has_column("room_bounds", "image_space_id") {
             "image_space_id"
         } else {
             "NULL"
         };
-        for (cell, room) in read_rows(
-            connection,
+        for (cell, room) in read_rows_by(
+            tables,
             &format!(
-                "SELECT cell_id, ref_id, pos_x, pos_y, pos_z, rot_x, rot_y, rot_z, half_x, half_y, \
-                 half_z, lighting_template_id, {room_image_space_column} FROM room_bounds ORDER BY ref_id"
+                "cell_id, ref_id, pos_x, pos_y, pos_z, rot_x, rot_y, rot_z, half_x, half_y, \
+                 half_z, lighting_template_id, {room_image_space_column}"
             ),
             "room_bounds",
+            &["ref_id"],
             |row| {
-                let f = |index: usize| row.get::<_, f64>(index).map(|value| value as f32);
+                let f = |index: usize| row.get::<f64>(index).map(|value| value as f32);
                 Ok((
-                    row.get::<_, u32>(0)?,
+                    row.get::<u32>(0)?,
                     RoomBound {
                         ref_id: row.get(1)?,
                         position: [f(2)?, f(3)?, f(4)?],
@@ -1104,25 +1092,19 @@ impl EnvironmentCatalog {
 
 /// Retain good climate rows when one optional TNAM row is incomplete or malformed.
 fn read_sun_timings(
-    connection: &Connection,
+    tables: &WorldTables,
     diagnostics: &mut super::startup_diagnostics::StartupDiagnostics,
 ) -> HashMap<u32, crate::sun::SunTiming> {
     let mut timings = HashMap::new();
-    let Ok(mut query) = connection
-        .prepare("SELECT id, sunrise_begin, sunrise_end, sunset_begin, sunset_end FROM climates")
-    else {
-        return timings;
-    };
-    let Ok(rows) = query.query_map([], |row| {
-        Ok((
-            row.get::<_, u32>(0)?,
-            [
-                row.get::<_, u8>(1)?,
-                row.get::<_, u8>(2)?,
-                row.get::<_, u8>(3)?,
-                row.get::<_, u8>(4)?,
-            ],
-        ))
+    let columns = "id, sunrise_begin, sunrise_end, sunset_begin, sunset_end";
+    let Ok(rows) = try_read_rows(tables, "climates", columns, |row| {
+        let read = || -> TableResult<(u32, [u8; 4])> {
+            Ok((
+                row.get(0)?,
+                [row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?],
+            ))
+        };
+        Ok(read())
     }) else {
         return timings;
     };
@@ -1146,26 +1128,21 @@ fn read_sun_timings(
 /// Read winning canonical GMST payloads already published by the converter. A corrupt optional
 /// record must not discard valid neighbors, and a missing table or record leaves its key `None`.
 fn read_sun_settings(
-    connection: &Connection,
+    tables: &WorldTables,
     diagnostics: &mut super::startup_diagnostics::StartupDiagnostics,
 ) -> [Option<f32>; 5] {
     let mut settings = [None; 5];
-    let Ok(mut query) = connection
-        .prepare("SELECT data FROM records WHERE record_type='GMST' ORDER BY load_order, form_id")
-    else {
-        return settings;
-    };
-    let Ok(rows) = query.query_map([], |row| row.get::<_, Vec<u8>>(0)) else {
+    let Ok(rows) = records_by_load_order(tables, "GMST") else {
         return settings;
     };
     let mut invalid = 0;
-    for row in rows {
-        let Ok(bytes) = row else {
+    for (_, bytes) in rows {
+        let Some(bytes) = bytes else {
             invalid += 1;
             continue;
         };
         let mut aligned = rkyv::util::AlignedVec::<16>::with_capacity(bytes.len());
-        aligned.extend_from_slice(&bytes);
+        aligned.extend_from_slice(bytes);
         let Ok(record) =
             rkyv::from_bytes::<shared::records::ArchivedRecordData, rkyv::rancor::Error>(&aligned)
         else {
@@ -1244,41 +1221,27 @@ impl ClockGlobal {
 /// Read winning `GameHour` (`0x38`) and `TimeScale` (`0x3A`) `GLOB` payloads already published by
 /// the converter. Malformed or out-of-range records warn and are ignored while keeping valid
 /// neighbors, and a missing `records` table or missing record leaves its value `None`.
-fn read_clock_globals(connection: &Connection) -> (Option<f64>, Option<f64>) {
+fn read_clock_globals(tables: &WorldTables) -> (Option<f64>, Option<f64>) {
     let mut game_hour = None;
     let mut timescale = None;
-    let has_deletions = matches!(
-        connection.query_row(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='subset_nonplacement_deletions' LIMIT 1",
-            [],
-            |_| Ok(()),
-        ),
-        Ok(())
-    );
-    let sql = if has_deletions {
-        "SELECT r.form_id, r.data FROM records r \
-         WHERE r.record_type='GLOB' \
-           AND NOT EXISTS (SELECT 1 FROM subset_nonplacement_deletions d WHERE d.form_id = r.form_id) \
-         ORDER BY r.load_order, r.form_id"
-    } else {
-        "SELECT form_id, data FROM records WHERE record_type='GLOB' ORDER BY load_order, form_id"
-    };
-    let Ok(mut query) = connection.prepare(sql) else {
+    let Ok(mut rows) = records_by_load_order(tables, "GLOB") else {
         return (game_hour, timescale);
     };
-    let Ok(rows) = query.query_map([], |row| {
-        Ok((row.get::<_, u32>(0)?, row.get::<_, Vec<u8>>(1)?))
-    }) else {
-        return (game_hour, timescale);
-    };
+    if let Some(deleted) = tables.optional("subset_nonplacement_deletions") {
+        let deleted: std::collections::HashSet<u32> = deleted
+            .rows()
+            .filter_map(|row| row.get("form_id").ok()) // silent-ok: no record has such an ID.
+            .collect();
+        rows.retain(|(id, _)| !deleted.contains(id));
+    }
     let mut invalid = 0;
     for row in rows {
-        let Ok((form_id, bytes)) = row else {
+        let (form_id, Some(bytes)) = row else {
             invalid += 1;
             continue;
         };
         let mut aligned = rkyv::util::AlignedVec::<16>::with_capacity(bytes.len());
-        aligned.extend_from_slice(&bytes);
+        aligned.extend_from_slice(bytes);
         let Ok(record) =
             rkyv::from_bytes::<shared::records::ArchivedRecordData, rkyv::rancor::Error>(&aligned)
         else {
@@ -1373,7 +1336,7 @@ const WEATHER_LINK_COLUMNS: [&str; 8] = [
 /// Other published `weathers` columns, read after the links.
 const WEATHER_EXTRA_COLUMNS: [&str; 2] = ["disabled_cloud_layers", "cloud_layer_count"];
 
-fn image_space_from_row(row: &Row<'_>, with_dof: bool) -> rusqlite::Result<(u32, ImageSpace)> {
+fn image_space_from_row(row: &Picked<'_, '_>, with_dof: bool) -> TableResult<(u32, ImageSpace)> {
     let tint = match (row.get(14)?, row.get(15)?, row.get(16)?) {
         (Some(r), Some(g), Some(b)) => Some([r, g, b]),
         _ => None,
@@ -1405,31 +1368,82 @@ fn image_space_from_row(row: &Row<'_>, with_dof: bool) -> rusqlite::Result<(u32,
     ))
 }
 
-/// The names `table` actually has. Empty when the table is absent.
-fn table_column_names(connection: &Connection, table: &str) -> Vec<String> {
-    let sql = format!("SELECT name FROM pragma_table_info('{table}')");
-    let Ok(mut statement) = connection.prepare(&sql) else {
-        return Vec::new();
+/// The number of a record and its data.
+type RecordData<'a> = (u32, Option<&'a [u8]>);
+
+/// The records of a type with their data, in the load order of the plugins. Data that is missing or
+/// of another kind is `None`.
+fn records_by_load_order<'a>(
+    tables: &'a WorldTables,
+    record_type: &'a str,
+) -> TableResult<Vec<RecordData<'a>>> {
+    let mut rows = tables
+        .table("records")?
+        .rows_where("record_type", record_type)?
+        .map(|row| {
+            // An order that is no number comes last, as in SQLite. It is no reason to lose the others.
+            let order = row.get::<Option<i64>>("load_order");
+            // silent-ok: as said, its record still counts.
+            let order = (order.is_err(), order.ok().flatten());
+            // silent-ok: the callers count records without data.
+            Ok(((order, row.get::<u32>("form_id")?), row.get("data").ok()))
+        })
+        .collect::<TableResult<Vec<_>>>()?;
+    rows.sort_by_key(|(key, _)| *key);
+    Ok(rows.into_iter().map(|((_, id), data)| (id, data)).collect())
+}
+
+/// The image space of each outdoor cell in the worlds that have a lighting template.
+fn exterior_cell_image_spaces(
+    tables: &WorldTables,
+    diagnostics: &mut super::startup_diagnostics::StartupDiagnostics,
+) -> HashMap<(u32, i32, i32), Option<u32>> {
+    let read = || -> TableResult<_> {
+        let worlds = tables.table("worldspace_environment")?;
+        let lit: std::collections::HashSet<u32> = worlds
+            .read("worldspace_id, lighting_template_id", |row| {
+                let template: Option<i64> = row.get(1)?;
+                Ok((row.get(0)?, template.is_some_and(|template| template != 0)))
+            })?
+            .into_iter()
+            .filter_map(|(world, lit)| lit.then_some(world))
+            .collect();
+        let of_cell: HashMap<u32, Option<u32>> = tables
+            .table("cell_environment")?
+            .read("cell_id, image_space_id", |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .into_iter()
+            .collect();
+        let columns = "worldspace_id, grid_x, grid_y, id";
+        let cells = tables.table("cells")?.read(columns, |row| {
+            let world: Option<u32> = row.get(0)?;
+            let Some(world) = world.filter(|world| lit.contains(world)) else {
+                return Ok(None);
+            };
+            let (x, y): (Option<i32>, Option<i32>) = (row.get(1)?, row.get(2)?);
+            let space = of_cell.get(&row.get(3)?).copied().flatten();
+            Ok(x.zip(y).map(|(x, y)| ((world, x, y), space)))
+        })?;
+        Ok(cells.into_iter().flatten().collect())
     };
-    let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(0)) else {
-        return Vec::new();
-    };
-    rows.filter_map(Result::ok).collect()
+    read().unwrap_or_else(|error| {
+        diagnostics.info(format!(
+            "environment: no usable `exterior cell image spaces` table ({error}); authored fields unavailable"
+        ));
+        HashMap::new()
+    })
 }
 
 fn read_weathers(
-    connection: &Connection,
+    tables: &WorldTables,
     diagnostics: &mut super::startup_diagnostics::StartupDiagnostics,
 ) -> HashMap<u32, Weather> {
     // The `DATA` columns and the links are additive: a database converted before them reads
     // NULL and every consumer keeps its fallback, as with the other optional environment tables.
-    let known = table_column_names(connection, "weathers");
     let column = |name: &str| {
-        if known.iter().any(|known| known == name) {
-            name.to_owned()
-        } else {
-            format!("NULL AS {name}")
-        }
+        let known = tables.has_column("weathers", name);
+        if known { name } else { "NULL" }.to_owned()
     };
     let data: Vec<String> = WEATHER_DATA_COLUMNS
         .iter()
@@ -1441,11 +1455,11 @@ fn read_weathers(
         .map(|name| column(name))
         .collect();
     let mut weathers = read(
-        connection,
+        tables,
         &format!(
-            "SELECT id, editor_id, fog_day_near, fog_day_far, fog_night_near, fog_night_far, \
+            "id, editor_id, fog_day_near, fog_day_far, fog_night_near, fog_night_far, \
              fog_day_power, fog_night_power, fog_day_max, fog_night_max, image_space_sunrise_id, \
-             image_space_day_id, image_space_sunset_id, image_space_night_id, {}, {} FROM weathers",
+             image_space_day_id, image_space_sunset_id, image_space_night_id, {}, {}",
             data.join(", "),
             links.join(", "),
         ),
@@ -1506,14 +1520,14 @@ fn read_weathers(
         diagnostics,
     );
     for (weather, color_type, time, color) in read_rows(
-        connection,
-        "SELECT weather_id, color_type, time_of_day, r, g, b FROM weather_colors",
+        tables,
+        "weather_id, color_type, time_of_day, r, g, b",
         "weather_colors",
         |row| {
             Ok((
-                row.get::<_, u32>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
+                row.get::<u32>(0)?,
+                row.get::<String>(1)?,
+                row.get::<String>(2)?,
                 [row.get(3)?, row.get(4)?, row.get(5)?],
             ))
         },
@@ -1524,19 +1538,10 @@ fn read_weathers(
         }
     }
     for (weather, time, block) in read_rows(
-        connection,
-        &format!(
-            "SELECT weather_id, time_of_day, {} FROM weather_directional_ambient",
-            dalc_columns("")
-        ),
+        tables,
+        &format!("weather_id, time_of_day, {}", dalc_columns("")),
         "weather_directional_ambient",
-        |row| {
-            Ok((
-                row.get::<_, u32>(0)?,
-                row.get::<_, String>(1)?,
-                dalc(row, 2)?,
-            ))
-        },
+        |row| Ok((row.get::<u32>(0)?, row.get::<String>(1)?, dalc(row, 2)?)),
         diagnostics,
     ) {
         if let (Some(entry), Some(time), Some(block)) =
@@ -1545,7 +1550,7 @@ fn read_weathers(
             entry.directional_ambient.insert(time, block);
         }
     }
-    for (weather, layer) in read_cloud_layers(connection, diagnostics) {
+    for (weather, layer) in read_cloud_layers(tables, diagnostics) {
         if let Some(entry) = weathers.get_mut(&weather) {
             entry.clouds.push(layer);
         }
@@ -1559,16 +1564,16 @@ const MAX_REPORTED_CLOUD_ROWS: usize = 8;
 /// Reads what it can from `weather_cloud_layers`. A bad row gets skipped with a warning, so it only
 /// costs one layer rather than every weather's clouds.
 fn read_cloud_layers(
-    connection: &Connection,
+    tables: &WorldTables,
     diagnostics: &mut super::startup_diagnostics::StartupDiagnostics,
 ) -> Vec<(u32, CloudLayer)> {
-    let rows = read_rows(
-        connection,
-        "SELECT weather_id, layer, texture, speed_x, speed_y, \
+    let rows = read_rows_by(
+        tables,
+        "weather_id, layer, texture, speed_x, speed_y, \
          sunrise_r, sunrise_g, sunrise_b, sunrise_alpha, day_r, day_g, day_b, day_alpha, \
-         sunset_r, sunset_g, sunset_b, sunset_alpha, night_r, night_g, night_b, night_alpha \
-         FROM weather_cloud_layers ORDER BY weather_id, layer",
+         sunset_r, sunset_g, sunset_b, sunset_alpha, night_r, night_g, night_b, night_alpha",
         "weather_cloud_layers",
+        &["weather_id", "layer"],
         |row| Ok(cloud_layer(row).map_err(|error| (row_label(row), error))),
         diagnostics,
     );
@@ -1595,7 +1600,7 @@ fn read_cloud_layers(
     layers
 }
 
-fn cloud_layer(row: &Row<'_>) -> rusqlite::Result<(u32, CloudLayer)> {
+fn cloud_layer(row: &Picked<'_, '_>) -> TableResult<(u32, CloudLayer)> {
     Ok((
         row.get(0)?,
         CloudLayer {
@@ -1609,34 +1614,50 @@ fn cloud_layer(row: &Row<'_>) -> rusqlite::Result<(u32, CloudLayer)> {
 }
 
 /// The key of a cloud row for a warning, whatever its columns hold.
-fn row_label(row: &Row<'_>) -> String {
+fn row_label(row: &Picked<'_, '_>) -> String {
     let value = |column: usize| {
-        row.get::<_, rusqlite::types::Value>(column)
+        row.get::<Value<'_>>(column)
             .map_or_else(|error| error.to_string(), |value| format!("{value:?}"))
     };
     format!("weather {} layer {}", value(0), value(1))
 }
 
 fn read<T>(
-    connection: &Connection,
-    sql: &str,
+    tables: &WorldTables,
+    columns: &str,
     table: &str,
-    map: impl FnMut(&Row<'_>) -> rusqlite::Result<(u32, T)>,
+    map: impl FnMut(&Picked<'_, '_>) -> TableResult<(u32, T)>,
     diagnostics: &mut super::startup_diagnostics::StartupDiagnostics,
 ) -> HashMap<u32, T> {
-    read_rows(connection, sql, table, map, diagnostics)
+    read_rows(tables, columns, table, map, diagnostics)
         .into_iter()
         .collect()
 }
 
 fn read_rows<T>(
-    connection: &Connection,
-    sql: &str,
+    tables: &WorldTables,
+    columns: &str,
     table: &str,
-    map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+    map: impl FnMut(&Picked<'_, '_>) -> TableResult<T>,
     diagnostics: &mut super::startup_diagnostics::StartupDiagnostics,
 ) -> Vec<T> {
-    try_read_rows(connection, sql, map).unwrap_or_else(|error| {
+    read_rows_by(tables, columns, table, &[], map, diagnostics)
+}
+
+/// The rows sorted by `order`.
+fn read_rows_by<T>(
+    tables: &WorldTables,
+    columns: &str,
+    table: &str,
+    order: &[&str],
+    map: impl FnMut(&Picked<'_, '_>) -> TableResult<T>,
+    diagnostics: &mut super::startup_diagnostics::StartupDiagnostics,
+) -> Vec<T> {
+    let read = || {
+        let rows = tables.table(table)?;
+        rows.read_rows(rows.rows_by(order)?, columns, map)
+    };
+    read().unwrap_or_else(|error| {
         diagnostics.info(format!(
             "environment: no usable `{table}` table ({error}); authored fields unavailable"
         ));
@@ -1645,20 +1666,18 @@ fn read_rows<T>(
 }
 
 fn try_read_rows<T>(
-    connection: &Connection,
-    sql: &str,
-    map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
-) -> rusqlite::Result<Vec<T>> {
-    connection.prepare(sql).and_then(|mut statement| {
-        statement
-            .query_map([], map)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-    })
+    tables: &WorldTables,
+    table: &str,
+    columns: &str,
+    map: impl FnMut(&Picked<'_, '_>) -> TableResult<T>,
+) -> TableResult<Vec<T>> {
+    tables.table(table)?.read(columns, map)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
 
     #[test]
     fn an_unreadable_layer_count_costs_only_itself() {
@@ -1670,7 +1689,7 @@ mod tests {
                  VALUES (1, 100, 2147483648), (2, 200, 4), (3, 300, -1), (4, 400, 'many');",
             )
             .unwrap();
-        let weathers = read_weathers(&connection, &mut Default::default());
+        let weathers = read_weathers(&crate::test_tables(&connection), &mut Default::default());
         let read = |id: u32| (weathers[&id].fog.day_far, weathers[&id].cloud_layer_count);
         assert_eq!(read(1), (Some(100.0), None));
         assert_eq!(read(2), (Some(200.0), Some(4)));
@@ -1694,7 +1713,7 @@ mod tests {
                  (1, 2, 'c.dds', 'fast', 1.0), (1, 400, 'd.dds', 1, 1.0), (2, 0, 'e.dds', 127, 1.0);",
             )
             .unwrap();
-        let layers = read_cloud_layers(&connection, &mut Default::default());
+        let layers = read_cloud_layers(&crate::test_tables(&connection), &mut Default::default());
         let keys: Vec<_> = layers
             .iter()
             .map(|(weather, cloud)| (*weather, cloud.layer))
@@ -1707,7 +1726,9 @@ mod tests {
     #[test]
     fn a_pack_without_the_cloud_table_has_no_layers() {
         let connection = Connection::open_in_memory().unwrap();
-        assert!(read_cloud_layers(&connection, &mut Default::default()).is_empty());
+        assert!(
+            read_cloud_layers(&crate::test_tables(&connection), &mut Default::default()).is_empty()
+        );
     }
 
     /// An older pack's `cell_lighting` has fewer columns, or no table exists: the catalog reports
@@ -1799,6 +1820,8 @@ mod tests {
             connection.execute("INSERT INTO records(form_id,record_type,load_order,data) VALUES(?1,'GMST',0,?2)",rusqlite::params![id,bytes]).unwrap();
         }
         connection.execute("INSERT INTO records(form_id,record_type,load_order,data) VALUES(6,'GMST',0,X'010203')",[]).unwrap();
+        // An order that is no number spoils only its own record.
+        connection.execute("INSERT INTO records(form_id,record_type,load_order,data) VALUES(7,'GMST','bad',X'010203')",[]).unwrap();
         let catalog = EnvironmentCatalog::from_connection(&connection);
         assert_eq!(
             catalog.sun_timing(123),

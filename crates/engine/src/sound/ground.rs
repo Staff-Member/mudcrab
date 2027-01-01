@@ -2,12 +2,12 @@
 
 use crate::world::components::CELL_SIZE;
 use color_eyre::eyre::Result;
-use rusqlite::{Connection, OptionalExtension};
 use shared::TerrainLayer;
 use std::{
     collections::HashMap,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
+use world_data::tables::WorldTables;
 
 /// The points along one side of a quarter of a square.
 const SIDE: usize = 17;
@@ -19,7 +19,7 @@ type Square = (u32, i32, i32);
 type Points = Box<[[u32; SIDE * SIDE]; 4]>;
 
 struct Open {
-    database: Connection,
+    tables: Arc<WorldTables>,
     read: HashMap<Square, Option<Points>>,
 }
 
@@ -34,31 +34,41 @@ pub(super) struct Land {
 }
 
 impl Land {
-    pub fn open(database: Connection) -> Result<Self> {
+    pub fn open(tables: Arc<WorldTables>) -> Result<Self> {
         let mut land = Self::default();
+        let cells: HashMap<u32, Square> = tables
+            .table("cells")?
+            .read("id, worldspace_id, grid_x, grid_y", |row| {
+                let (world, x, y): (Option<u32>, Option<i32>, Option<i32>) =
+                    (row.get(1)?, row.get(2)?, row.get(3)?);
+                let square = world.zip(x).zip(y).map(|((world, x), y)| (world, x, y));
+                Ok(square.map(|square| Ok((row.get(0)?, square))))
+            })?
+            .into_iter()
+            .flatten()
+            .collect::<world_data::tables::Result<_>>()?;
+        for (record, cell) in tables
+            .table("inhouse_terrain_layers")?
+            .read("form_id, cell_id", |row| {
+                Ok((row.get(0)?, row.get::<u32>(1)?))
+            })?
         {
-            let mut rows = database.prepare(
-                "SELECT c.worldspace_id, c.grid_x, c.grid_y, l.form_id
-                 FROM inhouse_terrain_layers l JOIN cells c ON c.id = l.cell_id
-                 WHERE c.worldspace_id IS NOT NULL
-                 AND c.grid_x IS NOT NULL AND c.grid_y IS NOT NULL",
-            )?;
-            let mut rows = rows.query([])?;
-            while let Some(row) = rows.next()? {
-                let square = (row.get(0)?, row.get(1)?, row.get(2)?);
-                land.squares.insert(square, row.get(3)?);
+            if let Some(&square) = cells.get(&cell) {
+                land.squares.insert(square, record);
             }
-            let mut rows = database.prepare(
-                "SELECT id, material_type FROM landscape_textures
-                 WHERE material_type IS NOT NULL",
-            )?;
-            let mut rows = rows.query([])?;
-            while let Some(row) = rows.next()? {
-                land.textures.insert(row.get(0)?, row.get(1)?);
+        }
+        for (texture, material) in tables
+            .table("landscape_textures")?
+            .read("id, material_type", |row| {
+                Ok((row.get(0)?, row.get::<Option<u32>>(1)?))
+            })?
+        {
+            if let Some(material) = material {
+                land.textures.insert(texture, material);
             }
         }
         land.open = Some(Mutex::new(Open {
-            database,
+            tables,
             read: HashMap::new(),
         }));
         Ok(land)
@@ -74,9 +84,9 @@ impl Land {
         if open.read.len() >= KEPT && !open.read.contains_key(&square) {
             open.read.clear();
         }
-        let Open { database, read } = &mut **open;
+        let Open { tables, read } = &mut **open;
         let points = read.entry(square).or_insert_with(|| {
-            self.read(database, record).unwrap_or_else(|error| {
+            self.read(tables, record).unwrap_or_else(|error| {
                 bevy::log::warn!("the land {record:08X} has no steps of its own: {error:#}");
                 None
             })
@@ -85,13 +95,14 @@ impl Land {
         (material != 0).then_some(material)
     }
 
-    fn read(&self, database: &Connection, record: u32) -> Result<Option<Points>> {
-        let mut row = database
-            .prepare_cached("SELECT layer_data FROM inhouse_terrain_layers WHERE form_id = ?1")?;
-        let layers: Option<Vec<u8>> = row.query_row([record], |row| row.get(0)).optional()?;
-        let Some(layers) = layers else {
+    fn read(&self, tables: &WorldTables, record: u32) -> Result<Option<Points>> {
+        let layers = tables.table("inhouse_terrain_layers")?;
+        let Some(row) = layers.first("form_id", record)? else {
             return Ok(None);
         };
+        // The data of a column can start anywhere in the file.
+        let mut layers = rkyv::util::AlignedVec::<16>::new();
+        layers.extend_from_slice(row.get("layer_data")?);
         let layers = rkyv::from_bytes::<Vec<TerrainLayer>, rkyv::rancor::Error>(&layers)?;
         Ok(Some(self.points(layers)))
     }
