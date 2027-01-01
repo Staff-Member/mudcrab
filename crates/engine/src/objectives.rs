@@ -76,11 +76,20 @@ pub fn objective_text(facts: &EngineFacts<'_>, quest: u32, number: i64) -> Optio
     let words = objective_words(fields.tagged(), number)?;
     Some(ObjectiveText {
         quest: name(&fields),
-        objective: replace_tags(&words, |tag, parameter| match tag {
-            "alias" => alias_name(facts, &fields, quest, parameter),
-            "global" => global_text(facts, &fields, parameter),
-            _ => None,
-        }),
+        objective: fill_in(facts, quest, &words),
+    })
+}
+
+/// Words that belong to a quest, with the names and numbers of this moment.
+pub fn fill_in(facts: &EngineFacts<'_>, quest: u32, words: &str) -> String {
+    if !words.contains('<') {
+        return words.to_owned();
+    }
+    let fields = facts.fields(quest, "QUST");
+    replace_tags(words, |tag, parameter| match tag {
+        "alias" => alias_name(facts, fields.as_ref()?, quest, parameter),
+        "global" => global_text(facts, fields.as_ref()?, parameter),
+        _ => None,
     })
 }
 

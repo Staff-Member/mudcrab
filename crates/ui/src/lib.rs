@@ -114,6 +114,11 @@ impl Layer {
         })
     }
 
+    /// Moves something down from its own place.
+    pub fn move_down(&mut self, path: &str, by: f32) -> bool {
+        self.set(path, |node| node.move_down(by))
+    }
+
     /// Lets a clip stand between two labels, as a meter between empty and full.
     pub fn set_part(&mut self, path: &str, labels: [&str; 2], part: f32) -> bool {
         let is_new = self.player.go_between(path, labels, part);

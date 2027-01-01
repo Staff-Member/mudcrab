@@ -29,6 +29,8 @@ pub struct Node {
     pub text: Option<String>,
     /// The game has moved or tinted it, so the timeline no longer does.
     is_taken: bool,
+    /// How far it was moved down from its own place.
+    moved_down: f32,
     clip: Option<Clip>,
 }
 
@@ -55,6 +57,7 @@ impl Node {
             is_visible: true,
             text: None,
             is_taken: false,
+            moved_down: 0.0,
             clip: clip.then(Clip::default),
         }
     }
@@ -112,6 +115,29 @@ impl Node {
     pub fn take(&mut self) -> &mut Self {
         self.is_taken = true;
         self
+    }
+
+    /// Moves it down from its own place, and not from where it was moved to before. `false` if it is
+    /// there already.
+    pub fn move_down(&mut self, by: f32) -> bool {
+        let is_new = self.moved_down != by;
+        if is_new {
+            self.take().matrix.0[5] += by - self.moved_down;
+            self.moved_down = by;
+        }
+        is_new
+    }
+
+    /// How far the last row of a text field lies below its first, in the space that the field lies
+    /// in.
+    pub fn text_drop(&self, library: &Library) -> Option<f32> {
+        let Some(Part::Field(field)) = self.what.part() else {
+            return None;
+        };
+        let words = self.text.as_deref().unwrap_or(&field.text);
+        let letters = text::lay_out(library, &self.what.movie, field, words);
+        let y = |at| self.matrix.apply(at)[1];
+        Some(y(letters.last()?.at) - y(letters.first()?.at))
     }
 
     /// The left end of the first row of a text field, in the space that the field lies in.
@@ -262,6 +288,10 @@ impl Player {
 
     pub fn movie(&self) -> &Arc<Movie> {
         &self.movie
+    }
+
+    pub fn library(&self) -> &Library {
+        &self.library
     }
 
     pub fn root(&self) -> &Node {
