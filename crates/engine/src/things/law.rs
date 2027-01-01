@@ -78,6 +78,18 @@ impl Things {
         }
     }
 
+    /// Who is wronged when the player picks this lock. Nobody minds it in jail, where leaving is
+    /// the crime.
+    pub(super) fn breaks_in(&self, holders: &Holders, reference: u32) -> Option<Offence> {
+        let owner = self.locks.get(&reference)?.owner?;
+        let is_wrong = self.is_of_others(Some(owner)) && holders.crimes.sentence.is_none();
+        is_wrong.then_some(Offence {
+            crime: Crime::Trespass,
+            against: owner,
+            silent: None,
+        })
+    }
+
     /// Whether somebody is this person, or belongs to this faction.
     pub fn is_or_serves(&self, base: u32, owner: u32) -> bool {
         base == owner || person::factions(self, base).contains(&owner)

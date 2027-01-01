@@ -1,8 +1,8 @@
 //! Crimes of the player: who notices them, and which faction wants gold for them.
 //!
 //! STAND-IN(#1321): nobody lets a crime of a friend pass, warns first, or is silenced by being
-//! killed later. People asleep see as well as others. Trespassing, picking locks and pockets are no
-//! crimes yet.
+//! killed later. People asleep see as well as others. Trespassing and picking pockets are no crimes
+//! yet.
 
 use super::{
     Falls, Fighter, Standing, Struck,

@@ -496,6 +496,21 @@ fn a_lockpick_lets_the_player_try_the_lock() {
 }
 
 #[test]
+fn only_the_lock_of_somebody_else_is_broken_into() {
+    let mut things = things();
+    let mut holders = Holders::default();
+    assert_eq!(things.breaks_in(&holders, 3), None, "nobody owns the chest");
+    if let Some(lock) = things.locks.get_mut(&3) {
+        lock.owner = Some(OWNER);
+    }
+    let offence = things.breaks_in(&holders, 3).unwrap();
+    assert_eq!(offence.against, OWNER);
+    assert_eq!(offence.crime, inventory_rules::crime::Crime::Trespass);
+    holders.crimes.imprison(OWNER);
+    assert_eq!(things.breaks_in(&holders, 3), None, "not in jail");
+}
+
+#[test]
 fn what_the_player_drops_can_be_taken_again() {
     let (mut game, _) = Game::before(1);
     let systems = (drops::fall, drops::show).chain().before(look);

@@ -11,6 +11,8 @@ sends the guards.
 - The first blow against somebody peaceful who has a crime faction (`CRIF`). Whoever would attack the
   player anyway has no claim.
 - Killing somebody who was attacked in this way.
+- Turning a pick in the lock of a door or a container that has an owner of its own. It costs as much
+  as trespassing, 5 gold.
 
 ## Who tells it
 

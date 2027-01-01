@@ -113,6 +113,8 @@ struct Lock {
     /// 255 needs a key.
     level: u8,
     key: Option<u32>,
+    /// Whom the door or the container belongs to. That of its cell does not count.
+    owner: Option<u32>,
 }
 
 impl Lock {
@@ -830,6 +832,7 @@ impl Things {
                     // silent-ok: a lock that no number fits needs its key.
                     level: u8::try_from(level).unwrap_or(u8::MAX),
                     key: row.get("lock_key_id")?,
+                    owner: row.get("owner_id")?,
                 };
                 self.locks.insert(row.get("reference_id")?, lock);
             }
