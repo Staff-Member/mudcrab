@@ -83,6 +83,15 @@ fn things() -> Things {
         ),
         (7, "NPC_", blob(&[(b"RNAM", bytes(&[0xA0]))])),
         (0xA0, "RACE", blob(&[(b"DATA", race)])),
+        (
+            0x91,
+            "BOOK",
+            blob(&[
+                name("Diary"),
+                (b"DESC", b"One[pagebreak]Two\0".to_vec()),
+                (b"DATA", bytes(&[0, u32::MAX, 5, 0])),
+            ]),
+        ),
         (0x60, "KEYM", blob(&[name("Small Key")])),
         (
             0x70,
@@ -114,6 +123,7 @@ fn things() -> Things {
         (5, 0x999, 2, None),
         (6, 0x80, 2, None),
         (8, 0x90, 2, None),
+        (9, 0x91, 2, None),
     ] {
         database
             .execute(
@@ -250,6 +260,41 @@ fn a_plant_gives_once_and_stays() {
     assert_eq!(prompt(&game), None);
     let shows = game.app.world().get::<Visibility>(plant).unwrap();
     assert_eq!(*shows, Visibility::Inherited);
+}
+
+#[test]
+fn a_book_is_read_and_then_taken() {
+    let (mut game, book) = Game::before(9);
+    let open = |game: &Game| game.app.world().resource::<pages::Pages>().is_open();
+    game.press(KeyCode::KeyE);
+    assert!(open(&game) && !game.moves());
+    assert_eq!(game.holders().player.count(0x91), 0);
+    game.press(KeyCode::KeyD);
+    assert!(open(&game));
+    // Closed without taking it, and then taken from its page.
+    game.press(KeyCode::Tab);
+    assert!(!open(&game) && game.moves());
+    assert_eq!(game.holders().player.count(0x91), 0);
+    game.press(KeyCode::KeyE);
+    game.press(KeyCode::KeyE);
+    assert!(!open(&game) && game.moves());
+    assert_eq!(game.holders().player.count(0x91), 1);
+    let shows = game.app.world().get::<Visibility>(book).unwrap();
+    assert_eq!(*shows, Visibility::Hidden);
+    // In the bag it opens over the list, which stays open below.
+    game.press(KeyCode::KeyI);
+    for _ in 0..5 {
+        game.press(KeyCode::KeyE);
+        if open(&game) {
+            break;
+        }
+        game.press(KeyCode::KeyS);
+    }
+    assert!(open(&game));
+    game.press(KeyCode::Tab);
+    assert!(!open(&game) && !game.moves());
+    game.press(KeyCode::Tab);
+    assert!(game.moves());
 }
 
 #[test]

@@ -2,7 +2,10 @@
 //!
 //! STAND-IN(#563): a plain panel. The look of the game's own menus comes with them.
 
-use super::{Holders, PlayerMoved, Things};
+use super::{
+    Holders, PlayerMoved, Things,
+    pages::{Pages, PagesPlugin},
+};
 use crate::{
     console::ConsoleState,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
@@ -58,7 +61,8 @@ pub struct BagPlugin;
 
 impl Plugin for BagPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Bag>()
+        app.add_plugins(PagesPlugin)
+            .init_resource::<Bag>()
             .add_systems(Startup, spawn_panel)
             .add_systems(
                 PreUpdate,
@@ -140,6 +144,7 @@ fn keys(
     things: Res<Things>,
     (console, menu): (Option<Res<ConsoleState>>, Option<Res<SettingsMenuState>>),
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
+    mut pages: ResMut<Pages>,
 ) {
     if console.is_some_and(|console| console.has_keys())
         || menu.is_some_and(|menu| menu.blocks_gameplay())
@@ -184,6 +189,12 @@ fn keys(
         }
         let first = stacks.first().and_then(|stack| things.item(stack.form));
         hear.write_batch(first.and_then(|item| item.taken).map(Hear::near));
+    } else if pressed([KeyCode::KeyE, KeyCode::Enter])
+        && shows.container.is_none()
+        && let Some(stack) = stacks.get(marked)
+        && things.books.contains_key(&stack.form)
+    {
+        pages.open(&things, &mut holders, stack.form, None);
     } else if pressed([KeyCode::KeyE, KeyCode::Enter])
         && shows.container.is_some()
         && let Some(stack) = stacks.get(marked)
@@ -327,7 +338,7 @@ fn draw(
             TEXT_MUTED,
         ));
         let help = match (&shows.container, shows.own) {
-            (None, _) => "Tab close",
+            (None, _) => "E read a book    Tab close",
             (Some(_), true) => "E put in    Shift+E all of it    A/D other side    Tab close",
             (Some(_), false) => {
                 "E take    Shift+E all of it    R take all    A/D other side    Tab close"

@@ -8,6 +8,7 @@
 //! plant still looks as before.
 
 mod bag;
+mod pages;
 
 pub use bag::BagPlugin;
 
@@ -33,6 +34,7 @@ use bevy_rapier3d::prelude::{
 use color_eyre::eyre::{Result, eyre};
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use inventory_rules::{
+    book::Book,
     container::Container,
     inventory::Inventory,
     item::{Item, Kind},
@@ -127,6 +129,7 @@ pub struct Things {
     lists: HashMap<u32, LeveledList>,
     people: HashMap<u32, Person>,
     plants: HashMap<u32, Plant>,
+    books: HashMap<u32, Book>,
     people_lists: HashMap<u32, LeveledList>,
     outfits: HashMap<u32, Vec<u32>>,
     /// By their references.
@@ -152,6 +155,9 @@ pub struct Holders {
     taken: HashSet<u32>,
     /// The references of plants that gave what they had.
     picked: HashSet<u32>,
+    /// The books that the player has opened.
+    /// STAND-IN(#563): nobody learns a skill or a spell from them yet.
+    read: HashSet<u32>,
     /// The references whose locks were opened.
     unlocked: HashSet<u32>,
 }
@@ -291,6 +297,9 @@ impl Things {
         each("LVLI", &mut |id, record| {
             let list = LeveledList::read(fields(record), |id| globals.get(&id).copied());
             things.lists.insert(id, list);
+        })?;
+        each("BOOK", &mut |id, record| {
+            things.books.insert(id, Book::read(fields(record)));
         })?;
         for kind in ["FLOR", "TREE"] {
             each(kind, &mut |id, record| {
@@ -761,15 +770,21 @@ fn use_thing(
     mut input: PlayerInput,
     target: Res<ThingTarget>,
     mut locks: Locks,
-    mut bag: ResMut<bag::Bag>,
+    (mut bag, mut pages): (ResMut<bag::Bag>, ResMut<pages::Pages>),
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
 ) {
-    if time.is_paused() || !keyboard.just_pressed(KeyCode::KeyE) || !input.moves_player() {
+    let uses = keyboard.just_pressed(KeyCode::KeyE) && input.moves_player();
+    let from_page = pages.bypass_change_detection().taken();
+    if time.is_paused() || !uses && from_page.is_none() {
         return;
     }
     let Some(looked) = &target.0 else {
         return;
     };
+    // Whoever looked elsewhere meanwhile takes nothing.
+    if from_page.is_some_and(|reference| reference != looked.reference) {
+        return;
+    }
     let may_open = locks.open(looked.reference);
     let Locks {
         things: Some(things),
@@ -793,6 +808,10 @@ fn use_thing(
         input.take();
         let opens = container.and_then(|container| container.opens);
         hear.write_batch(opens.map(Hear::near));
+        return;
+    }
+    if from_page.is_none() && pages.open(things, holders, lies.base, Some(looked.reference)) {
+        input.take();
         return;
     }
     let (got, sound) = if let Some(plant) = things.plants.get(&lies.base) {

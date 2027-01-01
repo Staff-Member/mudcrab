@@ -2,6 +2,7 @@
 //!
 //! A record comes as its `(tag, data)` fields, with the form numbers of the running load order.
 
+pub mod book;
 pub mod container;
 pub mod inventory;
 pub mod item;
