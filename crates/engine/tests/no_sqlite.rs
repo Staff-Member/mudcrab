@@ -3,6 +3,8 @@
 //!
 //! Without the crate no query can be written, so the dependencies are all there is to check. Tests
 //! still make small worlds as databases, which is why `rusqlite` is a development dependency.
+//!
+//! Only the packages of the system that runs this are listed. Those of others need not be downloaded.
 
 use std::process::Command;
 
@@ -10,15 +12,7 @@ fn packages(extra: &[&str]) -> Vec<String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let output = Command::new(cargo)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args([
-            "tree",
-            "-p",
-            "engine",
-            "-e",
-            "normal,build",
-            "--target",
-            "all",
-        ])
+        .args(["tree", "-p", "engine", "-e", "normal,build"])
         .args([
             "--prefix",
             "none",
