@@ -3,15 +3,15 @@
 //! STAND-IN(#1321): only the player shoots, and only with bows. The bow does not bend, the view does
 //! not come nearer, and an arrow that has hit something cannot be taken back.
 
-use super::{Hands, Standing, Struck, View, WIDTH, cast::reach, dice, sneak::Ambush, strike_other};
+use super::{
+    Hands, Standing, Struck, View, WIDTH, cast::SpellHits, dice, sneak::Ambush, strike_other,
+};
 use crate::{
     actor_behavior::{Behaving, OwnArms},
     actors::Actor,
     physics::{PlayerBody, render_origin_displacement},
     streaming::{ActiveSpace, RenderOrigin},
     things::{ArrowShot, Holders, Things},
-    vitals::Vitals,
-    world::components::FormId,
 };
 use bevy::{prelude::*, world_serialization::WorldAssetRoot};
 use bevy_rapier3d::prelude::*;
@@ -183,7 +183,7 @@ pub(super) fn fly(
     (origin, space): (Option<Res<RenderOrigin>>, Option<Res<ActiveSpace>>),
     (physics, players): (ReadRapierContext, Query<Entity, With<PlayerBody>>),
     others: Query<(Entity, &GlobalTransform, &Actor), Standing>,
-    (ids, mut vitals): (Query<&FormId>, ResMut<Vitals>),
+    mut hits: MessageWriter<SpellHits>,
     mut arrows: Query<(Entity, &mut Arrow, &mut Transform)>,
     (mut struck, mut seed): (MessageWriter<Struck>, Local<u32>),
 ) {
@@ -240,10 +240,7 @@ pub(super) fn fly(
             let weapon = match arrow.load {
                 Load::Arrow(weapon) => Some(weapon),
                 Load::Spell(form) => {
-                    if let Ok(id) = ids.get(who) {
-                        let who = (who, id.0, base);
-                        struck.write_batch(reach(&things, &mut vitals, who, (player, form, 1.0)));
-                    }
+                    hits.write(SpellHits { who, base, form });
                     commands.entity(entity).despawn();
                     continue;
                 }

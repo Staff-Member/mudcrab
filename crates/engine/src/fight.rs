@@ -191,6 +191,7 @@ impl Plugin for FightPlugin {
             .init_resource::<sneak::Sneaking>()
             .init_resource::<sneak::PlayerPosture>()
             .add_message::<Struck>()
+            .add_message::<cast::SpellHits>()
             .add_systems(
                 Update,
                 (
@@ -201,6 +202,7 @@ impl Plugin for FightPlugin {
                         shoot::loose,
                         cast::cast,
                         shoot::fly,
+                        cast::arrive,
                         player_strikes,
                         others_strike,
                     )
