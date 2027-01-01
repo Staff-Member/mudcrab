@@ -403,6 +403,7 @@ type People<'w, 's> = Query<
 >;
 
 /// Sends off everybody whose place has changed.
+#[allow(clippy::too_many_arguments)]
 fn set_out(
     mut commands: Commands,
     mut routines: ResMut<Routines>,
