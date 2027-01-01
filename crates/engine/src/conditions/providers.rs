@@ -7,7 +7,9 @@ use std::sync::Arc;
 use bevy::prelude::{Resource, World};
 
 use super::RuntimeInputs;
+use crate::things::{Holders, Things};
 use condition_rules::{ConditionFunction, RuntimeQuery, UnknownReason};
+use inventory_rules::{inventory::Inventory, worn::Worn};
 
 type Provider = dyn Fn(RuntimeQuery<'_>) -> Result<f32, UnknownReason> + Send + Sync;
 
@@ -17,6 +19,10 @@ type Provider = dyn Fn(RuntimeQuery<'_>) -> Result<f32, UnknownReason> + Send + 
 #[derive(Resource, Clone, Default)]
 pub struct RuntimeConditions {
     pub(super) inputs: RuntimeInputs,
+    // Purchased ranks belong to the same moment as the other facts. Read the
+    // saved resource directly, even before the skills menu has synchronized.
+    pub(super) player_perks: crate::things::Perks,
+    pub(super) player_items: Option<(Inventory, Worn)>,
     functions: Arc<BTreeMap<u16, Arc<Provider>>>,
 }
 
@@ -44,6 +50,19 @@ impl RuntimeConditions {
     pub(super) fn capture(world: &mut World, days: Option<f64>) -> Self {
         // silent-ok: the world can have no plugin providers.
         let mut snapshot = world.get_resource::<Self>().cloned().unwrap_or_default();
+        snapshot.player_perks = world
+            .get_resource::<crate::things::Perks>()
+            .cloned()
+            .unwrap_or_default();
+        // Holders exists before the starting inventory is populated. Preserve
+        // the distinction between an unloaded inventory and an empty one.
+        snapshot.player_items = if world.contains_resource::<Things>() {
+            world
+                .get_resource::<Holders>()
+                .map(|held| (held.player.clone(), held.worn.clone()))
+        } else {
+            None
+        };
         snapshot.inputs.capture(world, days);
         snapshot
     }

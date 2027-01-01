@@ -2565,6 +2565,12 @@ impl GameState for EngineFacts<'_> {
         {
             return Some(value);
         }
+        if reference.0 == PLAYER_REFERENCE
+            && let Some((held, worn)) = self.providers.and_then(|live| live.player_items.as_ref())
+            && WEARABLE.contains(&self.record_type(item.0)?.as_str())
+        {
+            return Some(worn.has(item.0) && held.count(item.0) > 0);
+        }
         if self.is_actor(reference)? && self.record_type(item.0)? == "ARMO" {
             let count = self.item_count(reference, item)?;
             return (count == ItemCount::default()).then_some(false);
@@ -3015,6 +3021,33 @@ impl GameState for EngineFacts<'_> {
         {
             return Some(value);
         }
+        if reference.0 == PLAYER_REFERENCE
+            && let Some((held, worn)) = self.providers.and_then(|live| live.player_items.as_ref())
+        {
+            // The live stacks already include script transfers. Counting the
+            // script deltas again here would duplicate them.
+            let kind = self.record_type(item.0)?;
+            let total = held.count(item.0);
+            if OTHER_ITEMS.contains(&kind.as_str()) {
+                return Some(ItemCount {
+                    carried: total,
+                    worn: 0,
+                });
+            }
+            if !WEARABLE.contains(&kind.as_str()) {
+                return None;
+            }
+            let equipped = total > 0 && worn.has(item.0);
+            // The worn set does not say how many arrows are equipped.
+            if equipped && kind == "AMMO" {
+                return None;
+            }
+            let worn = u32::from(equipped);
+            return Some(ItemCount {
+                carried: total - worn,
+                worn,
+            });
+        }
         let start = i64::from(self.start_items(reference, item)?);
         let key = (reference.0, item.0);
         let added = self
@@ -3033,7 +3066,15 @@ impl GameState for EngineFacts<'_> {
         if let Some(value) = self.binding(|c| c.perk_matches.get(&(reference, perk)).copied()) {
             return Some(value);
         }
-        // No script can add or remove a perk yet, so the authored list is the current one.
+        // The player's purchased ranks supplement the authored list. A specific
+        // scenario or provider answer above can still override either source.
+        if reference.0 == PLAYER_REFERENCE
+            && self
+                .providers
+                .is_some_and(|live| live.player_perks.contains(perk.0))
+        {
+            return Some(true);
+        }
         let actor = self.actor_part(self.authored_base(reference)?, USE_SPELLS_AND_PERKS)?;
         for entry in actor.all(b"PRKR") {
             // The perk, its rank and three unused bytes.
@@ -4744,6 +4785,97 @@ mod tests {
                 worn: 0
             })
         );
+    }
+
+    #[test]
+    fn player_stacks_and_equipment_are_captured_without_changing_other_actors() {
+        use crate::things::{Holders, Things};
+        use inventory_rules::worn::Places;
+        let connection = pack_with_items();
+        let player = FormId(PLAYER_REFERENCE);
+        let mut world = World::new();
+        world.insert_resource(Holders::default());
+        assert!(
+            RuntimeConditions::capture(&mut world, None)
+                .player_items
+                .is_none()
+        );
+        world.insert_resource(Things::default());
+        let empty = RuntimeConditions::capture(&mut world, None);
+        {
+            let mut held = world.resource_mut::<Holders>();
+            held.player.add(KEY, 2, None);
+            held.player.add(KEY, 1, Some(99));
+            held.player.add(RING, 2, None);
+            assert!(held.worn.put_on(RING, Places::of_body(0x40)));
+        }
+        let owned = RuntimeConditions::capture(&mut world, None);
+        world.insert_resource(Holders::default());
+        let restored = RuntimeConditions::capture(&mut world, None);
+        for moment in [&empty, &restored] {
+            let facts = EngineFacts::new(&connection, None, None).with_providers(moment);
+            assert_eq!(
+                facts.item_count(player, FormId(KEY)),
+                Some(ItemCount::default())
+            );
+            assert_eq!(facts.is_equipped(player, FormId(RING)), Some(false));
+        }
+        let facts = EngineFacts::new(&connection, None, None).with_providers(&owned);
+        assert_eq!(
+            facts.item_count(player, FormId(KEY)),
+            Some(ItemCount {
+                carried: 3,
+                worn: 0
+            })
+        );
+        assert_eq!(
+            facts.item_count(player, FormId(RING)),
+            Some(ItemCount {
+                carried: 1,
+                worn: 1
+            })
+        );
+        assert_eq!(facts.is_equipped(player, FormId(RING)), Some(true));
+        assert_eq!(
+            facts.item_count(FormId(ALIVE), FormId(KEY)),
+            Some(ItemCount {
+                carried: 1,
+                worn: 0
+            })
+        );
+    }
+
+    #[test]
+    fn purchased_perks_belong_only_to_the_player_and_the_captured_moment() {
+        use crate::things::Perks;
+        let connection = pack_with_items();
+        let fields = vec![
+            (*b"ACBS", acbs(false, 0)),
+            (*b"PRKR", [link(PERK), link(1)].concat()),
+        ];
+        insert(&connection, PLAYER_BASE, "NPC_", fields);
+        let player = FormId(PLAYER_REFERENCE);
+        let learned = FormId(PERK + 1);
+        let mut world = World::new();
+        let before = RuntimeConditions::capture(&mut world, None);
+        let saved: Perks = serde_json::from_value(serde_json::json!([learned.0])).unwrap();
+        world.insert_resource(saved);
+        let mut owned = RuntimeConditions::capture(&mut world, None);
+        world.insert_resource(Perks::default());
+        let restored = RuntimeConditions::capture(&mut world, None);
+        for (moment, expected) in [(&before, false), (&owned, true), (&restored, false)] {
+            let facts = EngineFacts::new(&connection, None, None).with_providers(moment);
+            assert_eq!(facts.has_perk(player, learned), Some(expected));
+            assert_eq!(facts.has_perk(player, FormId(PERK)), Some(true));
+            assert_eq!(facts.has_perk(FormId(ALIVE), learned), Some(false));
+        }
+        owned
+            .inputs_mut()
+            .activity_mut()
+            .perk_matches
+            .insert((player, learned), false);
+        let facts = EngineFacts::new(&connection, None, None).with_providers(&owned);
+        assert_eq!(facts.has_perk(player, learned), Some(false));
     }
 
     #[test]

@@ -22,6 +22,7 @@ pub use bag::Bag;
 pub use bag::BagPlugin;
 pub use law::Offence;
 pub use levels::LevelGained;
+pub(crate) use perks::Perks;
 use picks::{Picks, PicksPlugin};
 pub use shop::WantsTrade;
 pub use skills::{Learned, Learns};

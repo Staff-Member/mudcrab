@@ -28,6 +28,12 @@ const MENU: &str = "StatsMenuBaseInstance";
 #[serde(default)]
 pub struct Perks(Vec<u32>);
 
+impl Perks {
+    pub(crate) fn contains(&self, perk: u32) -> bool {
+        self.0.contains(&perk)
+    }
+}
+
 /// A perk with its words.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Told {
