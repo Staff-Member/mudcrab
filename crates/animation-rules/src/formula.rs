@@ -11,6 +11,8 @@ use color_eyre::{
 
 /// Deeper nesting than any file has; keeps a damaged file from filling the stack.
 const DEEPEST: u32 = 64;
+/// A row of operators becomes a tree as deep as it is long. The longest of the game has far fewer.
+const MOST_TOKENS: usize = 1_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Formula {
@@ -219,6 +221,7 @@ fn tokens(text: &str) -> Result<Vec<Token<'_>>> {
             let (sign, token) = sign.ok_or_else(|| eyre!("{first:?} means nothing"))?;
             (token.clone(), sign.len())
         };
+        ensure!(tokens.len() < MOST_TOKENS, "too long");
         tokens.push(token);
         rest = rest[length..].trim_start();
     }
@@ -387,6 +390,9 @@ mod tests {
         }
         assert!(Formula::parse(&"(".repeat(100_000), variable).is_err());
         assert!(Formula::parse(&"!".repeat(100_000), variable).is_err());
+        let row = |length: usize| format!("1{}", " + 1".repeat(length));
+        assert_eq!(value(&row(400), [0.0; 4]), 401.0);
+        assert!(Formula::parse(&row(100_000), variable).is_err());
         assert!(Statement::parse("Speed", variable).is_err());
         assert!(Statement::parse("Speed of light", variable).is_err());
     }

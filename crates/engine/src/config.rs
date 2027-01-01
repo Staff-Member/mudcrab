@@ -1112,7 +1112,9 @@ Streaming:
   --fixed-streaming                    disable adaptation and spatial priority; use legacy budgets
   --max-streaming-backlog <count>      outstanding cell and downstream queue limit; 0 disables it
   --streaming-memory-mib <mib>         estimated allowance; 0 disables it unless adaptive
-                                     adaptive: half detected RAM, at most 16 GiB (fallback: 8 GiB)
+                                     adaptive: starts at half detected RAM, at most 16 GiB
+                                     (fallback: 8 GiB), and grows while loading is stuck and
+                                     system memory is free; a given size stays fixed
   --streaming-costs <file>             override streaming cost metadata (default: asset pack metadata)
   --streaming-headroom-mib <mib>       system memory kept free (default: 2048)
   --streaming-frame-ms <ms>            controller frame target (default: 16.67)
@@ -1458,6 +1460,11 @@ impl EngineConfig {
 
     pub fn streaming_controls_enabled(&self) -> bool {
         self.adaptive_streaming || self.max_streaming_backlog != 0 || self.streaming_memory_mib != 0
+    }
+
+    /// Whether the engine chooses the memory allowance itself.
+    pub(crate) fn chooses_memory_allowance(&self) -> bool {
+        self.adaptive_streaming && self.streaming_memory_mib == 0
     }
 
     /// A limit on estimated streaming allocations, not process RSS. Without an

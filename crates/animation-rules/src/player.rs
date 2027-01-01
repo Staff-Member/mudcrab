@@ -11,13 +11,13 @@
 
 use crate::{
     behavior::{
-        Binding, Blend, Clip, NodeId, Notice, Part, Playback, Source, StartState, StateMachine,
-        Transition, Value,
+        Binding, Blend, BlendChild, Clip, Effect, NodeId, Notice, Part, Playback, Source,
+        StartState, StateMachine, Transition, Value,
     },
     formula::{Formula, Statement},
     graph::Graph,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The graph refers to itself in places; no real path is this long.
 const DEEPEST: u32 = 200;
@@ -31,15 +31,16 @@ pub struct Rules {
     statements: HashMap<NodeId, Vec<Ready>>,
     /// Where an event leads to in a machine that does not listen now: the state, by its place, that
     /// holds the machine with a [`Transition::FROM_ANYWHERE`], or that such a transition names.
-    jumps: HashMap<(NodeId, u32), Jump>,
+    /// The first one whose condition holds counts.
+    jumps: HashMap<(NodeId, u32), Vec<Jump>>,
     /// Formulas that do not parse. Their transitions never happen.
     pub refused: Vec<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Jump {
     state: usize,
-    duration: f32,
+    effect: Option<Effect>,
     condition: Option<String>,
 }
 
@@ -107,8 +108,8 @@ impl Rules {
     }
 }
 
-fn jumps(graph: &Graph) -> HashMap<(NodeId, u32), Jump> {
-    let mut jumps = HashMap::new();
+fn jumps(graph: &Graph) -> HashMap<(NodeId, u32), Vec<Jump>> {
+    let mut jumps: HashMap<_, Vec<Jump>> = HashMap::new();
     let machines: Vec<_> = (0..graph.nodes.len() as u32)
         .map(NodeId)
         .filter_map(|id| match &graph.node(id).part {
@@ -126,12 +127,9 @@ fn jumps(graph: &Graph) -> HashMap<(NodeId, u32), Jump> {
                 && let Some(state) = machine.states.iter().position(wanted)
             {
                 let conditional = !transition.has(Transition::NO_CONDITION);
-                jumps.entry((*id, event)).or_insert(Jump {
+                jumps.entry((*id, event)).or_default().push(Jump {
                     state,
-                    duration: transition
-                        .effect
-                        .as_ref()
-                        .map_or(0.0, |effect| effect.duration),
+                    effect: transition.effect.clone(),
                     condition: transition.condition.clone().filter(|_| conditional),
                 });
             }
@@ -163,22 +161,29 @@ fn jumps(graph: &Graph) -> HashMap<(NodeId, u32), Jump> {
     for (id, event) in jumps.keys() {
         events.entry(*id).or_default().insert(*event);
     }
+    // A machine that listens itself does not ask those below it.
+    let own: HashSet<_> = jumps.keys().copied().collect();
     // Each round carries the events one machine further up.
     loop {
         let mut more = false;
         for (id, state, enabled, machines) in &below {
             for inner in machines.iter().filter(|_| *enabled) {
                 for event in events.get(inner).cloned().unwrap_or_default() {
-                    if jumps.contains_key(&(*id, event)) {
+                    if own.contains(&(*id, event)) {
                         continue;
                     }
-                    let jump = Jump {
-                        state: *state,
-                        ..jumps[&(*inner, event)].clone()
-                    };
-                    jumps.insert((*id, event), jump);
-                    events.entry(*id).or_default().insert(event);
-                    more = true;
+                    for jump in jumps[&(*inner, event)].clone() {
+                        let jump = Jump {
+                            state: *state,
+                            ..jump
+                        };
+                        let known = jumps.entry((*id, event)).or_default();
+                        if !known.contains(&jump) {
+                            known.push(jump);
+                            events.entry(*id).or_default().insert(event);
+                            more = true;
+                        }
+                    }
                 }
             }
         }
@@ -195,13 +200,30 @@ pub struct Playing {
     /// Seconds from the start of the clip's file, with the part that is cut off.
     pub time: f32,
     pub weight: f32,
-    /// Blend children on the way here that have a weight for each bone.
+    /// Blend children on the way here that count differently from bone to bone. `weight` leaves
+    /// them out.
     pub masks: Vec<(NodeId, u16)>,
+}
+
+/// The part that one child of a blend has in each bone. All children of a blend have 1 together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Share {
+    pub bones: Vec<f32>,
+    /// For the bones after the last one that has a number.
+    pub rest: f32,
+}
+
+impl Share {
+    pub fn of(&self, bone: usize) -> f32 {
+        self.bones.get(bone).copied().unwrap_or(self.rest)
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct Update {
     pub clips: Vec<Playing>,
+    /// What the children of a blend count for on each bone, for those in [`Playing::masks`].
+    pub shares: HashMap<(NodeId, u16), Share>,
     pub sent: Vec<Notice>,
 }
 
@@ -213,6 +235,8 @@ pub struct Player {
     machines: HashMap<NodeId, Machine>,
     /// Seconds into a clip, or the part of the cycle of a synced blend.
     times: HashMap<NodeId, f32>,
+    /// How far each clip is, from 0 to 1.
+    phases: HashMap<NodeId, f32>,
     /// Whether a [`Part::ModifyBetween`] runs.
     switched: HashMap<NodeId, bool>,
     /// What an event's condition was in the last update.
@@ -265,6 +289,26 @@ struct Way {
     masks: Vec<(NodeId, u16)>,
     /// The parameter for the next blend, from a [`Part::CyclicBlend`].
     parameter: Option<f32>,
+    /// The part of its cycle at which the next clip starts, where a transition says so.
+    phase: Option<Phase>,
+}
+
+/// Where a transition lets a clip start.
+#[derive(Clone, Copy)]
+enum Phase {
+    /// At this part of it.
+    At(f32),
+    /// With the clip that fades out, if both repeat.
+    With(f32),
+}
+
+impl Phase {
+    fn start(self, repeats: bool) -> Option<f32> {
+        match self {
+            Self::At(part) => Some(part),
+            Self::With(part) => repeats.then_some(part),
+        }
+    }
 }
 
 struct Walk<'a, L> {
@@ -338,6 +382,7 @@ impl Player {
             live: true,
             masks: Vec::new(),
             parameter: None,
+            phase: None,
         };
         self.generate(&mut walk, rules.graph.root, way);
         self.leave_unreached(&mut walk);
@@ -498,6 +543,7 @@ impl Player {
         way: Way,
     ) {
         let visit = self.visit(id);
+        let mut phase = way.phase;
         if visit == Visit::Starts || !self.machines.contains_key(&id) {
             let wanted = self.wanted.contains_key(&id);
             let jump = self.jump(walk, id).filter(|_| way.live && !wanted);
@@ -509,6 +555,10 @@ impl Player {
                 return;
             };
             self.machines.insert(id, Machine { state, fade: None });
+            phase = phase.or_else(|| {
+                let effect = jump.and_then(|jump| jump.effect.as_ref());
+                effect.and_then(|effect| self.start_phase(walk.rules, effect, None))
+            });
             walk.done
                 .sent
                 .extend_from_slice(&machine.states[state].on_enter);
@@ -527,10 +577,16 @@ impl Player {
                     let sent = &mut walk.done.sent;
                     sent.extend_from_slice(&machine.states[now].on_leave);
                     sent.extend_from_slice(&machine.states[jump.state].on_enter);
-                    let fade = (jump.duration > 0.0).then_some(Fade {
+                    let effect = jump.effect.as_ref();
+                    let duration = self.fade_time(effect);
+                    phase = effect.and_then(|effect| {
+                        let old = machine.states[now].generator;
+                        self.start_phase(walk.rules, effect, old)
+                    });
+                    let fade = (duration > 0.0).then_some(Fade {
                         from: now,
                         passed: 0.0,
-                        duration: jump.duration,
+                        duration,
                     });
                     let state = jump.state;
                     self.machines.insert(id, Machine { state, fade });
@@ -547,9 +603,9 @@ impl Player {
                 // The machine may still run in the state that is left.
                 self.reached.remove(&inner);
             }
-            let duration = transition.effect.as_ref().map_or(0.0, |effect| {
-                self.field(&effect.bindings, "duration", effect.duration)
-            });
+            let effect = transition.effect.as_ref();
+            let duration = self.fade_time(effect);
+            phase = effect.and_then(|effect| self.start_phase(walk.rules, effect, from.generator));
             let fade = (duration > 0.0 && to != now).then_some(Fade {
                 from: now,
                 passed: 0.0,
@@ -582,6 +638,7 @@ impl Player {
         if let Some(generator) = machine.states[state].generator {
             let way = Way {
                 weight: way.weight * new,
+                phase,
                 ..way.clone()
             };
             self.generate(walk, generator, way);
@@ -592,6 +649,7 @@ impl Player {
             let way = Way {
                 weight: way.weight * weight,
                 live: false,
+                phase: None,
                 ..way
             };
             self.generate(walk, generator, way);
@@ -600,7 +658,8 @@ impl Player {
 
     fn jump<'a, L>(&self, walk: &Walk<'a, L>, id: NodeId) -> Option<&'a Jump> {
         let rules = walk.rules;
-        let mut jumps = (walk.events.iter()).filter_map(|event| rules.jumps.get(&(id, *event)));
+        let jumps = (walk.events.iter()).filter_map(|event| rules.jumps.get(&(id, *event)));
+        let mut jumps = jumps.flatten();
         jumps.find(|jump| match &jump.condition {
             Some(text) => {
                 let formula = rules.conditions.get(text);
@@ -608,6 +667,64 @@ impl Player {
             }
             None => true,
         })
+    }
+
+    fn fade_time(&self, effect: Option<&Effect>) -> f32 {
+        effect.map_or(0.0, |effect| {
+            self.field(&effect.bindings, "duration", effect.duration)
+        })
+    }
+
+    /// The part of its cycle at which a new state starts: where the `old` one is now, or a fixed one.
+    fn start_phase(&self, rules: &Rules, effect: &Effect, old: Option<NodeId>) -> Option<Phase> {
+        if effect.flags & Effect::SYNC != 0
+            && let Some(old) = old
+            && let Some(phase) = self.phase(rules, old, 0)
+        {
+            return Some(Phase::With(phase));
+        }
+        let start = self.field(
+            &effect.bindings,
+            "toGeneratorStartTimeFraction",
+            effect.start_fraction,
+        );
+        (start > 0.0).then(|| Phase::At(start.min(1.0)))
+    }
+
+    /// How far a generator is in its cycle, from 0 to 1.
+    fn phase(&self, rules: &Rules, id: NodeId, depth: u32) -> Option<f32> {
+        if depth > DEEPEST {
+            return None;
+        }
+        let node = rules.graph.node(id);
+        let next = match &node.part {
+            Part::Clip(clip) => {
+                let repeats = clip.mode == Playback::Loop;
+                return self.phases.get(&id).copied().filter(|_| repeats);
+            }
+            Part::Blend(blend) if blend.flags & Blend::SYNC != 0 => {
+                return self.times.get(&id).copied();
+            }
+            // The child that counts most leads.
+            Part::Blend(blend) => {
+                let weights = self.blend_weights(blend, &node.bindings, None);
+                let children = blend.children.iter().zip(weights);
+                let (child, _) = children.max_by(|(_, a), (_, b)| a.total_cmp(b))?;
+                child.generator?
+            }
+            Part::StateMachine(machine) => {
+                machine.states[self.machines.get(&id)?.state].generator?
+            }
+            Part::Modified { generator, .. }
+            | Part::TagState { generator, .. }
+            | Part::CyclicBlend { generator, .. } => *generator,
+            Part::Select {
+                generators,
+                selected,
+            } => self.selected(generators, *selected, &node.bindings)?,
+            _ => return None,
+        };
+        self.phase(rules, next, depth + 1)
     }
 
     /// Whether the next state machine below knows where to go itself.
@@ -739,7 +856,6 @@ impl Player {
         bindings: &[Binding],
         way: Way,
     ) {
-        let visit = self.visit(id);
         let Some(whole) = (walk.lengths)(&clip.path) else {
             self.skipped.insert(format!("the clip {}", clip.path));
             return;
@@ -748,18 +864,33 @@ impl Player {
         if length <= 0.0 {
             return;
         }
+        // A clip that is still being read has not started.
+        let visit = self.visit(id);
+        if visit == Visit::Again
+            && let Some(&time) = self.times.get(&id)
+        {
+            let time = match clip.mode {
+                Playback::PingPong => time.min(2.0 * length - time),
+                _ => time,
+            };
+            walk.play(id, clip.crop_start + time, way);
+            return;
+        }
         let (before, after) = match way.clock {
             Clock::Cycle(before, after) => (before * length, after * length),
             Clock::Seconds(seconds) => {
                 let speed = self.clip_speed(clip, bindings, length);
                 let start = self.field(bindings, "startTime", clip.start_time);
                 let before = self.times.get(&id).filter(|_| visit != Visit::Starts);
-                let before = before.copied().unwrap_or(start);
-                let seconds = if visit == Visit::Again { 0.0 } else { seconds };
+                let phase = way
+                    .phase
+                    .and_then(|phase| phase.start(clip.mode == Playback::Loop));
+                let before = phase.map(|phase| phase * length).or(before.copied());
+                let before = before.unwrap_or(start);
                 (before, before + seconds * speed)
             }
         };
-        if way.live && visit != Visit::Again {
+        if way.live {
             let looped = clip.mode == Playback::Loop;
             for trigger in &clip.triggers {
                 let time = if trigger.from_end {
@@ -785,12 +916,14 @@ impl Player {
                 let there = after.rem_euclid(2.0 * length);
                 self.times.insert(id, there);
                 let time = there.min(2.0 * length - there);
+                self.phases.insert(id, time / length);
                 walk.play(id, clip.crop_start + time, way);
                 return;
             }
             (Playback::Once | Playback::Controlled, _) => after.clamp(0.0, length),
         };
         self.times.insert(id, time);
+        self.phases.insert(id, time / length);
         walk.play(id, clip.crop_start + time, way);
     }
 
@@ -817,11 +950,17 @@ impl Player {
             && let Some(length) = self.children_length(walk, blend, &weights, way.depth)
         {
             let before = self.times.get(&id).filter(|_| visit != Visit::Starts);
-            let before = before.copied().unwrap_or(0.0);
+            let start = way.phase.filter(|_| visit != Visit::Again);
+            let start = start.and_then(|phase| phase.start(true));
+            let before = start.or(before.copied()).unwrap_or(0.0);
             let seconds = if visit == Visit::Again { 0.0 } else { seconds };
             let after = before + seconds / length;
             self.times.insert(id, after.rem_euclid(1.0));
             clock = Clock::Cycle(before, after);
+        }
+        let masked = blend.children.iter().any(|child| !child.bones.is_empty());
+        if masked {
+            walk.share(id, blend, &weights);
         }
         for (at, (child, weight)) in blend.children.iter().zip(weights).enumerate() {
             let Some(generator) = child.generator else {
@@ -831,11 +970,11 @@ impl Player {
                 continue;
             }
             let mut masks = way.masks.clone();
-            if !child.bones.is_empty() {
+            if masked {
                 masks.push((id, at as u16));
             }
             let way = Way {
-                weight: way.weight * weight,
+                weight: way.weight * if masked { 1.0 } else { weight },
                 clock,
                 masks,
                 parameter: None,
@@ -1015,6 +1154,31 @@ impl Player {
 }
 
 impl<L> Walk<'_, L> {
+    /// Brings the weights of each bone to 1 within the blend. Otherwise a bone that few children
+    /// move would count less than the others in a fade around the blend.
+    fn share(&mut self, id: NodeId, blend: &Blend, weights: &[f32]) {
+        let children = || blend.children.iter().zip(weights);
+        let bones = children().map(|(child, _)| child.bones.len()).max();
+        let mut sums = vec![0.0; bones.unwrap_or(0)];
+        let own = |child: &BlendChild, bone: usize| child.bones.get(bone).copied().unwrap_or(1.0);
+        for (child, weight) in children().filter(|(child, _)| child.generator.is_some()) {
+            for (bone, sum) in sums.iter_mut().enumerate() {
+                *sum += weight * own(child, bone);
+            }
+        }
+        for (at, (child, weight)) in children().enumerate().filter(|(_, (_, w))| **w > 0.0) {
+            let bones = sums.iter().enumerate().map(|(bone, sum)| {
+                let weight = weight * own(child, bone);
+                if *sum > 0.0 { weight / sum } else { 0.0 }
+            });
+            let share = Share {
+                bones: bones.collect(),
+                rest: *weight,
+            };
+            self.done.shares.insert((id, at as u16), share);
+        }
+    }
+
     fn play(&mut self, node: NodeId, time: f32, way: Way) {
         self.done.clips.push(Playing {
             node,
@@ -1066,7 +1230,7 @@ fn parametric(places: &[f32], parameter: f32, cycle: Option<[f32; 2]>) -> Vec<f3
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::behavior::{Effect, Node, State};
+    use crate::behavior::{BlendChild, Node, State};
 
     const WALK: u32 = 0;
     const SIT: u32 = 1;
@@ -1238,6 +1402,140 @@ mod tests {
         let mut player = Player::new(&rules);
         player.send(SAT);
         assert_eq!(step(&mut player, &rules).0[0].0, "seated", "at once");
+    }
+
+    #[test]
+    fn the_first_jump_whose_condition_holds_is_taken() {
+        let mut graph = rules().graph;
+        graph.variables.push(crate::behavior::Variable {
+            name: "Broken".into(),
+            start: Value::Bool(false),
+        });
+        let Part::StateMachine(chair) = &mut graph.nodes[3].part else {
+            panic!()
+        };
+        let never = Transition {
+            condition: Some("Broken == 1".into()),
+            flags: Transition::FROM_ANYWHERE,
+            ..to(0, SAT, 0.0)
+        };
+        chair.from_any.insert(0, never);
+        let rules = Rules::new(graph);
+        let mut player = Player::new(&rules);
+        step(&mut player, &rules);
+        player.send(SAT);
+        assert_eq!(step(&mut player, &rules).0[0].0, "seated");
+    }
+
+    #[test]
+    fn a_transition_says_where_the_new_clip_starts() {
+        for (start_fraction, flags, expected) in
+            [(0.0, 0, 0.25), (0.5, 0, 0.75), (0.5, Effect::SYNC, 0.5)]
+        {
+            let mut graph = rules().graph;
+            let Part::StateMachine(body) = &mut graph.nodes[0].part else {
+                panic!()
+            };
+            let effect = body.states[0].transitions[0].effect.as_mut().unwrap();
+            (effect.start_fraction, effect.flags) = (start_fraction, flags);
+            let rules = Rules::new(graph);
+            let mut player = Player::new(&rules);
+            step(&mut player, &rules);
+            player.send(WALK);
+            let (clips, _) = step(&mut player, &rules);
+            assert_eq!(clips[0], ("walk".into(), expected, 0.25));
+            let (clips, _) = step(&mut player, &rules);
+            assert_eq!(clips[0].1, (expected + 0.25) % 1.0, "it goes on from there");
+        }
+    }
+
+    #[test]
+    fn a_clip_starts_when_it_is_read() {
+        let rules = Rules::new(Graph {
+            root: NodeId(0),
+            nodes: vec![clip(
+                "late",
+                vec![crate::behavior::Trigger {
+                    time: 0.0,
+                    from_end: false,
+                    notice: Notice {
+                        event: 0,
+                        payload: None,
+                    },
+                }],
+            )],
+            events: vec!["start".into()],
+            variables: Vec::new(),
+            properties: Vec::new(),
+        });
+        let mut player = Player::new(&rules);
+        assert!(player.update(&rules, 0.25, |_| None).sent.is_empty());
+        assert_eq!(player.update(&rules, 0.25, |_| Some(1.0)).sent.len(), 1);
+    }
+
+    fn blend(flags: u16, children: &[(u32, &[f32])]) -> Node {
+        let child = |&(node, bones): &(u32, &[f32])| BlendChild {
+            generator: Some(NodeId(node)),
+            weight: 1.0,
+            motion_weight: 1.0,
+            bones: bones.to_vec(),
+            bindings: Vec::new(),
+        };
+        part(
+            "blend",
+            Part::Blend(Blend {
+                parameter: 0.0,
+                cycle: [0.0, 1.0],
+                flags,
+                master: None,
+                children: children.iter().map(child).collect(),
+            }),
+        )
+    }
+
+    #[test]
+    fn a_clip_has_one_time_in_an_update() {
+        let rules = Rules::new(Graph {
+            root: NodeId(0),
+            nodes: vec![
+                blend(0, &[(2, &[]), (1, &[])]),
+                blend(Blend::SYNC, &[(2, &[]), (3, &[])]),
+                clip("short", Vec::new()),
+                clip("long", Vec::new()),
+            ],
+            events: Vec::new(),
+            variables: Vec::new(),
+            properties: Vec::new(),
+        });
+        let mut player = Player::new(&rules);
+        let length = |path: &str| Some(if path == "long" { 3.0 } else { 1.0 });
+        let update = player.update(&rules, 0.25, length);
+        let clips = update.clips.iter().filter(|clip| clip.node == NodeId(2));
+        let times: Vec<_> = clips.map(|clip| clip.time).collect();
+        assert_eq!(times, [0.25, 0.25]);
+    }
+
+    #[test]
+    fn parts_of_the_body_count_in_full() {
+        let rules = Rules::new(Graph {
+            root: NodeId(0),
+            nodes: vec![
+                blend(0, &[(1, &[1.0, 0.0]), (2, &[0.0, 1.0])]),
+                clip("legs", Vec::new()),
+                clip("arms", Vec::new()),
+            ],
+            events: Vec::new(),
+            variables: Vec::new(),
+            properties: Vec::new(),
+        });
+        let update = Player::new(&rules).update(&rules, 0.25, |_| Some(1.0));
+        for (bone, expected) in [(0, [1.0, 0.0]), (1, [0.0, 1.0]), (2, [0.5, 0.5])] {
+            let shares = update.clips.iter().map(|clip| {
+                assert_eq!(clip.weight, 1.0);
+                update.shares[&clip.masks[0]].of(bone)
+            });
+            assert_eq!(shares.collect::<Vec<_>>(), expected);
+        }
     }
 
     #[test]

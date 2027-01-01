@@ -9,7 +9,7 @@ This extends [scene priority and shared admission](streaming-priority.md) with d
 | `--adaptive-streaming` | On | Compatibility flag. Adaptive mode sets startup, cruise, quiet and recovery budgets. |
 | `--fixed-streaming` | Off | Disable adaptation and spatial priority. Use the legacy fixed budgets unless a budget flag overrides them. |
 | `--max-streaming-backlog <count>` | `0` | Set the outstanding cell limit and downstream queue high watermark. `0` disables these thresholds. |
-| `--streaming-memory-mib <mib>` | `0` | Set the allowance for estimated streaming allocations. `0` disables reservations outside adaptive mode; adaptive mode selects half detected RAM, capped at `16384` MiB, with an `8192` MiB fallback. |
+| `--streaming-memory-mib <mib>` | `0` | Set the allowance for estimated streaming allocations. `0` disables reservations outside adaptive mode; adaptive mode starts at half detected RAM, capped at `16384` MiB, with an `8192` MiB fallback, and adds `1024` MiB at a time while loading is stuck and system memory is free. Any other value stays fixed. |
 | `--streaming-costs <file>` | Pack metadata | Override the converter's `streaming-costs.json` file. This switch alone does not enable admission. |
 | `--streaming-headroom-mib <mib>` | `2048` | Keep this much observed system memory available outside new streaming reservations. `0` requests no additional reserve. |
 | `--streaming-frame-ms <ms>` | `16.67` | Set a positive finite controller frame target. Benchmark acceptance thresholds remain separate. |
