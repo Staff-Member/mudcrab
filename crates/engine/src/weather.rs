@@ -69,19 +69,9 @@ impl Plugin for WeatherPlugin {
             warn!("the weather stays as it is: {error}");
             return;
         }
-        app.insert_resource(Sky {
-            reading: Some(lists),
-            lists: Lists::default(),
-            began: 0.0,
-            next_look: 0.0,
-            place: None,
-            turn: None,
-            wish: None,
-            struck: f32::MAX,
-            sway: (0, 0.0),
-        })
-        .init_resource::<Airing>()
-        .add_systems(Update, (choose, strike, turn, fall).chain());
+        app.insert_resource(Sky::new(Some(lists)))
+            .init_resource::<Airing>()
+            .add_systems(Update, (choose, strike, turn, fall).chain());
     }
 }
 
@@ -198,6 +188,33 @@ struct Sky {
 }
 
 impl Sky {
+    fn new(reading: Option<Receiver<Result<Lists>>>) -> Self {
+        Self {
+            reading,
+            lists: Lists::default(),
+            began: 0.0,
+            next_look: 0.0,
+            place: None,
+            turn: None,
+            wish: None,
+            struck: f32::MAX,
+            sway: (0, 0.0),
+        }
+    }
+
+    /// The weather to turn to now. While the weather changes, another change waits for the end of
+    /// the first one, and only the newest of them comes. One without a change does not wait.
+    fn take_wish(&mut self, now: f64) -> Option<(u32, bool)> {
+        let (_, at_once) = self.wish?;
+        // The time can have jumped back, to that of a saved game.
+        let is_turning =
+            (self.turn.as_ref()).is_some_and(|turn| now >= turn.began && turn.share(now) < 1.0);
+        if is_turning && !at_once {
+            return None;
+        }
+        self.wish.take()
+    }
+
     /// How strongly lightning lights the sky now.
     fn flash(&self) -> f32 {
         if self.turn.is_some() {
@@ -397,7 +414,7 @@ fn turn(
         let climate = catalog.worldspace_climate(world)?;
         catalog.sun_timing(climate)
     };
-    if let Some((id, at_once)) = sky.wish.take() {
+    if let Some((id, at_once)) = sky.take_wish(now) {
         let Some(catalog) = shown.catalog() else {
             return;
         };
@@ -587,6 +604,27 @@ mod tests {
         assert_eq!(lit.colors[&key("ambient")], [48, 58, 68]);
         let full = storm.lit_by_lightning(1.0);
         assert_eq!(full.colors[&key("sky_upper")], [200, 255, 255]);
+    }
+
+    #[test]
+    fn a_change_waits_for_the_one_before() {
+        let mut sky = Sky {
+            turn: Some(Turn {
+                from: (1, Weather::default()),
+                began: 10.0,
+                hours: 0.2,
+            }),
+            wish: Some((3, false)),
+            ..Sky::new(None)
+        };
+        assert_eq!(sky.take_wish(10.1), None);
+        assert_eq!(sky.take_wish(10.3), Some((3, false)));
+        assert_eq!(sky.take_wish(10.3), None);
+        // A weather that is there at once, and a time before the change.
+        sky.wish = Some((4, true));
+        assert_eq!(sky.take_wish(10.1), Some((4, true)));
+        sky.wish = Some((5, false));
+        assert_eq!(sky.take_wish(9.0), Some((5, false)));
     }
 
     #[test]
