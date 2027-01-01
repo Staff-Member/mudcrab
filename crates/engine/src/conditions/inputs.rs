@@ -4,12 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::motion::{Motion, PathingAngles};
-use crate::streaming::PendingAssetProfile;
-use bevy::prelude::{Has, Transform, World};
+use bevy::prelude::World;
 use condition_rules::{FormId, RuntimeQuery, UnknownReason};
 
-use crate::actor_drive::ActorDrive;
-use crate::world::components::FormId as PlacedId;
+use crate::actor_drive::visit_drive_speeds;
 
 use super::single;
 
@@ -261,28 +259,12 @@ impl RuntimeInputs {
             .get_resource::<bevy::prelude::Time>()
             .map(|clock| clock.delta_secs());
         // Speed is a graph input in this engine. Duplicate live references are ambiguous.
-        let mut drives = world.query::<(
-            &PlacedId,
-            &ActorDrive,
-            Has<Transform>,
-            Has<PendingAssetProfile>,
-        )>();
-        for (id, drive, has_transform, pending) in drives.iter(world) {
+        visit_drive_speeds(world, |id, target, current| {
             self.speeds
-                .entry(FormId(id.0))
+                .entry(FormId(id))
                 .and_modify(|speed| *speed = None)
-                .or_insert_with(|| {
-                    let target = drive.animation_speed();
-                    Some(Motion {
-                        target,
-                        current: if has_transform && !pending {
-                            target
-                        } else {
-                            None
-                        },
-                    })
-                });
-        }
+                .or_insert(Some(Motion { target, current }));
+        });
         self.capture_motion(world);
     }
 

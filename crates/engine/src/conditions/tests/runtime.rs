@@ -4312,7 +4312,6 @@ mod motion_snapshots {
     use super::*;
     use crate::actor_drive::ActorDrive;
     use crate::physics::{WalkIntent, WalkState};
-    use crate::streaming::PendingAssetProfile;
     use crate::world::components::FormId as PlacedId;
     use bevy::prelude::Vec3;
 
@@ -4416,17 +4415,10 @@ mod motion_snapshots {
     fn a_drive_only_supplies_current_speed_when_translation_is_active() {
         let sources = sources();
         let mut world = World::new();
-        let id = world
-            .spawn((
-                PlacedId(INSIDE),
-                ActorDrive::new(23.0),
-                Transform::default(),
-                PendingAssetProfile::test_actor(),
-            ))
-            .id();
+        let id = world.spawn((PlacedId(INSIDE), ActorDrive::new(23.0))).id();
         let ask = |m: &Moment, f| read_input(&sources, m, Some(FormId(INSIDE)), &item(f));
         let pending = Moment::now(&mut world);
-        world.entity_mut(id).remove::<PendingAssetProfile>();
+        world.entity_mut(id).insert(Transform::default());
         let active = Moment::now(&mut world);
         assert_eq!(ask(&pending, 621), Ok(23.0));
         assert!(ask(&pending, 683).is_err());
