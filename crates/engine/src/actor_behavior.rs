@@ -447,6 +447,14 @@ fn animate_actors(time: Res<Time>, mut actors: Query<(Option<&ActorDrive>, &mut 
 }
 
 impl Behaving {
+    /// Sends an event of the game's data. Rules that do not know it do nothing.
+    pub(crate) fn send(&mut self, event: &str) {
+        match self.kind.rules.graph.event(event) {
+            Some(event) => self.player.send(event),
+            None => debug!("an actor does not know the event {event}"),
+        }
+    }
+
     fn step(&mut self, speed: f32, seconds: f32) {
         let kind = &self.kind;
         if let Some(variable) = kind.speed {

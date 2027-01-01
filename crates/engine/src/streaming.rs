@@ -1596,6 +1596,10 @@ fn collect_cells(
         .is_some_and(TerrainMerge::holds_cells);
     let frame_commit_started = Instant::now();
     commit_budget.frame_started = frame_commit_started;
+    // Nobody can be put into a cell before it is known who is there.
+    if (assets.routines.as_ref()).is_some_and(|routines| !routines.is_ready()) {
+        return;
+    }
     release_stale_held_responses(&mut streaming, &mut metrics, &mut profiler);
     let loading_phase = loading_phase
         .as_deref()

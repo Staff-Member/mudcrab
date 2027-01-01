@@ -1,5 +1,6 @@
 //! Works out on a thread of its own where everybody should be, and the ways there.
 
+use super::seats::{Folk, Furniture, Reading, Taken, Use, folk};
 use crate::conditions::{FactSources, Moment, load_lists};
 use ai_rules::{
     choice::{Now, Person, choose, packages_of},
@@ -11,15 +12,26 @@ use bevy::log::{debug, warn};
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use condition_rules::{FormId, Scope, Verdict};
 use game_files::plugin::{Plugins, Record, fields};
-use std::{cell::RefCell, collections::HashMap, path::Path, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 use world_data::{
     areas::{CellKey, ReferenceRow},
     packed::Areas,
 };
 
 const CELL: f32 = 4096.0;
+/// Nobody looks further than this for a chair or a bed.
+const LOOK_AROUND: f32 = 2_048.0;
+/// Minutes of the game that somebody who passes the time stays at one place.
+const STAY: u32 = 40;
 /// Nobody is spread out further than this from the middle of a place.
 const SPREAD: f32 = 700.0;
+/// A reference that is deleted or not there at the start of the game.
+const GONE: u32 = 0x820;
 /// How far a marker may be from the ground that people walk on.
 const TO_GROUND: f32 = 300.0;
 /// How far people keep from walls.
@@ -40,6 +52,8 @@ pub struct Stand {
     pub at: [f32; 3],
     /// The turn around the vertical axis. `None` leaves it to the actor.
     pub heading: Option<f32>,
+    /// The marker or the furniture that the place belongs to, or 0.
+    pub reference: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -65,11 +79,12 @@ impl Stand {
 }
 
 /// Where somebody should be now, and why.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Errand {
     pub package: u32,
     pub stand: Stand,
     pub runs: bool,
+    pub seat: Option<Use>,
 }
 
 /// Where everybody should be.
@@ -84,6 +99,7 @@ struct Resident {
     id: u32,
     base: u32,
     home: Stand,
+    folk: Folk,
 }
 
 pub struct Planner {
@@ -94,6 +110,7 @@ pub struct Planner {
     choices: HashMap<u32, Vec<u32>>,
     residents: Vec<Resident>,
     ground: WalkMaps,
+    furniture: Furniture,
     /// The placed data of those who were away from their cell before.
     rows: HashMap<u32, ReferenceRow>,
 }
@@ -231,9 +248,19 @@ impl Planner {
         let facts = FactSources::open(pack).map_err(|error| eyre!(error))?;
         let (mut packages, mut people) = (HashMap::new(), HashMap::new());
         let (mut lists, mut maps) = (HashMap::new(), HashMap::new());
-        for (id, record) in plugins.records(&[*b"PACK", *b"NPC_", *b"FLST", *b"NAVM"])? {
+        let (mut races, mut race_of) = (HashMap::new(), HashMap::new());
+        let mut reading = Reading::default();
+        let mut kinds = vec![*b"PACK", *b"NPC_", *b"FLST", *b"NAVM", *b"RACE"];
+        kinds.extend(Reading::KINDS);
+        for (id, record) in plugins.records(&kinds)? {
             if record.kind == *b"NAVM" {
                 maps.insert(id, record);
+                continue;
+            }
+            if Reading::KINDS.contains(&record.kind) {
+                if let Err(error) = reading.read(id, &record) {
+                    warn!("furniture or its use is not read: {id:08X}: {error:#}");
+                }
                 continue;
             }
             let body = record.body()?;
@@ -244,6 +271,10 @@ impl Planner {
                 }),
                 b"NPC_" => Person::read(fields(&body), &form).map(|person| {
                     people.insert(id, person);
+                    race_of.insert(id, race(&body, &form));
+                }),
+                b"RACE" => folk(&record).map(|folk| {
+                    races.insert(id, folk);
                 }),
                 _ => members(&body, &form).map(|members| {
                     lists.insert(id, members);
@@ -262,6 +293,17 @@ impl Planner {
             .collect();
         let areas = Areas::open(&pack.join("skyrim_world.db"))?;
         let records = facts.records();
+        let mut furniture = reading.finish(data);
+        for id in records.of_type(*b"REFR").map_err(|error| eyre!(error))? {
+            let placed = records.placed(id).map_err(|error| eyre!(error))?;
+            let Some(placed) = placed else { continue };
+            if let Some(base) = placed.base.filter(|base| furniture.is_base(*base))
+                && placed.header_flags.is_some_and(|flags| flags & GONE == 0)
+                && let Some(stand) = stand(&placed)
+            {
+                furniture.place(id, base, stand);
+            }
+        }
         let mut residents = Vec::new();
         for id in records.of_type(*b"ACHR").map_err(|error| eyre!(error))? {
             let placed = records.placed(id).map_err(|error| eyre!(error))?;
@@ -270,7 +312,15 @@ impl Planner {
             else {
                 continue;
             };
-            residents.push(Resident { id, base, home });
+            // silent-ok: an actor of a race that was not read uses no furniture.
+            let folk = race_of.get(&base).and_then(|race| races.get(race)).copied();
+            let folk = folk.unwrap_or_default();
+            residents.push(Resident {
+                id,
+                base,
+                home,
+                folk,
+            });
         }
         Ok(Self {
             facts,
@@ -279,6 +329,7 @@ impl Planner {
             choices,
             residents,
             ground: WalkMaps::open(maps),
+            furniture,
             rows: HashMap::new(),
         })
     }
@@ -289,6 +340,8 @@ impl Planner {
         let facts = self.facts.facts(moment);
         let mut table = Table::default();
         let mut away = Vec::new();
+        let mut taken = HashSet::new();
+        let minutes = days.max(0.0) as u32 * 1_440 + now.minute;
         for resident in &self.residents {
             let Some(choices) = self.choices.get(&resident.base) else {
                 continue;
@@ -318,7 +371,7 @@ impl Planner {
             let Some(package) = choose(choices, &self.packages, now, holds) else {
                 continue;
             };
-            let Some(errand) = self.errand(resident, package) else {
+            let Some(errand) = self.errand(resident, package, minutes, &mut taken) else {
                 continue;
             };
             if errand.stand.cell() != resident.home.cell() {
@@ -350,7 +403,13 @@ impl Planner {
         table
     }
 
-    fn errand(&self, resident: &Resident, id: u32) -> Option<Errand> {
+    fn errand(
+        &self,
+        resident: &Resident,
+        id: u32,
+        minutes: u32,
+        taken: &mut HashSet<(u32, u8)>,
+    ) -> Option<Errand> {
         let package = self.packages.get(&id)?;
         let template = self.packages.get(&package.template);
         let steps = package.steps.as_ref().or(template?.steps.as_ref())?;
@@ -363,20 +422,79 @@ impl Planner {
             .iter()
             .find_map(|procedure| self.goal(resident, procedure, input));
         let (mut stand, radius) = goal.unwrap_or((resident.home, 0.0));
+        let runs = package.speed == Some(ai_rules::package::Speed::Run);
+        let named = |name: &str| procedures.iter().find(|procedure| procedure.name == name);
+        // The switches of somebody who passes the time come in the same order everywhere.
+        let allows = |number: usize| {
+            let sandbox = named("Sandbox");
+            let given = sandbox.and_then(|sandbox| input(sandbox.inputs.get(number)?));
+            matches!(given, Some(Input::Bool(true)))
+        };
+        let (sits, wanders) = (allows(5), allows(6));
+        // Each one changes places at another minute.
+        let since = (minutes + mix(resident.id) % STAY) / STAY;
+        let chance = mix(resident.id ^ since.wrapping_mul(0x01f1_23bb)) % 100;
+        let seat = if let Some(furniture) = self.furniture.find(stand.reference, stand.cell()) {
+            self.sit(&[furniture], 0, resident.folk, taken)
+        } else {
+            let sleeps = named("Sleep").is_some();
+            let seeks = sleeps || named("Find").is_some() || (sits && chance < 50);
+            let reach = radius.clamp(if seeks && !sits { TO_GROUND } else { 0.0 }, LOOK_AROUND);
+            let near = match seeks && reach > 0.0 {
+                true => self.furniture.near(&stand, reach, sleeps),
+                false => Vec::new(),
+            };
+            // Who sleeps or eats has the same place every day.
+            let first = if sleeps {
+                mix(resident.id)
+            } else {
+                mix(resident.id ^ since)
+            };
+            self.sit(&near, first, resident.folk, taken)
+        };
+        if let Some(seat) = seat {
+            return Some(Errand {
+                package: id,
+                stand: seat.stand,
+                runs,
+                seat: Some(seat.how),
+            });
+        }
         let to_home = (stand.at[0] - resident.home.at[0]).hypot(stand.at[1] - resident.home.at[1]);
-        if stand.space == resident.home.space && to_home <= radius.max(1.0) {
+        let at_home = stand.space == resident.home.space && to_home <= radius.max(1.0);
+        if at_home && !(wanders && chance >= 75) {
             // The people who made the game placed them where they look right.
             stand = resident.home;
         } else if radius > 0.0 {
-            stand.at = self.ground.spread(&stand, radius, resident.id ^ id)?;
+            let number = if wanders { since } else { 0 };
+            stand.at = self
+                .ground
+                .spread(&stand, radius, resident.id ^ id ^ mix(number))?;
             stand.heading = None;
         }
-        let runs = package.speed == Some(ai_rules::package::Speed::Run);
         Some(Errand {
             package: id,
             stand,
             runs,
+            seat: None,
         })
+    }
+
+    /// Takes the first free seat, beginning at the one with this number.
+    fn sit(
+        &self,
+        near: &[(u32, u32, Stand)],
+        first: u32,
+        folk: Folk,
+        taken: &mut HashSet<(u32, u8)>,
+    ) -> Option<Taken> {
+        let first = first as usize % near.len().max(1);
+        let (before, after) = near.split_at(first.min(near.len()));
+        let free = |furniture, seat| !taken.contains(&(furniture, seat));
+        let mut seats = after.iter().chain(before);
+        let found = seats.find_map(|furniture| self.furniture.seat(*furniture, folk, free))?;
+        taken.insert((found.furniture, found.seat));
+        Some(found)
     }
 
     /// The place of a step and how far around it somebody may be.
@@ -389,7 +507,10 @@ impl Planner {
         let records = self.facts.records();
         let reference = |id: u32| {
             let placed = records.placed(id).ok().flatten()?;
-            stand(&placed)
+            Some(Stand {
+                reference: id,
+                ..stand(&placed)?
+            })
         };
         let linked = |keyword: u32| {
             let keyword = (keyword != 0).then_some(keyword);
@@ -437,6 +558,7 @@ impl Planner {
             space,
             at,
             heading: None,
+            reference: 0,
         })
     }
 
@@ -467,6 +589,14 @@ impl Planner {
     }
 }
 
+/// The race of a person, or 0.
+fn race(body: &[u8], form: &dyn Fn(u32) -> u32) -> u32 {
+    let mut fields = fields(body).filter_map(Result::ok);
+    let race = fields.find(|(kind, _)| kind == b"RNAM");
+    race.and_then(|(_, value)| value.first_chunk().copied())
+        .map_or(0, |id| form(u32::from_le_bytes(id)))
+}
+
 fn members(body: &[u8], form: &dyn Fn(u32) -> u32) -> Result<Vec<u32>> {
     let mut members = Vec::new();
     for field in fields(body) {
@@ -489,6 +619,7 @@ fn stand(placed: &world_data::records::Placed) -> Option<Stand> {
         space,
         at: [x?, y?, z?],
         heading: placed.rotation[2],
+        reference: 0,
     })
 }
 
@@ -569,6 +700,15 @@ mod tests {
                     table.people.get(&who.id)
                 );
             }
+            let mut uses = HashMap::<&str, u32>::new();
+            for errand in table.people.values() {
+                if let Some(how) = &errand.seat {
+                    *uses.entry(&*how.enter).or_default() += 1;
+                }
+            }
+            let mut uses: Vec<_> = uses.into_iter().collect();
+            uses.sort_unstable_by_key(|(_, count)| std::cmp::Reverse(*count));
+            println!("  seats: {:?}", &uses[..uses.len().min(14)]);
             assert!(table.people.len() > 3_000);
         }
     }
