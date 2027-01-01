@@ -86,7 +86,9 @@ impl Plugin for NifMaterialPlugin {
             .filter(|_| raw_colour_texels)
             .and_then(|config| load_material_values(&config.assets_dir));
         let config = app.world().get_resource::<crate::config::EngineConfig>();
-        let models = soft::Models::new(config.and_then(|config| config.texture_folders().1));
+        // silent-ok: reading the textures reports a folder that cannot be used.
+        let sources = config.and_then(|config| crate::game_textures::sources(config).ok()?);
+        let models = soft::Models::new(sources.and_then(|sources| sources.data).as_deref());
         if raw_colour_texels {
             retail_environment::build(app);
         }

@@ -90,8 +90,6 @@ pub struct Routines {
     ended: bool,
     /// The people move; in a run for pictures they do not.
     walks: bool,
-    /// Everybody who is in the world now.
-    present: HashSet<u32>,
 }
 
 /// What somebody is about.
@@ -115,7 +113,7 @@ struct Walking {
 struct Vanishes;
 
 /// Somebody comes in.
-#[derive(Message)]
+#[derive(Message, Debug, Clone, Copy)]
 pub struct Arrival {
     pub id: u32,
     /// Where they come out of a door, if they do.
@@ -176,7 +174,6 @@ impl Plugin for RoutinesPlugin {
             is_new: false,
             ended: false,
             walks,
-            present: HashSet::new(),
         })
         .add_systems(
             Update,
@@ -265,13 +262,12 @@ impl Routines {
         cell.references.extend(here.cloned());
     }
 
-    /// Who has gone to another place since the last list and is not in the world.
+    /// Who has gone to another place since the last list. They may still be in the world.
     fn arrivals(&self) -> Vec<Arrival> {
         let Some(table) = self.table.as_ref().filter(|_| self.walks) else {
             return Vec::new();
         };
-        let absent = (table.arrivals.iter()).filter(|(id, _)| !self.present.contains(id));
-        let arrivals = absent.filter_map(|(id, door)| {
+        let arrivals = table.arrivals.iter().filter_map(|(id, door)| {
             let goal = table.people.get(id)?.stand;
             Some(Arrival {
                 id: *id,
@@ -280,6 +276,12 @@ impl Routines {
             })
         });
         arrivals.collect()
+    }
+
+    /// Whether somebody still wants to go there.
+    pub fn goes_to(&self, id: u32, goal: &Stand) -> bool {
+        let errand = self.table.as_ref().and_then(|table| table.people.get(&id));
+        errand.is_some_and(|errand| errand.stand == *goal)
     }
 
     /// The data of somebody who comes in at this place.
@@ -533,8 +535,8 @@ fn set_out(
             }
             continue;
         }
-        // The old way ends here.
-        actor.remove::<Walking>();
+        // The old way ends here, and so does leaving because there was none.
+        actor.remove::<(Walking, Vanishes)>();
         if let Some(mut drive) = drive {
             drive.speed = 0.0;
         }
@@ -775,7 +777,6 @@ mod tests {
             is_new: false,
             ended: false,
             walks: true,
-            present: HashSet::new(),
         })
         .init_resource::<Time>()
         .add_message::<Arrival>()
@@ -1041,7 +1042,6 @@ mod tests {
             is_new: true,
             ended: false,
             walks: true,
-            present: HashSet::new(),
         };
         (routines, asked)
     }
