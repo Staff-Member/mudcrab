@@ -35,8 +35,8 @@ fn things() -> Things {
              CREATE TABLE \"references\"(id INTEGER PRIMARY KEY, base_form_id INTEGER,
                 cell_id INTEGER, data BLOB);
              CREATE TABLE reference_details(reference_id INTEGER PRIMARY KEY, owner_id INTEGER,
-                lock_level INTEGER, lock_flags INTEGER);
-             INSERT INTO reference_details VALUES(3, NULL, 25, NULL);",
+                lock_level INTEGER, lock_key_id INTEGER);
+             INSERT INTO reference_details VALUES(3, NULL, 25, 0x60);",
         )
         .unwrap();
     let name = |name: &str| (b"FULL", format!("{name}\0").into_bytes());
@@ -63,6 +63,15 @@ fn things() -> Things {
         ),
         (LIST, "LVLI", blob(&[(b"LVLO", bytes(&[1, SWORD, 1]))])),
         (0x50, "WEAP", blob(&[])),
+        (0x60, "KEYM", blob(&[name("Small Key")])),
+        (
+            0x70,
+            "GMST",
+            blob(&[
+                (b"EDID", b"sSteal\0".to_vec()),
+                (b"DATA", b"<font color='#FF0000'>Rob</font>\0".to_vec()),
+            ]),
+        ),
     ];
     for (id, kind, data) in records {
         database
@@ -97,14 +106,14 @@ fn things() -> Things {
 #[test]
 fn placed_things_have_names_counts_and_owners() {
     let things = things();
+    let holders = Holders::default();
     let words = |id| {
-        things
-            .words(id)
-            .map(|(action, name)| format!("{action} {name}"))
+        let (action, name) = things.prompt(&holders, id)?;
+        Some(format!("{action} {name}"))
     };
-    assert_eq!(words(1).as_deref(), Some("Steal Sword (2)"));
+    assert_eq!(words(1).as_deref(), Some("Rob Sword (2)"));
     assert_eq!(words(2).as_deref(), Some("Search Chest"));
-    assert_eq!(words(3).as_deref(), Some("Locked Chest"));
+    assert_eq!(words(3).as_deref(), Some("Unlock Chest\nApprentice"));
     assert_eq!(words(4), None, "a thing without a name");
     assert_eq!(words(5), None);
     let chest = things.fill(2);
@@ -127,6 +136,7 @@ impl Game {
             .init_resource::<Holders>()
             .add_message::<Hear>()
             .add_message::<PlayerMoved>()
+            .add_message::<ObjectiveNotice>()
             .add_message::<ScriptMoved>()
             .add_plugins(BagPlugin)
             .add_systems(
@@ -167,7 +177,7 @@ impl Game {
 fn a_taken_thing_is_gone_also_when_its_cell_comes_again() {
     let (mut game, thing) = Game::before(1);
     let prompt = game.app.world().resource::<ThingTarget>().prompt();
-    assert_eq!(prompt, Some(["Steal", "Sword (2)"]));
+    assert_eq!(prompt, Some(["Rob", "Sword (2)"]));
     game.press(KeyCode::KeyE);
     let stack = game.holders().player.stacks()[0];
     assert_eq!((stack.form, stack.count), (SWORD, 2));
@@ -242,9 +252,19 @@ fn scripts_and_the_player_move_the_same_things() {
 }
 
 #[test]
-fn a_locked_chest_stays_shut() {
+fn a_locked_chest_needs_its_key() {
     let (mut game, _) = Game::before(3);
     game.press(KeyCode::KeyE);
     assert!(game.moves());
     assert!(game.holders().containers.is_empty());
+    let mut holders = game.app.world_mut().resource_mut::<Holders>();
+    holders.player.add(0x60, 1, None);
+    game.press(KeyCode::KeyE);
+    assert!(!game.moves(), "the key opens it");
+    assert_eq!(game.holders().containers[&3].count(0xF), 20);
+    game.press(KeyCode::Tab);
+    let mut holders = game.app.world_mut().resource_mut::<Holders>();
+    holders.player.remove(0x60, 1);
+    game.press(KeyCode::KeyE);
+    assert!(!game.moves(), "it stays unlocked");
 }

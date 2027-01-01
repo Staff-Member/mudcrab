@@ -3,7 +3,7 @@
 //! E takes a thing that the player looks at, and opens a container. What was taken stays away, and
 //! what a container holds stays as it was left, until the game ends: saving comes later.
 //!
-//! STAND-IN(#563): a taken book cannot be read yet, a locked container stays shut, the bodies of the
+//! STAND-IN(#563): a taken book cannot be read yet, a lock opens with its key only, the bodies of the
 //! dead cannot be searched, and nobody minds a theft. Plants are not picked.
 
 mod bag;
@@ -14,6 +14,7 @@ use crate::{
     config::EngineConfig,
     conversation::ConversationStartSet,
     door_crossing::{DoorTarget, no_door_crossing, ray_hits_door},
+    objectives::{ObjectiveChange, ObjectiveNotice, ObjectiveText},
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     papyrus_plugin::ScriptDisabled,
     physics::{GROUP_WORLD, PlayerInput},
@@ -21,7 +22,7 @@ use crate::{
     swing_doors::SwingTarget,
     world::components::{ExpectedModelBounds, FormId, StreamingCamera},
 };
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_rapier3d::prelude::{
     Collider, ColliderDisabled, CollisionGroups, Group, QueryFilter, ReadRapierContext,
 };
@@ -53,8 +54,52 @@ struct Lies {
     /// How many of a thing lie there as one.
     count: u32,
     owner: Option<u32>,
-    locked: bool,
 }
+
+/// A lock on a container or a door.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Lock {
+    /// 255 needs a key.
+    level: u8,
+    key: Option<u32>,
+}
+
+impl Lock {
+    /// The setting with the name of its level.
+    fn level_name(self) -> &'static str {
+        match self.level {
+            0..25 => "sLockLevelNameVeryEasy",
+            25..50 => "sLockLevelNameEasy",
+            50..75 => "sLockLevelNameAverage",
+            75..100 => "sLockLevelNameHard",
+            100..=254 => "sLockLevelNameVeryHard",
+            255 => "sLockLevelNameImpossible",
+        }
+    }
+}
+
+/// The words of the game that are needed here, by the names of their settings, and what stands in
+/// for them without the setting.
+const WORDS: [(&str, &str); 15] = [
+    ("sTake", "Take"),
+    ("sSteal", "Steal"),
+    ("sSearch", "Search"),
+    ("sStealFrom", "Steal from"),
+    ("sUnlock", "Unlock"),
+    ("sAddItemtoInventory", "Added"),
+    ("sRemoveItemfromInventory", "Removed"),
+    ("sOpenWithKey", "Unlocked with %s."),
+    (
+        "sImpossibleLock",
+        "This lock cannot be picked. It requires a key to open.",
+    ),
+    ("sLockLevelNameVeryEasy", "Novice"),
+    ("sLockLevelNameEasy", "Apprentice"),
+    ("sLockLevelNameAverage", "Adept"),
+    ("sLockLevelNameHard", "Expert"),
+    ("sLockLevelNameVeryHard", "Master"),
+    ("sLockLevelNameImpossible", "Requires Key"),
+];
 
 /// All things and containers of the game.
 #[derive(Resource, Debug, Default)]
@@ -64,6 +109,9 @@ pub struct Things {
     lists: HashMap<u32, LeveledList>,
     /// By their references.
     placed: HashMap<u32, Lies>,
+    /// Also those of doors.
+    locks: HashMap<u32, Lock>,
+    words: HashMap<&'static str, String>,
     /// What the player has at the start.
     start: Inventory,
 }
@@ -79,6 +127,8 @@ pub struct Holders {
     containers: HashMap<u32, Inventory>,
     /// The references of things that are no longer where they were.
     taken: HashSet<u32>,
+    /// The references whose locks were opened.
+    unlocked: HashSet<u32>,
 }
 
 /// What the player took or put away, for the scripts.
@@ -101,15 +151,15 @@ pub struct ThingTarget(Option<Looked>);
 struct Looked {
     entity: Entity,
     reference: u32,
-    action: &'static str,
+    action: String,
     name: String,
 }
 
 impl ThingTarget {
-    /// The two lines of the prompt.
+    /// The lines of the prompt.
     pub fn prompt(&self) -> Option<[&str; 2]> {
         let looked = self.0.as_ref()?;
-        Some([looked.action, &looked.name])
+        Some([&looked.action, &looked.name])
     }
 }
 
@@ -134,6 +184,7 @@ impl Plugin for ThingsPlugin {
         app.insert_resource(Reading(reading))
             .init_resource::<ThingTarget>()
             .init_resource::<Holders>()
+            .add_message::<ObjectiveNotice>()
             .add_message::<PlayerMoved>()
             .add_message::<ScriptMoved>()
             .add_plugins(BagPlugin)
@@ -216,6 +267,20 @@ impl Things {
             let lists = |id| things.lists.get(&id).cloned();
             things.start = player.fill(PLAYER, PLAYER_LEVEL, None, lists);
         }
+        each("GMST", &mut |_, record| {
+            let text = |tag: &[u8]| {
+                let (_, data) = fields(record).find(|(found, _)| *found == tag)?;
+                let data = data.split(|byte| *byte == 0).next()?;
+                Some(String::from_utf8_lossy(data).into_owned())
+            };
+            let name = text(b"EDID");
+            let known = WORDS
+                .iter()
+                .find(|(known, _)| Some(*known) == name.as_deref());
+            if let Some(((name, _), words)) = known.zip(text(b"DATA")) {
+                things.words.insert(name, plain(&words));
+            }
+        })?;
         things.read_places(tables)?;
         Ok(things)
     }
@@ -248,12 +313,10 @@ impl Things {
             let Some(base) = base.filter(known) else {
                 continue;
             };
-            let (mut owner, mut locked) = (None, false);
-            if let Some(row) = details.first("reference_id", id)? {
-                owner = row.get::<Option<u32>>("owner_id")?;
-                locked = row.get::<Option<i64>>("lock_level")?.is_some()
-                    || row.get::<Option<i64>>("lock_flags")?.is_some();
-            }
+            let owner = match details.first("reference_id", id)? {
+                Some(row) => row.get::<Option<u32>>("owner_id")?,
+                None => None,
+            };
             let counts = |data: &&[u8]| data.windows(4).any(|tag| tag == b"XCNT");
             let count = match data.filter(counts) {
                 Some(data) => number(&decode(data)?, b"XCNT"),
@@ -263,9 +326,18 @@ impl Things {
                 base,
                 count: count.map_or(1, |count| count.cast_signed().max(1).unsigned_abs()),
                 owner: owner.or_else(|| owned_cells.get(&cell?).copied()),
-                locked,
             };
             self.placed.insert(id, lies);
+        }
+        for row in details.rows() {
+            if let Some(level) = row.get::<Option<i64>>("lock_level")? {
+                let lock = Lock {
+                    // A lock that no number fits needs its key.
+                    level: u8::try_from(level).unwrap_or(u8::MAX),
+                    key: row.get("lock_key_id")?,
+                };
+                self.locks.insert(row.get("reference_id")?, lock);
+            }
         }
         Ok(())
     }
@@ -286,19 +358,41 @@ impl Things {
         container.fill(reference, PLAYER_LEVEL, lies.owner, lists)
     }
 
+    fn word(&self, name: &str) -> &str {
+        let given = self.words.get(name).map(String::as_str);
+        let stands_in = || WORDS.iter().find(|(known, _)| *known == name);
+        // silent-ok: every name asked for is in the list, so nothing is ever missing.
+        given.or_else(|| Some(stands_in()?.1)).unwrap_or_default()
+    }
+
+    /// The lock that is still shut.
+    fn lock(&self, holders: &Holders, reference: u32) -> Option<Lock> {
+        let lock = self.locks.get(&reference)?;
+        (!holders.unlocked.contains(&reference)).then_some(*lock)
+    }
+
     /// What E does with a placed thing, and its name.
-    fn words(&self, reference: u32) -> Option<(&'static str, String)> {
+    fn prompt(&self, holders: &Holders, reference: u32) -> Option<(String, String)> {
         let lies = self.placed.get(&reference)?;
         if let Some(container) = self.containers.get(&lies.base) {
-            let action = if lies.locked { "Locked" } else { "Search" };
-            return Some((action, container.name.clone()));
+            if let Some(lock) = self.lock(holders, reference) {
+                let name = format!("{}\n{}", container.name, self.word(lock.level_name()));
+                return Some((self.word("sUnlock").to_owned(), name));
+            }
+            let action = if lies.owner.is_some() {
+                "sStealFrom"
+            } else {
+                "sSearch"
+            };
+            return Some((self.word(action).to_owned(), container.name.clone()));
         }
         let item = self.items.get(&lies.base)?;
         let action = if lies.owner.is_some() {
-            "Steal"
+            "sSteal"
         } else {
-            "Take"
+            "sTake"
         };
+        let action = self.word(action).to_owned();
         let name = match lies.count {
             1 => item.name.clone(),
             count => format!("{} ({count})", item.name),
@@ -311,6 +405,62 @@ impl Things {
 fn decode(data: &[u8]) -> Result<ArchivedRecordData> {
     rkyv::from_bytes::<ArchivedRecordData, rkyv::rancor::Error>(data)
         .map_err(|error| eyre!("{error}"))
+}
+
+/// Words without the marks of the game's menus, as `<font color='#FF0000'>`.
+fn plain(words: &str) -> String {
+    let mut inside = false;
+    let shown = words.chars().filter(|letter| {
+        inside |= *letter == '<';
+        let shown = !inside;
+        inside &= *letter != '>';
+        shown
+    });
+    shown.collect()
+}
+
+/// Opens locks with the keys of the player.
+#[derive(SystemParam)]
+pub struct Locks<'w> {
+    things: Option<Res<'w, Things>>,
+    holders: Option<ResMut<'w, Holders>>,
+    notices: MessageWriter<'w, ObjectiveNotice>,
+}
+
+impl Locks<'_> {
+    /// Whether a door or a container can be opened now. Uses the key and says what happened.
+    ///
+    /// STAND-IN(#362): locks cannot be picked yet.
+    pub fn open(&mut self, reference: u32) -> bool {
+        let (Some(things), Some(holders)) = (&self.things, &mut self.holders) else {
+            return true;
+        };
+        let Some(lock) = things.lock(holders, reference) else {
+            return true;
+        };
+        let key = lock.key.filter(|key| holders.player.count(*key) > 0);
+        let words = match key {
+            Some(key) => {
+                holders.unlocked.insert(reference);
+                // silent-ok: a key without a name is still the key.
+                let name = things.item(key).map_or("", |item| &item.name);
+                things.word("sOpenWithKey").replace("%s", name)
+            }
+            None if lock.level == u8::MAX => things.word("sImpossibleLock").to_owned(),
+            None => things.word(lock.level_name()).to_owned(),
+        };
+        self.notices.write(say(words));
+        key.is_some()
+    }
+}
+
+/// A line in the corner of the screen.
+fn say(words: String) -> ObjectiveNotice {
+    let text = ObjectiveText {
+        quest: None,
+        objective: words,
+    };
+    ObjectiveNotice::new(ObjectiveChange::Shown, text)
 }
 
 fn receive(mut commands: Commands, reading: Res<Reading>) {
@@ -382,7 +532,7 @@ fn mark(
     let mut mark = |(entity, id): (Entity, &FormId)| {
         if holders.taken.contains(&id.0) {
             commands.entity(entity).insert(Taken);
-        } else if things.words(id.0).is_some() {
+        } else if things.prompt(&holders, id.0).is_some() {
             commands.entity(entity).insert(Usable);
         }
     };
@@ -429,7 +579,7 @@ fn look(
     (door, swing): (Option<Res<DoorTarget>>, Option<Res<SwingTarget>>),
     physics: ReadRapierContext,
     parents: Query<&ChildOf>,
-    things: Res<Things>,
+    (things, holders): (Res<Things>, Res<Holders>),
     mut target: ResMut<ThingTarget>,
 ) {
     let looked_at = || {
@@ -458,7 +608,7 @@ fn look(
         if hit.is_some_and(|(hit, at)| at < distance - SLACK && !own(hit)) {
             return None;
         }
-        let (action, name) = things.words(reference)?;
+        let (action, name) = things.prompt(&holders, reference)?;
         Some(Looked {
             entity,
             reference,
@@ -475,9 +625,8 @@ fn use_thing(
     mut commands: Commands,
     (keyboard, time): (Res<ButtonInput<KeyCode>>, Res<Time<Virtual>>),
     mut input: PlayerInput,
-    things: Res<Things>,
     target: Res<ThingTarget>,
-    mut holders: ResMut<Holders>,
+    mut locks: Locks,
     mut bag: ResMut<bag::Bag>,
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
 ) {
@@ -487,15 +636,23 @@ fn use_thing(
     let Some(looked) = &target.0 else {
         return;
     };
+    let may_open = locks.open(looked.reference);
+    let Locks {
+        things: Some(things),
+        holders: Some(holders),
+        notices,
+    } = &mut locks
+    else {
+        return;
+    };
     let Some(lies) = things.placed.get(&looked.reference) else {
         return;
     };
     if let Some(container) = things.containers.get(&lies.base) {
-        if lies.locked {
-            info!("the container {:08X} is locked", looked.reference);
+        if !may_open {
             return;
         }
-        holders.of(&things, looked.reference);
+        holders.of(things, looked.reference);
         bag.open(looked.reference, container);
         input.take();
         hear.write_batch(container.opens.map(Hear::near));
@@ -506,7 +663,16 @@ fn use_thing(
     commands
         .entity(looked.entity)
         .insert((Taken, Visibility::Hidden));
-    let sound = things.item(lies.base).and_then(|item| item.taken);
+    let item = things.item(lies.base);
+    let sound = item.and_then(|item| item.taken);
+    if let Some(item) = item {
+        let count = match lies.count {
+            1 => String::new(),
+            count => format!(" ({count})"),
+        };
+        let added = things.word("sAddItemtoInventory");
+        notices.write(say(format!("{}{count} {added}", item.name)));
+    }
     hear.write_batch(sound.map(Hear::near));
     moved.write(PlayerMoved(ItemsMoved {
         from: None,

@@ -4,7 +4,7 @@
 //! same parts by name, and its collision says which shape belongs to which part, so that each leaf
 //! takes its shape along. While a leaf swings it is not solid, so it pushes nobody.
 //!
-//! STAND-IN(#362): a locked door stays shut, whatever key somebody carries. People open a door that
+//! STAND-IN(#362): only the player uses keys. People open a door that
 //! they come near and it closes behind them; how the game does that is unverified. Doors that move
 //! by a behaviour file (about 60) or by a script stay as they are.
 
@@ -15,6 +15,7 @@ use crate::{
     physics::{GROUP_WORLD, world_collision_groups},
     sound::HearNamed,
     streaming::{PendingAssetProfile, door_shapes},
+    things::Locks,
     world::components::{ExpectedModelBounds, FormId, StreamingCamera},
 };
 use bevy::{gltf::GltfSceneExtras, prelude::*};
@@ -409,6 +410,7 @@ fn use_door(
     target: Res<SwingTarget>,
     mut facts: ResMut<Facts>,
     mut doors: Query<(&mut SwingDoor, &FormId)>,
+    mut locks: Locks,
 ) {
     if time.is_paused() || !keyboard.just_pressed(KeyCode::KeyE) {
         return;
@@ -423,8 +425,10 @@ fn use_door(
         return;
     };
     if fact.locked && !door.open {
-        info!("the door {:08X} is locked", id.0);
-        return;
+        if !locks.open(id.0) {
+            return;
+        }
+        fact.locked = false;
     }
     let open = !door.open;
     door.turn(open, false);

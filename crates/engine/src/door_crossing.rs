@@ -1052,9 +1052,10 @@ fn drive_door_crossing(
         )>,
         Query<(&Transform, Option<&ChildOf>)>,
     ),
-    (player, mode): (
+    (player, mode, mut locks): (
         Query<&Transform, With<PlayerBody>>,
         Res<crate::physics::MoveMode>,
+        crate::things::Locks,
     ),
     mut crossing: ResMut<DoorCrossing>,
     mut overlay: Query<&mut BackgroundColor, With<FadeOverlay>>,
@@ -1104,6 +1105,9 @@ fn drive_door_crossing(
                 let Ok((door, ..)) = doors.get(entity) else {
                     return;
                 };
+                if !locks.open(door.ref_id) {
+                    return;
+                }
                 door
             }
         };
