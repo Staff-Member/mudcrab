@@ -65,19 +65,15 @@ pub struct Door {
 }
 
 impl WalkMap {
+    /// Where the map lies, from the first bytes of the field `NVNM`.
+    pub fn place(start: &[u8], forms: Forms) -> Result<Place> {
+        Bytes(start).place(forms)
+    }
+
     /// From the field `NVNM` of a record.
     pub fn read(field: &[u8], forms: Forms) -> Result<Self> {
         let mut bytes = Bytes(field);
-        let version = bytes.u32()?;
-        ensure!(version == VERSION, "the map has the version {version}");
-        bytes.u32()?;
-        let world = forms(bytes.u32()?);
-        let place = if world == 0 {
-            Place::Interior(forms(bytes.u32()?))
-        } else {
-            let (y, x) = (bytes.i16()?, bytes.i16()?);
-            Place::Exterior { world, x, y }
-        };
+        let place = bytes.place(forms)?;
         let points = bytes.list(12, |bytes| Ok([bytes.f32()?, bytes.f32()?, bytes.f32()?]))?;
         ensure!(
             points.iter().flatten().all(|value| value.is_finite()),
@@ -154,6 +150,19 @@ impl WalkMap {
 struct Bytes<'a>(&'a [u8]);
 
 impl Bytes<'_> {
+    fn place(&mut self, forms: Forms) -> Result<Place> {
+        let version = self.u32()?;
+        ensure!(version == VERSION, "the map has the version {version}");
+        self.u32()?;
+        let world = forms(self.u32()?);
+        Ok(if world == 0 {
+            Place::Interior(forms(self.u32()?))
+        } else {
+            let (y, x) = (self.i16()?, self.i16()?);
+            Place::Exterior { world, x, y }
+        })
+    }
+
     fn take<const N: usize>(&mut self) -> Result<[u8; N]> {
         let (taken, left) = self
             .0

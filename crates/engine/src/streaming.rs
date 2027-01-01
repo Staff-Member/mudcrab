@@ -169,6 +169,7 @@ struct CellAssets<'w> {
     water_materials: ResMut<'w, Assets<WaterMaterial>>,
     /// Present when the run installed the merged terrain plugin.
     merge: Option<ResMut<'w, TerrainMerge>>,
+    routines: Option<Res<'w, crate::routines::Routines>>,
 }
 
 /// The merged data a cell is drawn from, once it has passed every check and been welded.
@@ -1730,7 +1731,10 @@ fn collect_cells(
         commit_budget.commits = commit_budget.commits.saturating_add(1);
         let commit_started = std::time::Instant::now();
         match response.result {
-            Ok(payload) => {
+            Ok(mut payload) => {
+                if let Some(routines) = &assets.routines {
+                    routines.settle(&mut payload);
+                }
                 let mut terrain = cache.terrain(payload.cell_id);
                 if let Some(terrain) = &mut terrain {
                     terrain.land_hide_flags = payload.land_hide_flags;

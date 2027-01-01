@@ -3985,6 +3985,11 @@ impl FactSources {
         })
     }
 
+    /// The records of the pack.
+    pub fn records(&self) -> &Rc<Records> {
+        &self.records
+    }
+
     /// Answer questions about one moment.
     pub fn facts<'a>(&'a self, moment: &'a Moment) -> EngineFacts<'a> {
         let facts = moment.facts(&self.records, &self.cache);

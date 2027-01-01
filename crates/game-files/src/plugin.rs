@@ -213,6 +213,19 @@ impl<'a> Record<'a> {
         Ok(Cow::Owned(body))
     }
 
+    /// The first bytes of the fields, or all of them if there are fewer.
+    pub fn start(&self, count: usize) -> Result<Vec<u8>> {
+        if self.flags & COMPRESSED == 0 {
+            return Ok(self.body[..count.min(self.body.len())].to_vec());
+        }
+        let packed = self.body.get(4..).ok_or_else(|| eyre!("a record is cut"))?;
+        let mut start = Vec::with_capacity(count);
+        ZlibDecoder::new(packed)
+            .take(count as u64)
+            .read_to_end(&mut start)?;
+        Ok(start)
+    }
+
     /// A form ID in the record as the whole load order knows it. Zero stays zero.
     pub fn form(&self, id: u32) -> u32 {
         if id == 0 { 0 } else { self.plugin.form(id) }
@@ -373,6 +386,10 @@ mod tests {
         assert_eq!(
             &*plugins.records(&[*b"NAVM"]).unwrap()[&9].body().unwrap(),
             b"long"
+        );
+        assert_eq!(
+            plugins.records(&[*b"NAVM"]).unwrap()[&9].start(2).unwrap(),
+            b"lo"
         );
         assert!(plugins.records(&[*b"PACK"]).unwrap().is_empty());
     }

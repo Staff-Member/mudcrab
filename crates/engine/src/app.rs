@@ -888,6 +888,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
         .add_plugins(crate::actor_rest_pose::ActorRestPosePlugin)
         .add_plugins(crate::actor_behavior::ActorBehaviorPlugin)
         .add_plugins(crate::actor_bodies::ActorBodiesPlugin)
+        .add_plugins(crate::routines::RoutinesPlugin)
         .add_plugins(crate::billboard::BillboardPlugin)
         .add_plugins(crate::actor_drive::ActorDrivePlugin)
         .add_plugins(crate::actor_head::ActorHeadPlugin)

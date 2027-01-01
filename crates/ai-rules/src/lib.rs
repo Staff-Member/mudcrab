@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod choice;
+pub mod idle;
 pub mod package;
 pub mod walk_map;
 pub mod way;

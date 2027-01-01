@@ -2,7 +2,8 @@
 //!
 //! A skeleton holds a box named `BBX`. Only the header of the file is read, and that box.
 
-use color_eyre::eyre::{Result, bail, ensure, eyre};
+use crate::nif::{Bytes, blocks};
+use color_eyre::eyre::{Result, ensure};
 
 /// A box in the actor's own space: x to the side, y forward, z up.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -14,47 +15,11 @@ pub struct BodyBox {
 
 /// `None` for a skeleton without the box, such as that of the player's own arms.
 pub fn body_box(file: &[u8]) -> Result<Option<BodyBox>> {
-    let line = file.iter().position(|byte| *byte == b'\n');
-    let line = line.ok_or_else(|| eyre!("the skeleton has no first line"))?;
-    ensure!(
-        file.starts_with(b"Gamebryo File Format"),
-        "the file is no skeleton"
-    );
-    let mut at = Bytes(&file[line + 1..]);
-    let (version, little, user) = (at.u32()?, at.take(1)?[0], at.u32()?);
-    ensure!(
-        version == 0x1402_0007 && little == 1 && user == 12,
-        "the skeleton is of another game: version {version:#x}, {user}"
-    );
-    let blocks = at.count(2)?;
-    at.u32()?;
-    for _ in 0..3 {
-        let length = at.take(1)?[0];
-        at.take(length.into())?;
-    }
-    let kinds = usize::from(at.u16()?);
-    let mut wanted = None;
-    for kind in 0..kinds {
-        if at.text()? == b"BSBound" {
-            wanted = Some(kind);
-        }
-    }
-    let of = (0..blocks).map(|_| at.u16()).collect::<Result<Vec<_>>>()?;
-    let sizes = (0..blocks).map(|_| at.u32()).collect::<Result<Vec<_>>>()?;
-    let names = at.count(4)?;
-    at.u32()?;
-    let names = (0..names).map(|_| at.text()).collect::<Result<Vec<_>>>()?;
-    let groups = at.count(4)?;
-    at.take(groups * 4)?;
-    for (kind, size) in of.into_iter().zip(sizes) {
-        let block = at.take(size as usize)?;
-        if Some(usize::from(kind & 0x7fff)) != wanted {
+    for block in blocks(file, "BSBound")? {
+        if block.name != b"BBX" {
             continue;
         }
-        let mut block = Bytes(block);
-        if names.get(block.u32()? as usize) != Some(&&b"BBX"[..]) {
-            continue;
-        }
+        let mut block = Bytes(block.data);
         let mut three = || -> Result<[f32; 3]> { Ok([block.f32()?, block.f32()?, block.f32()?]) };
         let (center, half) = (three()?, three()?);
         let sound = center.iter().all(|value| value.is_finite())
@@ -63,47 +28,6 @@ pub fn body_box(file: &[u8]) -> Result<Option<BodyBox>> {
         return Ok(Some(BodyBox { center, half }));
     }
     Ok(None)
-}
-
-struct Bytes<'a>(&'a [u8]);
-
-impl<'a> Bytes<'a> {
-    fn take(&mut self, count: usize) -> Result<&'a [u8]> {
-        let Some((taken, left)) = self.0.split_at_checked(count) else {
-            bail!("the skeleton ends too early");
-        };
-        self.0 = left;
-        Ok(taken)
-    }
-
-    fn u16(&mut self) -> Result<u16> {
-        let bytes = self.take(2)?;
-        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
-    }
-
-    fn u32(&mut self) -> Result<u32> {
-        let bytes = self.take(4)?;
-        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-    }
-
-    fn f32(&mut self) -> Result<f32> {
-        Ok(f32::from_bits(self.u32()?))
-    }
-
-    /// How many things of at least this size follow. More than fit is a broken file.
-    fn count(&mut self, size: usize) -> Result<usize> {
-        let count = self.u32()? as usize;
-        ensure!(
-            count <= self.0.len() / size,
-            "the skeleton says that it holds {count} parts"
-        );
-        Ok(count)
-    }
-
-    fn text(&mut self) -> Result<&'a [u8]> {
-        let length = self.u32()? as usize;
-        self.take(length)
-    }
 }
 
 #[cfg(test)]

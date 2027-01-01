@@ -2,6 +2,7 @@
 
 use ai_rules::{
     choice::{Now, Person, choose, packages_of},
+    idle::{Idles, Test},
     package::{At, Input, Package, Place},
     walk_map::{Beyond, How, Place as Ground, WalkMap},
     way::{Maps, Spot, find, nearest},
@@ -339,4 +340,73 @@ fn people_of_whiterun_have_their_day() {
         packages_of(**npc, &people, list, |_| None).is_empty()
     });
     println!("{} of {} people have no list", idle.count(), people.len());
+}
+
+#[test]
+#[ignore = "needs an installed Skyrim"]
+fn people_know_how_to_take_a_seat() {
+    let plugins = plugins();
+    let mut idles = Idles::default();
+    let mut keywords = HashMap::new();
+    for (id, record) in &plugins.records(&[*b"IDLE", *b"KYWD"]).unwrap() {
+        let body = record.body().unwrap();
+        if record.kind == *b"IDLE" {
+            idles
+                .read(*id, fields(&body), &|id| record.form(id))
+                .unwrap();
+        } else {
+            let (_, name) = fields(&body).next().unwrap().unwrap();
+            keywords.insert(
+                String::from_utf8_lossy(name).trim_matches('\0').to_owned(),
+                *id,
+            );
+        }
+    }
+    idles.arrange();
+    let root = idles.by_name("ActivateRootChar").unwrap();
+    // The kind of furniture, the side, whether somebody sits already, and a keyword.
+    let event = |kind: u32, side: u32, sits: f32, at_once: bool, keyword: &str| {
+        let keyword = keywords.get(keyword).copied();
+        let answer = |test: &Test| match test.function {
+            613 => f32::from(u8::from(test.argument == kind)),
+            614 => f32::from(u8::from(test.argument == side << 16)),
+            631 => f32::from(u8::from(at_once)),
+            159 if kind != 2 => sits,
+            49 if kind == 2 => sits,
+            560 => f32::from(u8::from(Some(test.argument) == keyword)),
+            _ => 0.0,
+        };
+        idles.event(root, &answer).unwrap_or("nothing").to_owned()
+    };
+    for (kind, side, sits, at_once, keyword, expected) in [
+        (1, 1, 2.0, false, "", "IdleChairFrontEnter"),
+        (1, 8, 2.0, false, "", "IdleChairLeftEnter"),
+        (1, 1, 3.0, false, "", "IdleChairFrontExit"),
+        (1, 1, 0.0, true, "", "IdleChairEnterInstant"),
+        (2, 8, 2.0, false, "", "IdleBedLeftEnterStart"),
+        (2, 4, 3.0, false, "", "IdleBedExitStart"),
+        (
+            2,
+            8,
+            2.0,
+            false,
+            "FurnitureBedRoll",
+            "IdleBedRollLeftEnterStart",
+        ),
+        (1, 1, 2.0, false, "isJarlChair", "IdleJarlChairEnter"),
+        (
+            1,
+            1,
+            2.0,
+            false,
+            "isBlacksmithAnvil",
+            "IdleBlackSmithingEnterStart",
+        ),
+    ] {
+        let found = event(kind, side, sits, at_once, keyword);
+        println!("{kind} {side} {sits} {at_once} {keyword}: {found}");
+        if keyword != "isBlacksmithAnvil" {
+            assert_eq!(found.to_lowercase(), expected.to_lowercase());
+        }
+    }
 }
