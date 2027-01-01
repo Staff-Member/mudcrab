@@ -86,6 +86,8 @@ impl Plugin for DoorCrossingPlugin {
         app.init_resource::<DoorCrossing>()
             .init_resource::<CameraSpace>()
             .add_message::<TeleportPlayer>()
+            // A locked door says what it needs.
+            .add_message::<crate::objectives::ObjectiveNotice>()
             .init_resource::<DoorTarget>()
             .add_systems(Startup, spawn_fade_overlay)
             // After the streaming chain in `Update`, so the pending counts are this frame's.
