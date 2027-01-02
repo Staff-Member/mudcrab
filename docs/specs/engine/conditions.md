@@ -53,7 +53,7 @@ rules has been compared with the running game.
 | Undead | The keyword `ActorTypeUndead`. The player never is |
 | Magic effect, its keyword, spell that works on an actor | The abilities of the actor, of its race and of its perks, because no spell is cast yet |
 | Current package, and what it allows or offers | None, because the engine runs no packages yet |
-| Guard | The class of the actor (`CNAM`) through its templates: bit 0 of the last byte of `CLAS/DATA` |
+| Guard | The faction `IsGuardFaction` (00086EEE) among those of the actor, also through its templates |
 | Item in a hand, equipped spell or shout | None, because the engine puts nothing into a hand yet |
 | Equipped item | "No", also for clothes that the actor does not have |
 | Kind of the used furniture | "No" for an actor that does not sit |
@@ -96,9 +96,9 @@ the page of the race (24677) calls them the keywords of all its actors, and the 
 `GetIsCreature` (23364) uses `HasKeyword` for a keyword of this kind. The records agree: conditions ask
 actors for keywords that only races have.
 
-The meaning of the bit for guards comes from the records. Four classes have it, and those are the ones
-whose editor id starts with `Guard`. Two other classes say in their name that they are no guards, and
-they do not have it.
+Who is a guard comes from the records. The default objects name `IsGuardFaction` as the faction of
+guards (`GFAC`), and its own name says that it "makes an actor a guard". A bit in `CLAS/DATA` looks like
+another answer, but the guards of the cities have the class of a soldier, which does not have it.
 
 `GameDaysPassed` starts at the whole number in its record. The fraction is the time of the day, as the
 wiki says for the same number in scripts (GetCurrentGameTime - Utility, 25107).

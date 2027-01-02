@@ -6,10 +6,10 @@ use color_eyre::eyre::{Result, eyre};
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use game_files::files::{GameFiles, interface_key};
 use std::sync::Arc;
-use ui::{InterfacePlugin, Library, Rows, Screen, ShowsInterface, movie::raster::view};
+use ui::{InterfacePlugin, Layer, Library, Rows, Screen, ShowsInterface, movie::raster::view};
 
 /// The movies that the engine opens so far. What they need themselves comes with them.
-const MOVIES: [&str; 12] = [
+const MOVIES: [&str; 13] = [
     HUD,
     CONVERSATION,
     INVENTORY,
@@ -20,6 +20,7 @@ const MOVIES: [&str; 12] = [
     SKILLS_MENU,
     JOURNAL,
     WAIT,
+    MESSAGE,
     LOADING,
     START,
 ];
@@ -33,6 +34,7 @@ pub const LEVEL_UP: &str = "levelupmenu.swf";
 pub const SKILLS_MENU: &str = "statsmenu.swf";
 pub const JOURNAL: &str = "quest_journal.swf";
 pub const WAIT: &str = "sleepwaitmenu.swf";
+pub const MESSAGE: &str = "messagebox.swf";
 pub const LOADING: &str = "loadingmenu.swf";
 pub const START: &str = "startmenu.swf";
 
@@ -64,6 +66,15 @@ impl Pointer<'_, '_> {
 
     /// The row of a list that the player has just clicked on.
     pub fn clicked(&self, movie: &str, rows: &Rows) -> Option<usize> {
+        self.clicked_on(movie, |layer, at| rows.at(layer, at))
+    }
+
+    /// What `find` finds at the place on the stage that the player has just clicked on.
+    pub fn clicked_on(
+        &self,
+        movie: &str,
+        find: impl FnOnce(&Layer, [f32; 2]) -> Option<usize>,
+    ) -> Option<usize> {
         if !self.clicks() {
             return None;
         }
@@ -72,7 +83,7 @@ impl Pointer<'_, '_> {
         let cursor = window.physical_cursor_position()?;
         let size = window.physical_size().to_array().map(|side| side as usize);
         let stage = view(layer.player().movie().stage, size).back()?;
-        rows.at(layer, stage.apply(cursor.to_array()))
+        find(layer, stage.apply(cursor.to_array()))
     }
 }
 

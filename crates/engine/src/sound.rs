@@ -30,7 +30,7 @@ use std::{
     hash::{BuildHasher, Hasher, RandomState},
     sync::Arc,
 };
-pub use voices::{Says, Sentence};
+pub use voices::{Says, Sentence, Spoke};
 
 /// Sounds at once, and the same sound at once.
 const MOST: usize = 64;
@@ -65,6 +65,14 @@ impl Hear {
             sound,
             at: None,
             loudness: 1.0,
+        }
+    }
+
+    /// A sound in full at a place in the world.
+    pub fn from(sound: u32, place: Vec3) -> Self {
+        Self {
+            at: Some(place),
+            ..Self::near(sound)
         }
     }
 }
@@ -219,6 +227,7 @@ impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Hear>()
             .add_message::<HearNamed>()
+            .add_message::<Spoke>()
             .add_message::<Says>();
         let config = app.world().resource::<EngineConfig>();
         // Pictures, measurements and runs that nobody sees are silent.

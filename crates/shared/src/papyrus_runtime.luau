@@ -714,6 +714,31 @@ function Runtime:wait(seconds)
     return nil
 end
 
+-- Starts a movement and suspends the calling script thread until the thing says the word. A word
+-- that never comes must not hold the script for ever.
+function Runtime:play_and_wait(target, event, word)
+    local started = self.natives["objectreference::playanimation"](target, event)
+    if not coroutine.isyieldable() or self.movement_is_over == nil then return started end
+    local latest = self.clock + 30
+    while self.clock < latest and not self.movement_is_over(target, word) do
+        coroutine.yield({ wait = 0 })
+    end
+    return started
+end
+
+-- Shows a message. A window suspends the calling script thread until the player answers; other
+-- messages have no answer.
+function Runtime:show_message(target, ...)
+    if self.begin_message == nil then return -1 end
+    local question = self.begin_message(target, ...)
+    if question == nil or not coroutine.isyieldable() then return -1 end
+    while true do
+        local answer = self.message_answer(question)
+        if answer ~= nil then return answer end
+        coroutine.yield({ wait = 0 })
+    end
+end
+
 -- Utility.WaitGameTime suspends the calling script thread for hours of the game.
 function Runtime:wait_game_time(hours)
     if not coroutine.isyieldable() then
@@ -769,6 +794,12 @@ function Runtime:register_builtin_natives()
     self:register_native("Utility", "Wait", function(_, seconds) return runtime:wait(seconds) end)
     self:register_native("Utility", "WaitMenuMode", function(_, seconds) return runtime:wait(seconds) end)
     self:register_native("Utility", "WaitGameTime", function(_, hours) return runtime:wait_game_time(hours) end)
+    self:register_native("ObjectReference", "PlayAnimationAndWait", function(target, event, word)
+        return runtime:play_and_wait(target, event, word)
+    end)
+    self:register_native("Message", "Show", function(target, ...)
+        return runtime:show_message(target, ...)
+    end)
     -- Form, Alias and ActiveMagicEffect each declare their own update natives.
     for _, class_name in ipairs({ "Form", "Alias", "ActiveMagicEffect" }) do
         self:register_native(class_name, "RegisterForUpdate", function(target, interval)

@@ -353,6 +353,11 @@ impl Player {
         self.waiting.push(event);
     }
 
+    /// Whether an event waits for the next update.
+    pub fn has_news(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
     /// The name of the state that a machine is in, for tests and tools.
     pub fn state<'a>(&self, rules: &'a Rules, machine: &str) -> Option<&'a str> {
         self.machines.iter().find_map(|(id, active)| {

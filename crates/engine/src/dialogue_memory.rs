@@ -33,6 +33,19 @@ impl DialogueMemory {
         self.said.insert((speaker, line), Said { hours });
     }
 
+    /// Takes over what one actor said, and leaves the others as they are.
+    pub fn take_from(&mut self, other: &Self, speaker: u32) {
+        let said = other
+            .said
+            .iter()
+            .filter(|((actor, _), _)| *actor == speaker);
+        self.said.extend(said.map(|(line, when)| (*line, *when)));
+        match other.exclusive.get(&speaker) {
+            Some(branch) => drop(self.exclusive.insert(speaker, *branch)),
+            None => drop(self.exclusive.remove(&speaker)),
+        }
+    }
+
     /// When the actor said the line for the last time.
     pub fn last_said(&self, speaker: u32, line: u32) -> Option<Said> {
         self.said.get(&(speaker, line)).copied()

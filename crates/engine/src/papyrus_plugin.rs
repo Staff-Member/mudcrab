@@ -6,7 +6,7 @@
 //! (Disable, Enable, ...) are applied to the scene each frame. Script time advances with
 //! the frame clock.
 //!
-//! Not in this slice: trigger volumes (`OnTriggerEnter`), combat and death events, an
+//! Not in this slice: combat and death events, an
 //! animation graph for `PlayAnimation`, and placing a reference that was never spawned.
 //! Each gap logs when a script reaches it.
 //!
@@ -15,6 +15,7 @@
 //! scripted reference whose model the ray hits (retail shows an activation prompt only for
 //! activatable references). `docs/specs/engine/papyrus-host.md` lists the rest.
 
+use crate::sound::Hear;
 use crate::sun::GameClock;
 use crate::{
     color_pipeline::SceneGradeSource,
@@ -24,10 +25,11 @@ use crate::{
         DOOR_BLOCKER_SLACK, DOOR_REACH, DoorCrossing, no_door_crossing, ray_hits_door,
     },
     line_scripts::LineSaid,
+    messages::{Answer, Question},
     objectives::ObjectiveNotice,
     papyrus_host::{
-        Effect, HostConfig, PLAYER_REFERENCE, PackedForms, PapyrusHost, SLICE_SCRIPTS,
-        SavedScripts, WorldState,
+        Effect, HostConfig, OrdersChanged, PLAYER_REFERENCE, PackedForms, PapyrusHost,
+        SLICE_SCRIPTS, SavedScripts, SceneLine, SceneLineOver, WorldState,
     },
     physics::{CursorCapture, PlayerBody},
     saving::AppSavingExt,
@@ -39,6 +41,9 @@ use bevy_rapier3d::prelude::{Collider, ColliderDisabled, ReadRapierContext};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+
+mod movements;
+mod triggers;
 
 /// Marks a spawned reference that has at least one script attached.
 #[derive(Component, Debug)]
@@ -110,7 +115,9 @@ impl Plugin for PapyrusScriptsPlugin {
                 return;
             }
         };
-        let host_config = HostConfig::new(scripts).allow_only(SLICE_SCRIPTS);
+        let host_config = HostConfig::new(scripts)
+            .allow_only(SLICE_SCRIPTS)
+            .and_known();
         let host = match PapyrusHost::new(host_config, Rc::new(forms)) {
             Ok(host) => host,
             Err(error) => {
@@ -120,8 +127,7 @@ impl Plugin for PapyrusScriptsPlugin {
         };
         info!(
             target: "papyrus",
-            "scripts on: attaching {} to the references that carry them",
-            SLICE_SCRIPTS.join(", ")
+            "scripts on: those run that only need what the engine has"
         );
         install(app, host);
     }
@@ -133,6 +139,14 @@ pub fn install(app: &mut App, host: PapyrusHost) {
     app.insert_non_send(PapyrusHostResource(host))
         .try_add_saved("scripts", take_scripts, put_scripts)
         .init_resource::<ReferenceEntities>()
+        .add_observer(triggers::forget)
+        .add_message::<Hear>()
+        .add_message::<movements::Move>()
+        .add_message::<Question>()
+        .add_message::<OrdersChanged>()
+        .add_message::<SceneLine>()
+        .add_message::<SceneLineOver>()
+        .add_message::<Answer>()
         .add_message::<crate::conditions::StoryDispatch>()
         .add_message::<crate::conditions::StoryEvent>()
         .add_message::<LineSaid>()
@@ -154,12 +168,18 @@ pub fn install(app: &mut App, host: PapyrusHost) {
                 note_items,
                 // What scripts change after this is newer.
                 note_crimes,
+                note_perks,
+                note_answers,
                 begin_script_frame,
                 dispatch_story,
                 attach_scripts,
+                triggers::watch,
                 activate_scripted_reference,
+                movements::answer,
                 tick_scripts,
+                play_scenes,
                 apply_effects,
+                movements::tell,
                 // The next question of a conversation counts what its last line gave.
                 follow_scripts
                     .run_if(resource_exists::<Things>.and_then(resource_exists::<Holders>)),
@@ -203,6 +223,32 @@ fn note_crimes(
     }
     if holders.is_changed() {
         host.0.world().crimes.clone_from(&holders.crimes);
+    }
+}
+
+/// Gives the scripts what the player answered.
+fn note_answers(host: NonSend<PapyrusHostResource>, mut answers: MessageReader<Answer>) {
+    for Answer { number, button } in answers.read() {
+        host.0.world().answers.insert(*number, *button);
+    }
+}
+
+/// Lets the scenes go on.
+fn play_scenes(
+    host: NonSend<PapyrusHostResource>,
+    time: Res<Time>,
+    mut over: MessageReader<SceneLineOver>,
+) {
+    for over in over.read() {
+        host.0.world().line_is_over(*over);
+    }
+    host.0.play_scenes(time.delta_secs());
+}
+
+/// Tells the scripts which perks the player has.
+fn note_perks(host: NonSend<PapyrusHostResource>, perks: Option<Res<crate::things::Perks>>) {
+    if let Some(perks) = perks.filter(|perks| perks.is_changed()) {
+        host.0.world().perks.clone_from(&perks);
     }
 }
 
@@ -264,13 +310,14 @@ fn attach_scripts(
             if !world.disabled.contains(&form.0) {
                 world.enabled.insert(form.0);
             }
+            world.places.insert(form.0, None);
         }
         let report = host.0.attach_reference(form.0);
         for (script, reason) in &report.skipped {
             warn!(target: "papyrus", "{:08X}: script {script} skipped: {reason}", form.0);
         }
         if !report.attached.is_empty() {
-            info!(
+            debug!(
                 target: "papyrus",
                 "attached {} to {:08X}",
                 report.attached.join(", "),
@@ -279,6 +326,9 @@ fn attach_scripts(
         }
         if !report.attached.is_empty() || host.0.is_attached(form.0) {
             commands.entity(entity).insert(ScriptedReference);
+            if let Some(room) = host.0.room(form.0) {
+                commands.entity(entity).insert(triggers::Trigger(room));
+            }
         }
         // A reference that spawns again after its cell reloaded keeps what scripts did to it.
         if host.0.world().disabled.contains(&form.0) {
@@ -412,8 +462,8 @@ fn apply_effects(
     entities: Res<ReferenceEntities>,
     live: Query<(), With<FormId>>,
     children: Query<&Children>,
-    colliders: Query<(), With<Collider>>,
-    disabled_colliders: Query<(), With<ColliderDisabled>>,
+    (colliders, disabled_colliders): (Query<(), With<Collider>>, Query<(), With<ColliderDisabled>>),
+    places: Query<&GlobalTransform>,
     mut commands: Commands,
 ) {
     for effect in host.0.drain_effects() {
@@ -457,10 +507,21 @@ fn apply_effects(
                 target: "papyrus",
                 "lock state of {reference:08X} is now {locked}; the engine has no lock system yet"
             ),
-            Effect::PlayAnimation { reference, event } => debug!(
-                target: "papyrus",
-                "animation {event} on {reference:08X} not played: no animation graph yet"
-            ),
+            Effect::OrdersChanged => {
+                commands.write_message(OrdersChanged);
+            }
+            Effect::SceneLine(line) => {
+                commands.write_message(line);
+            }
+            Effect::Notice(words) => {
+                commands.write_message(ObjectiveNotice::words(words));
+            }
+            Effect::Asks(question) => {
+                commands.write_message(question);
+            }
+            Effect::PlayAnimation { reference, event } => {
+                commands.write_message(movements::Move { reference, event });
+            }
             Effect::Objective {
                 quest,
                 number,
@@ -482,6 +543,17 @@ fn apply_effects(
             }
             Effect::Justice(justice) => {
                 commands.write_message(justice);
+            }
+            Effect::Sound { sound, at } => {
+                // silent-ok: what is not loaded is too far away to be heard.
+                let place = resident(at).and_then(|entity| places.get(entity).ok());
+                let heard = match place {
+                    Some(place) => Some(Hear::from(sound, place.translation())),
+                    None => (at == PLAYER_REFERENCE).then(|| Hear::near(sound)),
+                };
+                commands.queue(move |world: &mut World| {
+                    world.write_message_batch(heard);
+                });
             }
             Effect::AddToMap { reference } => debug!(
                 target: "papyrus",

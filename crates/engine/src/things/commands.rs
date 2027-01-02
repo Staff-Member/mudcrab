@@ -21,6 +21,12 @@ pub(super) fn register(app: &mut App) {
         "AdvSkill <skill> <amount>",
         "let the player use a skill",
         advance_skill,
+    ))
+    .add_console_command(ConsoleCommand::new(
+        "SetCrimeGold",
+        "SetCrimeGold <amount> <faction ID in hexadecimal>",
+        "set the bounty for crimes without violence",
+        set_crime_gold,
     ));
 }
 
@@ -39,6 +45,18 @@ fn add_item(world: &mut World, args: &[&str]) -> Result<String, String> {
     let moved = ItemsMoved::between(None, Some(PLAYER_REFERENCE), form, count);
     world.write_message(PlayerMoved(moved));
     Ok(format!("{name} ({count})"))
+}
+
+fn set_crime_gold(world: &mut World, args: &[&str]) -> Result<String, String> {
+    let [gold, law] = args else {
+        return Err("usage: SetCrimeGold <amount> <faction ID>".into());
+    };
+    let gold = gold.parse::<u32>();
+    let gold = gold.map_err(|error| format!("the amount: {error}"))?;
+    let law = u32::from_str_radix(law, 16).map_err(|error| format!("{law}: {error}"))?;
+    let mut holders = world.get_resource_mut::<Holders>().ok_or(UNREAD)?;
+    holders.crimes.set(law, false, |_| gold);
+    Ok(format!("{law:08X} wants {gold} gold"))
 }
 
 fn advance_skill(world: &mut World, args: &[&str]) -> Result<String, String> {

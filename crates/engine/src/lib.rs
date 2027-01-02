@@ -59,6 +59,7 @@ pub mod loading;
 pub mod main_menu;
 mod matched_route;
 pub mod mesh_preparation_retry;
+pub mod messages;
 pub mod metrics;
 #[cfg(test)]
 mod movement_speed_guard_tests;

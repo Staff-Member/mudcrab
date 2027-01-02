@@ -10,8 +10,10 @@
 mod bypass;
 mod doors;
 mod hunt;
+mod orders;
 mod planner;
 mod seats;
+mod staged;
 
 use crate::{
     actor_behavior::{Behaving, Lives},
@@ -19,6 +21,7 @@ use crate::{
     conditions::Moment,
     config::EngineConfig,
     movement_speeds::ActorMovementSpeeds,
+    papyrus_host::{OrdersChanged, SceneLineOver},
     streaming::{
         ActiveSpace, CellsArrive, PendingAssetProfile, RenderOrigin, creation_rotation_to_bevy,
         creation_to_bevy,
@@ -87,6 +90,8 @@ pub struct Routines {
     tells: Receiver<Tell>,
     table: Option<Arc<Table>>,
     waits: bool,
+    /// Somebody's orders changed after the last question.
+    hurries: bool,
     /// Real seconds until the next look at the clock.
     next_look: f32,
     /// The player is in a building, whose places do not move with the player.
@@ -142,7 +147,20 @@ struct Sliding {
 
 /// Is in a seat, or about to be.
 #[derive(Component)]
-struct Seated(Use);
+pub struct Seated(Use);
+
+/// How somebody rests.
+#[derive(bevy::ecs::query::QueryData)]
+pub struct Rest {
+    seated: Option<&'static Seated>,
+}
+
+impl RestItem<'_, '_> {
+    /// Whether they are in a bed, or about to be.
+    pub fn is_in_bed(&self) -> bool {
+        self.seated.is_some_and(|seated| seated.0.is_bed)
+    }
+}
 
 /// An event that the animation rules of the actor do not know yet.
 #[derive(Component)]
@@ -181,15 +199,19 @@ impl Plugin for RoutinesPlugin {
             tells,
             table: None,
             waits: false,
+            hurries: false,
             next_look: 0.0,
             inside: false,
             is_new: false,
             ended: false,
             walks,
         })
+        .add_message::<OrdersChanged>()
+        .add_message::<SceneLineOver>()
         .add_systems(
             Update,
             (
+                staged::hurry,
                 look_at_the_clock,
                 hunt::begin,
                 hear,
@@ -199,6 +221,7 @@ impl Plugin for RoutinesPlugin {
                     .chain()
                     .run_if(move || walks),
                 tell,
+                staged::report,
             )
                 .chain()
                 .in_set(RoutineSet)
@@ -359,6 +382,7 @@ fn look_at_the_clock(world: &mut World) {
     };
     // Without the thread there is no answer, and nobody is asked again.
     routines.waits = true;
+    routines.hurries = false;
     if routines.asks.send(ask).is_err() {
         routines.ended = true;
     }
@@ -394,7 +418,8 @@ fn hear(
                 routines.is_new = true;
                 arrivals.write_batch(routines.arrivals());
                 routines.waits = false;
-                routines.next_look = LOOK;
+                let hurries = std::mem::take(&mut routines.hurries);
+                routines.next_look = if hurries { 0.0 } else { LOOK };
             }
             Ok(Tell::Way {
                 actor,
@@ -865,6 +890,7 @@ mod tests {
             at_once: "AtOnce".into(),
             enter: "Enter".into(),
             leave: "FrontExit".into(),
+            is_bed: false,
         }
     }
 
@@ -878,6 +904,7 @@ mod tests {
             tells,
             table: None,
             waits: false,
+            hurries: false,
             next_look: 0.0,
             inside: true,
             is_new: false,
@@ -1285,6 +1312,7 @@ mod tests {
             tells: unbounded().1,
             table: Some(Arc::new(table)),
             waits: false,
+            hurries: false,
             next_look: 0.0,
             inside: false,
             is_new: true,

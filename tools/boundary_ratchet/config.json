@@ -360,7 +360,7 @@
     "quests": {
       "layer": 2,
       "owner": "quests",
-      "modules": ["journal", "main_menu", "objectives", "quests", "waiting"],
+      "modules": ["journal", "main_menu", "messages", "objectives", "quests", "waiting"],
       "paths": ["crates/engine/src/objectives.rs", "crates/engine/src/quests.rs"],
       "api": [],
       "enforce_api": false,

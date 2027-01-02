@@ -22426,13 +22426,13 @@
           "path": "crates/converter/src/collision.rs"
         },
         {
-          "anchor": "//! Not in this slice: trigger volumes (`OnTriggerEnter`), combat and death events, an",
-          "path": "crates/engine/src/papyrus_plugin.rs"
+          "anchor": "//! A trigger is a reference with a room (`XPRM`) and a script. It has no model.",
+          "path": "crates/engine/src/papyrus_plugin/triggers.rs"
         }
       ],
       "issue": "#1055",
       "owner": "Mudcrab maintainers",
-      "reason": "Converter rejects layer 12 as non-physical so triggers do not block movement; missing: trigger volume overlap detection and OnTriggerEnter script dispatch."
+      "reason": "Converter rejects layer 12 as non-physical so triggers do not block movement; people who walk into the room of a trigger reference (XPRM) send OnTriggerEnter and OnTriggerLeave; missing: trigger shapes of models, and things that fall or fly into a trigger."
     },
     "NIF.SkyrimLayer.skyl_trigger_fallingtrap": {
       "disposition": "system-not-implemented",

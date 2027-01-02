@@ -4,8 +4,10 @@
 //! The game's own models say how ([`game_files::motion::own`]). Each model is read when it is seen
 //! for the first time. What is far away or not in the picture stands still, as nobody sees it.
 //!
-//! STAND-IN(#1321): models with a behaviour file, such as traps and gates, do not move. Neither do
-//! brightness and clearness change, and the shape in which a moving thing is solid stays.
+//! Levers, gates and traps have rules of their own ([`contraptions`]).
+//!
+//! STAND-IN(#1321): brightness and clearness do not change, and the shape in which a banner or a
+//! wheel is solid stays. A saved game does not know how far a gate was open.
 
 use crate::{
     config::EngineConfig,
@@ -27,6 +29,8 @@ use game_files::{
     motion::{Motion, Own, Part, Pose, Shift, own},
 };
 use std::sync::Arc;
+
+mod contraptions;
 
 /// Things farther away than this stand still.
 const SEEN: f32 = 8_000.0;
@@ -118,6 +122,16 @@ impl Plugin for MovingPlugin {
         };
         app.insert_resource(models)
             .add_observer(appears)
+            .add_systems(
+                Update,
+                (
+                    contraptions::make_solid,
+                    contraptions::carry,
+                    contraptions::sound,
+                )
+                    .chain()
+                    .after(crate::actor_behavior::BonesPlaced),
+            )
             .add_systems(
                 Update,
                 (
@@ -283,6 +297,10 @@ impl Below<'_, '_> {
                 is_open: false,
                 moves: None,
             });
+        }
+        if let Some(project) = &own.project {
+            let moves = crate::actor_behavior::Contraption(project.clone());
+            commands.entity(thing).try_insert(moves);
         }
         if !tool.is_empty() {
             commands.entity(thing).try_insert(Tool {

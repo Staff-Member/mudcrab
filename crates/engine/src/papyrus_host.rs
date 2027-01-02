@@ -17,7 +17,9 @@ use crate::conditions::{
     StoryDispatch, StoryEvent, StoryHistory, StoryMember, StorySchedule, actor_value_number,
     is_clock, load_lists, open_records, single,
 };
-use crate::line_scripts::{LineScript, StageFunction, stage_functions};
+use crate::line_scripts::{
+    LineScript, SceneFunction, StageFunction, scene_functions, stage_functions,
+};
 use crate::objectives::{ObjectiveChange, ObjectiveText};
 use crate::papyrus_runtime::{
     self as runtime, DEFAULT_CALL_BUDGET, DEFAULT_FRAME_BUDGET, DEFAULT_MEMORY_LIMIT,
@@ -60,8 +62,14 @@ const VMAD_NO_ALIAS: u16 = u16::MAX;
 /// Any other type that derives from `Alias` is a script with its own property values.
 const BASE_ALIAS_TYPES: [&str; 3] = ["alias", "referencealias", "locationalias"];
 
+mod commands;
+mod known;
+mod messages;
 mod saved;
+mod scenes;
+pub use scenes::{OrdersChanged, SceneLine, SceneLineOver};
 
+pub use commands::Room;
 pub use saved::SavedScripts;
 
 /// `VMAD.Property.Flags` as the converter writes them to `script_properties.status`
@@ -73,9 +81,9 @@ const VMAD_STATUS_REMOVED: i64 = 3;
 /// The form id of the player reference.
 pub const PLAYER_REFERENCE: u32 = 0x14;
 
-/// Scripts the engine attaches by default. Each is exercised by a headless test in this
-/// module and only calls natives the host binds. Every other converted script stays
-/// detached until its natives exist, so a script cannot reach an unbound native in play.
+/// Scripts that run although the engine lacks a part of what they do. Each is exercised by a
+/// headless test in this module. Every other one runs when the host binds all natives that it
+/// calls, so a script cannot reach an unbound native in play.
 pub const SLICE_SCRIPTS: &[&str] = &[
     "defaultDisableSelfOnActivate",
     "defaultUnlockOnLoad",
@@ -102,6 +110,19 @@ pub enum Effect {
     },
     AddToMap {
         reference: u32,
+    },
+    /// People look again at what they have to do.
+    OrdersChanged,
+    /// Somebody speaks in a scene.
+    SceneLine(SceneLine),
+    /// Words on the screen for a moment.
+    Notice(String),
+    /// A window that waits for the player.
+    Asks(crate::messages::Question),
+    /// A sound at a reference.
+    Sound {
+        sound: u32,
+        at: u32,
     },
     /// An objective that is on the screen, or comes there, changed.
     Objective {
@@ -202,6 +223,34 @@ pub struct WorldState {
     story_history: StoryHistory,
     last_location: Option<Option<u32>>,
     pub map_markers: BTreeSet<u32>,
+    /// What does nothing by itself when it is used.
+    pub blocked: HashSet<u32>,
+    /// What a script used, and for whom. Its scripts hear of it in the next frame.
+    #[serde(skip)]
+    used: Vec<(u32, u32)>,
+    /// Who stands in each trigger.
+    #[serde(skip)]
+    inside: HashMap<u32, BTreeSet<u32>>,
+    /// The scenes that play.
+    #[serde(skip)]
+    scenes: BTreeMap<u32, scenes::Playing>,
+    /// How many scenes began, to tell one run from the next.
+    #[serde(skip)]
+    scene_runs: u32,
+    /// How many windows were shown, and the answers that no script has taken yet.
+    #[serde(skip)]
+    questions: u32,
+    #[serde(skip)]
+    pub answers: HashMap<u32, i32>,
+    /// The perks that the player took.
+    #[serde(skip)]
+    pub perks: crate::things::Perks,
+    /// The movements that scripts wait for, by reference and by the word at their end.
+    #[serde(skip)]
+    pub awaited: HashMap<(u32, String), commands::Awaited>,
+    /// The references that are loaded. Those that move have their place in game units.
+    #[serde(skip)]
+    pub places: HashMap<u32, Option<[f32; 3]>>,
     /// References and quests whose scripts were attached. Their variables can have changed.
     attached: HashSet<u32>,
     /// The numbers in the variables of attached scripts, by form and lowercase name. There is one
@@ -516,6 +565,71 @@ pub trait FormSource {
     fn record_type(&self, form_id: u32) -> Option<String>;
     /// The reference this one links to under `keyword` (`None` = the unkeyed link).
     fn linked_ref(&self, reference: u32, keyword: Option<u32>) -> Option<u32>;
+    /// The room that a reference fills when it is a trigger.
+    fn room(&self, _reference: u32) -> Option<Room> {
+        None
+    }
+    /// Where a reference was placed, and in which cell.
+    fn place(&self, _reference: u32) -> Option<[f32; 3]> {
+        None
+    }
+    fn cell(&self, _reference: u32) -> Option<u32> {
+        None
+    }
+    /// The actor or the faction that a reference belongs to.
+    fn owner(&self, _reference: u32) -> Option<u32> {
+        None
+    }
+    fn scene(&self, _scene: u32) -> Option<std::sync::Arc<scene_rules::record::Scene>> {
+        None
+    }
+    /// The scenes of a quest.
+    fn scenes_of(&self, _quest: u32) -> Vec<u32> {
+        Vec::new()
+    }
+    /// Whether the conditions at a place of a scene hold.
+    fn scene_holds(
+        &self,
+        _world: &WorldState,
+        _id: u32,
+        _scene: &scene_rules::record::Scene,
+        _place: &scene_rules::record::Place,
+    ) -> bool {
+        false
+    }
+    /// What runs in a scene, and when.
+    fn scene_functions(&self, _scene: u32) -> Vec<SceneFunction> {
+        Vec::new()
+    }
+    /// The words of a message, with numbers from a script.
+    fn message(
+        &self,
+        _world: &WorldState,
+        _message: u32,
+        _numbers: &[f64],
+    ) -> Option<messages::Words> {
+        None
+    }
+    /// Whether an actor has a perk by its own record.
+    fn has_perk(&self, _reference: u32, _perk: u32) -> bool {
+        false
+    }
+    /// The location in which a reference was placed.
+    fn placed_location(&self, _reference: u32) -> Option<u32> {
+        None
+    }
+    /// What kind of weather this is, as `Weather.GetClassification` counts.
+    fn weather_kind(&self, _weather: u32) -> Option<i32> {
+        None
+    }
+    /// The race of an actor reference.
+    fn race(&self, _reference: u32) -> Option<u32> {
+        None
+    }
+    /// What a list holds.
+    fn list(&self, _list: u32) -> Vec<u32> {
+        Vec::new()
+    }
     /// Whether the reference starts enabled. Enable-parent chains are not followed here.
     fn initially_enabled(&self, reference: u32) -> bool;
     /// How a quest starts. `None` when the form is no quest or the source has no records.
@@ -632,6 +746,8 @@ pub struct HostConfig {
     pub scripts_dir: PathBuf,
     /// When set, only these scripts (case-insensitive) attach to references.
     pub allowed: Option<HashSet<String>>,
+    /// Attach those as well that only need what the engine has.
+    pub allow_known: bool,
     pub memory_limit: usize,
     pub call_budget: u64,
     /// Interrupts all entries in one frame may use together; see [`ExecutionBudget`].
@@ -645,6 +761,7 @@ impl HostConfig {
         Self {
             scripts_dir: scripts_dir.into(),
             allowed: None,
+            allow_known: false,
             memory_limit: DEFAULT_MEMORY_LIMIT,
             call_budget: DEFAULT_CALL_BUDGET,
             frame_budget: DEFAULT_FRAME_BUDGET,
@@ -654,6 +771,12 @@ impl HostConfig {
 
     pub fn allow_only(mut self, scripts: &[&str]) -> Self {
         self.allowed = Some(scripts.iter().map(|name| name.to_lowercase()).collect());
+        self
+    }
+
+    /// Attach those scripts as well that only need what the engine has.
+    pub fn and_known(mut self) -> Self {
+        self.allow_known = true;
         self
     }
 }
@@ -676,6 +799,7 @@ pub struct PapyrusHost {
     forms: Rc<dyn FormSource>,
     log: Rc<RefCell<Vec<LogLine>>>,
     allowed: Option<Rc<HashSet<String>>>,
+    known: Option<Rc<known::Known>>,
     /// How many stages are running their functions, one inside the other.
     depth: Rc<Cell<u32>>,
 }
@@ -691,6 +815,7 @@ struct HostParts {
     forms: Rc<dyn FormSource>,
     log: Rc<RefCell<Vec<LogLine>>>,
     allowed: Option<Rc<HashSet<String>>>,
+    known: Option<Rc<known::Known>>,
     depth: Rc<Cell<u32>>,
 }
 
@@ -705,6 +830,7 @@ impl HostParts {
             forms: parts.forms,
             log: parts.log,
             allowed: parts.allowed,
+            known: parts.known,
             depth: parts.depth,
         }
     }
@@ -783,12 +909,13 @@ impl PapyrusHost {
         })?;
         runtime_table.set("loader", loader)?;
 
-        let parts = HostParts {
+        let mut parts = HostParts {
             budget,
             world,
             forms,
             log,
             allowed: config.allowed.map(Rc::new),
+            known: None,
             depth: Rc::default(),
         };
         let hook = parts.clone();
@@ -797,6 +924,21 @@ impl PapyrusHost {
         })?;
         runtime_table.set("attach_scripts", attach)?;
         bind_natives(&lua, &runtime_table, &parts)?;
+        commands::bind(&lua, &runtime_table, &parts)?;
+        messages::bind(&lua, &runtime_table, &parts)?;
+        scenes::bind(&lua, &runtime_table, &parts)?;
+        if config.allow_known {
+            let natives: Table = runtime_table.get("natives")?;
+            let mut answered = HashSet::new();
+            for pair in natives.pairs::<String, Value>() {
+                let (name, _) = pair?;
+                let name = name
+                    .rsplit_once("::")
+                    .map_or(name.as_str(), |(_, name)| name);
+                answered.insert(name.to_owned());
+            }
+            parts.known = Some(Rc::new(known::Known::new(config.scripts_dir, &answered)));
+        }
         Ok(parts.host(&lua, runtime_table))
     }
 
@@ -899,9 +1041,46 @@ impl PapyrusHost {
     }
 
     fn allowed(&self, script_name: &str) -> bool {
-        self.allowed
-            .as_ref()
-            .is_none_or(|set| set.contains(&script_name.to_lowercase()))
+        let Some(allowed) = &self.allowed else {
+            return true;
+        };
+        if allowed.contains(&script_name.to_lowercase()) {
+            return true;
+        }
+        let Some(known) = &self.known else {
+            return false;
+        };
+        let missing = known.missing(script_name);
+        if !missing.is_empty() {
+            self.note_once(
+                "info",
+                format!("script {script_name} waits for {}", missing.join(", ")),
+            );
+        }
+        missing.is_empty()
+    }
+
+    /// The room of a reference that is a trigger.
+    pub fn room(&self, reference: u32) -> Option<Room> {
+        self.forms.room(reference)
+    }
+
+    /// Tells a trigger who stands in it now.
+    pub fn stand_in(&self, trigger: u32, now: BTreeSet<u32>) {
+        let (came, left) = self.world().stand_in(trigger, now);
+        for (event, who) in [("OnTriggerEnter", came), ("OnTriggerLeave", left)] {
+            for who in who {
+                self.send_to_form(trigger, event, &[EventArg::Reference(who)]);
+            }
+        }
+    }
+
+    /// What scripts used in the frame before.
+    fn pass_uses(&self) {
+        let used = std::mem::take(&mut self.world().used);
+        for (reference, activator) in used {
+            self.activate(reference, activator);
+        }
     }
 
     /// Attach the scripts of a placed reference and its base record, seed their
@@ -1064,6 +1243,10 @@ impl PapyrusHost {
                 self.run_stage(quest, *stage);
             }
         }
+        // One of the stages can have stopped it again.
+        if quest_now(&self.world(), &*self.forms, quest).running {
+            self.begin_scenes_of(quest);
+        }
     }
 
     /// Stop a quest: its shut-down stages run.
@@ -1084,6 +1267,7 @@ impl PapyrusHost {
         // The functions of these stages can wait. Until they are through, they read the aliases.
         let owner = self.runtime.get::<Value>("owner").unwrap_or(Value::Nil); // silent-ok: a table field
         self.set_owner(Value::Number(quest.into()));
+        self.end_scenes_of(quest);
         for stage in stages {
             self.run_stage(quest, stage);
         }
@@ -1827,6 +2011,7 @@ impl PapyrusHost {
 
     /// Advance script time: wake waits and fire registered updates.
     pub fn advance(&self, seconds: f32) {
+        self.pass_uses();
         self.budget.reset();
         if let Ok(advance) = self.runtime.get::<Function>("advance")
             && let Err(error) = advance.call::<()>((self.runtime.clone(), f64::from(seconds)))
@@ -2801,17 +2986,12 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
         move |_, target, args| {
             let reference = form_of(target)?;
             let event = string_arg(args.first());
-            let runtime = runtime_of(target)?;
-            log_once(
-                &runtime,
-                "host::PlayAnimation",
-                "ObjectReference.PlayAnimation has no animation graph to run yet; it returns false",
-            );
             state
                 .borrow_mut()
                 .effects
                 .push(Effect::PlayAnimation { reference, event });
-            Ok(Value::Boolean(false))
+            state.borrow_mut().movement_begins(reference);
+            Ok(Value::Boolean(true))
         },
     )?;
     let state = world.clone();
@@ -3655,6 +3835,103 @@ impl FormSource for PackedForms {
 
     fn script_properties(&self, form_id: u32, script_name: &str) -> Vec<ScriptProperty> {
         authored_properties(&self.records, form_id, script_name)
+    }
+
+    fn room(&self, reference: u32) -> Option<Room> {
+        self.ask(|facts| Room::read(facts.fields(reference, "REFR")?.find(b"XPRM")?))
+    }
+
+    fn place(&self, reference: u32) -> Option<[f32; 3]> {
+        let [x, y, z] = self.placed(reference)?.position;
+        Some([x?, y?, z?])
+    }
+
+    fn cell(&self, reference: u32) -> Option<u32> {
+        self.placed(reference)?.cell
+    }
+
+    fn owner(&self, reference: u32) -> Option<u32> {
+        self.ask(|facts| {
+            let kind = facts.record_type(reference)?;
+            commands::owner(&facts.fields(reference, &kind)?)
+        })
+    }
+
+    fn message(
+        &self,
+        world: &WorldState,
+        message: u32,
+        numbers: &[f64],
+    ) -> Option<messages::Words> {
+        self.ask_now(Some(world), |facts| {
+            messages::words(facts, message, numbers)
+        })
+    }
+
+    fn scene(&self, scene: u32) -> Option<std::sync::Arc<scene_rules::record::Scene>> {
+        self.ask(|facts| scenes::read(facts, scene))
+            .map(std::sync::Arc::new)
+    }
+
+    fn scenes_of(&self, quest: u32) -> Vec<u32> {
+        let found = self.records.of_type_with(*b"SCEN", quest.to_le_bytes());
+        let found = self.read(found.map(Some)).unwrap_or_default(); // silent-ok: a pack without scenes has none for a quest.
+        let is_of_it = |scene: &u32| {
+            // The search only leaves out most of the others.
+            let quest_of = self.ask(|facts| scenes::read(facts, *scene)?.quest);
+            quest_of == Some(quest)
+        };
+        found.into_iter().filter(is_of_it).collect()
+    }
+
+    fn scene_holds(
+        &self,
+        world: &WorldState,
+        id: u32,
+        scene: &scene_rules::record::Scene,
+        place: &scene_rules::record::Place,
+    ) -> bool {
+        self.ask_now(Some(world), |facts| scenes::holds(facts, id, scene, place))
+    }
+
+    fn scene_functions(&self, scene: u32) -> Vec<SceneFunction> {
+        let read = self.ask(|facts| {
+            let data = facts.fields(scene, "SCEN")?.find(b"VMAD")?.to_vec();
+            Some(scene_functions(scene, &data))
+        });
+        read.transpose()
+            .unwrap_or_else(|error| {
+                self.faults.borrow_mut().push(error);
+                None
+            })
+            .unwrap_or_default() // silent-ok: a scene without scripts runs none.
+    }
+
+    fn has_perk(&self, reference: u32, perk: u32) -> bool {
+        let has = self.ask(|facts| facts.has_perk(FormId(reference), FormId(perk)));
+        has.unwrap_or_default() // silent-ok: what is no actor has no perks.
+    }
+
+    fn placed_location(&self, reference: u32) -> Option<u32> {
+        let location = self.ask(|facts| facts.placed_location(FormId(reference)))?;
+        Some(location?.0)
+    }
+
+    fn weather_kind(&self, weather: u32) -> Option<i32> {
+        self.ask(|facts| commands::weather_kind(&facts.fields(weather, "WTHR")?))
+    }
+
+    fn race(&self, reference: u32) -> Option<u32> {
+        let base = match reference {
+            PLAYER_REFERENCE => crate::vitals::PLAYER_BASE,
+            _ => self.placed(reference)?.base?,
+        };
+        self.ask(|facts| facts.fields(base, "NPC_")?.link(b"RNAM"))
+    }
+
+    fn list(&self, list: u32) -> Vec<u32> {
+        let forms = self.ask(|facts| Some(commands::list(&facts.fields(list, "FLST")?)));
+        forms.unwrap_or_default() // silent-ok: a form that is no list holds nothing.
     }
 
     fn story_schedule(&self, event: &StoryEvent) -> Option<StorySchedule> {
@@ -4629,12 +4906,6 @@ return Script
         assert_eq!(
             host.drain_effects(),
             vec![animation("RotateClosed"), animation("RotateOpen")]
-        );
-        assert!(
-            host.log_lines().iter().any(|line| line
-                .message
-                .contains("PlayAnimation has no animation graph")),
-            "the partial native says so once"
         );
 
         // dunPOIDragonNoteScript: activating the note marks the map marker it links to.

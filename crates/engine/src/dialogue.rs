@@ -382,6 +382,23 @@ impl<'a> Dialogue<'a> {
         Ok(self.finished(step))
     }
 
+    /// The actor greets the player in passing, and waits for no answer.
+    pub fn greet(&self) -> Result<Step, String> {
+        if self.facts.is_dead(self.speaker) == Some(true) {
+            return Err(format!("{:08X} is dead", self.speaker.0));
+        }
+        // A topic that wants to be talked about waits until the player asks.
+        Ok(self.left(self.tell_answer(self.unasked(HELLO)?)?))
+    }
+
+    /// The actor says a line of a topic to somebody else.
+    pub fn overheard(&self, topic: u32) -> Result<Step, String> {
+        if self.facts.is_dead(self.speaker) == Some(true) {
+            return Err(format!("{:08X} is dead", self.speaker.0));
+        }
+        Ok(self.left(self.tell_answer(self.answer(topic)?)?))
+    }
+
     /// The player chooses a topic.
     pub fn say(&self, topic: u32) -> Result<Step, String> {
         let step = self.tell_answer(self.answer(topic)?)?;

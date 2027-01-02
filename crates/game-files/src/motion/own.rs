@@ -25,6 +25,8 @@ pub struct Own {
     pub lid: Option<Box<[Motion; 2]>>,
     /// Movements that wait for the player, such as those of a lock.
     pub tools: Vec<Motion>,
+    /// The file of the rules that move it, below `meshes/`.
+    pub project: Option<String>,
     /// What gives off smoke, sparks or mist.
     pub emitters: Vec<Emitter>,
 }
@@ -72,6 +74,7 @@ impl Own {
             && self.flows.is_empty()
             && self.lid.is_none()
             && self.tools.is_empty()
+            && self.project.is_none()
             && self.emitters.is_empty()
     }
 }
@@ -124,7 +127,12 @@ pub fn own(file: &[u8]) -> Result<Own> {
     let model = Model::read(file)?;
     let mut own = Own::default();
     let has = |wanted: &[u8]| model.blocks.iter().any(|(kind, _)| *kind == wanted);
-    if has(b"BSBehaviorGraphExtraData") {
+    let rules = (model.blocks.iter()).find(|(kind, _)| *kind == b"BSBehaviorGraphExtraData");
+    if let Some((_, data)) = rules {
+        let mut block = Bytes(data);
+        block.u32()?;
+        let project = model.name(block.u32()?);
+        own.project = (!project.is_empty()).then_some(project);
         return Ok(own);
     }
     own.emitters = emitters(&model)?;
