@@ -1447,7 +1447,10 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             };
         };
         // These flags change only parameters that name a reference; `reference` handles them.
-        if !(function.takes_reference() || function.ignores_reference_flags())
+        // A record there is no number of an alias or of package data. The lines of the game that name
+        // somebody or a quest this way would otherwise never be certain.
+        let names_record = call.item.parameters[0].form.is_some();
+        if !(function.takes_reference() || function.ignores_reference_flags() || names_record)
             && (flags.contains(Flags::USE_ALIASES) || flags.contains(Flags::USE_PACKAGE_DATA))
         {
             return Err(UnknownReason::Unsettled(
