@@ -79,6 +79,15 @@ pub struct Look {
     pub strength: f32,
     /// It brightens what is behind it, and covers nothing.
     pub adds: bool,
+    pub gradient: Option<Gradient>,
+}
+
+/// A texture out of which the grey of the picture takes its colour, as most fire does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gradient {
+    pub texture: String,
+    /// Whether it gives the colour, and whether it gives the clearness.
+    pub gives: [bool; 2],
 }
 
 /// Where something is: turned, then sized, then moved.
@@ -88,6 +97,19 @@ pub struct Place {
     /// Row by row.
     pub turn: [[f32; 3]; 3],
     pub size: f32,
+}
+
+impl Emitter {
+    /// The same, for an effect that a model holds at a place.
+    #[must_use]
+    pub fn held_at(mut self, place: &Place) -> Self {
+        self.from = place.below(&self.from);
+        for pull in &mut self.pulls {
+            pull.way = place.turned(pull.way);
+            pull.to = pull.to.map(|to| place.of(to));
+        }
+        self
+    }
 }
 
 impl Place {
@@ -135,6 +157,29 @@ pub(crate) fn emitters(model: &Model<'_>) -> Result<Vec<Emitter>> {
     Ok(all)
 }
 
+/// The places at which a model holds an effect of the game, and the number of each effect. The
+/// flames of torches and candles are such effects.
+pub(crate) fn holds(model: &Model<'_>) -> Result<Vec<(u32, Place)>> {
+    let holds = |(kind, _): &(&[u8], &[u8])| *kind == b"BSValueNode";
+    if !model.blocks.iter().any(holds) {
+        return Ok(Vec::new());
+    }
+    let mut all = Vec::new();
+    for ((kind, data), place) in model.blocks.iter().zip(places(model)?) {
+        if let (b"BSValueNode", Some(place)) = (*kind, place) {
+            // What a node has, and then the number and a byte of flags.
+            let mut block = Bytes(data);
+            thing(&mut block)?;
+            for _ in 0..2 {
+                let count = block.count(4)?;
+                block.take(count * 4)?;
+            }
+            all.push((block.u32()?, place));
+        }
+    }
+    Ok(all)
+}
+
 /// The controller and the place that everything in a scene begins with.
 fn thing(block: &mut Bytes<'_>) -> Result<(u32, Place)> {
     block.u32()?;
@@ -159,7 +204,8 @@ fn places(model: &Model<'_>) -> Result<Vec<Option<Place>>> {
         else {
             continue;
         };
-        let is_node = kind.ends_with(b"Node");
+        let is_master = kind == b"BSMasterParticleSystem";
+        let is_node = is_master || kind.ends_with(b"Node");
         if place.is_some() || !is_node && !kind.ends_with(b"Shape") && kind != b"NiParticleSystem" {
             continue;
         }
@@ -175,6 +221,13 @@ fn places(model: &Model<'_>) -> Result<Vec<Option<Place>>> {
         if is_node {
             for _ in 0..block.count(4)? {
                 open.push((block.u32()?, here));
+            }
+            if is_master {
+                let effects = block.count(4)?;
+                block.take(effects * 4 + 2)?;
+                for _ in 0..block.count(4)? {
+                    open.push((block.u32()?, here));
+                }
             }
         }
     }
@@ -219,7 +272,8 @@ fn emitter(model: &Model<'_>, places: &[Option<Place>], data: &[u8]) -> Result<O
         let mut block = Bytes(data);
         controller = block.u32()?;
         block.take(22)?;
-        if kind == b"NiPSysEmitterCtlr" {
+        // The second begins like the first, and then tells who else is fed.
+        if matches!(kind, b"NiPSysEmitterCtlr" | b"BSPSysMultiTargetEmitterCtlr") {
             rate = Some(mean(model, block.u32()?)?);
         }
     }
@@ -381,11 +435,22 @@ fn look(model: &Model<'_>, look: u32, blend: u32) -> Result<Option<Look>> {
     let mut block = Bytes(data);
     block.u32()?;
     let extras = block.count(4)?;
-    block.take(extras * 4 + 4 + 8 + 16)?;
-    let texture = String::from_utf8_lossy(block.text()?);
-    let texture = texture.trim_end_matches('\0').to_lowercase();
+    block.take(extras * 4 + 4)?;
+    let flags = block.u32()?;
+    block.take(4 + 16)?;
+    let path = |text: &[u8]| {
+        let path = String::from_utf8_lossy(text);
+        path.trim_end_matches('\0').to_lowercase()
+    };
+    let texture = path(block.text()?);
     block.take(4 + 16)?;
     let (color, strength) = (floats(&mut block)?, block.f32()?);
+    block.take(4)?;
+    let gradient = Gradient {
+        texture: path(block.text()?),
+        gives: [flags & 0x10 != 0, flags & 0x20 != 0],
+    };
+    let is_used = gradient.gives != [false; 2] && !gradient.texture.is_empty();
     let adds = match model.block(blend) {
         Some((b"NiAlphaProperty", data)) => {
             let mut block = Bytes(data);
@@ -400,6 +465,7 @@ fn look(model: &Model<'_>, look: u32, blend: u32) -> Result<Option<Look>> {
         color,
         strength,
         adds,
+        gradient: is_used.then_some(gradient),
     }))
 }
 

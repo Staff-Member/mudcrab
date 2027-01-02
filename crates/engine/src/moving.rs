@@ -11,9 +11,10 @@
 
 use crate::{
     config::EngineConfig,
-    nif_material::EffectPaletteMaterial,
+    nif_depth::NifDepthMaterial,
+    nif_material::{EffectPaletteDepthMaterial, EffectPaletteMaterial},
     streaming::PendingAssetProfile,
-    things::Bag,
+    things::{Bag, decode},
     world::components::{FormId, StreamingCamera},
 };
 use bevy::{
@@ -22,11 +23,12 @@ use bevy::{
     prelude::*,
     world_serialization::{WorldAssetRoot, WorldInstanceReady},
 };
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::{Report, Result, eyre};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use game_files::{
     files::{GameFiles, model_key},
     motion::{Motion, Own, Part, Pose, Shift, own},
+    particles::Emitter,
 };
 use std::sync::Arc;
 
@@ -140,6 +142,9 @@ impl Plugin for MovingPlugin {
                     lift.run_if(resource_exists::<Bag>),
                     flow::<StandardMaterial>,
                     flow::<EffectPaletteMaterial>,
+                    // Flames and most of what light passes through are drawn with these.
+                    flow::<NifDepthMaterial>,
+                    flow::<EffectPaletteDepthMaterial>,
                 )
                     .chain(),
             );
@@ -160,10 +165,19 @@ impl Models {
                         return;
                     }
                 };
+                let mut effects = match Effects::read(&config) {
+                    Ok(effects) => effects,
+                    Err(error) => {
+                        warn!("torches and candles have no flames: {error:#}");
+                        Effects::default()
+                    }
+                };
                 while let Ok(key) = asked.recv() {
-                    let read = files
-                        .read(&key)
-                        .map(|file| file.and_then(|file| own(&file)));
+                    let read = files.read(&key).map(|file| {
+                        let mut own = own(&file?)?;
+                        effects.put(&files, &mut own);
+                        Ok::<_, Report>(own)
+                    });
                     let moves = match read {
                         Some(Ok(moves)) => (!moves.is_empty()).then(|| Arc::new(moves)),
                         Some(Err(error)) => {
@@ -183,6 +197,63 @@ impl Models {
             known: HashMap::default(),
             wait: HashMap::default(),
         })
+    }
+}
+
+/// The effects that models can hold, such as the flame of a torch.
+#[derive(Default)]
+struct Effects {
+    /// The model of each, by its number.
+    models: HashMap<u32, String>,
+    known: HashMap<u32, Vec<Emitter>>,
+}
+
+impl Effects {
+    fn read(config: &EngineConfig) -> Result<Self> {
+        let tables = world_data::tables::open(&config.assets_dir().join("skyrim_world.db"))?;
+        let statics = tables.table("statics")?;
+        let mut effects = Self::default();
+        for row in tables.table("records")?.rows_where("record_type", "ADDN")? {
+            let record = decode(row.get::<&[u8]>("data")?)?;
+            let mut fields = record.subrecords.iter();
+            let number = fields.find(|field| field.tag == *b"DATA");
+            let number = number.and_then(|field| field.data.as_slice().first_chunk());
+            let named = statics.first("id", row.get::<u32>("form_id")?)?;
+            let model = match named {
+                Some(named) => named.get::<Option<&str>>("model_path")?,
+                None => None,
+            };
+            let key = model.and_then(|model| model_key(&format!("meshes/{model}")));
+            if let (Some(number), Some(key)) = (number, key) {
+                effects.models.insert(u32::from_le_bytes(*number), key);
+            }
+        }
+        Ok(effects)
+    }
+
+    /// Lets come out of a model what comes out of the effects that it holds.
+    fn put(&mut self, files: &GameFiles, own: &mut Own) {
+        for (number, place) in std::mem::take(&mut own.holds) {
+            let Some(key) = self.models.get(&number) else {
+                debug!("there is no effect with the number {number}");
+                continue;
+            };
+            let gives = self.known.entry(number).or_insert_with(|| {
+                let read = files
+                    .read(key)
+                    .ok_or_else(|| eyre!("there is no such file"));
+                match read.and_then(|file| game_files::motion::own(&file?)) {
+                    Ok(effect) => effect.emitters,
+                    Err(error) => {
+                        warn!("the effect {key} is not seen: {error:#}");
+                        Vec::new()
+                    }
+                }
+            });
+            let gives = gives.iter().cloned();
+            own.emitters
+                .extend(gives.map(|emitter| emitter.held_at(&place)));
+        }
     }
 }
 
@@ -403,6 +474,18 @@ impl Flowing for StandardMaterial {
 impl Flowing for EffectPaletteMaterial {
     fn base(&mut self) -> &mut StandardMaterial {
         &mut self.base
+    }
+}
+
+impl Flowing for NifDepthMaterial {
+    fn base(&mut self) -> &mut StandardMaterial {
+        &mut self.base
+    }
+}
+
+impl Flowing for EffectPaletteDepthMaterial {
+    fn base(&mut self) -> &mut StandardMaterial {
+        &mut self.base.base
     }
 }
 
