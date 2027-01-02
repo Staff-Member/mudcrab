@@ -6611,7 +6611,7 @@ fn place_of_grid(grid: (i64, i64), origin: IVec2) -> Vec3 {
 
 /// Goes to another origin at once, as after a journey. The cells are gone by then, but the distant
 /// land of the same world stays, and would hang in the sky where the old origin had it.
-pub(crate) fn set_render_origin(world: &mut World, grid: IVec2) {
+pub fn set_render_origin(world: &mut World, grid: IVec2) {
     world.resource_mut::<RenderOrigin>().0 = grid;
     let mut roots = world.query::<(&lod::LodChunkGridOrigin, &mut Transform)>();
     for (at, mut transform) in roots.iter_mut(world) {

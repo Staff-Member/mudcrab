@@ -4,7 +4,7 @@
 //! The coarse land comes first, as it is there at once. The finer one takes its place when all of it
 //! is loaded.
 
-use crate::streaming::requests::load_model_scene;
+use crate::streaming::load_model_scene;
 use bevy::{
     camera::visibility::{NoFrustumCulling, RenderLayers},
     light::{NotShadowCaster, NotShadowReceiver},
