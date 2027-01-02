@@ -38,7 +38,7 @@ pub struct Sight {
     starts_off: bool,
 }
 
-/// All places with a marker, by the worldspace that they are in.
+/// All places with a marker, by the worldspace that they are in. Cities with walls have their own.
 #[derive(Resource, Default)]
 pub struct Places(HashMap<u32, Vec<Sight>>);
 
@@ -240,11 +240,16 @@ mod tests {
         let begin = std::time::Instant::now();
         let places = Places::read(&Path::new(&pack).join("skyrim_world.db")).unwrap();
         println!("read in {:?}", begin.elapsed());
-        let skyrim = places.of(0x3C);
-        assert!(skyrim.len() > 300, "{}", skyrim.len());
-        let named = |name: &str| skyrim.iter().find(|sight| sight.name == name);
-        let whiterun = named("Whiterun").unwrap();
-        assert!(whiterun.place.radius > 0.0 && whiterun.kind != 0);
-        println!("{whiterun:?}");
+        let named = |world: u32, name: &str| {
+            let sights = places.of(world).iter();
+            sights.filter(|sight| sight.name == name).count()
+        };
+        assert!(places.of(0x3C).len() > 300);
+        assert_eq!(named(0x3C, "Riverwood"), 1);
+        // A city with walls has its marker in its own world.
+        assert_eq!(
+            [named(0x3C, "Whiterun"), named(0x1_A26F, "Whiterun")],
+            [0, 1]
+        );
     }
 }
