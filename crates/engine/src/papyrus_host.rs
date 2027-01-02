@@ -5443,6 +5443,7 @@ return Script
     fn a_property_can_be_the_player_who_has_no_record() {
         let dir = fixture_dir();
         let mut forms = base_forms();
+        forms.records.remove(&PLAYER_REFERENCE);
         let player = PropertyValue::Object {
             form_id: PLAYER_REFERENCE,
             alias: None,

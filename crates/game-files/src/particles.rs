@@ -104,8 +104,12 @@ impl Emitter {
     #[must_use]
     pub fn held_at(mut self, place: &Place) -> Self {
         self.from = place.below(&self.from);
+        for value in self.radius.iter_mut().chain(&mut self.speed) {
+            *value *= place.size;
+        }
         for pull in &mut self.pulls {
             pull.way = place.turned(pull.way);
+            pull.strength *= place.size;
             pull.to = pull.to.map(|to| place.of(to));
         }
         self

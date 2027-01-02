@@ -202,12 +202,11 @@ impl Places {
         worlds.filter(|world| self.root(*world) == root).collect()
     }
 
-    fn forbids_travel(&self, space: &ActiveSpace) -> bool {
+    /// `world` is the one that the game begins in.
+    fn forbids_travel(&self, space: &ActiveSpace, world: u32) -> bool {
         match space.interior_cell() {
             Some(cell) => !self.open_houses.contains(&cell),
-            None => space
-                .worldspace_id
-                .is_some_and(|world| self.closed.contains(&world)),
+            None => self.closed.contains(&space.exterior_worldspace(world)),
         }
     }
 }
@@ -455,11 +454,12 @@ fn look(world: &mut World) {
         world.resource_mut::<Near>().0.clear();
         return;
     }
-    let mut players = world.query_filtered::<&GlobalTransform, With<PlayerBody>>();
+    let mut players = world.query_filtered::<&Transform, With<PlayerBody>>();
     let Ok(player) = players.single(world) else {
         return;
     };
-    let player = player.translation();
+    // The place that follows from it is that of the last frame, maybe with another origin.
+    let player = player.translation;
     let origin = world.get_resource::<RenderOrigin>();
     let origin = origin.map_or(IVec2::ZERO, |origin| origin.0);
     let player = skyrim_place(player, origin, None).map(|along| along as f32);

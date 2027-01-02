@@ -1,6 +1,7 @@
 //! Windows with words that wait for the player, from scripts. The game's own movie shows them.
 
 use crate::{
+    console::ConsoleState,
     conversation::Conversation,
     interface::{MESSAGE, Pointer},
     physics::PlayerInput,
@@ -121,6 +122,7 @@ type OtherWindows<'w> = (
     Option<Res<'w, Conversation>>,
     Option<Res<'w, Bag>>,
     Option<Res<'w, WorldMap>>,
+    Option<Res<'w, ConsoleState>>,
 );
 
 fn keys(
@@ -129,7 +131,7 @@ fn keys(
     mut wanted: MessageReader<Question>,
     mut windows: ResMut<Windows>,
     mut input: PlayerInput,
-    (menu, talks, bag, map): OtherWindows,
+    (menu, talks, bag, map, console): OtherWindows,
     mut answers: MessageWriter<Answer>,
 ) {
     // The map has the input already, and keeps it after the answer.
@@ -141,7 +143,10 @@ fn keys(
         windows.closing = false;
         input.give_back();
     }
-    if windows.open.is_empty() || menu.is_some_and(|menu| menu.blocks_gameplay()) {
+    if windows.open.is_empty()
+        || menu.is_some_and(|menu| menu.blocks_gameplay())
+        || console.is_some_and(|console| console.has_keys())
+    {
         return;
     }
     if !windows.has_input {
