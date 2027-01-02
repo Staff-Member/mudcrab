@@ -182,6 +182,7 @@ fn meets(from: Vec3, to: Vec3, feet: Vec3) -> Option<f32> {
 }
 
 /// Moves the arrows until they hit something.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn fly(
     mut commands: Commands,
     (time, things, mut ambush): (Res<Time>, Res<Things>, Ambush),

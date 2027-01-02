@@ -6,18 +6,15 @@ mod screen;
 mod shelves;
 
 use super::{
-    Holders, Learns, PlayerMoved, Things,
+    Above, Holders, Learns, PlayerMoved, Things,
     pages::{Pages, PagesPlugin},
     shop::{Deal, SPEECH},
 };
 use crate::{
-    console::ConsoleState,
-    conversation::Conversation,
     interface::{MoviesAreHere, Pointer},
     objectives::ObjectiveNotice,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     physics::PlayerInput,
-    settings_ui::SettingsMenuState,
     sound::Hear,
     vitals::Nourishes,
 };
@@ -227,11 +224,7 @@ fn keys(
     mut holders: ResMut<Holders>,
     mut input: PlayerInput,
     things: Res<Things>,
-    (console, menu, talks): (
-        Option<Res<ConsoleState>>,
-        Option<Res<SettingsMenuState>>,
-        Option<Res<Conversation>>,
-    ),
+    (console, menu, talks): Above,
     mut vitals: Nourishes,
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
     mut learns: MessageWriter<Learns>,

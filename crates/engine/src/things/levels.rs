@@ -2,11 +2,8 @@
 //!
 //! STAND-IN(#1321): the original shows the skills as stars and opens this from there.
 
-use super::{Learned, Things, bag::BagInputSet};
-use crate::{
-    console::ConsoleState, conversation::Conversation, interface::LEVEL_UP, physics::PlayerInput,
-    settings_ui::SettingsMenuState,
-};
+use super::{Above, Learned, Things, bag::BagInputSet};
+use crate::{interface::LEVEL_UP, physics::PlayerInput};
 use bevy::{input::InputSystems, prelude::*};
 use ui::{Screen, ShowInterface};
 
@@ -59,11 +56,7 @@ impl Plugin for LevelsPlugin {
 fn choose(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     time: Res<Time<Virtual>>,
-    (console, menu, talks): (
-        Option<Res<ConsoleState>>,
-        Option<Res<SettingsMenuState>>,
-        Option<Res<Conversation>>,
-    ),
+    (console, menu, talks): Above,
     mut level: ResMut<LevelUp>,
     mut learned: ResMut<Learned>,
     mut things: ResMut<Things>,
