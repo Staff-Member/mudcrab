@@ -8,6 +8,7 @@ use bevy::{
     input::{
         ButtonState, InputSystems,
         keyboard::{Key, KeyboardInput, NativeKey},
+        mouse::MouseButtonInput,
     },
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
@@ -34,10 +35,17 @@ const TAP_SECONDS: f32 = 0.1;
 /// The longest time for one `Press`, so that a lost release cannot go on for ever.
 const LONGEST_PRESS_SECONDS: f32 = 60.0;
 
+/// What `Press` can hold.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pressable {
+    Key(KeyCode),
+    Mouse(MouseButton),
+}
+
 /// A key that `Press` holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Held {
-    key: KeyCode,
+    key: Pressable,
     seconds: f32,
     /// Whether the game has got the key press.
     sent: bool,
@@ -71,6 +79,7 @@ impl Plugin for LiveControlPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LiveControl>()
             .add_message::<KeyboardInput>()
+            .add_message::<MouseButtonInput>()
             .add_systems(PreUpdate, send_keys.before(InputSystems))
             .add_console_command(ConsoleCommand::new(
                 "Control",
@@ -88,7 +97,7 @@ impl Plugin for LiveControlPlugin {
             .add_console_command(ConsoleCommand::new(
                 "Press",
                 "Press <key>[+<key>...] [seconds]",
-                "hold keys for a time",
+                "hold keys or mouse buttons for a time",
                 press,
             ))
             .add_console_command(ConsoleCommand::new(
@@ -166,7 +175,7 @@ fn press(world: &mut World, args: &[&str]) -> Result<String, String> {
     }
     let keys = names
         .split('+')
-        .map(|name| key(name).ok_or_else(|| format!("unknown key `{name}`")))
+        .map(|name| pressable(name).ok_or_else(|| format!("unknown key `{name}`")))
         .collect::<Result<Vec<_>, _>>()?;
     let mut control = world.resource_mut::<LiveControl>();
     if let Some(busy) = keys
@@ -211,20 +220,30 @@ fn send_keys(
     time: Res<Time<Real>>,
     window: Query<Entity, With<PrimaryWindow>>,
     mut keys: MessageWriter<KeyboardInput>,
+    mut buttons: MessageWriter<MouseButtonInput>,
 ) {
     if control.held.is_empty() {
         return;
     }
     let window = window.single().unwrap_or(Entity::PLACEHOLDER);
-    let mut send = |key_code, state| {
-        keys.write(KeyboardInput {
-            key_code,
-            logical_key: Key::Unidentified(NativeKey::Unidentified),
-            state,
-            text: None,
-            repeat: false,
-            window,
-        });
+    let mut send = |key, state| match key {
+        Pressable::Key(key_code) => {
+            keys.write(KeyboardInput {
+                key_code,
+                logical_key: Key::Unidentified(NativeKey::Unidentified),
+                state,
+                text: None,
+                repeat: false,
+                window,
+            });
+        }
+        Pressable::Mouse(button) => {
+            buttons.write(MouseButtonInput {
+                button,
+                state,
+                window,
+            });
+        }
     };
     let passed = time.delta_secs();
     control.held.retain_mut(|held| {
@@ -345,6 +364,15 @@ fn snap(world: &mut World, args: &[&str]) -> Result<String, String> {
             }
         });
     Ok(answer)
+}
+
+/// The key or the mouse button with this name, ignoring case.
+fn pressable(name: &str) -> Option<Pressable> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "mouseleft" => Pressable::Mouse(MouseButton::Left),
+        "mouseright" => Pressable::Mouse(MouseButton::Right),
+        _ => Pressable::Key(key(name)?),
+    })
 }
 
 /// The key with this name, ignoring case.
@@ -495,6 +523,14 @@ mod tests {
         app.update();
         assert!(!pressed(&app, KeyCode::KeyW) && !pressed(&app, KeyCode::ShiftLeft));
         // Even no time at all is seen as one press.
+        run(&mut app, "Press MouseLeft+mouseright 0");
+        app.update();
+        let buttons = app.world().resource::<ButtonInput<MouseButton>>();
+        assert!(buttons.just_pressed(MouseButton::Left) && buttons.pressed(MouseButton::Right));
+        app.update();
+        let buttons = app.world().resource::<ButtonInput<MouseButton>>();
+        assert!(!buttons.pressed(MouseButton::Left) && !buttons.pressed(MouseButton::Right));
+
         run(&mut app, "Press e 0");
         app.update();
         assert!(pressed(&app, KeyCode::KeyE));

@@ -45,6 +45,7 @@ use condition_rules::{
     GameState, ItemCount, LifeState, Operator, Parameter, RunOn, RuntimeQuery, Scope, Sex,
     UnknownReason, Verdict, WeatherKind, evaluate, evaluate_until_failed,
 };
+use inventory_rules::trade::{Place, Shop};
 use shared::coordinates::runtime_to_creation_vector;
 use shared::initial_enable::{EnableDecisionInput, EnableStateResolver, InitialEnableInputs};
 use world_data::records::{Condition, ConditionParameter, Details, List, Placed, Records, Table};
@@ -681,6 +682,35 @@ impl<'a> EngineFacts<'a> {
         Some((space?, [x?, y?, z?]))
     }
 
+    /// Whether somebody is where the shop of one of their factions is, while it is open (Creation
+    /// Kit wiki, Faction, Vendor Tab).
+    fn keeps_open_shop(&self, reference: FormId) -> bool {
+        let keeps = || {
+            let shops = &self.providers?.shops;
+            let hour = self.hour()?;
+            let actor = self.actor_part(self.authored_base(reference)?, USE_FACTIONS)?;
+            let is_there = |shop: &Shop| match shop.place? {
+                Place::Everywhere => Some(true),
+                Place::Cell(cell) => Some(self.cell(reference)?.0 == cell),
+                Place::Near(marker) => {
+                    let away = self.offset(reference, FormId(marker))?;
+                    Some(Vec3::from(away).length() <= f32::from(shop.radius))
+                }
+            };
+            Some(actor.all(b"SNAM").any(|entry| {
+                // The faction, its rank and three unused bytes.
+                let Some([a, b, c, d, rank, ..]) = entry.first_chunk::<8>() else {
+                    return false;
+                };
+                let shop = shops.get(&u32::from_le_bytes([*a, *b, *c, *d]));
+                shop.filter(|shop| rank.cast_signed() >= 0 && shop.is_open(hour))
+                    .and_then(is_there)
+                    .is_some_and(|is_there| is_there)
+            }))
+        };
+        keeps().is_some_and(|keeps| keeps)
+    }
+
     /// From one reference to another in the same space.
     fn offset(&self, from: FormId, to: FormId) -> Option<[f32; 3]> {
         let (from_space, [from_x, from_y, from_z]) = self.position(from)?;
@@ -1199,6 +1229,24 @@ impl<'a> EngineFacts<'a> {
         let givers = Some(Rc::new(givers));
         *self.cache.givers.borrow_mut() = Some(givers.clone());
         givers
+    }
+
+    /// Whether a quest that certainly runs gives something to a reference that is certainly in the
+    /// alias for it. A script that changed the membership itself goes first.
+    fn is_given(&self, reference: FormId, gift: Gift) -> bool {
+        if let Gift::Faction(faction) = gift
+            && (self.scripts)
+                .is_some_and(|scripts| scripts.factions.contains_key(&(reference.0, faction)))
+        {
+            return false;
+        }
+        // silent-ok: without the quests nothing is certain, and `may_be_given` says so.
+        let givers = self.givers().unwrap_or_default();
+        givers.get(&gift).into_iter().flatten().any(|giver| {
+            let quest = FormId(giver.quest);
+            self.is_quest_running(quest) == Some(true)
+                && self.alias_reference(quest, i32::from(giver.alias)) == Some(Some(reference))
+        })
     }
 
     /// Whether a quest that runs, or that may run, can have given something to a reference.
@@ -2942,11 +2990,12 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn observed_membership(&self, reference: FormId, faction: FormId) -> Option<bool> {
-        self.scenario
-            .as_ref()?
-            .memberships
-            .get(&(reference, faction))
-            .copied()
+        let told = self.scenario.as_ref();
+        let told = told.and_then(|told| told.memberships.get(&(reference, faction)).copied());
+        told.or_else(|| {
+            self.is_given(reference, Gift::Faction(faction.0))
+                .then_some(true)
+        })
     }
 
     fn faction_rank(&self, reference: FormId, faction: FormId) -> Option<Option<i8>> {
@@ -2972,7 +3021,11 @@ impl GameState for EngineFacts<'_> {
                 let entry: &[u8; 8] = entry.try_into().ok()?; // silent-ok: a damaged entry leaves the memberships unknown.
                 let [a, b, c, d, rank, ..] = *entry;
                 if u32::from_le_bytes([a, b, c, d]) == faction.0 {
-                    return Some(Some(i8::from_le_bytes([rank])));
+                    let rank = i8::from_le_bytes([rank]);
+                    // An alias can make somebody a member who is none by the record.
+                    let is_open =
+                        rank < 0 && self.may_be_given(reference, Gift::Faction(faction.0));
+                    return (!is_open).then_some(Some(rank));
                 }
             }
             // The rank that an alias gives is not known.
@@ -3112,6 +3165,9 @@ impl GameState for EngineFacts<'_> {
             return Some(f32::from(u8::from(flag)));
         }
         if activity == Activity::OffersServices {
+            if self.keeps_open_shop(reference) {
+                return Some(1.0);
+            }
             let serves = self.providers?.duties.serves(reference.0)?;
             return Some(f32::from(u8::from(serves)));
         }
@@ -4772,6 +4828,9 @@ mod tests {
         let facts = EngineFacts::new(&connection, None, None);
         assert_eq!(answers(&facts, ALIVE), (None, None));
         assert_eq!(answers(&facts, CORPSE), (Some(None), Some(0)));
+        // The one in the alias of the quest that runs is a member. Of the other nothing says so.
+        let is_member = |reference| facts.observed_membership(FormId(reference), FormId(NORD));
+        assert_eq!((is_member(ALIVE), is_member(CORPSE)), (Some(true), None));
         assert!(facts.may_be_given(FormId(ALIVE), Gift::Keyword(VOICE)));
         assert!(!facts.may_be_given(FormId(ALIVE), Gift::Keyword(NORD)));
 

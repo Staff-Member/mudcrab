@@ -170,7 +170,7 @@ fn queue_actor_heads(
 }
 
 /// How far an actor attachment scene (a FaceGen head or an outfit part) has loaded.
-pub(crate) enum AttachmentLoad {
+pub enum AttachmentLoad {
     /// The scene or one of its dependencies (its textures) is still loading.
     Loading,
     /// The scene and every dependency are loaded.
@@ -186,7 +186,7 @@ pub(crate) enum AttachmentLoad {
 /// to be loaded. A scene whose own `load_state` is `Loaded` can still have textures in flight, so
 /// an instance spawned on that state alone fails the body's validation whenever a texture decodes
 /// after the scene. Spawn the instance only when the recursive state is `Loaded`.
-pub(crate) fn attachment_load(server: &AssetServer, handle: &Handle<WorldAsset>) -> AttachmentLoad {
+pub fn attachment_load(server: &AssetServer, handle: &Handle<WorldAsset>) -> AttachmentLoad {
     classify_attachment_load(server.get_load_states(handle.id()))
 }
 
@@ -286,7 +286,7 @@ fn attach_ready_actor_heads(
 }
 
 /// What rehosting a scene's skinned meshes onto an actor's body bones found.
-pub(crate) enum RehostedSkins {
+pub enum RehostedSkins {
     /// The scene has no skinned mesh, so it has no joints to rehost.
     Skinless,
     /// This many joints have no body bone of the same name. Nothing may be bound.
@@ -298,7 +298,7 @@ pub(crate) enum RehostedSkins {
 /// Rewrites every [`SkinnedMesh`] in the scene instance at `scene` so each joint is the body bone
 /// of the same [`Name`]. Both assets were exported against the same skeleton and bind pose, so the
 /// inverse bind poses stay valid. All or nothing: one unmatched joint leaves every mesh unbound.
-pub(crate) fn rehost_scene_skins(
+pub fn rehost_scene_skins(
     scene: Entity,
     bones: &HashMap<String, Entity>,
     names: &Query<&Name>,

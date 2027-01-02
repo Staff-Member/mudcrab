@@ -12,6 +12,11 @@ use shared::leveled::{
 
 /// `ACBS` template flag: the name comes from the template.
 const USE_BASE_DATA: u16 = 0x0080;
+/// `ACBS` template flags: the factions and the temper come from the template.
+const USE_FACTIONS: u16 = 0x0004;
+const USE_TEMPER: u16 = 0x0010;
+/// `ACBS` template flag: the spells come from the template.
+const USE_SPELLS: u16 = 0x0008;
 /// `ACBS` flag: the level is a multiple of the player's.
 const PLAYER_LEVEL_TIMES: u32 = 0x80;
 
@@ -24,9 +29,39 @@ pub struct Person {
     pub outfit: Option<u32>,
     /// A list that only the dead have.
     pub death_list: Option<u32>,
+    factions: Vec<u32>,
+    spells: Vec<u32>,
+    /// The color of the skin.
+    skin: Option<[f32; 3]>,
+    /// The field that says how ready for a fight somebody is.
+    temper: Vec<u8>,
+    /// The record of how they fight.
+    style: Option<u32>,
     template: NpcTemplate,
     /// Flags, level and its bounds.
     level: (u32, [u16; 3]),
+    race: Option<u32>,
+    class: Option<u32>,
+    /// What is added to health, magicka and stamina.
+    offsets: [i16; 3],
+    /// Health, magicka and stamina, and before them the skills, as the record has them.
+    own: Option<([u16; 3], [u8; 18])>,
+}
+
+/// What makes somebody strong or weak. Each part comes from who gives it up the chain of templates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stats {
+    /// Beside a player of level 1.
+    pub level: u16,
+    pub race: Option<u32>,
+    pub class: Option<u32>,
+    pub offsets: [i16; 3],
+    /// Health, magicka, stamina and skills of somebody that the class has no say in.
+    pub own: Option<([u16; 3], [u8; 18])>,
+    /// Never dies.
+    pub is_essential: bool,
+    /// Only dies by the hand of the player.
+    pub is_protected: bool,
 }
 
 /// Where the records of people come from.
@@ -52,8 +87,30 @@ impl Person {
         for (tag, data) in fields {
             match tag {
                 b"DOFT" => person.outfit = long(data, 0).filter(|id| *id != 0),
+                b"RNAM" => person.race = long(data, 0).filter(|id| *id != 0),
+                b"CNAM" => person.class = long(data, 0).filter(|id| *id != 0),
+                b"DNAM" => {
+                    let skills = data.first_chunk().copied();
+                    person.own = three(data, [36, 38, 40]).zip(skills);
+                }
+                // Whoever has a rank below zero is no member.
+                b"SNAM" if data.get(4).is_none_or(|rank| rank.cast_signed() >= 0) => {
+                    person.factions.extend(long(data, 0));
+                }
+                b"SPLO" => person.spells.extend(long(data, 0)),
+                b"QNAM" => {
+                    let color = [0, 4, 8].map(|at| long(data, at).map(f32::from_bits));
+                    if let [Some(red), Some(green), Some(blue)] = color {
+                        person.skin = Some([red, green, blue]);
+                    }
+                }
+                b"AIDT" => person.temper = data.to_vec(),
+                b"ZNAM" => person.style = long(data, 0).filter(|id| *id != 0),
                 b"INAM" => person.death_list = long(data, 0).filter(|id| *id != 0),
                 b"ACBS" => {
+                    let offsets = three(data, [20, 4, 6]);
+                    // silent-ok: a record that is cut short adds nothing.
+                    person.offsets = offsets.unwrap_or_default().map(u16::cast_signed);
                     if let (Some(flags), Some([a, b, c, d, e, f])) =
                         (long(data, 0), data.get(8..14))
                     {
@@ -81,9 +138,18 @@ impl Person {
     }
 }
 
-/// Who gives `id` the fields of a template group: the person, or somebody up the chain.
+/// Three short numbers at their places.
+fn three(data: &[u8], places: [usize; 3]) -> Option<[u16; 3]> {
+    let [a, b, c] = places.map(|at| {
+        let pair = data.get(at..)?.first_chunk()?;
+        Some(u16::from_le_bytes(*pair))
+    });
+    Some([a?, b?, c?])
+}
+
+/// Who gives `id` the fields of a template group: the person, or somebody up the chain. Whoever is
+/// drawn from a list can have templates too.
 fn giver(world: &impl World, id: u32, group: u16, pick: Option<TemplatePick>) -> u32 {
-    // The one that a list picks can have a template as well.
     let pick = pick.filter(|pick| pick.supplies(group));
     let mut seen = vec![pick.map_or(id, |pick| pick.npc_id)];
     loop {
@@ -108,10 +174,66 @@ fn pick(world: &impl World, id: u32) -> Option<TemplatePick> {
     )
 }
 
+/// The color of somebody's skin.
+pub fn skin(world: &impl World, id: u32) -> Option<[f32; 3]> {
+    let giver = giver(world, id, USE_TRAITS, pick(world, id));
+    world.person(giver)?.skin
+}
+
+/// The factions of somebody.
+pub fn factions(world: &impl World, id: u32) -> &[u32] {
+    let giver = giver(world, id, USE_FACTIONS, pick(world, id));
+    // silent-ok: somebody without a record belongs to nobody.
+    world
+        .person(giver)
+        .map_or(&[], |person| &person.factions[..])
+}
+
+/// The field `AIDT` of somebody, which says how ready for a fight they are.
+pub fn temper(world: &impl World, id: u32) -> &[u8] {
+    let giver = giver(world, id, USE_TEMPER, pick(world, id));
+    // silent-ok: as above.
+    world.person(giver).map_or(&[], |person| &person.temper[..])
+}
+
+/// The spells and abilities that somebody has besides those of their race.
+pub fn spells(world: &impl World, id: u32) -> &[u32] {
+    let giver = giver(world, id, USE_SPELLS, pick(world, id));
+    // silent-ok: as above.
+    world.person(giver).map_or(&[], |person| &person.spells[..])
+}
+
+/// The record of how somebody fights. It comes with their temper.
+pub fn style(world: &impl World, id: u32) -> Option<u32> {
+    let giver = giver(world, id, USE_TEMPER, pick(world, id));
+    world.person(giver)?.style
+}
+
 /// The name that somebody has. Empty for those without one.
 pub fn name(world: &impl World, id: u32) -> &str {
     let giver = giver(world, id, USE_BASE_DATA, pick(world, id));
     world.person(giver).map_or("", |person| &person.name)
+}
+
+pub fn stats(world: &impl World, id: u32) -> Option<Stats> {
+    const ESSENTIAL: u32 = 0x2;
+    const PROTECTED: u32 = 0x800;
+    /// The class and the level make the values.
+    const BY_CLASS: u32 = 0x10;
+    world.person(id)?;
+    let pick = pick(world, id);
+    let of = |group| world.person(giver(world, id, group, pick));
+    let stats = of(USE_STATS)?;
+    let (base, _) = of(USE_BASE_DATA)?.level;
+    Some(Stats {
+        level: stats.level(),
+        race: of(USE_TRAITS)?.race,
+        class: stats.class,
+        offsets: stats.offsets,
+        own: stats.own.filter(|_| stats.level.0 & BY_CLASS == 0),
+        is_essential: base & ESSENTIAL != 0,
+        is_protected: base & PROTECTED != 0,
+    })
 }
 
 /// What a dead one has on them.
@@ -164,7 +286,7 @@ mod tests {
         people: HashMap<u32, Person>,
         outfits: HashMap<u32, Vec<u32>>,
         lists: HashMap<u32, LeveledList>,
-        groups: HashMap<u32, LeveledList>,
+        crowds: HashMap<u32, LeveledList>,
     }
 
     impl World for Small {
@@ -178,7 +300,7 @@ mod tests {
             self.lists.get(&id).cloned()
         }
         fn people(&self, id: u32) -> Option<LeveledList> {
-            self.groups.get(&id).cloned()
+            self.crowds.get(&id).cloned()
         }
     }
 
@@ -195,6 +317,54 @@ mod tests {
         let own: [(&[u8], &[u8]); 2] = [(b"ACBS", &stats), (b"FULL", name.as_bytes())];
         let fields = fields.iter().map(|(tag, data)| (*tag, data.as_slice()));
         Person::read(own.into_iter().chain(fields))
+    }
+
+    #[test]
+    fn whoever_is_drawn_from_a_list_has_templates_too() {
+        let above = |id: u32| [(b"TPLT".as_slice(), bytes(&[id]))];
+        // One entry: level 1, the person 2, one of them.
+        let entry = bytes(&[1, 2, 1]);
+        let crowd = LeveledList::read([(b"LVLO".as_slice(), entry.as_slice())], |_| None);
+        let all = USE_BASE_DATA | USE_STATS;
+        let world = Small {
+            people: [
+                (1, person("", 1, all, &above(9))),
+                (2, person("", 1, all, &above(3))),
+                (3, person("Bandit", 4, 0, &[])),
+            ]
+            .into(),
+            crowds: [(9, crowd)].into(),
+            ..Small::default()
+        };
+        assert_eq!(name(&world, 1), "Bandit");
+        assert_eq!(stats(&world, 1).unwrap().level, 4);
+    }
+
+    #[test]
+    fn strength_comes_from_who_gives_it() {
+        let mut stats = vec![0; 24];
+        stats[0] = 0x12;
+        stats[8] = 7;
+        stats[4..6].copy_from_slice(&(-25i16).to_le_bytes());
+        stats[20..22].copy_from_slice(&50i16.to_le_bytes());
+        let (race, class) = (bytes(&[0x70]), bytes(&[0x71]));
+        let own: [(&[u8], &[u8]); 3] = [(b"ACBS", &stats), (b"RNAM", &race), (b"CNAM", &class)];
+        let strong = Person::read(own);
+        let fields: [(&[u8], Vec<u8>); 2] = [(b"TPLT", bytes(&[1])), (b"RNAM", bytes(&[0x80]))];
+        let world = Small {
+            people: [(1, strong), (2, person("", 3, USE_STATS, &fields))].into(),
+            ..Small::default()
+        };
+        let strong = super::stats(&world, 1).unwrap();
+        assert_eq!((strong.level, strong.offsets), (7, [50, -25, 0]));
+        assert!(strong.is_essential && !strong.is_protected && strong.own.is_none());
+        let other = super::stats(&world, 2).unwrap();
+        assert_eq!(
+            (other.level, other.race, other.class),
+            (7, Some(0x80), Some(0x71))
+        );
+        assert!(!other.is_essential);
+        assert_eq!(super::stats(&world, 3), None);
     }
 
     #[test]
@@ -250,7 +420,7 @@ mod tests {
                 (0x12, rich),
             ]
             .into(),
-            groups: [(0x70, group)].into(),
+            crowds: [(0x70, group)].into(),
             ..Small::default()
         };
         assert_eq!(belongings(&world, 0x10).count(0xF), 7);

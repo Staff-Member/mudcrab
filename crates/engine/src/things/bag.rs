@@ -1,28 +1,31 @@
 //! What a container and the player hold, as lists between which things move.
 //!
-//! STAND-IN(#563): things are only taken, put away and read here. Wearing, using and dropping them
-//! come later, and favourites with them.
+//! STAND-IN(#563): nothing can be a favourite yet.
 
 mod screen;
 mod shelves;
 
 use super::{
-    Holders, PlayerMoved, Things,
+    Above, Holders, Learns, PlayerMoved, Things,
     pages::{Pages, PagesPlugin},
+    shop::{Deal, SPEECH},
 };
 use crate::{
-    console::ConsoleState,
     interface::{MoviesAreHere, Pointer},
+    objectives::ObjectiveNotice,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     physics::PlayerInput,
-    settings_ui::SettingsMenuState,
     sound::Hear,
+    vitals::Nourishes,
 };
 use bevy::{
     input::{InputSystems, mouse::MouseWheel},
     prelude::*,
 };
-use inventory_rules::inventory::{GOLD, Inventory, Stack};
+use inventory_rules::{
+    inventory::{GOLD, Inventory, Stack},
+    worn::Places,
+};
 use shelves::{Shelf, View, listed};
 use ui::ShowInterface;
 
@@ -37,6 +40,8 @@ pub struct Bag {
 #[derive(Debug)]
 struct Shows {
     container: Option<(u32, String, Option<u32>)>,
+    /// The container is a shop.
+    deal: Option<Deal>,
     shelf: Shelf,
     /// Whether the keys move through the shelves, and not through the things.
     on_shelves: bool,
@@ -47,14 +52,22 @@ impl Bag {
     pub fn open(&mut self, reference: u32, name: String, closes: Option<u32>) {
         self.shows = Some(Shows {
             container: Some((reference, name, closes)),
+            deal: None,
             shelf: Shelf::all(false),
             on_shelves: false,
             marked: 0,
         });
     }
 
-    /// Whether Escape is for the lists, and not for the settings.
-    pub fn has_escape(&self) -> bool {
+    pub(super) fn trade(&mut self, (chest, name): (u32, String), deal: Deal) {
+        self.open(chest, name, None);
+        if let Some(shows) = &mut self.shows {
+            shows.deal = Some(deal);
+        }
+    }
+
+    /// Whether the keys belong to the lists, also in the moment in which they close.
+    pub fn has_keys(&self) -> bool {
         self.is_open() || self.closing
     }
 
@@ -67,6 +80,7 @@ impl Bag {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Wish {
     Close,
+    /// Take everything out of a container, or put one of the own things down.
     TakeAll,
     /// Take, put away or read the chosen thing. `true` for the whole stack.
     Use(bool),
@@ -126,7 +140,10 @@ impl Shows {
     ) -> Option<PlayerMoved> {
         let (reference, ..) = self.container.as_ref()?;
         let Holders {
-            player, containers, ..
+            player,
+            containers,
+            worn,
+            ..
         } = holders;
         let container = containers.get_mut(reference)?;
         let (from, to) = if own {
@@ -135,6 +152,7 @@ impl Shows {
             (container, player)
         };
         let count = from.take(stack.form, count, stack.owner);
+        worn.keep(if own { from } else { to });
         to.add(stack.form, count, stack.owner);
         let (from, to) = if own {
             (PLAYER_REFERENCE, *reference)
@@ -162,7 +180,9 @@ fn wish(
     let pressed = |codes: &[KeyCode]| keys.any_just_pressed(codes.iter().copied());
     let all = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let is_own = shows.container.is_none();
-    if pressed(&[KeyCode::Escape, KeyCode::Tab]) || (is_own && pressed(&[KeyCode::KeyI])) {
+    if pressed(&[KeyCode::Escape, KeyCode::Tab])
+        || (is_own && pressed(&[KeyCode::KeyI, KeyCode::KeyP]))
+    {
         return Some((Wish::Close, marked));
     }
     let movie = screen::movie_of(shows);
@@ -204,8 +224,11 @@ fn keys(
     mut holders: ResMut<Holders>,
     mut input: PlayerInput,
     things: Res<Things>,
-    (console, menu): (Option<Res<ConsoleState>>, Option<Res<SettingsMenuState>>),
+    (console, menu, talks): Above,
+    mut vitals: Nourishes,
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
+    mut learns: MessageWriter<Learns>,
+    mut notices: MessageWriter<ObjectiveNotice>,
     mut pages: ResMut<Pages>,
 ) {
     let turned = pointer.turned();
@@ -216,13 +239,21 @@ fn keys(
     }
     if bag.closing {
         bag.closing = false;
-        input.give_back();
+        if !talks.is_some_and(|talks| talks.blocks_gameplay()) {
+            input.give_back();
+        }
     }
     if !bag.is_open() {
-        if keys.just_pressed(KeyCode::KeyI) && input.moves_player() && !time.is_paused() {
+        let shelf = if keys.just_pressed(KeyCode::KeyI) {
+            Some(Shelf::all(true))
+        } else {
+            keys.just_pressed(KeyCode::KeyP).then(Shelf::spells)
+        };
+        if let Some(shelf) = shelf.filter(|_| input.moves_player() && !time.is_paused()) {
             bag.shows = Some(Shows {
                 container: None,
-                shelf: Shelf::all(true),
+                deal: None,
+                shelf,
                 on_shelves: true,
                 marked: 0,
             });
@@ -252,6 +283,7 @@ fn keys(
             bag.closing = true;
             return;
         }
+        Wish::TakeAll if shows.deal.is_some() => return,
         Wish::TakeAll if !own => {
             let list = shows.list(false, &holders);
             // silent-ok: a container that has gone is empty.
@@ -262,20 +294,98 @@ fn keys(
             let first = stacks.first().and_then(|stack| things.item(stack.form));
             hear.write_batch(first.and_then(|item| item.taken).map(Hear::near));
         }
+        Wish::TakeAll if shows.container.is_none() && !view.shelf().magic => {
+            let Some(stack) = view.stack().filter(|_| !view.on_shelves) else {
+                return;
+            };
+            // Gold goes as a whole.
+            let all = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+            let count = if all || stack.form == GOLD {
+                stack.count
+            } else {
+                1
+            };
+            let count = holders.player.take(stack.form, count, stack.owner);
+            let Holders { player, worn, .. } = &mut *holders;
+            worn.keep(player);
+            holders.drops.let_go(Stack { count, ..stack });
+            let gone = ItemsMoved::between(Some(PLAYER_REFERENCE), None, stack.form, count);
+            moved.write(PlayerMoved(gone));
+            let item = things.item(stack.form);
+            hear.write_batch(item.and_then(|item| item.put).map(Hear::near));
+            let left = view.stacks.len() - usize::from(stack.count <= count);
+            next.2 = marked.min(left.saturating_sub(1));
+        }
         Wish::TakeAll => return,
         Wish::Use(all) => {
             next.1 = false;
             let Some(stack) = view.stacks.get(marked).copied() else {
                 return;
             };
-            if shows.container.is_none() {
-                if things.books.contains_key(&stack.form) {
+            if view.shelf().magic {
+                if holders.worn.has(stack.form) {
+                    holders.worn.take_off(stack.form);
+                } else {
+                    holders.worn.put_on(stack.form, Places::SPELL);
+                }
+            } else if shows.container.is_none() {
+                if let Some(spell) = things.learn(&mut holders, stack.form) {
+                    let words = format!("{}: {spell}", things.word("sSpellAdded"));
+                    notices.write(ObjectiveNotice::words(words));
+                    holders.player.take(stack.form, 1, stack.owner);
+                    let gone = ItemsMoved::between(Some(PLAYER_REFERENCE), None, stack.form, 1);
+                    moved.write(PlayerMoved(gone));
+                    let left = view.stacks.len() - usize::from(stack.count <= 1);
+                    next.2 = marked.min(left.saturating_sub(1));
+                } else if things.books.contains_key(&stack.form) {
+                    learns.write_batch(things.lesson(&holders, stack.form));
                     pages.open(&things, &mut holders, stack.form, None);
+                } else if let Some((item, changes)) = things
+                    .item(stack.form)
+                    .and_then(|item| Some((item, things.changes(item)?)))
+                {
+                    if !vitals.is_ready() {
+                        return;
+                    }
+                    vitals.nourish(&things, &changes);
+                    holders.player.take(stack.form, 1, stack.owner);
+                    let gone = ItemsMoved::between(Some(PLAYER_REFERENCE), None, stack.form, 1);
+                    moved.write(PlayerMoved(gone));
+                    hear.write_batch(item.used.map(Hear::near));
+                    let left = view.stacks.len() - usize::from(stack.count <= 1);
+                    next.2 = marked.min(left.saturating_sub(1));
+                } else if let Some(item) = things.item(stack.form) {
+                    let off = holders.worn.has(stack.form);
+                    if off {
+                        holders.worn.take_off(stack.form);
+                    } else if !holders.worn.put_on(stack.form, item.places) {
+                        return;
+                    }
+                    let sound = if off { item.put } else { item.taken };
+                    hear.write_batch(sound.map(Hear::near));
                 }
             } else {
                 // Gold never moves piece by piece.
                 let all = all || stack.form == GOLD;
-                let count = if all { stack.count } else { 1 };
+                let mut count = if all { stack.count } else { 1 };
+                if let (Some(deal), Some((chest, ..))) = (&shows.deal, &shows.container) {
+                    let what = (stack.form, own, count);
+                    let gold;
+                    (count, gold) = deal.pay(&things, &mut holders, *chest, what);
+                    if count == 0 {
+                        let words = things.word("sNotEnoughGold").to_owned();
+                        notices.write(ObjectiveNotice::words(words));
+                        return;
+                    }
+                    if gold > 0 {
+                        let sides = [Some(*chest), Some(PLAYER_REFERENCE)];
+                        let [from, to] = if own { sides } else { [sides[1], sides[0]] };
+                        moved.write(PlayerMoved(ItemsMoved::between(from, to, GOLD, gold)));
+                    }
+                    let price = deal.price(&things, stack.form, own).saturating_mul(count);
+                    #[allow(clippy::cast_precision_loss, reason = "it is only practice")]
+                    learns.write(Learns::Use(SPEECH, price as f32));
+                }
                 moved.write_batch(shows.give(&mut holders, own, stack, count));
                 let item = things.item(stack.form);
                 let sound = item.and_then(|item| if own { item.put } else { item.taken });

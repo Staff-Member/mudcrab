@@ -8,6 +8,7 @@ members = [
     "crates/dummy-content",
     "crates/engine",
     "crates/game-files",
+    "crates/combat-rules",
     "crates/inventory-rules",
     "crates/launcher",
     "crates/mo2",

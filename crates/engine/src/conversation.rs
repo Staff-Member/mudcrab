@@ -1,8 +1,7 @@
 //! The player speaks to an actor: E at a person, a greeting, topics to choose and a farewell.
 //!
 //! The answers need thousands of condition lists, so a thread of their own works them out from the
-//! state at the moment of the question, and the game goes on meanwhile. The lines are shown as text
-//! and not spoken. See `docs/specs/engine/dialogue.md`.
+//! state at the moment of the question, and the game goes on meanwhile. See `docs/specs/engine/dialogue.md`.
 
 mod screen;
 
@@ -27,6 +26,8 @@ use crate::line_scripts::LineSaid;
 use crate::physics::{PlayerBody, PlayerInput};
 use crate::saving::AppSavingExt;
 use crate::settings_ui::SettingsMenuState;
+use crate::sound::Says;
+use crate::things::Bag;
 use crate::world::components::{ExpectedModelBounds, FormId, StreamingCamera};
 
 /// The box around an actor that the player aims at, in game units from its feet. A person is about
@@ -397,6 +398,7 @@ impl Plugin for ConversationPlugin {
             .add_message::<MouseWheel>()
             .add_message::<screen::RowClicked>()
             .add_message::<LineSaid>()
+            .add_message::<Says>()
             .add_systems(
                 PreUpdate,
                 conversation_keys
@@ -434,7 +436,12 @@ fn conversation_keys(
     mut input: PlayerInput,
     console: Option<Res<ConsoleState>>,
     menu: Option<Res<SettingsMenuState>>,
+    bag: Option<Res<Bag>>,
 ) {
+    // A shop is open over the conversation.
+    if bag.is_some_and(|bag| bag.has_keys()) {
+        return;
+    }
     // An open console keeps the cursor and the keys until it closes.
     if others_have_input(console.as_deref(), menu.as_deref()) {
         // The player freed the cursor after the conversation ended.
@@ -596,6 +603,7 @@ fn receive_replies(
     mut conversation: ResMut<Conversation>,
     mut memory: ResMut<DialogueMemory>,
     mut scripts: MessageWriter<LineSaid>,
+    mut says: MessageWriter<Says>,
 ) {
     while let Some(reply) = worker.reply() {
         let number = reply.as_ref().map_or(0, |reply| reply.number);
@@ -611,6 +619,11 @@ fn receive_replies(
                     info!(target: "dialogue", "not certain: {note}");
                 }
                 *memory = told.memory;
+                let spoken = std::mem::take(&mut told.step.spoken);
+                // New words without a voice still end those before them.
+                if !spoken.is_empty() || !told.step.said.is_empty() {
+                    says.write(Says(spoken));
+                }
                 let said = std::mem::take(&mut told.step.scripts).into_iter();
                 scripts.write_batch(said.map(|script| LineSaid::new(speaker, script)));
                 if is_farewell {

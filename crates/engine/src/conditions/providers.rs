@@ -1,6 +1,6 @@
 //! Optional runtime providers captured with the rest of a condition evaluation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
@@ -8,6 +8,7 @@ use bevy::prelude::{Resource, World};
 
 use super::RuntimeInputs;
 use condition_rules::{ConditionFunction, RuntimeQuery, UnknownReason};
+use inventory_rules::trade::Shop;
 
 type Provider = dyn Fn(RuntimeQuery<'_>) -> Result<f32, UnknownReason> + Send + Sync;
 
@@ -19,7 +20,9 @@ pub struct RuntimeConditions {
     pub(super) inputs: RuntimeInputs,
     /// What people are about.
     pub(super) duties: crate::routines::Duties,
-    functions: Arc<BTreeMap<u16, Arc<Provider>>>,
+    /// The shops by their factions.
+    pub(super) shops: Arc<HashMap<u32, Shop>>,
+    pub(super) functions: Arc<BTreeMap<u16, Arc<Provider>>>,
 }
 
 impl fmt::Debug for RuntimeConditions {
@@ -48,6 +51,9 @@ impl RuntimeConditions {
         let mut snapshot = world.get_resource::<Self>().cloned().unwrap_or_default();
         if let Some(routines) = world.get_resource::<crate::routines::Routines>() {
             snapshot.duties = routines.duties();
+        }
+        if let Some(things) = world.get_resource::<crate::things::Things>() {
+            snapshot.shops = things.shops();
         }
         snapshot.inputs.capture(world, days);
         snapshot

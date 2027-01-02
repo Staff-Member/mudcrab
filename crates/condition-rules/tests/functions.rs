@@ -380,17 +380,14 @@ fn get_stage_and_get_stage_done_read_the_quest() {
 }
 
 #[test]
-fn get_in_faction_accepts_rank_zero_and_reports_a_negative_rank() {
+fn get_in_faction_accepts_rank_zero_and_no_negative_rank() {
     let game = Game {
         ranks: HashMap::from([(RECORD, Some(0)), (OTHER, None), (LIST, Some(-1))]),
         ..Game::default()
     };
     assert_eq!(ask(&game, 71, form(RECORD)), Ok(1.0));
     assert_eq!(ask(&game, 71, form(OTHER)), Ok(0.0));
-    assert!(matches!(
-        ask(&game, 71, form(LIST)),
-        Err(UnknownReason::Unsettled(_))
-    ));
+    assert_eq!(ask(&game, 71, form(LIST)), Ok(0.0));
 }
 
 #[test]

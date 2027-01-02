@@ -6,17 +6,19 @@
 //! compass wait for what they show. The distance between the key and the words is this
 //! engine's own, and the compass takes the north of the world inside houses too.
 
+mod meters;
 mod notices;
 
 use crate::{
     conversation::Conversation,
     door_crossing::{DoorCrossing, DoorCrossingSet, DoorTarget},
     doors::LoadDoor,
+    fight::{Foe, sneak::Sneaking},
     interface::HUD as MOVIE,
     objectives::ObjectiveNotice,
     physics::CursorCapture,
     settings::RenderingSettings,
-    things::ThingTarget,
+    things::{ThingTarget, Things},
     world::components::StreamingCamera,
 };
 use bevy::prelude::*;
@@ -34,13 +36,12 @@ const COMPASS: &str = "CompassShoutMeterHolder.Compass";
 const STRIP: &str = "DirectionRect";
 const SUBTITLE: &str = "SubtitleTextHolder";
 /// What has nothing to show yet. Most of it is only seen for a moment in the game too.
-const HIDDEN: [&str; 21] = [
+const HIDDEN: [&str; 16] = [
     "TutorialLockInstance",
     "LocationLockBase",
     "CompassShoutMeterHolder.ShoutMeterInstance",
     "CompassShoutMeterHolder.ShoutWarningInstance",
     "CompassShoutMeterHolder.Compass.CompassTemperatureHolderInstance",
-    "StealthMeterInstance",
     SUBTITLE,
     "RolloverInfoInstance",
     "GrayBarInstance",
@@ -48,13 +49,9 @@ const HIDDEN: [&str; 21] = [
     "ValueTranslated",
     "FloatingQuestMarkerInstance",
     "FavorBackButtonBase",
-    "Health",
-    "Magica",
-    "Stamina",
     "BottomLeftLockInstance",
     "BottomRightLockInstance",
     "ArrowInfoInstance",
-    "EnemyHealth_mc",
     "QuestUpdateBaseInstance.LevelMeterBaseInstance",
 ];
 
@@ -78,6 +75,10 @@ impl Plugin for HudPlugin {
                     fill,
                     turn,
                     show_subtitle,
+                    meters::show,
+                    meters::show_foe.run_if(resource_exists::<Foe>),
+                    meters::show_eye
+                        .run_if(resource_exists::<Sneaking>.and_then(resource_exists::<Things>)),
                     notices::take,
                     notices::show,
                 )
@@ -113,6 +114,7 @@ fn open(mut hud: ResMut<Hud>, mut screen: ResMut<Screen>) {
             debug!("the movie of the HUD has no {part}");
         }
     }
+    meters::prepare(layer);
     layer.show(false);
     let player = layer.change();
     // The other state makes the crosshair red. Only a script stops between them.

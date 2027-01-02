@@ -599,15 +599,15 @@ mod tests {
         app.update();
         // Feet at (6144, 100 + 16, -2048) in the render space around origin (4, -12): the
         // terrain sample plus the landing clearance. The camera sits 50.4 (capsule centre) +
-        // 89.6 (eye height) above them.
+        // 68.1 (eye height) above them.
         let at = camera_position(&mut app);
-        let camera = Vec3::new(6144.0, 256.0, -2048.0);
+        let camera = Vec3::new(6144.0, 234.5, -2048.0);
         assert!((at - camera).length() < 1e-2, "{at:?} vs {camera:?}");
 
         execute_line(app.world_mut(), "coc riverwood");
         app.update();
         let at = camera_position(&mut app);
-        let camera = Vec3::new(2048.0, 156.0, -2048.0);
+        let camera = Vec3::new(2048.0, 134.5, -2048.0);
         assert!((at - camera).length() < 1e-2, "{at:?} vs {camera:?}");
     }
 
@@ -870,7 +870,7 @@ mod tests {
                 0.0,
                 -origin.y as f32 * CELL_SIZE,
             );
-        let expected = Vec3::new(5.5 * CELL_SIZE, 256.0, 11.5 * CELL_SIZE);
+        let expected = Vec3::new(5.5 * CELL_SIZE, 234.5, 11.5 * CELL_SIZE);
         assert!(
             (world_position - expected).length() < 1e-2,
             "requested cell 5 -12, got {world_position:?} around origin {origin:?}"

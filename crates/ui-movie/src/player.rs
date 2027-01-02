@@ -29,6 +29,8 @@ pub struct Node {
     pub text: Option<String>,
     /// The game has moved or tinted it, so the timeline no longer does.
     is_taken: bool,
+    /// How far it was moved down from its own place.
+    moved_down: f32,
     clip: Option<Clip>,
 }
 
@@ -55,6 +57,7 @@ impl Node {
             is_visible: true,
             text: None,
             is_taken: false,
+            moved_down: 0.0,
             clip: clip.then(Clip::default),
         }
     }
@@ -123,6 +126,29 @@ impl Node {
     pub fn take(&mut self) -> &mut Self {
         self.is_taken = true;
         self
+    }
+
+    /// Moves it down from its own place, and not from where it was moved to before. `false` if it is
+    /// there already.
+    pub fn move_down(&mut self, by: f32) -> bool {
+        let is_new = self.moved_down != by;
+        if is_new {
+            self.take().matrix.0[5] += by - self.moved_down;
+            self.moved_down = by;
+        }
+        is_new
+    }
+
+    /// How far the last row of a text field lies below its first, in the space that the field lies
+    /// in.
+    pub fn text_drop(&self, library: &Library) -> Option<f32> {
+        let Some(Part::Field(field)) = self.what.part() else {
+            return None;
+        };
+        let words = self.text.as_deref().unwrap_or(&field.text);
+        let letters = text::lay_out(library, &self.what.movie, field, words);
+        let y = |at| self.matrix.apply(at)[1];
+        Some(y(letters.last()?.at) - y(letters.first()?.at))
     }
 
     /// The left end of the first row of a text field, in the space that the field lies in.
@@ -275,6 +301,10 @@ impl Player {
         &self.movie
     }
 
+    pub fn library(&self) -> &Library {
+        &self.library
+    }
+
     pub fn root(&self) -> &Node {
         &self.main.root
     }
@@ -305,6 +335,15 @@ impl Player {
 
     /// Let a clip go to a label and play or stop there. `false` if there is no such place.
     pub fn go_to(&mut self, path: &str, label: &str, plays: bool) -> bool {
+        self.jump_to(path, plays, |timeline| timeline.frame(label))
+    }
+
+    fn jump_to(
+        &mut self,
+        path: &str,
+        plays: bool,
+        frame: impl FnOnce(&Timeline) -> Option<usize>,
+    ) -> bool {
         let library = self.library.clone();
         let Some(node) = self.find_mut(path) else {
             return false;
@@ -315,11 +354,31 @@ impl Player {
         let Some(Part::Clip(timeline)) = what.part() else {
             return false;
         };
-        let Some(frame) = timeline.frame(label) else {
+        let Some(frame) = frame(timeline) else {
             return false;
         };
         jump(&library, node, timeline, frame, plays);
         true
+    }
+
+    /// The same by the number of the frame, counted from 0.
+    pub fn go_to_frame(&mut self, path: &str, frame: usize, plays: bool) -> bool {
+        self.jump_to(path, plays, |timeline| {
+            (frame < timeline.frames.len()).then_some(frame)
+        })
+    }
+
+    /// Lets a clip stand between two labels, at `part` of the way from the first to the second.
+    /// `false` if it stands there already or has no such labels.
+    pub fn go_between(&mut self, path: &str, [from, to]: [&str; 2], part: f32) -> bool {
+        let stands = self.find(path).filter(|node| !node.plays());
+        let now = stands.and_then(Node::frame);
+        self.jump_to(path, false, |timeline| {
+            let (from, to) = (timeline.frame(from)?, timeline.frame(to)?);
+            let way = (to as f32 - from as f32) * part.clamp(0.0, 1.0);
+            let frame = (from as f32 + way).round() as usize;
+            (now != Some(frame)).then_some(frame)
+        })
     }
 
     /// Let one thing in a clip be seen only where another in the same clip is.

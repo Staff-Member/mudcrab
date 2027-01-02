@@ -8,21 +8,35 @@
 //! plant still looks as before.
 
 mod bag;
+mod drops;
+mod levels;
 mod pages;
+mod picks;
+mod shop;
+mod skills;
 
 pub use bag::{Bag, BagPlugin};
+pub use levels::LevelGained;
+pub use picks::Picks;
+use picks::PicksPlugin;
+pub use shop::WantsTrade;
+pub use skills::{Learned, Learns};
 
 use crate::{
     config::EngineConfig,
+    console::ConsoleState,
+    conversation::Conversation,
     conversation::ConversationStartSet,
     door_crossing::{DoorTarget, no_door_crossing, ray_hits_door},
     objectives::ObjectiveNotice,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     papyrus_plugin::ScriptDisabled,
-    physics::{GROUP_WORLD, PlayerInput},
+    physics::{GROUP_WORLD, PlayerInput, Speeds, speeds_by_state},
     saving::AppSavingExt,
+    settings_ui::SettingsMenuState,
     sound::Hear,
     swing_doors::SwingTarget,
+    vitals::strength,
     world::{
         components::{ExpectedModelBounds, FormId, StreamingCamera},
         database::ACTOR_STARTS_DEAD,
@@ -33,22 +47,50 @@ use bevy_rapier3d::prelude::{
     Collider, ColliderDisabled, CollisionGroups, Group, QueryFilter, ReadRapierContext,
 };
 use color_eyre::eyre::{Result, eyre};
+use combat_rules::{
+    actor::{Class, Race, SKILLS, Three},
+    flight::{Ammo, Flight},
+    hit::{Guard, Striker},
+    side::{self, Faction, Stance, Temper},
+    style::Style,
+    weapon::{Attack, Hold, Weapon},
+};
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use inventory_rules::{
-    book::Book,
+    book::{Book, Teaches},
     container::Container,
+    effect::{Change, Effect, MagicEffect},
+    growth::{CARRIES, Course, GAINS, Growth},
     inventory::Inventory,
-    item::{Item, Kind},
+    item::{Item, Kind, Strength},
     person::{self, Person},
     plant::Plant,
+    spell::{self, Spell},
+    trade::Shop,
+    worn::Worn,
 };
 use serde::{Deserialize, Serialize};
 use shared::{leveled::LeveledList, records::ArchivedRecordData};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::Path,
+    sync::Arc,
 };
 use world_data::tables::WorldTables;
+
+/// What can have the keys instead of the player: a conversation, the lists and a lock.
+pub type KeyTakers<'w> = (
+    Option<Res<'w, Conversation>>,
+    Option<Res<'w, Bag>>,
+    Option<Res<'w, Picks>>,
+);
+
+/// What comes before the lists of things.
+type Above<'w> = (
+    Option<Res<'w, ConsoleState>>,
+    Option<Res<'w, SettingsMenuState>>,
+    Option<Res<'w, Conversation>>,
+);
 
 /// How far the player reaches.
 const REACH: f32 = 180.0;
@@ -63,6 +105,8 @@ const PLAYER: u32 = 0x7;
 /// Where the data of a race has what its people carry.
 const CARRIED_WEIGHT: usize = 48;
 const LOCKPICK: u32 = 0xA;
+/// Opens locks as a pick that never breaks.
+const SKELETON_KEY: u32 = 0x3A070;
 
 /// A thing or a container in its place.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -84,20 +128,46 @@ struct Lock {
 impl Lock {
     /// The setting with the name of its level.
     fn level_name(self) -> &'static str {
-        match self.level {
-            0..25 => "sLockLevelNameVeryEasy",
-            25..50 => "sLockLevelNameEasy",
-            50..75 => "sLockLevelNameAverage",
-            75..100 => "sLockLevelNameHard",
-            100..=254 => "sLockLevelNameVeryHard",
-            255 => "sLockLevelNameImpossible",
-        }
+        level_name(self.level)
+    }
+}
+
+fn level_name(level: u8) -> &'static str {
+    match level {
+        0..25 => "sLockLevelNameVeryEasy",
+        25..50 => "sLockLevelNameEasy",
+        50..75 => "sLockLevelNameAverage",
+        75..100 => "sLockLevelNameHard",
+        100..=254 => "sLockLevelNameVeryHard",
+        255 => "sLockLevelNameImpossible",
     }
 }
 
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 37] = [
+const WORDS: [(&str, &str); 59] = [
+    ("sHealth", "Health"),
+    ("sMagicka", "Magicka"),
+    ("sStamina", "Stamina"),
+    ("sChooseLevel", "Choose an attribute to improve."),
+    ("sSkillIncreased", "%s increased to %i"),
+    ("sLevelUpAvailable", "LEVEL UP"),
+    ("sGold", "gold"),
+    ("sNotEnoughGold", "You do not have enough gold."),
+    ("sAlteration", "Alteration"),
+    ("sConjuration", "Conjuration"),
+    ("sDestruction", "Destruction"),
+    ("sIllusion", "Illusion"),
+    ("sRestoration", "Restoration"),
+    ("sPowers", "Powers"),
+    ("sSpellAdded", "New Spell Learned"),
+    ("sOutOfLockpicks", "You are out of lockpicks."),
+    ("sSneakHidden", "HIDDEN"),
+    ("sSneakDetected", "DETECTED"),
+    ("sSneakCaution", "CAUTION"),
+    ("sSneakDanger", "DANGER"),
+    ("sSuccessfulSneakAttackMain", "Sneak attack for "),
+    ("sSuccessfulSneakAttackEnd", "x damage!"),
     ("sAll", "All"),
     ("sWeapons", "Weapons"),
     ("sApparel", "Apparel"),
@@ -152,14 +222,45 @@ const WORDS: [(&str, &str); 37] = [
 /// All things and containers of the game.
 #[derive(Resource, Debug, Default)]
 pub struct Things {
+    /// How fast one is in each state of the animations.
+    speeds: HashMap<String, Speeds>,
     items: HashMap<u32, Item>,
     containers: HashMap<u32, Container>,
     lists: HashMap<u32, LeveledList>,
     people: HashMap<u32, Person>,
     plants: HashMap<u32, Plant>,
     books: HashMap<u32, Book>,
+    magic: HashMap<u32, MagicEffect>,
+    spells: HashMap<u32, Spell>,
+    /// What things look like when they lie somewhere, with the box around them.
+    looks: HashMap<u32, (Option<String>, Option<ExpectedModelBounds>)>,
+    /// What a race gives to all of its people.
+    gifts: HashMap<u32, Vec<u32>>,
+    factions: HashMap<u32, Faction>,
+    /// How skills grow, and their names, by their place among the skills.
+    courses: HashMap<usize, Course>,
+    skill_names: HashMap<usize, String>,
+    /// What the player has learned so far.
+    growth: Growth,
+    /// The factions of merchants.
+    shops: Arc<HashMap<u32, Shop>>,
+    /// Those of the things.
+    keywords: HashMap<u32, Vec<u32>>,
+    form_lists: HashMap<u32, Vec<u32>>,
+    arrows: HashMap<u32, Ammo>,
+    flights: HashMap<u32, (Flight, String)>,
     people_lists: HashMap<u32, LeveledList>,
     outfits: HashMap<u32, Vec<u32>>,
+    races: HashMap<u32, Race>,
+    /// How people fight.
+    styles: HashMap<u32, Style>,
+    classes: HashMap<u32, Class>,
+    /// By the races.
+    attacks: HashMap<u32, Vec<Attack>>,
+    weapons: HashMap<u32, Weapon>,
+    /// What weapons look like to others and in the own hand.
+    models: HashMap<u32, [String; 2]>,
+    fight: combat_rules::Settings,
     /// By their references.
     placed: HashMap<u32, Lies>,
     /// Also those of doors.
@@ -170,6 +271,13 @@ pub struct Things {
     limit: Option<f32>,
 }
 
+/// How bare hands strike.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Unarmed {
+    pub reach: f32,
+    pub damage: f32,
+}
+
 #[derive(Resource)]
 struct Reading(Receiver<Result<Things>>);
 
@@ -178,6 +286,8 @@ struct Reading(Receiver<Result<Things>>);
 #[serde(default)]
 pub struct Holders {
     pub player: Inventory,
+    /// What of it the player wears and holds.
+    pub worn: Worn,
     /// By the references of the containers.
     containers: HashMap<u32, Inventory>,
     /// The references of things that are no longer where they were.
@@ -185,10 +295,13 @@ pub struct Holders {
     /// The references of plants that gave what they had.
     picked: HashSet<u32>,
     /// The books that the player has opened.
-    /// STAND-IN(#563): nobody learns a skill or a spell from them yet.
     read: HashSet<u32>,
     /// The references whose locks were opened.
     unlocked: HashSet<u32>,
+    /// The spells that the player learned from books.
+    learned: BTreeSet<u32>,
+    /// What the player put down.
+    drops: drops::Drops,
 }
 
 /// What the player took or put away, for the scripts.
@@ -249,14 +362,29 @@ impl Plugin for ThingsPlugin {
             .init_resource::<ThingTarget>()
             .init_resource::<Holders>()
             .init_resource::<Overloaded>()
+            .add_message::<ArrowShot>()
             .add_message::<ObjectiveNotice>()
             .add_message::<PlayerMoved>()
             .add_message::<ScriptMoved>()
-            .add_plugins(BagPlugin)
+            .add_message::<WantsTrade>()
+            .add_message::<Learns>()
+            .init_resource::<Learned>()
+            .add_saved(
+                "skills",
+                |world| world.resource::<Learned>().clone(),
+                |world, learned| *world.resource_mut::<Learned>() = learned,
+            )
+            .add_plugins((BagPlugin, PicksPlugin, levels::LevelsPlugin))
             .add_saved(
                 "things",
                 |world| world.resource::<Holders>().clone(),
-                |world, holders| *world.resource_mut::<Holders>() = holders,
+                |world, holders| {
+                    *world.resource_mut::<Holders>() = holders;
+                    // The lock that was being picked belongs to the game before.
+                    if let Some(mut picks) = world.get_resource_mut::<Picks>() {
+                        picks.stop();
+                    }
+                },
             )
             .add_systems(
                 Update,
@@ -265,7 +393,12 @@ impl Plugin for ThingsPlugin {
                     (
                         begin.run_if(resource_added::<Things>),
                         follow_scripts,
-                        weigh.run_if(resource_changed::<Holders>),
+                        spend_arrows,
+                        weigh.run_if(
+                            resource_changed::<Holders>
+                                .or_else(resource_exists_and_changed::<Learned>),
+                        ),
+                        (drops::fall, drops::show, shop::trade, skills::learn).chain(),
                         mark,
                         keep_taken_away,
                         look,
@@ -289,6 +422,60 @@ fn fields(record: &ArchivedRecordData) -> impl Iterator<Item = (&[u8], &[u8])> +
 fn number(record: &ArchivedRecordData, tag: &[u8; 4]) -> Option<u32> {
     let (_, data) = fields(record).find(|(found, _)| found == tag)?;
     data.first_chunk().copied().map(u32::from_le_bytes)
+}
+
+/// The converted model of a record.
+/// The forms that stand one after the other in a field.
+fn forms_in(data: &[u8]) -> Vec<u32> {
+    let forms = data.as_chunks::<4>().0.iter();
+    forms.map(|form| u32::from_le_bytes(*form)).collect()
+}
+
+/// The model of a thing that lies somewhere. Clothes have one of their own for it.
+fn ground_model(record: &ArchivedRecordData) -> Option<String> {
+    let clothes = || fields(record).find(|(tag, _)| *tag == b"MOD2");
+    model(record).or_else(|| converted(clothes()?.1))
+}
+
+/// The box around a thing, in the space that is drawn.
+fn bounds(record: &ArchivedRecordData) -> Option<ExpectedModelBounds> {
+    let (_, data) = fields(record).find(|(tag, _)| *tag == b"OBND")?;
+    let side = |at: usize| {
+        let bytes = data.get(2 * at..)?.first_chunk()?;
+        Some(f32::from(i16::from_le_bytes(*bytes)))
+    };
+    let [x, y, z, far_x, far_y, far_z] =
+        [side(0)?, side(1)?, side(2)?, side(3)?, side(4)?, side(5)?];
+    ExpectedModelBounds::new(Vec3::new(x, z, -far_y), Vec3::new(far_x, far_z, -y))
+}
+
+fn model(record: &ArchivedRecordData) -> Option<String> {
+    let (_, data) = fields(record).find(|(tag, _)| *tag == b"MODL")?;
+    converted(data)
+}
+
+fn converted(path: &[u8]) -> Option<String> {
+    let path = String::from_utf8_lossy(path);
+    let path = path
+        .trim_end_matches('\0')
+        .to_lowercase()
+        .replace('\\', "/");
+    let path = path.strip_prefix("meshes/").unwrap_or(&path);
+    Some(format!("meshes/{}.glb", path.strip_suffix(".nif")?))
+}
+
+/// The door for a fight to the things: whoever has fallen can be searched.
+#[derive(SystemParam)]
+pub struct Ground<'w> {
+    things: ResMut<'w, Things>,
+}
+
+impl Ground<'_> {
+    /// Nothing else about the things changes, so nobody is told that they changed.
+    pub fn lay_down(&mut self, commands: &mut Commands, entity: Entity, who: (u32, u32)) {
+        let things = self.things.bypass_change_detection();
+        things.lay_down(commands, entity, who);
+    }
 }
 
 impl Things {
@@ -316,9 +503,56 @@ impl Things {
             each(kind, &mut |id, record| {
                 if let Some(item) = Item::read(kind.as_bytes(), fields(record)) {
                     things.items.insert(id, item);
+                    things
+                        .looks
+                        .insert(id, (ground_model(record), bounds(record)));
+                    let words = fields(record).filter(|(tag, _)| *tag == b"KWDA");
+                    let words = words.flat_map(|(_, data)| forms_in(data)).collect();
+                    things.keywords.insert(id, words);
                 }
             })?;
         }
+        let mut own = Vec::new();
+        each("WEAP", &mut |id, record| {
+            let of = |tag: &[u8; 4]| fields(record).find(|(found, _)| found == tag);
+            if let (Some((_, data)), Some((_, looks))) = (of(b"DATA"), of(b"DNAM")) {
+                let critical = of(b"CRDT").map(|(_, data)| data);
+                let weapon = Weapon::read(data, looks, critical);
+                things.weapons.extend(weapon.map(|weapon| (id, weapon)));
+            }
+            if let Some(model) = model(record) {
+                things.models.insert(id, [model.clone(), model]);
+            }
+            own.extend(number(record, b"WNAM").map(|own| (id, own)));
+        })?;
+        for (weapon, own) in own {
+            let Some(row) = records.first("form_id", own)? else {
+                continue;
+            };
+            let data = match decode(row.get("data")?) {
+                Ok(data) => data,
+                Err(error) => {
+                    warn!("the own model of the weapon {weapon:08X} cannot be read: {error}");
+                    continue;
+                }
+            };
+            let model = model(&data);
+            if let (Some(models), Some(model)) = (things.models.get_mut(&weapon), model) {
+                models[1] = model;
+            }
+        }
+        each("AMMO", &mut |id, record| {
+            let data = fields(record).find(|(tag, _)| *tag == b"DATA");
+            let arrow = data.and_then(|(_, data)| Ammo::read(data));
+            things.arrows.extend(arrow.map(|arrow| (id, arrow)));
+        })?;
+        each("PROJ", &mut |id, record| {
+            let data = fields(record).find(|(tag, _)| *tag == b"DATA");
+            let flight = data.and_then(|(_, data)| Flight::read(data));
+            if let (Some(flight), Some(model)) = (flight, model(record)) {
+                things.flights.insert(id, (flight, model));
+            }
+        })?;
         each("CONT", &mut |id, record| {
             things
                 .containers
@@ -331,6 +565,12 @@ impl Things {
         each("LVLI", &mut |id, record| {
             let list = LeveledList::read(fields(record), |id| globals.get(&id).copied());
             things.lists.insert(id, list);
+        })?;
+        each("MGEF", &mut |id, record| {
+            things.magic.insert(id, MagicEffect::read(fields(record)));
+        })?;
+        each("SPEL", &mut |id, record| {
+            things.spells.insert(id, Spell::read(fields(record)));
         })?;
         each("BOOK", &mut |id, record| {
             things.books.insert(id, Book::read(fields(record)));
@@ -354,6 +594,63 @@ impl Things {
                 .unwrap_or_default(); // silent-ok: an outfit without clothes
             let ids = ids.iter().map(|id| u32::from_le_bytes(*id));
             things.outfits.insert(id, ids.collect());
+        })?;
+        each("RACE", &mut |id, record| {
+            let data = fields(record).find(|(tag, _)| *tag == b"DATA");
+            let race = data.and_then(|(_, data)| Race::read(data));
+            things.races.extend(race.map(|race| (id, race)));
+            let mut attacks = Vec::new();
+            let mut looks = None;
+            for (tag, data) in fields(record) {
+                match tag {
+                    b"ATKD" => looks = Some(data),
+                    b"ATKE" => attacks.extend(looks.take().and_then(|it| Attack::read(it, data))),
+                    _ => {}
+                }
+            }
+            things.attacks.insert(id, attacks);
+            let gifts = fields(record).filter(|(tag, _)| *tag == b"SPLO");
+            let gifts = gifts.filter_map(|(_, data)| data.first_chunk());
+            let gifts = gifts.map(|form| u32::from_le_bytes(*form)).collect();
+            things.gifts.insert(id, gifts);
+        })?;
+        each("FACT", &mut |id, record| {
+            things.factions.insert(id, Faction::read(fields(record)));
+            let shop = Shop::read(fields(record));
+            Arc::make_mut(&mut things.shops).extend(shop.map(|shop| (id, shop)));
+        })?;
+        each("AVIF", &mut |id, record| {
+            // The records of the skills stand one after the other.
+            const ONE_HANDED: u32 = 0x44C;
+            let skill = id
+                .checked_sub(ONE_HANDED)
+                // silent-ok: a place among the skills always fits.
+                .and_then(|at| usize::try_from(at).ok());
+            let field = |tag: &[u8; 4]| fields(record).find(|(found, _)| found == tag);
+            let Some(skill) = skill.filter(|skill| *skill < SKILLS) else {
+                return;
+            };
+            let course = field(b"AVSK").and_then(|(_, data)| Course::read(data));
+            things.courses.extend(course.map(|course| (skill, course)));
+            let name = field(b"FULL").map(|(_, data)| data.split(|byte| *byte == 0).next());
+            let name = name.flatten().map(String::from_utf8_lossy);
+            (things.skill_names).extend(name.map(|name| (skill, name.into_owned())));
+        })?;
+        each("FLST", &mut |id, record| {
+            let forms = fields(record).filter(|(tag, _)| *tag == b"LNAM");
+            let forms = forms.flat_map(|(_, data)| forms_in(data)).collect();
+            things.form_lists.insert(id, forms);
+        })?;
+        each("CLAS", &mut |id, record| {
+            let data = fields(record).find(|(tag, _)| *tag == b"DATA");
+            let class = data.and_then(|(_, data)| Class::read(data));
+            things.classes.extend(class.map(|class| (id, class)));
+        })?;
+        each("CSTY", &mut |id, record| {
+            let field = |wanted| fields(record).find(|(tag, _)| *tag == wanted);
+            let both = field(&b"CSGD"[..]).zip(field(&b"CSME"[..]));
+            let style = both.and_then(|((_, general), (_, melee))| Style::read(general, melee));
+            things.styles.extend(style.map(|style| (id, style)));
         })?;
         each("NPC_", &mut |id, record| {
             things.people.insert(id, Person::read(fields(record)));
@@ -382,6 +679,14 @@ impl Things {
                 Some(String::from_utf8_lossy(data).into_owned())
             };
             let name = text(b"EDID");
+            if let (Some(name), Some(value)) = (&name, number(record, b"DATA")) {
+                // The first letter of the name says what the value is.
+                match name.as_bytes().first() {
+                    Some(b'f') => things.fight.set(name, f32::from_bits(value)),
+                    Some(b'i') => things.fight.set(name, value.cast_signed() as f32),
+                    _ => false,
+                };
+            }
             let known = WORDS
                 .iter()
                 .find(|(known, _)| Some(*known) == name.as_deref());
@@ -389,6 +694,7 @@ impl Things {
                 things.words.insert(name, plain(&words));
             }
         })?;
+        things.speeds = speeds_by_state(tables)?;
         things.read_places(tables)?;
         Ok(things)
     }
@@ -470,6 +776,12 @@ impl Things {
         item.map_or(0.0, |item| item.weight)
     }
 
+    /// How much the player can carry and still run.
+    fn carries(&self) -> Option<f32> {
+        let more = f32::from(self.growth.chosen[2]) * CARRIES;
+        self.limit.map(|limit| limit + more)
+    }
+
     fn item(&self, form: u32) -> Option<&Item> {
         self.items.get(&form)
     }
@@ -486,12 +798,561 @@ impl Things {
         container.fill(reference, PLAYER_LEVEL, lies.owner, lists)
     }
 
+    /// Health, magicka, stamina and the skills of somebody by their record.
+    pub fn strength(&self, base: u32) -> Option<(Three, [f32; SKILLS])> {
+        let stats = person::stats(self, base)?;
+        let race = self.races.get(&stats.race?)?;
+        let class = stats.class.and_then(|class| self.classes.get(&class));
+        let is_player = base == PLAYER;
+        let (mut three, mut skills) = strength(&stats, race, class, is_player, &self.fight);
+        if is_player {
+            for (at, skill) in skills.iter_mut().enumerate() {
+                *skill += self.growth.risen(at);
+            }
+            for (most, chosen) in three.iter_mut().zip(self.growth.chosen) {
+                *most += f32::from(chosen) * GAINS;
+            }
+        }
+        Some((three, skills))
+    }
+
+    /// The skills of somebody as their record has them.
+    fn first_skills(&self, base: u32) -> Option<[f32; SKILLS]> {
+        let (_, mut skills) = self.strength(base)?;
+        if base == PLAYER {
+            for (at, skill) in skills.iter_mut().enumerate() {
+                *skill -= self.growth.risen(at);
+            }
+        }
+        Some(skills)
+    }
+
+    /// The parts of these three, in hundredths, that come back in a second.
+    pub fn heals(&self, base: u32) -> Option<Three> {
+        let race = person::stats(self, base)?.race?;
+        self.races.get(&race).map(|race| race.heals)
+    }
+
+    /// The player and somebody else of one race, for tests. `flags` are those of the other one.
+    #[cfg(test)]
+    pub(crate) fn two_people(other: u32, flags: u32) -> Self {
+        const RACE: u32 = 0xA0;
+        let mut race = vec![0; 104];
+        for (at, number) in [
+            (36, 50.0_f32),
+            (44, 50.0),
+            (52, 1.0),
+            (96, 4.0),
+            (100, 77.0),
+        ] {
+            race[at..at + 4].copy_from_slice(&number.to_le_bytes());
+        }
+        let mut stats = vec![0; 24];
+        stats[..4].copy_from_slice(&flags.to_le_bytes());
+        stats[8] = 1;
+        // Ready to attack whoever is no friend.
+        let temper = [2; 20];
+        let fields: [(&[u8], &[u8]); 3] = [
+            (b"ACBS", &stats),
+            (b"RNAM", &RACE.to_le_bytes()),
+            (b"AIDT", &temper),
+        ];
+        let people = [PLAYER, other].map(|id| (id, Person::read(fields)));
+        Self {
+            races: Race::read(&race)
+                .map(|race| (RACE, race))
+                .into_iter()
+                .collect(),
+            people: people.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Adds a spell that takes this much of an actor value at once.
+    #[cfg(test)]
+    pub(crate) fn add_harmful_spell(&mut self, form: u32, value: u32, amount: f32) {
+        // The effect does harm.
+        let mut data = vec![0; 0x98];
+        data[..4].copy_from_slice(&0x4u32.to_le_bytes());
+        data[0x44..0x48].copy_from_slice(&value.to_le_bytes());
+        let fields: [(&[u8], &[u8]); 1] = [(b"DATA", &data)];
+        self.magic.insert(form, MagicEffect::read(fields));
+        let numbers = [amount.to_bits(), 0, 0].map(u32::to_le_bytes).concat();
+        let kind = form.to_le_bytes();
+        let fields: [(&[u8], &[u8]); 2] = [(b"EFID", &kind), (b"EFIT", &numbers)];
+        self.spells.insert(form, Spell::read(fields));
+    }
+
+    /// How fast somebody is in a state of the animations. `None` for the usual state.
+    pub(crate) fn speeds_of(&self, state: &str) -> Option<Speeds> {
+        if state == "NPCDefault" {
+            return None;
+        }
+        self.speeds.get(state).copied()
+    }
+
+    /// The name of somebody, as the game shows it.
+    pub fn person_name(&self, base: u32) -> String {
+        person::name(self, base).to_owned()
+    }
+
+    /// The skills of somebody, and how their bare hands strike.
+    pub fn fight_skills(&self, base: u32) -> Option<([f32; SKILLS], Unarmed)> {
+        let (_, skills) = self.strength(base)?;
+        let race = self.races.get(&person::stats(self, base)?.race?)?;
+        let hands = Unarmed {
+            reach: race.unarmed_reach,
+            damage: race.unarmed_damage,
+        };
+        Some((skills, hands))
+    }
+
+    /// How heavy somebody is when a blow lets them reel.
+    pub fn mass(&self, base: u32) -> Option<f32> {
+        let race = person::stats(self, base)?.race?;
+        self.races.get(&race).map(|race| race.mass)
+    }
+
+    /// Whether somebody can be killed by anybody, and whether nobody can kill them.
+    pub fn may_die(&self, base: u32) -> (bool, bool) {
+        let stats = person::stats(self, base);
+        stats.map_or((true, false), |it| (!it.is_protected, it.is_essential))
+    }
+
+    /// The color of somebody's skin.
+    pub fn skin(&self, base: u32) -> Option<[f32; 3]> {
+        person::skin(self, base)
+    }
+
+    /// How ready for a fight somebody is.
+    pub fn temper(&self, base: u32) -> Temper {
+        // silent-ok: somebody without the field only defends themselves.
+        Temper::read(person::temper(self, base)).unwrap_or_default()
+    }
+
+    /// How two people stand to each other by their factions.
+    pub fn stance(&self, one: u32, other: u32) -> Stance {
+        let [one, other] = [one, other].map(|base| person::factions(self, base));
+        side::stance(one, other, &self.factions)
+    }
+
+    /// What one thing weighs, also arrows.
+    pub fn weight_of(&self, form: u32) -> f32 {
+        self.item(form).map_or(0.0, |item| item.weight)
+    }
+
+    pub fn weapon(&self, form: u32) -> Option<&Weapon> {
+        self.weapons.get(&form)
+    }
+
+    /// The model of a weapon on somebody.
+    pub fn model(&self, form: u32) -> Option<&str> {
+        self.models.get(&form).map(|[model, _]| model.as_str())
+    }
+
+    /// The model of a weapon in the player's own hand.
+    pub fn own_model(&self, form: u32) -> Option<&str> {
+        self.models.get(&form).map(|[_, model]| model.as_str())
+    }
+
+    /// The best weapon among some things.
+    pub fn best_weapon(&self, holds: &Inventory) -> Option<(u32, Weapon)> {
+        let weapons = holds.stacks().iter();
+        let weapons =
+            weapons.filter_map(|stack| Some((stack.form, *self.weapons.get(&stack.form)?)));
+        weapons
+            .filter(|(_, weapon)| !weapon.hold.shoots() && weapon.hold != Hold::Hands)
+            .max_by(|(_, a), (_, b)| a.damage.total_cmp(&b.damage))
+    }
+
+    /// The weapon that somebody fights with.
+    pub fn own_weapon(&self, base: u32) -> Option<u32> {
+        let holds = person::belongings(self, base);
+        self.best_weapon(&holds).map(|(form, _)| form)
+    }
+
+    /// One of the blows of a race with this in the hand. `weight` is how likely each one is beside the
+    /// others, and `dice` from 0 to 1.
+    pub fn attack(
+        &self,
+        race: u32,
+        hold: Option<Hold>,
+        weight: impl Fn(&Attack) -> f32,
+        dice: f32,
+    ) -> Option<&Attack> {
+        let all = self.attacks.get(&race)?;
+        let has_fists = all.iter().any(|attack| attack.event.contains("h2h"));
+        let fits = |attack: &&Attack| {
+            // The blows with `_mc` are those on horseback.
+            let other = ["sprint", "dual", "bow", "_mc"];
+            let is_other = other.iter().any(|it| attack.event.contains(it));
+            // Some races have other blows for each kind of weapon.
+            let kinds = [
+                (
+                    "start1hm",
+                    hold.is_some_and(|it| !it.is_big() && !it.shoots()),
+                ),
+                ("start2hm", hold == Some(Hold::GreatAxe)),
+                ("startgs", hold == Some(Hold::GreatSword)),
+            ];
+            let is_wrong = kinds
+                .iter()
+                .any(|(it, fits)| attack.event.contains(it) && !fits);
+            // A hand with a weapon knows nothing of the blows with the fist, and the other way round.
+            let is_fist = attack.event.contains("h2h");
+            let is_hand = if hold.is_none() {
+                is_fist || !has_fists
+            } else {
+                !is_fist
+            };
+            !attack.is_bash && !attack.is_left && !is_other && !is_wrong && is_hand
+        };
+        let likely: Vec<_> = all.iter().filter(fits).map(|it| (it, weight(it))).collect();
+        let whole: f32 = likely.iter().map(|(_, weight)| weight).sum();
+        let mut left = dice * whole;
+        for (attack, weight) in &likely {
+            left -= weight;
+            if left < 0.0 {
+                return Some(attack);
+            }
+        }
+        likely
+            .iter()
+            .rfind(|(_, weight)| *weight > 0.0)
+            .map(|(attack, _)| *attack)
+    }
+
+    /// The name of the spell that a book teaches, if the player does not know it yet. They know it
+    /// from now on, and the book is used up.
+    fn learn(&self, holders: &mut Holders, book: u32) -> Option<&str> {
+        let Some(Teaches::Spell(spell)) = self.books.get(&book)?.teaches else {
+            return None;
+        };
+        let name = &self.spells.get(&spell)?.name;
+        let learned = holders.learned.iter().copied();
+        if self.castable(PLAYER, learned).contains(&spell) {
+            return None;
+        }
+        holders.learned.insert(spell);
+        Some(name)
+    }
+
+    /// What a book of skills teaches, the first time it is opened.
+    fn lesson(&self, holders: &Holders, book: u32) -> Option<Learns> {
+        let Some(Teaches::Skill(value)) = self.books.get(&book)?.teaches else {
+            return None;
+        };
+        let skill = value.checked_sub(inventory_rules::growth::FIRST_SKILL)?;
+        // silent-ok: a place among the skills always fits.
+        let skill = usize::try_from(skill).ok()?;
+        (!holders.read.contains(&book)).then_some(Learns::Rise(skill))
+    }
+
+    /// The spells that somebody can cast, in the order of their names. `learned` are those that they
+    /// read in books.
+    pub fn castable(&self, base: u32, learned: impl IntoIterator<Item = u32>) -> Vec<u32> {
+        let all = self.all_spells(base).chain(learned);
+        let named = all.filter_map(|form| {
+            let spell = self.spells.get(&form)?;
+            let is_cast = matches!(spell.kind, spell::Kind::Spell | spell::Kind::Power(_));
+            (is_cast && !spell.name.is_empty()).then_some((&spell.name, form))
+        });
+        let named: BTreeSet<_> = named.collect();
+        named.into_iter().map(|(_, form)| form).collect()
+    }
+
+    /// The spell that the player has in the hand.
+    pub fn ready_spell(&self, holders: &Holders) -> Option<(u32, &Spell)> {
+        let mut forms = holders.worn.forms();
+        forms.find_map(|form| Some((form, self.spells.get(&form)?)))
+    }
+
+    pub fn spell(&self, form: u32) -> Option<&Spell> {
+        self.spells.get(&form)
+    }
+
+    /// What a spell changes in whom it reaches. A lasting one does it in each second.
+    /// They resist only what does harm.
+    pub fn spell_changes(&self, form: u32, whom: u32) -> Vec<Change> {
+        const ALL_MAGIC: u32 = 44;
+        let effects = self.spells.get(&form).map(|spell| &spell.effects[..]);
+        let effects = effects.into_iter().flatten();
+        let changes = effects.filter_map(|effect| {
+            let kind = self.magic.get(&effect.kind)?;
+            let mut change = kind.change(effect)?;
+            if change.amount < 0.0 {
+                let own = kind.resisted_by.filter(|value| *value != ALL_MAGIC);
+                let own = own.map_or(0.0, |value| self.resists(whom, value));
+                change.amount *= spell::gets_through(self.resists(whom, ALL_MAGIC), own);
+            }
+            Some(change)
+        });
+        changes.collect()
+    }
+
+    /// How much somebody resists by their own abilities and those of their race, in hundredths.
+    ///
+    /// STAND-IN(#1321): enchanted things and potions do not count yet.
+    fn resists(&self, whom: u32, value: u32) -> f32 {
+        /// `fPlayerMaxResistance`
+        const MOST_OF_PLAYER: f32 = 85.0;
+        let spells = (self.all_spells(whom)).filter_map(|form| self.spells.get(&form));
+        let abilities = spells.filter(|spell| spell.kind == spell::Kind::Trait);
+        let effects = abilities.flat_map(|ability| &ability.effects);
+        let adds = effects.filter_map(|effect| self.magic.get(&effect.kind)?.adds(effect));
+        let sum: f32 = adds
+            .filter(|add| add.value == value)
+            .map(|add| add.amount)
+            .sum();
+        if whom == PLAYER {
+            sum.min(MOST_OF_PLAYER)
+        } else {
+            sum
+        }
+    }
+
+    /// The spells and abilities that somebody has from the start.
+    fn all_spells(&self, base: u32) -> impl Iterator<Item = u32> + '_ {
+        let race = person::stats(self, base).and_then(|stats| stats.race);
+        let gifts = race.and_then(|race| self.gifts.get(&race));
+        let own = person::spells(self, base).iter().copied();
+        own.chain(gifts.into_iter().flatten().copied())
+    }
+
+    /// How a spell flies, and its model.
+    pub fn spell_flight(&self, form: u32) -> Option<(&Flight, &str)> {
+        let mut effects = self.spells.get(&form)?.effects.iter();
+        effects.find_map(|effect| self.flight(self.magic.get(&effect.kind)?.projectile?))
+    }
+
+    /// How far a stream reaches.
+    pub fn spell_range(&self, form: u32) -> f32 {
+        // silent-ok: as far as a touch.
+        (self.spell_flight(form)).map_or(256.0, |(flight, _)| flight.range)
+    }
+
+    /// The actor value of the school of a spell. `None` for a power.
+    pub fn school(&self, form: u32) -> Option<u32> {
+        let spell = self.spells.get(&form)?;
+        let (_, skill) = spell.cost(|kind| self.magic.get(&kind), &spell::Rules::default());
+        skill.filter(|_| spell.kind == spell::Kind::Spell)
+    }
+
+    /// What a spell costs somebody with these skills, as their magicka counts it.
+    pub fn spell_cost(&self, form: u32, base: u32) -> Option<f32> {
+        let rules = spell::Rules::default();
+        let (cost, skill) = self
+            .spells
+            .get(&form)?
+            .cost(|kind| self.magic.get(&kind), &rules);
+        let Some(skill) = skill else {
+            return Some(cost);
+        };
+        let (skills, _) = self.fight_skills(base)?;
+        let at = skill.checked_sub(6)? as usize;
+        Some(rules.with_skill(cost, *skills.get(at)?, base == PLAYER))
+    }
+
+    /// How somebody fights. Whoever has no style of their own has the default one of the game.
+    pub fn style(&self, base: u32) -> Option<&Style> {
+        const USUAL: u32 = 0x3D;
+        let own = person::style(self, base).and_then(|style| self.styles.get(&style));
+        own.or_else(|| self.styles.get(&USUAL))
+    }
+
+    /// What somebody can block with while they hold this weapon. `None` for bare hands and bows.
+    pub fn own_guard(&self, base: u32, weapon: Option<u32>) -> Option<Guard> {
+        let holds = person::belongings(self, base);
+        let weapon = weapon.and_then(|form| self.weapon(form));
+        let is_free = weapon.is_none_or(|weapon| !weapon.hold.is_big() && !weapon.hold.shoots());
+        let shield = holds.stacks().iter().filter(|_| is_free).find_map(|stack| {
+            let item = self.item(stack.form).filter(|item| item.places.left)?;
+            match item.strength {
+                Some(Strength::Armor(armor)) => Some(Guard::Shield(armor)),
+                _ => None,
+            }
+        });
+        let weapon = weapon.filter(|weapon| !weapon.hold.shoots());
+        shield.or_else(|| weapon.map(|weapon| Guard::Weapon(weapon.damage)))
+    }
+
+    /// The attack of somebody that the animations call this, whatever the letters' size.
+    pub fn attack_called(&self, base: u32, event: &str) -> Option<&Attack> {
+        let attacks = self.attacks.get(&person::stats(self, base)?.race?)?;
+        attacks
+            .iter()
+            .find(|attack| attack.event.eq_ignore_ascii_case(event))
+    }
+
+    /// What the player can block with. `None` for bare hands.
+    pub fn guard(&self, holders: &Holders) -> Option<Guard> {
+        let shield = holders.worn.forms().find_map(|form| {
+            let item = self.item(form).filter(|item| item.places.left)?;
+            match item.strength {
+                Some(Strength::Armor(armor)) => Some(Guard::Shield(armor)),
+                _ => None,
+            }
+        });
+        let weapon = || self.held_weapon(holders);
+        let weapon = || weapon().map(|(_, weapon)| Guard::Weapon(weapon.damage));
+        shield.or_else(weapon)
+    }
+
+    /// The weapon that the player holds. `None` for bare hands.
+    pub fn held_weapon(&self, holders: &Holders) -> Option<(u32, Weapon)> {
+        let mut weapons = holders.worn.forms();
+        weapons.find_map(|form| Some((form, *self.weapons.get(&form)?)))
+    }
+
+    /// The arrow that the player shoots from a bow or crossbow: the one in use, or the first that
+    /// fits.
+    ///
+    /// STAND-IN(#1321): which arrow the game takes when none is chosen is unverified.
+    pub fn arrow_for(&self, holders: &Holders, hold: Hold) -> Option<(u32, Ammo)> {
+        let fits = |form: u32| {
+            let arrow = self.arrows.get(&form).copied()?;
+            (arrow.is_bolt == (hold == Hold::Crossbow)).then_some((form, arrow))
+        };
+        let held = holders.player.stacks().iter().map(|stack| stack.form);
+        let worn = holders.worn.forms();
+        let worn = worn.filter(|form| holders.player.count(*form) > 0);
+        worn.chain(held).find_map(fits)
+    }
+
+    /// How a projectile flies, and its model.
+    pub fn flight(&self, projectile: u32) -> Option<(&Flight, &str)> {
+        let (flight, model) = self.flights.get(&projectile)?;
+        Some((flight, model))
+    }
+
+    /// The sentences about what a thing does to whoever eats, drinks or reads it.
+    fn describe(&self, effects: &[Effect]) -> String {
+        let words = effects
+            .iter()
+            .filter_map(|effect| self.magic.get(&effect.kind)?.describe(effect));
+        words.collect::<Vec<_>>().join(" ")
+    }
+
+    /// What a potion or a meal changes in whoever takes it. `None` for other things, and for one
+    /// that would do nothing, so that it is not wasted.
+    ///
+    /// STAND-IN(#1321): effects that end with their time, as more strength for a minute, do
+    /// nothing, and poison cannot be put on a weapon.
+    fn changes(&self, item: &Item) -> Option<Vec<Change>> {
+        if item.kind != Kind::Potion || item.is_poison {
+            return None;
+        }
+        let effects = item.effects.iter();
+        let changes = effects.filter_map(|effect| self.magic.get(&effect.kind)?.change(effect));
+        let changes = changes.collect::<Vec<_>>();
+        (!changes.is_empty()).then_some(changes)
+    }
+
+    /// What a weapon in the hands of the player does before anything protects from it. `None` are
+    /// the bare hands.
+    pub fn own_damage(&self, weapon: Option<&Weapon>) -> Option<f32> {
+        let (skills, unarmed) = self.fight_skills(PLAYER)?;
+        let skill = weapon.and_then(|weapon| skills.get(weapon.skill?.checked_sub(6)?));
+        let striker = Striker {
+            is_player: true,
+            skill: skill.copied().unwrap_or(0.0), // silent-ok: bare hands have no skill.
+            unarmed: unarmed.damage,
+            critical: 0.0,
+        };
+        Some(combat_rules::hit::damage(weapon, &striker, &self.fight))
+    }
+
+    /// The armour that a few things give to the player.
+    pub fn players_armor(&self, worn: impl Iterator<Item = u32>) -> Option<f32> {
+        let (skills, _) = self.fight_skills(PLAYER)?;
+        Some(self.armor(worn, &skills, true).0)
+    }
+
+    /// The armour that the player wears, and how many things protect.
+    pub fn players_protection(&self, holders: &Holders) -> Option<(f32, u8)> {
+        let (skills, _) = self.fight_skills(PLAYER)?;
+        Some(self.armor(holders.worn.forms(), &skills, true))
+    }
+
+    /// The armour of some things with these skills, and how many of them protect.
+    pub fn armor(
+        &self,
+        worn: impl Iterator<Item = u32>,
+        skills: &[f32; SKILLS],
+        is_player: bool,
+    ) -> (f32, u8) {
+        // Their places among the skills.
+        const HEAVY: usize = 5;
+        const LIGHT: usize = 6;
+        let rated = worn.filter_map(|form| {
+            let item = self.item(form)?;
+            match item.strength {
+                Some(Strength::Armor(armor)) if armor > 0.0 => Some((armor, item.is_heavy?)),
+                _ => None,
+            }
+        });
+        rated.fold((0.0, 0), |(whole, pieces), (armor, is_heavy)| {
+            let skill = skills[if is_heavy { HEAVY } else { LIGHT }];
+            let armor = combat_rules::hit::armor(armor, skill, is_player, &self.fight);
+            (whole + armor, pieces + 1)
+        })
+    }
+
+    /// The armour that somebody wears.
+    ///
+    /// STAND-IN(#1321): they wear everything that they can, the later thing in the place of an
+    /// earlier one.
+    pub fn own_armor(&self, base: u32, skills: &[f32; SKILLS]) -> (f32, u8) {
+        let mut worn = Worn::default();
+        for stack in person::belongings(self, base).stacks() {
+            let item = self.item(stack.form);
+            if let Some(item) = item.filter(|item| item.kind == Kind::Armor) {
+                worn.put_on(stack.form, item.places);
+            }
+        }
+        self.armor(worn.forms(), skills, false)
+    }
+
+    /// Lets somebody who died just now be searched.
+    pub fn lay_down(
+        &mut self,
+        commands: &mut Commands,
+        entity: Entity,
+        (reference, base): (u32, u32),
+    ) {
+        commands.entity(entity).insert(Usable);
+        let lies = Lies {
+            base,
+            count: 1,
+            owner: None,
+        };
+        self.placed.entry(reference).or_insert(lies);
+    }
+
+    pub fn fight_settings(&self) -> &combat_rules::Settings {
+        &self.fight
+    }
+
     /// The words of one of the settings that are known here.
     pub fn word(&self, name: &str) -> &str {
         let given = self.words.get(name).map(String::as_str);
         let stands_in = || WORDS.iter().find(|(known, _)| *known == name);
         // silent-ok: every name asked for is in the list, so nothing is ever missing.
         given.or_else(|| Some(stands_in()?.1)).unwrap_or_default()
+    }
+
+    /// What lies somewhere, from the start or since the player put it there.
+    fn lies(&self, holders: &Holders, reference: u32) -> Option<Lies> {
+        let placed = self.placed.get(&reference).copied();
+        placed.or_else(|| holders.drops.lies(reference))
+    }
+
+    fn look(&self, form: u32) -> Option<&str> {
+        self.looks.get(&form)?.0.as_deref()
+    }
+
+    fn bounds(&self, form: u32) -> Option<ExpectedModelBounds> {
+        self.looks.get(&form)?.1
     }
 
     /// The lock that is still shut.
@@ -502,7 +1363,7 @@ impl Things {
 
     /// What E does with a placed thing, and its name.
     fn prompt(&self, holders: &Holders, reference: u32) -> Option<(String, String)> {
-        let lies = self.placed.get(&reference)?;
+        let lies = self.lies(holders, reference)?;
         if let Some(container) = self.containers.get(&lies.base) {
             if let Some(lock) = self.lock(holders, reference) {
                 let name = format!("{}\n{}", container.name, self.word(lock.level_name()));
@@ -575,11 +1436,12 @@ fn plain(words: &str) -> String {
     shown.collect()
 }
 
-/// Opens locks with the keys of the player.
+/// Opens locks with the keys of the player, or lets them be picked.
 #[derive(SystemParam)]
 pub struct Locks<'w> {
     things: Option<Res<'w, Things>>,
     holders: Option<ResMut<'w, Holders>>,
+    picks: Option<ResMut<'w, Picks>>,
     notices: MessageWriter<'w, ObjectiveNotice>,
 }
 
@@ -589,9 +1451,8 @@ impl Locks<'_> {
         self.things.is_some()
     }
 
-    /// Whether a door or a container can be opened now. Uses the key and says what happened.
-    ///
-    /// STAND-IN(#362): locks cannot be picked yet.
+    /// Whether a door or a container can be opened now. Uses the key and says what happened. Without
+    /// the key the player can try a lockpick.
     pub fn open(&mut self, reference: u32) -> bool {
         let (Some(things), Some(holders)) = (&self.things, &mut self.holders) else {
             return true;
@@ -600,6 +1461,13 @@ impl Locks<'_> {
             return true;
         };
         let key = lock.key.filter(|key| holders.player.count(*key) > 0);
+        if key.is_none()
+            && [LOCKPICK, SKELETON_KEY].map(|pick| holders.player.count(pick)) != [0, 0]
+            && let Some(picks) = &mut self.picks
+            && picks.begin(reference, lock.level)
+        {
+            return false;
+        }
         let words = match key {
             Some(key) => {
                 holders.unlocked.insert(reference);
@@ -608,7 +1476,7 @@ impl Locks<'_> {
                 things.word("sOpenWithKey").replace("%s", name)
             }
             None if lock.level == u8::MAX => things.word("sImpossibleLock").to_owned(),
-            None => things.word(lock.level_name()).to_owned(),
+            None => things.word("sOutOfLockpicks").to_owned(),
         };
         self.notices.write(say(words));
         key.is_some()
@@ -660,6 +1528,29 @@ impl Holders {
     }
 }
 
+/// The player shot an arrow with this form.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct ArrowShot(pub u32);
+
+/// Takes away what the player shot, whoever it belongs to.
+fn spend_arrows(
+    mut shots: MessageReader<ArrowShot>,
+    mut holders: ResMut<Holders>,
+    mut moved: MessageWriter<PlayerMoved>,
+) {
+    let holders = &mut *holders;
+    for ArrowShot(form) in shots.read() {
+        let mut stacks = holders.player.stacks().iter();
+        let Some(stack) = stacks.find(|stack| stack.form == *form).copied() else {
+            continue;
+        };
+        holders.player.take(stack.form, 1, stack.owner);
+        holders.worn.keep(&holders.player);
+        let gone = ItemsMoved::between(Some(PLAYER_REFERENCE), None, stack.form, 1);
+        moved.write(PlayerMoved(gone));
+    }
+}
+
 /// STAND-IN(#563): the limit is that of the race. Effects, perks and stamina do not change it yet.
 fn weigh(
     things: Res<Things>,
@@ -668,7 +1559,7 @@ fn weigh(
     mut notices: MessageWriter<ObjectiveNotice>,
 ) {
     let held = holders.player.weight(|form| things.weight(form));
-    let too_much = things.limit.is_some_and(|limit| held > limit);
+    let too_much = things.carries().is_some_and(|limit| held > limit);
     if overloaded.set_if_neq(Overloaded(too_much)) && too_much {
         notices.write(say(things.word("sOverEncumbered").to_owned()));
     }
@@ -817,6 +1708,7 @@ fn use_thing(
     mut locks: Locks,
     (mut bag, mut pages): (ResMut<bag::Bag>, ResMut<pages::Pages>),
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
+    mut learns: MessageWriter<Learns>,
 ) {
     let uses = keyboard.just_pressed(KeyCode::KeyE) && input.moves_player();
     let from_page = pages.bypass_change_detection().taken();
@@ -835,11 +1727,12 @@ fn use_thing(
         things: Some(things),
         holders: Some(holders),
         notices,
+        ..
     } = &mut locks
     else {
         return;
     };
-    let Some(lies) = things.placed.get(&looked.reference) else {
+    let Some(lies) = things.lies(holders, looked.reference) else {
         return;
     };
     if things.holds(lies.base) {
@@ -855,6 +1748,9 @@ fn use_thing(
         hear.write_batch(opens.map(Hear::near));
         return;
     }
+    if from_page.is_none() {
+        learns.write_batch(things.lesson(holders, lies.base));
+    }
     if from_page.is_none() && pages.open(things, holders, lies.base, Some(looked.reference)) {
         input.take();
         return;
@@ -867,7 +1763,9 @@ fn use_thing(
         let got = plant.pick(looked.reference, PLAYER_LEVEL, lists);
         (got, plant.sound)
     } else {
-        holders.taken.insert(looked.reference);
+        if !holders.drops.pick_up(looked.reference) {
+            holders.taken.insert(looked.reference);
+        }
         commands
             .entity(looked.entity)
             .insert((Taken, Visibility::Hidden));

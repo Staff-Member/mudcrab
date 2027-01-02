@@ -40,6 +40,35 @@ impl Rows {
                 layer.say(&format!("{path}.textField"), words);
             }
         }
+        // A line that takes more than one row of text pushes away those above and below.
+        let drops = (0..self.count).map(|row| {
+            let is_shown = self.line(row, marked, lines.len()).is_some();
+            let text = format!("{}.textField", self.path(row));
+            let entry = layer.player().find(&self.path(row));
+            let text = layer.player().find(&text).filter(|_| is_shown);
+            let drop = text.and_then(|text| text.text_drop(layer.player().library()));
+            // silent-ok: a row without text needs no more room.
+            drop.zip(entry)
+                .map_or(0.0, |(drop, entry)| drop * entry.matrix.0[3])
+        });
+        let drops = drops.collect::<Vec<_>>();
+        for (row, by) in self.pushed(&drops).into_iter().enumerate() {
+            layer.move_down(&self.path(row), by);
+        }
+    }
+
+    /// How far each row moves down when some need more room. The chosen one keeps its place.
+    fn pushed(&self, drops: &[f32]) -> Vec<f32> {
+        let sum = |rows: &[f32]| rows.iter().sum::<f32>();
+        let rows = 0..drops.len();
+        rows.map(|row| {
+            if row < self.chosen {
+                -sum(&drops[row..self.chosen])
+            } else {
+                sum(&drops[self.chosen..row])
+            }
+        })
+        .collect()
     }
 
     /// The row at a place on the stage. Each reaches down to the next one.
@@ -90,6 +119,17 @@ mod tests {
                 none,
                 none
             ]
+        );
+    }
+
+    #[test]
+    fn a_tall_line_pushes_the_others_away() {
+        let mut drops = [0.0; 8];
+        drops[3] = 10.0;
+        drops[5] = 20.0;
+        assert_eq!(
+            ROWS.pushed(&drops),
+            [-10.0, -10.0, -10.0, -10.0, 0.0, 0.0, 20.0, 20.0]
         );
     }
 

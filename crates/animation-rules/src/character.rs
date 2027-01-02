@@ -6,7 +6,10 @@
 //! Men and women share one set of behaviour files, and so do dogs and wolves. The clips that the
 //! rules name are those of one of the two; the other finds its own at the same place of its list.
 
-use crate::{behavior::names, packfile::Packfile};
+use crate::{
+    behavior::names,
+    packfile::{Packfile, Reader},
+};
 use color_eyre::eyre::{Result, ensure, eyre};
 use std::collections::HashMap;
 
@@ -15,6 +18,16 @@ pub struct Character {
     pub skeleton: String,
     pub behavior: String,
     pub clips: Vec<String>,
+    /// What the rules ask the character for, by name in small letters.
+    pub properties: HashMap<String, Property>,
+}
+
+/// A value of a character that the shared rules use.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Property {
+    Number(f32),
+    /// What counts on each bone, such as 1 for all above the hips.
+    Bones(Vec<f32>),
 }
 
 /// The character files of a project, by path. The game has one in each.
@@ -36,6 +49,7 @@ impl Character {
             skeleton: path(168, "skeleton")?,
             behavior: path(184, "behaviour file")?,
             clips: names(&packfile, strings, 48)?,
+            properties: properties(&packfile, strings)?,
         })
     }
 
@@ -48,6 +62,48 @@ impl Character {
             .filter(|(theirs, _)| !own.contains_key(theirs))
             .collect()
     }
+}
+
+fn properties(packfile: &Packfile, strings: Reader) -> Result<HashMap<String, Property>> {
+    let data = packfile.reader(only(packfile, "hkbCharacterData")?);
+    let names = names(packfile, strings, 80)?;
+    let kinds = data.array_bytes(96, 6)?.as_chunks::<6>().0;
+    let Some(values) = data.ptr(128)? else {
+        return Ok(HashMap::new());
+    };
+    let values = packfile.reader(values);
+    let words = values.array_bytes(16, 4)?.as_chunks::<4>().0;
+    let (objects, count) = values.array(48)?;
+    ensure!(
+        kinds.len() == names.len() && words.len() == names.len(),
+        "{} properties have {} kinds and {} values",
+        names.len(),
+        kinds.len(),
+        words.len()
+    );
+    let mut found = HashMap::new();
+    for ((name, kind), word) in names.into_iter().zip(kinds).zip(words) {
+        let number = i32::from_le_bytes(*word);
+        let property = match kind[4] {
+            0..=3 => Property::Number(number as f32),
+            4 => Property::Number(f32::from_le_bytes(*word)),
+            5 => {
+                let at = number.cast_unsigned();
+                ensure!(at < count, "{name} has no object {number}");
+                // silent-ok: a property can be left without an object.
+                let Some(bones) = packfile.reader(objects + at * 8).ptr(0)? else {
+                    continue;
+                };
+                let bones = packfile.reader(bones).array_bytes(48, 4)?.as_chunks().0;
+                let bones = bones.iter().map(|weight| f32::from_le_bytes(*weight));
+                Property::Bones(bones.collect())
+            }
+            // Nothing in the game's rules asks for a vector.
+            _ => continue,
+        };
+        found.insert(name.to_lowercase(), property);
+    }
+    Ok(found)
 }
 
 /// Paths of the game do not tell upper and lower case apart.
@@ -77,6 +133,7 @@ mod tests {
             skeleton: String::new(),
             behavior: String::new(),
             clips: clips.iter().map(|&clip| clip.into()).collect(),
+            properties: HashMap::new(),
         };
         let man = character(&["Animations\\male\\Idle.hkx", "Animations\\Jump.hkx"]);
         let woman = character(&["Animations/female/Idle.HKX", "animations\\jump.hkx"]);

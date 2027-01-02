@@ -58,9 +58,11 @@ const BASE_CAPSULE_RADIUS: f32 = 28.0;
 /// Unscaled player standing capsule height in Creation units.
 /// STAND-IN(#1117): keeps Mudcrab's 100.8 unscaled height until retail skeleton BSBound (`BBX`, 128.0, RF-CC-020) replaces it.
 const BASE_CAPSULE_STANDING_HEIGHT: f32 = 100.8;
+/// Where the bone `Camera1st [Cam1]` of the first person rests above the feet (RF-CAM-008).
+pub const EYES_ABOVE_FEET: f32 = 120.5;
 /// Unscaled first-person eye offset above capsule center in Creation units.
-/// STAND-IN(#1118): keeps Mudcrab's 89.6 center-relative offset until `Camera1st [Cam1]` (120.5 above feet, RF-CAM-008) replaces it.
-const BASE_EYE_HEIGHT: f32 = 89.6;
+const BASE_EYE_HEIGHT: f32 =
+    EYES_ABOVE_FEET - BASE_CAPSULE_STANDING_HEIGHT * 0.5 - PLAYER_CONTROLLER_OFFSET;
 /// Synthetic unit-scale fallback for `fJumpHeightMin` when no world database is loaded.
 const SYNTHETIC_JUMP_HEIGHT_MIN: f32 = 76.0;
 /// The movement type both default objects name in Skyrim.esm. It is used only for a package
@@ -227,6 +229,29 @@ impl MovementProfile {
             [self.values[direction * 2], self.values[direction * 2 + 1]]
         })
     }
+}
+
+/// How fast somebody is to the left, to the right, ahead and back, walking and running.
+pub type Speeds = [[f32; 2]; 4];
+
+/// The speeds of every movement type by its name in the animations, such as `NPCSneaking`.
+///
+/// STAND-IN(#1321): the field with that name is not converted. The editor's name of each type in
+/// the game is the same with underscores and `MT` at the end.
+pub fn speeds_by_state(tables: &WorldTables) -> Result<std::collections::HashMap<String, Speeds>> {
+    if !tables.has_table("movement_types") {
+        return Ok(default());
+    }
+    let ids = tables
+        .table("movement_types")?
+        .read("id", |row| row.get(0))?;
+    let speeds = ids.into_iter().map(|id| {
+        let profile = load_movement_profile(tables, id, "state")?;
+        let name = profile.editor_id.replace('_', "");
+        let name = name.strip_suffix("MT").unwrap_or(&name);
+        Ok((name.to_owned(), profile.directions()))
+    });
+    speeds.collect()
 }
 
 /// The `DOBJ` default movement types that the converter exported.
@@ -613,7 +638,18 @@ impl MovementTuning {
     /// both scale the result, whichever gait and source (record speeds or the stand-in constants)
     /// chose the base speed (RF-MOVE-001: `MOVT base * scale * SpeedMult / 100`).
     fn target_speed(&self, strafe: Vec2, slow: bool, sprint: bool) -> f32 {
-        self.unscaled_target_speed(strafe, slow, sprint)
+        self.target_speed_of(None, strafe, slow, sprint)
+    }
+
+    /// The same with the speeds of a state, such as sneaking.
+    fn target_speed_of(
+        &self,
+        state: Option<&Speeds>,
+        strafe: Vec2,
+        slow: bool,
+        sprint: bool,
+    ) -> f32 {
+        self.unscaled_target_speed(state, strafe, slow, sprint)
             * self.speed_multiplier.factor()
             * self.actor_scale()
     }
@@ -626,7 +662,13 @@ impl MovementTuning {
         placed_reference_scale(NPC_FORM_TYPE, reference_scale, self.player_sizing.heights)
     }
 
-    fn unscaled_target_speed(&self, strafe: Vec2, slow: bool, sprint: bool) -> f32 {
+    fn unscaled_target_speed(
+        &self,
+        state: Option<&Speeds>,
+        strafe: Vec2,
+        slow: bool,
+        sprint: bool,
+    ) -> f32 {
         let gait = if slow && !sprint { 0 } else { 1 };
         let Some(speeds) = &self.record_speeds else {
             let base = if gait == 0 {
@@ -642,10 +684,10 @@ impl MovementTuning {
         };
         let x = strafe.x.abs();
         let y = strafe.y.abs();
-        let directions = if gait == 0 {
-            &speeds.walk_directions
-        } else {
-            &speeds.run_directions
+        let directions = match state {
+            Some(state) if !sprint => state,
+            _ if gait == 0 => &speeds.walk_directions,
+            _ => &speeds.run_directions,
         };
         let lateral = directions[if strafe.x < 0.0 { 0 } else { 1 }][gait];
         let longitudinal = directions[if strafe.y < 0.0 { 2 } else { 3 }][gait];
@@ -1551,7 +1593,7 @@ mod tests {
         assert!(tuning.horizontal_acceleration > 0.0);
         assert_eq!(tuning.jump_height.creation(), 76.0);
         assert_eq!(tuning.capsule_standing_height, 100.8);
-        assert_eq!(tuning.eye_height, 89.6);
+        assert_eq!(tuning.eye_height, BASE_EYE_HEIGHT);
         assert_eq!(tuning.capsule_radius, 28.0);
     }
 
@@ -1974,7 +2016,7 @@ mod tests {
         let (h_nord, feet_nord, eye_nord, body_y_nord) = measure(&mut app);
         assert!((h_nord - 100.8 * 1.03).abs() < 1.0e-3);
         assert!((feet_nord - PLAYER_CONTROLLER_OFFSET).abs() < 0.05);
-        assert!((eye_nord - 140.0 * 1.03).abs() < 0.05);
+        assert!((eye_nord - 118.5 * 1.03).abs() < 0.05);
         let apex_nord = jump_apex(&mut app, body_y_nord);
 
         // Switch Nord (1.03) -> Altmer (1.08)
@@ -1989,7 +2031,7 @@ mod tests {
             (feet_altmer - feet_nord).abs() < 0.05,
             "feet shifted from {feet_nord} to {feet_altmer}"
         );
-        assert!((eye_altmer - 140.0 * 1.08).abs() < 0.05);
+        assert!((eye_altmer - 118.5 * 1.08).abs() < 0.05);
         let apex_altmer = jump_apex(&mut app, body_y_altmer);
         assert!(apex_altmer > apex_nord + 2.0);
         assert!((apex_altmer / apex_nord - (1.08 / 1.03)).abs() < 0.05);
@@ -2006,7 +2048,7 @@ mod tests {
             (feet_bosmer - feet_nord).abs() < 0.05,
             "feet shifted from {feet_nord} to {feet_bosmer}"
         );
-        assert!((eye_bosmer - 140.0 * 0.98).abs() < 0.05);
+        assert!((eye_bosmer - 118.5 * 0.98).abs() < 0.05);
         let apex_bosmer = jump_apex(&mut app, body_y_bosmer);
         assert!(apex_bosmer < apex_nord - 2.0);
         assert!((apex_bosmer / apex_nord - (0.98 / 1.03)).abs() < 0.05);
@@ -3422,7 +3464,7 @@ pub struct WalkIntent {
 
 /// WALK sprint toggle; cleared whenever movement or controls stop.
 #[derive(Debug, Clone, Copy, Default, Resource)]
-pub(crate) struct SprintLatch(pub(crate) bool);
+pub struct SprintLatch(pub bool);
 
 /// Horizontal motion and one owner of character flight history.
 #[derive(Debug, Clone, Copy, Default, Component)]
@@ -3437,6 +3479,13 @@ pub struct WalkState {
     /// True for the one tick in which support returned after the air state (retail flag 0x80,
     /// RF-CC-015).
     pub landed: bool,
+}
+
+impl WalkState {
+    /// How fast the player goes, without going up or down.
+    pub fn speed(&self) -> f32 {
+        self.horizontal_velocity.length()
+    }
 }
 
 impl WalkState {
@@ -4058,7 +4107,10 @@ fn walk_camera_follow_system(
     virtual_time: Res<Time<Virtual>>,
     mut camera_clock: CameraClock,
     mode: Res<MoveMode>,
-    tuning: Res<MovementTuning>,
+    (tuning, posture): (
+        Res<MovementTuning>,
+        Option<Res<crate::fight::sneak::PlayerPosture>>,
+    ),
     look: Res<LookIntent>,
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
@@ -4116,7 +4168,9 @@ fn walk_camera_follow_system(
         pose.snap(body.translation);
     }
     let feet = pose.shown(fixed.overstep_fraction());
-    let target = feet + Vec3::Y * tuning.eye_height;
+    // silent-ok: without the animations the eyes rest.
+    let bent = posture.map(|posture| posture.eyes()).unwrap_or_default() * tuning.actor_scale();
+    let target = feet + Vec3::Y * (tuning.eye_height + bent);
     if !follow.initialized {
         // The authored startup camera pose is authoritative for the first frame.
         follow.initialized = true;
@@ -4217,7 +4271,7 @@ pub(crate) fn rebase_rapier_bodies(
 
 /// The displacement of the floating origin from `old` to `new`, in render-space units. The
 /// streamer subtracts it from the body and the view when it rebases.
-fn render_origin_displacement(old: IVec2, new: IVec2) -> Vec3 {
+pub fn render_origin_displacement(old: IVec2, new: IVec2) -> Vec3 {
     let shift = new - old;
     Vec3::new(
         shift.x as f32 * crate::world::components::CELL_SIZE,
@@ -4651,6 +4705,12 @@ impl PlayerInput<'_, '_> {
     /// Whether the keys and the mouse move the player.
     pub fn moves_player(&self) -> bool {
         *self.capture == CursorCapture::Captured
+    }
+
+    /// Where the player wants to go in the world. Zero without a wish.
+    pub fn wish(&self) -> Vec3 {
+        let intent = self.motion.intent.as_deref().copied();
+        intent.unwrap_or_default().wish_dir // silent-ok: nobody walks in this run.
     }
 
     /// Show the cursor, and drop what was pressed so far.
@@ -6766,7 +6826,7 @@ fn cursor_lifecycle_system(
     mut motion: MotionReset,
     console: Option<Res<ConsoleState>>,
     menu: Option<Res<crate::settings_ui::SettingsMenuState>>,
-    conversation: Option<Res<crate::conversation::Conversation>>,
+    (conversation, bag, picks): crate::things::KeyTakers,
     control: Option<Res<crate::live_control::LiveControl>>,
 ) {
     let controlled = control.is_some_and(|control| control.is_on());
@@ -6782,7 +6842,9 @@ fn cursor_lifecycle_system(
     let console_owns_capture = console
         .is_some_and(|console| console.open || console.closing || console.capture_suppressed)
         || menu.is_some_and(|menu| menu.blocks_gameplay())
-        || conversation.is_some_and(|conversation| conversation.blocks_gameplay());
+        || conversation.is_some_and(|conversation| conversation.blocks_gameplay())
+        || bag.is_some_and(|bag| bag.has_keys())
+        || picks.is_some_and(|picks| picks.has_keys());
     if reporting_capture || !focused {
         *capture = CursorCapture::Released;
         motion.clear_input();
@@ -6910,6 +6972,7 @@ fn walk_intent_system(
     held: Option<Res<carry::HeldObject>>,
     carry_tuning: Option<Res<carry::CarryTuning>>,
     overloaded: Option<Res<crate::things::Overloaded>>,
+    posture: Option<Res<crate::fight::sneak::PlayerPosture>>,
 ) {
     if *mode != MoveMode::Walk || *capture != CursorCapture::Captured {
         return;
@@ -6935,7 +6998,8 @@ fn walk_intent_system(
         .is_some_and(|(held, carry)| carry.blocks_running(held.mass))
         || overloaded.is_some_and(|overloaded| overloaded.0);
     intent.target_speed = if moving {
-        tuning.target_speed(strafe, slow || heavy, sprint.0)
+        let state = posture.and_then(|posture| posture.speeds());
+        tuning.target_speed_of(state.as_ref(), strafe, slow || heavy, sprint.0)
     } else {
         0.0
     };
