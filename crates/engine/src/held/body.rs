@@ -157,6 +157,9 @@ fn follow(
     }
 }
 
+/// The player's own body, once it moves by the rules of the animations.
+type Living = (With<OwnBody>, With<Behaving>);
+
 /// Gives the body the weapon that the player uses.
 ///
 /// STAND-IN(#1321): one that is changed while it is drawn is in the hand only from the moment in
@@ -165,7 +168,7 @@ fn carry(
     mut commands: Commands,
     server: Res<AssetServer>,
     (things, holders): (Res<Things>, Res<Holders>),
-    mut bodies: Query<(Entity, &mut Holds, Option<&Carries>), (With<OwnBody>, With<Behaving>)>,
+    mut bodies: Query<(Entity, &mut Holds, Option<&Carries>), Living>,
     names: Query<&Name>,
     children: Query<&Children>,
 ) {
@@ -200,10 +203,13 @@ fn carry(
     }
 }
 
+/// The one who is moved by the keys, and not the body that is seen.
+type Mover = (With<PlayerBody>, Without<OwnBody>);
+
 /// The body is where the player is, and is only seen from behind.
 fn stand(
     behind: Res<Behind>,
-    players: Query<(&Transform, &WalkState), (With<PlayerBody>, Without<OwnBody>)>,
+    players: Query<(&Transform, &WalkState), Mover>,
     mut bodies: Query<(&mut Transform, &mut Visibility, Steps), With<OwnBody>>,
 ) {
     let (Ok((player, walk)), Ok((mut place, mut seen, mut steps))) =
