@@ -3,6 +3,7 @@
 //! The answers need thousands of condition lists, so a thread of their own works them out from the
 //! state at the moment of the question, and the game goes on meanwhile. See `docs/specs/engine/dialogue.md`.
 
+mod gaze;
 mod greet;
 mod overheard;
 mod screen;
@@ -470,6 +471,7 @@ impl Plugin for ConversationPlugin {
                     start_conversation.in_set(ConversationStartSet),
                     greet::in_passing,
                     end_without_speaker,
+                    gaze::follow,
                     screen::read_mouse,
                     screen::choose_clicked,
                     send_question,

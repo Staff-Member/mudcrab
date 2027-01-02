@@ -105,6 +105,12 @@ impl Hands {
 /// STAND-IN(#1321): `fInitialPowerAttackDelay` is not read, and its value is unverified.
 const UNTIL_POWER: f32 = 0.3;
 
+/// Whether a guard is on the way to arrest the player.
+pub fn guards_come(world: &mut World) -> bool {
+    let mut guards = world.query_filtered::<(), With<arrest::Arrests>>();
+    guards.iter(world).next().is_some()
+}
+
 /// Whom the player fights, for the display.
 #[derive(Resource, Debug, Default, PartialEq)]
 pub struct Foe {

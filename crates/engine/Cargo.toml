@@ -21,6 +21,7 @@ animation-rules = { path = "../animation-rules" }
 game-files = { path = "../game-files" }
 ui = { path = "../ui" }
 combat-rules = { path = "../combat-rules" }
+map-rules = { path = "../map-rules" }
 scene-rules = { path = "../scene-rules" }
 inventory-rules = { path = "../inventory-rules" }
 retail-rules = { path = "../retail-rules" }

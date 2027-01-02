@@ -69,6 +69,7 @@ struct EmitterUniform {
     sizes: [Vec4; SIZES / 4],
     cells: [Vec4; CELLS],
     period: Vec4,
+    gradient: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -78,6 +79,9 @@ pub struct ParticleMaterial {
     #[texture(1)]
     #[sampler(2)]
     texture: Option<Handle<Image>>,
+    #[texture(3)]
+    #[sampler(4)]
+    gradient: Option<Handle<Image>>,
 }
 
 impl ParticleMaterial {
@@ -90,7 +94,11 @@ impl ParticleMaterial {
             // Without a picture they would be white squares.
             self.emitter.pull.w = 0.0;
         }
-        usize::from(!kept)
+        let has_gradient = keep(&mut self.gradient, TextureSlotExpectation::FLAT_2D_LINEAR);
+        if !has_gradient {
+            (self.emitter.gradient.x, self.emitter.gradient.y) = (0.0, 0.0);
+        }
+        usize::from(!kept) + usize::from(!has_gradient)
     }
 }
 
@@ -167,16 +175,24 @@ fn begin(
         let key = Arc::as_ptr(&gives.0).addr();
         let (_, shared) = looks.entry(key).or_insert_with(|| {
             let shared = gives.0.emitters.iter().filter_map(|emitter| {
-                let path = &emitter.look.texture;
-                let Some(path) = shared::texture_aliases::converted_record_texture_path(path)
-                else {
-                    warn!("particles are not drawn: the path {path} is not safe");
-                    return None;
+                let texture = |path: &str| {
+                    let safe = shared::texture_aliases::converted_record_texture_path(path);
+                    if safe.is_none() {
+                        warn!("particles are not drawn: the path {path} is not safe");
+                    }
+                    safe.map(|path| cloud_texture(&server, &path))
+                };
+                let picture = texture(&emitter.look.texture)?;
+                let gradient = emitter.look.gradient.as_ref();
+                let gradient = match gradient.map(|gradient| texture(&gradient.texture)) {
+                    Some(None) => return None,
+                    gradient => gradient.flatten(),
                 };
                 let count = count(emitter);
                 let material = ParticleMaterial {
                     emitter: uniform(emitter, count),
-                    texture: Some(cloud_texture(&server, &path)),
+                    texture: Some(picture),
+                    gradient,
                 };
                 let mesh = meshes.add(squares(count));
                 Some((mesh, materials.add(material), bounds(emitter)))
@@ -196,11 +212,16 @@ fn begin(
                 upright,
                 *bounds,
                 NoAutoAabb,
-                VisibilityRange::abrupt(0.0, SEEN),
+                VisibilityRange::abrupt(0.0, seen_from(bounds)),
                 NotShadowCaster,
             ));
         }
     }
+}
+
+/// How far away they are still drawn. The flame of a candle is a dot long before that of a house.
+fn seen_from(bounds: &Aabb) -> f32 {
+    (bounds.half_extents.length() * 150.0).clamp(3_000.0, SEEN)
 }
 
 /// The longest that one of them lives.
@@ -269,7 +290,7 @@ fn uniform(emitter: &Emitter, count: f32) -> EmitterUniform {
         pull: pull.extend(count),
         // silent-ok: most particles are pulled to no place.
         center: center.unwrap_or_default(),
-        color: (Vec3::new(red, green, blue) * look.strength).extend(f32::from(u8::from(look.adds))),
+        color: Vec4::new(red, green, blue, f32::from(u8::from(look.adds))),
         fade: Vec4::new(0.0, 1.0, 0.0, 0.0),
         steps: Vec4::new(0.0, 1.0, 1.0, 1.0),
         colors: [Vec4::new(1.0, 1.0, 1.0, alpha); 3],
@@ -278,6 +299,15 @@ fn uniform(emitter: &Emitter, count: f32) -> EmitterUniform {
         cells: [Vec4::ZERO; CELLS],
         // A number is used again once its particle is gone, so none vanishes early.
         period: Vec4::splat((count / emitter.rate).max(longest(emitter))),
+        gradient: look
+            .gradient
+            .as_ref()
+            .map_or(Vec2::ZERO, |gradient| {
+                let [color, clear] = gradient.gives.map(|gives| f32::from(u8::from(gives)));
+                Vec2::new(color, clear)
+            })
+            .extend(look.strength)
+            .extend(0.0),
     };
     if let Some(colors) = &emitter.colors {
         made.fade = Vec4::new(colors.fade[0], colors.fade[1], 0.0, 0.0);

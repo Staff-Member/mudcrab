@@ -6516,6 +6516,30 @@ pub struct LookIntent {
     pub pitch: f32,
 }
 
+/// Where the player looks, for what turns the view without the mouse.
+#[derive(SystemParam)]
+pub struct View<'w, 's> {
+    look: Option<ResMut<'w, LookIntent>>,
+    bodies: Query<'w, 's, &'static mut Transform, With<PlayerBody>>,
+}
+
+impl View<'_, '_> {
+    /// The yaw and the pitch. `None` in a run without a player.
+    pub fn angles(&self) -> Option<(f32, f32)> {
+        let look = self.look.as_deref()?;
+        Some((look.yaw, look.pitch))
+    }
+
+    /// Turns the view, and the body with it: the keys do that only while they move the player.
+    pub fn turn_to(&mut self, (yaw, pitch): (f32, f32)) {
+        let Some(look) = &mut self.look else { return };
+        (look.yaw, look.pitch) = (yaw, pitch);
+        for mut body in &mut self.bodies {
+            body.rotation = Quat::from_rotation_y(yaw);
+        }
+    }
+}
+
 /// Marker for the NOCLIP status overlay text (V7).
 #[derive(Component, Debug, Clone, Copy)]
 pub struct NoclipOverlay;

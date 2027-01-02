@@ -39,7 +39,7 @@ use crate::{
     sky::CameraSpace,
     streaming::{
         ActiveSpace, PendingUnder, RenderOrigin, StreamingWorld, creation_rotation_to_bevy,
-        creation_to_bevy, streaming_center, unload_all_cells_now,
+        creation_to_bevy, set_render_origin, streaming_center, unload_all_cells_now,
     },
     world::{
         components::{CELL_SIZE, ExpectedModelBounds, StreamingCamera, WorldPosition},
@@ -761,7 +761,7 @@ fn switch_space(world: &mut World, landing: Landing) {
     unload_all_cells_now(world);
     *world.resource_mut::<ActiveSpace>() = landing.space;
     if let Some(grid) = landing.origin {
-        world.resource_mut::<RenderOrigin>().0 = grid;
+        set_render_origin(world, grid);
     }
     *world.resource_mut::<CameraSpace>() = landing.camera_space;
     let (_, eye) = body_and_camera_for_feet(world.resource::<MovementTuning>(), landing.position);

@@ -251,8 +251,6 @@
     "config|render_passes|foreign_field_reach|RetailHdrConfig.gamma_max": 1,
     "config|render_passes|foreign_field_reach|RetailHdrConfig.gamma_min": 1,
     "config|render_passes|non_pub_reach|retail_hdr_chain::MAX_FRAME_TIME_HISTORY": 2,
-    "console|doors|non_pub_reach|startup_cover::StartupCover": 2,
-    "console|hud|non_pub_reach|coordinates::skyrim_place": 1,
     "console|materials_terrain|non_pub_reach|terrain_upload::TerrainMeshUploadReadiness": 2,
     "console|physics|foreign_write|CursorCapture": 1,
     "console|physics|non_pub_reach|MotionReset": 1,
@@ -283,7 +281,6 @@
     "doors|streaming|foreign_field_reach|ActiveSpace.interior": 5,
     "doors|streaming|foreign_field_reach|ActiveSpace.worldspace_id": 2,
     "doors|streaming|foreign_write|ActiveSpace": 1,
-    "doors|streaming|foreign_write|RenderOrigin": 1,
     "doors|streaming|non_pub_reach|PendingUnder": 2,
     "doors|streaming|non_pub_reach|TerrainContinuity": 1,
     "doors|streaming|non_pub_reach|streaming::lod::LodStreaming": 1,
@@ -490,7 +487,6 @@
     "physics|console|foreign_field_reach|ConsoleState.open": 1,
     "physics|doors|foreign_write|DoorCrossing": 1,
     "physics|doors|non_pub_reach|door_crossing::walk_physics_allowed": 1,
-    "physics|doors|non_pub_reach|startup_cover::startup_uncovered": 2,
     "physics|metrics_profiling|foreign_write|ProfilingState": 1,
     "physics|metrics_profiling|non_pub_reach|pacing::StreamingBenchmarkPhase": 1,
     "physics|metrics_profiling|non_pub_reach|pacing::StreamingBenchmarkRoute": 1,
@@ -787,7 +783,6 @@
     "streaming|console|foreign_field_reach|ConsoleCommand.short": 2,
     "streaming|console|foreign_field_reach|ConsoleCommand.usage": 2,
     "streaming|doors|non_pub_reach|load_door": 1,
-    "streaming|doors|non_pub_reach|startup_cover::StartupCover": 1,
     "streaming|materials_terrain|foreign_field_reach|TerrainMerge.state": 1,
     "streaming|materials_terrain|foreign_write|TerrainMerge": 1,
     "streaming|materials_terrain|non_pub_reach|nif_material::EffectPaletteDepthSource": 1,
@@ -907,5 +902,5 @@
     "world|streaming|non_pub_reach|converted_model_path": 1,
     "world|streaming|non_pub_reach|streaming::lod::verify_payload_hash": 2
   },
-  "revision": 26
+  "revision": 27
 }

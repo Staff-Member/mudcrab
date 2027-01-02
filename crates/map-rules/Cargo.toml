@@ -1,0 +1,12 @@
+[package]
+name = "map-rules"
+description = "Markers of the world map: discovering places and fast travel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Keep this crate free of Bevy, so that it builds quickly and can be tested without the game.
+
+[lints]
+workspace = true

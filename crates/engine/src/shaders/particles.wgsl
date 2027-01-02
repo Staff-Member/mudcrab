@@ -39,19 +39,27 @@ struct Emitter {
     cells: array<vec4<f32>, 64>,
     // x: seconds until a number is used again.
     period: vec4<f32>,
+    // x: 1 if the gradient gives the colour. y: 1 if it gives the clearness. z: how bright all is.
+    gradient: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> emitter: Emitter;
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var picture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(2) var picture_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(3) var gradient: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(4) var gradient_sampler: sampler;
 
 // Nearer than this a particle fades, so that none fills the view.
 const NEAR: f32 = 60.0;
+// STAND-IN(#1321): the game lets a particle fade where it cuts into a wall. Here it lies this much
+// nearer than it is, at most, so that the flame of a torch is not cut off by the wall behind it.
+const BEFORE: f32 = 16.0;
 
 struct ParticleOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) near: f32,
 }
 
 // Three numbers from 0 to 1 that look random (PCG, Jarzynski and Olano 2020).
@@ -187,15 +195,35 @@ fn vertex(
         cell.z + cell.w * (0.5 - 0.5 * corner.y),
     );
     out.color = color_at(life) * vec4<f32>(emitter.color.rgb, 1.0);
-    out.color.a *= smoothstep(0.0, NEAR, distance(middle, view.world_position));
+    out.near = smoothstep(0.0, NEAR, distance(middle, view.world_position));
     out.clip_position = position_world_to_clip(seen);
+    // Only what covers it changes, not where it is in the picture.
+    let to_eye = view.world_position - seen;
+    let nearer = min(min(radius, BEFORE), 0.5 * length(to_eye));
+    let depth = position_world_to_clip(seen + normalize(to_eye) * nearer);
+    out.clip_position.z = depth.z / depth.w * out.clip_position.w;
     return out;
+}
+
+fn gradient_at(x: f32, y: f32) -> vec4<f32> {
+    // The sampler repeats, so the edges stay half a texel away.
+    let half_texel = 0.5 / vec2<f32>(textureDimensions(gradient));
+    let uv = clamp(vec2<f32>(x, y), half_texel, vec2<f32>(1.0) - half_texel);
+    return textureSampleLevel(gradient, gradient_sampler, uv, 0.0);
 }
 
 @fragment
 fn fragment(in: ParticleOutput) -> @location(0) vec4<f32> {
-    let texel = textureSample(picture, picture_sampler, in.uv) * in.color;
-    let alpha = clamp(texel.a, 0.0, 1.0);
+    let texel = textureSample(picture, picture_sampler, in.uv);
+    var color = texel * in.color;
+    // As `effect_palette_functions.wgsl` does for the sheets of a fire.
+    if emitter.gradient.x > 0.5 {
+        color = vec4<f32>(gradient_at(texel.g, in.color.r).rgb, color.a);
+    }
+    if emitter.gradient.y > 0.5 {
+        color.a = gradient_at(texel.a, in.color.a).a;
+    }
+    let alpha = clamp(color.a, 0.0, 1.0) * in.near;
     // What only adds light covers nothing behind it.
-    return vec4<f32>(texel.rgb * alpha, alpha * (1.0 - emitter.color.w));
+    return vec4<f32>(color.rgb * emitter.gradient.z * alpha, alpha * (1.0 - emitter.color.w));
 }

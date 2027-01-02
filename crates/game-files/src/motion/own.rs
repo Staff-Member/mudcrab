@@ -6,7 +6,7 @@
 use super::{Motion, Part, Track, motions, part};
 use crate::{
     nif::{Bytes, Model},
-    particles::{Emitter, emitters},
+    particles::{Emitter, Place, emitters, holds},
 };
 use color_eyre::eyre::Result;
 
@@ -29,6 +29,8 @@ pub struct Own {
     pub project: Option<String>,
     /// What gives off smoke, sparks or mist.
     pub emitters: Vec<Emitter>,
+    /// The effects that it holds, by their numbers, and where.
+    pub holds: Vec<(u32, Place)>,
 }
 
 /// How the time of the game becomes that of a movement.
@@ -76,6 +78,7 @@ impl Own {
             && self.tools.is_empty()
             && self.project.is_none()
             && self.emitters.is_empty()
+            && self.holds.is_empty()
     }
 }
 
@@ -125,7 +128,10 @@ impl Flow {
 /// Reads what moves on its own.
 pub fn own(file: &[u8]) -> Result<Own> {
     let model = Model::read(file)?;
-    let mut own = Own::default();
+    let mut own = Own {
+        holds: holds(&model)?,
+        ..Own::default()
+    };
     let has = |wanted: &[u8]| model.blocks.iter().any(|(kind, _)| *kind == wanted);
     let rules = (model.blocks.iter()).find(|(kind, _)| *kind == b"BSBehaviorGraphExtraData");
     if let Some((_, data)) = rules {
@@ -254,5 +260,55 @@ mod tests {
         assert_eq!((at(After::Again, 0.0), at(After::Again, 2.0)), (11.0, 11.0));
         assert_eq!((at(After::Back, 1.5), at(After::Back, 2.0)), (14.0, 13.0));
         assert_eq!(at(After::Nothing, 100.0), 14.0);
+    }
+
+    #[test]
+    #[ignore = "needs an installed Skyrim"]
+    fn fires_burn_and_torches_hold_their_flames() {
+        use crate::{bsa::read_entries, detection, source::ArchiveSource};
+        use std::{collections::HashMap, fs::File};
+        let data = detection::find_skyrim_data_dir().unwrap();
+        let wanted = [
+            "fxfirewithembers01.nif",
+            "fxfirewithembers02.nif",
+            "campfire01burning.nif",
+            "fxfire01new.nif",
+            "torchpermanent01.nif",
+            "mpstorchfire01.nif",
+            "mpstorchembers01.nif",
+            "mpscandleflame01.nif",
+            "mpsfiresmall01.nif",
+            "mpssmokechimney01.nif",
+        ];
+        let mut found = HashMap::new();
+        for archive in ["Skyrim - Meshes0.bsa", "Skyrim - Meshes1.bsa"] {
+            let open = || File::open(data.join(archive)).unwrap();
+            let entries = read_entries(&ArchiveSource::from_file(open()).unwrap()).unwrap();
+            let file = open();
+            for entry in entries {
+                let name = entry.name.to_lowercase();
+                let file_name = name.rsplit(['\\', '/']).next();
+                let wanted = wanted.iter().find(|wanted| file_name == Some(**wanted));
+                if let Some(name) = wanted {
+                    found.insert(*name, own(&entry.read_from(&file).unwrap()).unwrap());
+                }
+            }
+        }
+        for (name, own) in &found {
+            let flows = own.flows.iter();
+            let flows: Vec<_> = flows
+                .map(|flow| (&flow.shape, flow.shift, flow.at(0.2), flow.at(0.7)))
+                .collect();
+            println!("{name}: {flows:?}");
+            for emitter in &own.emitters {
+                let (rate, most, look) = (emitter.rate, emitter.most, &emitter.look.texture);
+                println!("  gives {rate} a second, {most} at most, {look}");
+            }
+            println!("  holds {:?}", own.holds);
+        }
+        assert!(!found["fxfirewithembers01.nif"].flows.is_empty());
+        assert!(!found["torchpermanent01.nif"].holds.is_empty());
+        assert!(!found["mpstorchfire01.nif"].emitters.is_empty());
+        assert!(!found["mpscandleflame01.nif"].emitters.is_empty());
     }
 }
