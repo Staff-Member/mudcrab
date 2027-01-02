@@ -2,14 +2,16 @@
 //! data has for the whole world, on a layer of their own that only the camera of the map sees.
 //!
 //! The coarse land comes first, as it is there at once. The finer one takes its place when all of it
-//! is loaded.
+//! is loaded. Near the camera still sharper land is loaded, and goes away with the camera.
 
+use super::MapCamera;
 use crate::streaming::load_model_scene;
 use bevy::{
     camera::visibility::{NoFrustumCulling, RenderLayers},
     light::{NotShadowCaster, NotShadowReceiver},
     mesh::MeshVertexBufferLayoutRef,
     pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin},
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     render::render_resource::{
         AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
@@ -28,6 +30,13 @@ const CELL: f32 = crate::world::components::CELL_SIZE;
 /// The pieces that come first, and those that take their place.
 const COARSE: u32 = 32;
 const FINE: u32 = 16;
+/// A piece gives way to four sharper ones when the camera is nearer than so many of its sides. With
+/// this, a point of the texture is about as large as one of the screen.
+const SHARP: f32 = 2.4;
+/// Sharper land stays until the camera is this much farther away than where it came.
+const STAYS: f32 = 1.2;
+/// So many sharper pieces are on their way at a time.
+const AT_ONCE: usize = 12;
 /// So many cells beside the map can still be seen.
 const MARGIN: f32 = 32.0;
 /// The background. The land goes over into it.
@@ -66,7 +75,7 @@ impl Piece {
                 let piece = Self::of(&row, [west, south], is_land)?;
                 let corner = piece.at.map(|along| along / CELL);
                 let is_seen = chart.shows(corner, piece.side as f32, MARGIN);
-                if is_seen && (piece.side == FINE || piece.side == COARSE && is_land) {
+                if is_seen && (piece.side == FINE || is_land) {
                     pieces.push(piece);
                 }
             }
@@ -87,6 +96,61 @@ impl Piece {
             is_land,
         })
     }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the corners are whole cells"
+    )]
+    fn square(&self) -> Square {
+        Square {
+            side: self.side,
+            corner: self.at.map(|along| (along / CELL).round() as i32),
+        }
+    }
+}
+
+/// A square of land: its side and its corner in the south-west, in cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Square {
+    side: u32,
+    corner: [i32; 2],
+}
+
+impl Square {
+    /// The four squares of the next sharper land.
+    fn parts(self) -> [Self; 4] {
+        let side = self.side / 2;
+        let [west, south] = self.corner;
+        let half = side.cast_signed();
+        [[0, 0], [half, 0], [0, half], [half, half]].map(|[east, north]| Self {
+            side,
+            corner: [west + east, south + north],
+        })
+    }
+
+    /// How far the camera is from it, in sides of it.
+    fn distance(self, eye: Vec3) -> f32 {
+        let side = self.side as f32 * CELL;
+        let [west, south] = self.corner.map(|along| along as f32 * CELL);
+        let nearest = Vec3::new(
+            eye.x.clamp(west, west + side),
+            0.0,
+            eye.z.clamp(-south - side, -south),
+        );
+        eye.distance(nearest) / side
+    }
+
+    /// Adds the squares that are shown in place of this one: its parts when all four are there.
+    fn show(self, is_there: &impl Fn(Self) -> bool, shown: &mut HashSet<Self>) {
+        let parts = self.parts();
+        if parts.iter().all(|part| is_there(*part)) {
+            for part in parts {
+                part.show(is_there, shown);
+            }
+        } else {
+            shown.insert(self);
+        }
+    }
 }
 
 /// A point of the world on the map, which has its zero where the world has it.
@@ -97,7 +161,8 @@ pub fn place([east, north, up]: [f32; 3]) -> Vec3 {
 /// A piece that was asked for. It is hidden until all of its surfaces are ready.
 #[derive(Component, Debug)]
 pub struct Loads {
-    side: u32,
+    square: Square,
+    is_land: bool,
     is_ready: bool,
 }
 
@@ -106,6 +171,8 @@ pub struct Loads {
 pub struct Land {
     /// What is asked for after the coarse land is there.
     waits: Vec<Piece>,
+    /// Where there is sharper land, each with the square that it is a part of.
+    sharper: Vec<(Square, Piece)>,
     asked: Option<std::time::Instant>,
 }
 
@@ -114,6 +181,7 @@ impl Land {
     pub fn open(&mut self, commands: &mut Commands, server: &AssetServer, pieces: &[Piece]) {
         let (first, later): (Vec<_>, Vec<_>) = pieces
             .iter()
+            .filter(|piece| piece.side >= FINE)
             .cloned()
             .partition(|piece| piece.side == COARSE);
         self.asked = Some(std::time::Instant::now());
@@ -127,6 +195,19 @@ impl Land {
             spawn(commands, server, piece);
         }
         self.waits = later;
+        let by_square: HashMap<_, _> = pieces
+            .iter()
+            .filter(|piece| piece.is_land)
+            .map(|piece| (piece.square(), piece))
+            .collect();
+        self.sharper.clear();
+        for whole in by_square.keys().filter(|whole| whole.side <= FINE) {
+            let parts = whole.parts();
+            let parts: Option<Vec<_>> = parts.iter().map(|part| by_square.get(part)).collect();
+            let parts = parts.into_iter().flatten();
+            self.sharper
+                .extend(parts.map(|part| (*whole, (*part).clone())));
+        }
     }
 
     /// Takes everything away, and with it the memory that it had.
@@ -145,7 +226,8 @@ fn spawn(commands: &mut Commands, server: &AssetServer, piece: &Piece) {
         Transform::from_translation(place([east, north, 0.0])),
         Visibility::Hidden,
         Loads {
-            side: piece.side,
+            square: piece.square(),
+            is_land: piece.is_land,
             is_ready: false,
         },
     ));
@@ -268,7 +350,7 @@ fn dress(
         }
         loads.is_ready = true;
         // The finer land waits until it can take the place of the coarse one.
-        if loads.side == COARSE {
+        if loads.square.side == COARSE {
             *visibility = Visibility::Inherited;
         }
     }
@@ -292,9 +374,11 @@ fn refine(
         }
         return;
     }
-    let has_finer = pieces.iter().any(|(_, loads, _)| loads.side != COARSE);
+    let has_finer = pieces
+        .iter()
+        .any(|(_, loads, _)| loads.square.side != COARSE);
     for (entity, loads, mut visibility) in &mut pieces {
-        if loads.side != COARSE {
+        if loads.square.side != COARSE {
             *visibility = Visibility::Inherited;
         } else if has_finer {
             commands.entity(entity).despawn();
@@ -307,6 +391,62 @@ fn refine(
     land.asked = None;
 }
 
+/// Loads the sharper land that the camera is near to, and shows of each place the sharpest land that
+/// is there.
+fn sharpen(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    land: Res<Land>,
+    cameras: Query<&Transform, With<MapCamera>>,
+    mut pieces: Query<(Entity, &Loads, &mut Visibility)>,
+) {
+    let Ok(camera) = cameras.single() else { return };
+    if land.asked.is_some() || land.sharper.is_empty() {
+        return;
+    }
+    let eye = camera.translation;
+    let there: HashMap<_, _> = pieces
+        .iter()
+        .filter(|(_, loads, _)| loads.is_land)
+        .map(|(entity, loads, _)| (loads.square, (entity, loads.is_ready)))
+        .collect();
+    let mut wanted = HashSet::new();
+    let mut missing = Vec::new();
+    for (whole, piece) in &land.sharper {
+        let square = piece.square();
+        let away = whole.distance(eye);
+        match there.get(&square) {
+            Some(_) if away < SHARP * STAYS => {
+                wanted.insert(square);
+            }
+            Some((entity, _)) => commands.entity(*entity).despawn(),
+            None if away < SHARP => missing.push((away, piece)),
+            None => {}
+        }
+    }
+    let on_their_way = there.values().filter(|(_, is_ready)| !is_ready).count();
+    missing.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+    for (_, piece) in missing.iter().take(AT_ONCE.saturating_sub(on_their_way)) {
+        spawn(&mut commands, &server, piece);
+    }
+    let is_there = |square: Square| {
+        wanted.contains(&square) && there.get(&square).is_some_and(|(_, is_ready)| *is_ready)
+    };
+    let mut shown = HashSet::new();
+    for square in there.keys().filter(|square| square.side == FINE) {
+        square.show(&is_there, &mut shown);
+    }
+    for (_, loads, mut visibility) in &mut pieces {
+        if loads.is_land && loads.square.side <= FINE {
+            visibility.set_if_neq(if shown.contains(&loads.square) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
+    }
+}
+
 pub(super) struct LandPlugin;
 
 impl Plugin for LandPlugin {
@@ -315,9 +455,9 @@ impl Plugin for LandPlugin {
             .add_plugins(MaterialPlugin::<MapMaterial>::default())
             .add_systems(
                 Update,
-                (dress, refine)
+                (dress, refine, sharpen)
                     .chain()
-                    .run_if(|land: Res<Land>| land.asked.is_some()),
+                    .run_if(any_with_component::<Loads>),
             );
     }
 }
@@ -326,6 +466,7 @@ impl Plugin for LandPlugin {
 pub(super) fn start_systems(world: &mut World) {
     IntoSystem::into_system(dress).initialize(world);
     IntoSystem::into_system(refine).initialize(world);
+    IntoSystem::into_system(sharpen).initialize(world);
 }
 
 #[cfg(test)]
@@ -335,6 +476,41 @@ mod tests {
     #[test]
     fn north_is_ahead_and_east_is_right() {
         assert_eq!(place([1.0, 2.0, 3.0]), Vec3::new(1.0, 3.0, -2.0));
+    }
+
+    #[test]
+    fn sharper_land_comes_only_when_all_of_it_is_there() {
+        let whole = Square {
+            side: FINE,
+            corner: [-16, 0],
+        };
+        let parts = whole.parts();
+        assert_eq!(parts[3].corner, [-8, 8]);
+        let shown = |there: &[Square]| {
+            let mut shown = HashSet::new();
+            whole.show(&|square| there.contains(&square), &mut shown);
+            shown
+        };
+        assert_eq!(shown(&parts[..3]), HashSet::from_iter([whole]));
+        assert_eq!(shown(&parts), HashSet::from_iter(parts));
+        let mut all = parts.to_vec();
+        all.extend(parts[0].parts());
+        let sharpest = shown(&all);
+        assert_eq!(sharpest.len(), 7);
+        assert!(!sharpest.contains(&parts[0]));
+    }
+
+    #[test]
+    fn the_distance_to_land_counts_in_its_sides() {
+        let square = Square {
+            side: 8,
+            corner: [0, 8],
+        };
+        let side = 8.0 * CELL;
+        let above = Vec3::new(side * 0.5, side, -side * 1.5);
+        assert!((square.distance(above) - 1.0).abs() < 1e-4);
+        let east = Vec3::new(side * 3.0, 0.0, -side * 1.5);
+        assert!((square.distance(east) - 2.0).abs() < 1e-4);
     }
 
     #[test]

@@ -40,10 +40,9 @@ pub fn refused(world: &mut World) -> Option<String> {
     let walks_now = world.get_resource::<MoveMode>() == Some(&MoveMode::Walk);
     let is_in_air = walks_now && walks.iter(world).any(|state| state.airborne);
     let space = world.get_resource::<ActiveSpace>().copied();
-    let config = world.get_resource::<EngineConfig>();
-    let is_forbidden = (world.get_resource::<Places>().zip(space).zip(config)).is_some_and(
-        |((places, space), config)| places.forbids_travel(&space, config.worldspace_id),
-    );
+    let begins_in = world.resource::<EngineConfig>().worldspace_id;
+    let is_forbidden = (world.get_resource::<Places>().zip(space))
+        .is_some_and(|(places, space)| places.forbids_travel(&space, begins_in));
     let world = &*world;
     let vitals = world.get_resource::<Vitals>();
     let reason = refusal(|reason| match reason {
