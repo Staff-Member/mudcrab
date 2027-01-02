@@ -23,6 +23,13 @@ impl Plugin for ActorBodyWeightPlugin {
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct ActorBodyWeight(pub f32);
 
+/// Gives a body the weight of its record, 0 to 100. Without one it stays heavy.
+pub fn give_weight(body: &mut EntityCommands, weight: Option<f32>) {
+    if let Some(weight) = weight {
+        body.insert(ActorBodyWeight((1.0 - weight / 100.0).clamp(0.0, 1.0)));
+    }
+}
+
 /// Marks a weighted actor whose morph mesh had not loaded when its scene was instantiated, so
 /// [`apply_actor_body_weight`] tries again once a mesh arrives.
 #[derive(Component)]

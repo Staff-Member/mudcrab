@@ -2729,11 +2729,7 @@ impl ReferenceSpawner<'_> {
                 if let Some(textures) = &plan.skin_textures {
                     entity.insert(textures.clone());
                 }
-                if let Some(weight) = plan.weight {
-                    entity.insert(crate::actor_body_weight::ActorBodyWeight(
-                        (1.0 - weight / 100.0).clamp(0.0, 1.0),
-                    ));
-                }
+                crate::actor_body_weight::give_weight(&mut entity, plan.weight);
                 if let Some(speeds) = plan.movement {
                     // RF-MOVE-001: the catalog's per-base speeds times this reference's placed
                     // scale (`XSCL * race height * NAM6`), which `reference_placement` resolved.

@@ -82,7 +82,7 @@ pub struct Hands {
     owes: f32,
     /// A blow has begun, and has not landed yet.
     swings: bool,
-    blocks: bool,
+    pub blocks: bool,
     /// The spell that is being cast.
     cast: Option<cast::Cast>,
     /// Seconds since the bow is being drawn.

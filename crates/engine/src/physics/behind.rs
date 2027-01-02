@@ -8,7 +8,10 @@
 //! STAND-IN(#1321): the original looks over the shoulder, swings around a player who stands still
 //! and moves softly. Here the camera is right behind, and stops at once before a wall.
 
-use super::{CursorCapture, GROUP_WORLD, MoveMode, PlayerBody, WalkViewPose};
+use super::{
+    CursorCapture, GROUP_WORLD, MoveMode, MovementTuning, PlayerBody, WalkViewPose,
+    body_height_above_feet,
+};
 use crate::{things::Bag, world::components::StreamingCamera};
 use bevy::{
     ecs::system::SystemParam, input::mouse::MouseWheel, prelude::*, transform::TransformSystems,
@@ -119,7 +122,9 @@ fn choose(
     (capture, bag): (Res<CursorCapture>, Option<Res<Bag>>),
     mut behind: ResMut<Behind>,
 ) {
-    let steps: f32 = wheel.read().map(|turn| turn.y.signum()).sum();
+    // A wheel that turns to the side has no height.
+    let steps = wheel.read().map(|turn| turn.y).filter(|by| *by != 0.0);
+    let steps: f32 = steps.map(f32::signum).sum();
     let is_free = *capture == CursorCapture::Captured && !bag.is_some_and(|bag| bag.has_keys());
     if !is_free {
         return;
@@ -144,7 +149,7 @@ fn go_back(behind: Res<Behind>, mut cameras: Query<&mut Transform, With<Streamin
 fn pull_back(
     mut behind: ResMut<Behind>,
     mode: Res<MoveMode>,
-    (pose, fixed): (Res<WalkViewPose>, Res<Time<Fixed>>),
+    (pose, tuning, fixed): (Res<WalkViewPose>, Res<MovementTuning>, Res<Time<Fixed>>),
     physics: ReadRapierContext,
     players: Query<Entity, With<PlayerBody>>,
     mut cameras: Query<&mut Transform, With<StreamingCamera>>,
@@ -169,7 +174,8 @@ fn pull_back(
     let free = wall.map_or(behind.wanted, |(_, at)| (at - BEFORE_WALL).max(0.0));
     behind.offset = back * free.min(behind.wanted);
     view.translation += behind.offset;
-    behind.feet = Some(pose.shown(fixed.overstep_fraction()));
+    let middle = pose.shown(fixed.overstep_fraction());
+    behind.feet = Some(middle - Vec3::Y * body_height_above_feet(&tuning));
 }
 
 #[cfg(test)]
@@ -203,6 +209,7 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<Seen>()
             .init_resource::<WalkViewPose>()
+            .init_resource::<MovementTuning>()
             .insert_resource(CursorCapture::Captured)
             .insert_resource(MoveMode::Walk)
             .add_systems(Update, see);
@@ -219,6 +226,8 @@ mod tests {
             assert!(at.distance(eyes + Vec3::Z * AT_FIRST) < 1e-3, "{at}");
             let behind = app.world().resource::<Behind>();
             assert!((at - behind.offset).distance(eyes) < 1e-3);
+            let height = body_height_above_feet(app.world().resource::<MovementTuning>());
+            assert_eq!(behind.feet(), Some(Vec3::NEG_Y * height), "under the body");
         }
     }
 }

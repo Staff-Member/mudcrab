@@ -9,10 +9,11 @@
 //! string nor a shield. Armour shows only if somebody else in the game wears the same piece, since the
 //! list of worn models comes from them. In first person the player has no shadow.
 
-use super::{Carries, Fetches, bones, hand, rest, scene};
+use super::{Carries, Fetches, HeldModel, bones, hand, rest, scene};
 use crate::{
     actor_animation::ActorClips,
     actor_behavior::{ActorsMove, Behaving, Moves, OwnArms, let_live},
+    actor_body_weight::give_weight,
     actor_drive::{ActorDrive, Steps},
     actors::ActorOutfit,
     fight::{Hands, sneak::Sneaking},
@@ -117,6 +118,7 @@ fn dress(
     if let Some(head) = plan.head {
         body.insert(head);
     }
+    give_weight(&mut body, plan.weight);
     if let Some(tone) = plan.skin_tone {
         body.insert(tone);
     }
@@ -126,7 +128,7 @@ fn dress(
 }
 
 /// The body does what the arms of the first person are told. One that is new catches up first: it
-/// draws what is drawn and crouches if the player does.
+/// draws what is drawn, and crouches and blocks if the player does.
 fn follow(
     (hands, sneaking): (Option<Res<Hands>>, Option<Res<Sneaking>>),
     mut arms: Query<Moves, (With<OwnArms>, Without<OwnBody>)>,
@@ -154,6 +156,9 @@ fn follow(
         if sneaking.as_ref().is_some_and(|sneaking| sneaking.is_on) {
             body.send("SneakStart");
         }
+        if hands.as_ref().is_some_and(|hands| hands.blocks) {
+            body.send("blockStart");
+        }
     }
 }
 
@@ -169,6 +174,7 @@ fn carry(
     server: Res<AssetServer>,
     (things, holders): (Res<Things>, Res<Holders>),
     mut bodies: Query<(Entity, &mut Holds, Option<&Carries>), Living>,
+    models: Query<&HeldModel>,
     names: Query<&Name>,
     children: Query<&Children>,
 ) {
@@ -180,7 +186,13 @@ fn carry(
         }
         holds.0 = form;
         if let Some(carries) = carries {
-            commands.entity(carries.weapon).despawn();
+            // While the weapon is in the hand, its scabbard hangs at the body by itself.
+            // silent-ok: a model that is not there yet has no scabbard.
+            let model = models.get(carries.weapon).ok();
+            if let Some(scabbard) = model.and_then(|model| model.scabbard.as_ref()) {
+                commands.entity(scabbard.entity).try_despawn();
+            }
+            commands.entity(carries.weapon).try_despawn();
         }
         let mut body = commands.entity(entity);
         body.remove::<(Carries, Fetches)>();
@@ -198,6 +210,7 @@ fn carry(
                 model: scene(&server, model),
                 rest: *rest,
                 hand: *hand,
+                is_drawn: false,
             });
         }
     }
