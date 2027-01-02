@@ -22,7 +22,7 @@ pub struct RuntimeConditions {
     pub(super) duties: crate::routines::Duties,
     /// The shops by their factions.
     pub(super) shops: Arc<HashMap<u32, Shop>>,
-    functions: Arc<BTreeMap<u16, Arc<Provider>>>,
+    pub(super) functions: Arc<BTreeMap<u16, Arc<Provider>>>,
 }
 
 impl fmt::Debug for RuntimeConditions {

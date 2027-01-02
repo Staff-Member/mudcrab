@@ -299,6 +299,9 @@ fn shaking(seconds: f32) -> f32 {
     (seconds * 71.0).sin() * 1.2 + (seconds * 113.0).sin() * 0.8
 }
 
+/// The camera that shows the world.
+type Eye = (With<StreamingCamera>, With<Camera3d>);
+
 /// Shows the models while a lock is being picked, and moves them.
 #[allow(clippy::too_many_arguments)]
 fn hold(
@@ -306,10 +309,7 @@ fn hold(
     time: Res<Time<Real>>,
     server: Option<Res<AssetServer>>,
     picks: Res<Picks>,
-    (cameras, profile): (
-        Query<Entity, (With<StreamingCamera>, With<Camera3d>)>,
-        Option<Res<VisualProfile>>,
-    ),
+    (cameras, profile): (Query<Entity, Eye>, Option<Res<VisualProfile>>),
     shown: Query<Entity, With<Shown>>,
     mut needles: Query<&mut Transform, (With<Needle>, Without<Tumbler>)>,
     mut tumblers: Query<(&Tumbler, &mut Transform), Without<Needle>>,
