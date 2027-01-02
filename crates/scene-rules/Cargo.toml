@@ -1,0 +1,12 @@
+[package]
+name = "scene-rules"
+description = "How the scenes of Skyrim run: phases, actors and actions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Keep this crate free of Bevy, so that it builds quickly and can be tested without the game.
+
+[lints]
+workspace = true
