@@ -51,6 +51,9 @@ struct Emitter {
 
 // Nearer than this a particle fades, so that none fills the view.
 const NEAR: f32 = 60.0;
+// STAND-IN(#1321): the game lets a particle fade where it cuts into a wall. Here it lies this much
+// nearer than it is, at most, so that the flame of a torch is not cut off by the wall behind it.
+const BEFORE: f32 = 16.0;
 
 struct ParticleOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -194,6 +197,11 @@ fn vertex(
     out.color = color_at(life) * vec4<f32>(emitter.color.rgb, 1.0);
     out.near = smoothstep(0.0, NEAR, distance(middle, view.world_position));
     out.clip_position = position_world_to_clip(seen);
+    // Only what covers it changes, not where it is in the picture.
+    let to_eye = view.world_position - seen;
+    let nearer = min(min(radius, BEFORE), 0.5 * length(to_eye));
+    let depth = position_world_to_clip(seen + normalize(to_eye) * nearer);
+    out.clip_position.z = depth.z / depth.w * out.clip_position.w;
     return out;
 }
 
