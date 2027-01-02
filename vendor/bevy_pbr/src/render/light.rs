@@ -54,7 +54,7 @@ use bevy_render::{
     batching::gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport},
     camera::SortedCameras,
     mesh::allocator::MeshAllocator,
-    view::{NoIndirectDrawing, RetainedViewEntity},
+    view::{NoIndirectDrawing, RenderVisibilityRanges, RetainedViewEntity},
 };
 use bevy_render::{
     mesh::RenderMesh,
@@ -2416,6 +2416,7 @@ pub(crate) struct SpecializeShadowsSystemParam<'w, 's> {
     render_material_instances: Res<'w, RenderMaterialInstances>,
     shadow_render_phases: Res<'w, ViewBinnedRenderPhases<Shadow>>,
     render_lightmaps: Res<'w, RenderLightmaps>,
+    render_visibility_ranges: Res<'w, RenderVisibilityRanges>,
     view_light_entities: Query<'w, 's, (&'static LightEntity, &'static ExtractedView)>,
     shadow_map_visible_entities_query: Query<'w, 's, &'static RenderShadowMapVisibleEntities>,
     light_key_cache: Res<'w, LightKeyCache>,
@@ -2441,6 +2442,7 @@ pub(crate) fn specialize_shadows(
             render_material_instances,
             shadow_render_phases,
             render_lightmaps,
+            render_visibility_ranges,
             view_light_entities,
             shadow_map_visible_entities_query,
             light_key_cache,
@@ -2576,6 +2578,15 @@ pub(crate) fn specialize_shadows(
                     | AlphaMode::AlphaToCoverage => MeshPipelineKey::MAY_DISCARD,
                     _ => MeshPipelineKey::NONE,
                 };
+
+                // mudcrab: a mesh in a crossfade casts the shadow of the pixels it draws, so that
+                // its shadow comes in with it.
+                if render_visibility_ranges
+                    .entity_has_crossfading_visibility_ranges(*visible_entity)
+                {
+                    mesh_key |= MeshPipelineKey::VISIBILITY_RANGE_DITHER;
+                    mesh_key |= MeshPipelineKey::MAY_DISCARD;
+                }
 
                 work_items.push(ShadowSpecializationWorkItem {
                     visible_entity: *visible_entity,

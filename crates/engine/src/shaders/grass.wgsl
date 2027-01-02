@@ -34,7 +34,8 @@ struct Grass {
     tuning_surface: vec4<f32>,
     tuning_color: vec4<f32>,
     tuning_specular: vec4<f32>,
-    // x: how far the batch has grown since it arrived, 0 to 1.
+    // x: how far the batch has grown since it arrived, 0 to 1. y: not 0 for a steep fade. z: cells
+    // per side of the batch. w: no tuft is drawn nearer than this, for real ground has its own.
     growth: vec4<f32>,
 }
 @group(#{GRASS_GROUP}) @binding(0) var<uniform> grass: Grass;
@@ -83,6 +84,22 @@ fn rotate_y(p: vec3<f32>, angle: f32) -> vec3<f32> {
 fn tuft_size(fraction:f32, rank:f32, slots:f32) -> f32 {
     return clamp((fraction*1.25 - rank/max(slots,1.0))/0.25,0.0,1.0);
 }
+// `tuft_size` for a steep fade: the band shrinks with the share, so that the tufts within the share
+// have their full size. Over the whole band, a share of 5 % would leave every tuft at a quarter.
+fn steep_size(fraction:f32, rank:f32, slots:f32) -> f32 {
+    let band = max(0.25*fraction,0.000001);
+    return clamp((fraction*1.25 - rank/max(slots,1.0))/band,0.0,1.0);
+}
+// `GrassFade::share` in grass.rs for a steep fade. The last quarter of the reach ends the grass.
+fn steep_share(distance:f32, start:f32, end:f32) -> f32 {
+    let thinned = max(start,1.0)/max(distance,max(start,1.0));
+    return thinned*thinned*clamp((end-distance)/max(end*0.25,1.0),0.0,1.0);
+}
+// How wide the tufts of a steep fade are, so that fewer of them cover the same ground.
+// The limit is `GRASS_WIDEST` in grass.rs.
+fn tuft_width(distance:f32, start:f32) -> f32 {
+    return min(max(distance/max(start,1.0),1.0),6.0);
+}
 fn tuning_brightness(original:f32, land:f32, range:f32, tint_strength:f32, range_strength:f32) -> f32 {
     if tint_strength == 1.0 && range_strength == 1.0 { return original; }
     return clamp(mix(1.0,land,tint_strength) * mix(1.0,range,range_strength),0.0,1.0);
@@ -129,7 +146,7 @@ fn tuning_sheen(normal:vec3<f32>, world:vec3<f32>) -> vec3<f32> {
 @vertex
 fn vertex(input: Vertex) -> Varyings {
     var out: Varyings;
-    let xy = vec2<f32>(f32(input.packed.x & 65535u), f32(input.packed.x >> 16u)) * (4096.0 / 65535.0);
+    let xy = vec2<f32>(f32(input.packed.x & 65535u), f32(input.packed.x >> 16u)) * (4096.0 * grass.growth.z / 65535.0);
     let height = grass.height_wind.x + f32(input.packed.y & 65535u) * grass.height_wind.y / 65535.0;
     let rotation = f32((input.packed.y >> 16u) & 255u) * (6.28318530718 / 256.0);
     let scale = f32(input.packed.y >> 24u) * (2.0 / 255.0);
@@ -154,9 +171,15 @@ fn vertex(input: Vertex) -> Varyings {
 #endif
     let origin = grass.world_from_cell * vec4(xy.x,height,-xy.y,1.0);
     let distance = length((origin.xyz-view.world_position).xz);
-    let fraction = select(clamp((grass.fade.y-distance)/max(grass.fade.y-grass.fade.x,1.0),0.0,1.0),1.0,grass.fade.w != 0.0);
-    let size = grass.growth.x * tuft_size(fraction,f32(input.packed.w & 262143u),grass.absolute_grid.w);
-    p *= size;
+    let even = select(clamp((grass.fade.y-distance)/max(grass.fade.y-grass.fade.x,1.0),0.0,1.0),1.0,grass.fade.w != 0.0);
+    let far = grass.growth.y != 0.0 && grass.fade.w == 0.0;
+    let fraction = select(even,steep_share(distance,grass.fade.x,grass.fade.y),far);
+    let wide = select(1.0,tuft_width(distance,grass.fade.x),far);
+    let beyond = select(0.0,1.0,distance >= grass.growth.w);
+    let rank = f32(input.packed.w & 262143u);
+    let grown = select(tuft_size(fraction,rank,grass.absolute_grid.w),steep_size(fraction,rank,grass.absolute_grid.w),far);
+    let size = beyond * grass.growth.x * grown;
+    p *= size * vec3(wide,sqrt(wide),wide);
     // xEdit GRAS.DATA flags: vertex lighting=1, uniform scaling=2, fit slope=4.
     if (flags & 2u) != 0u { p *= scale; } else { p.y *= scale; n.y /= max(scale,0.001); t.y *= scale; }
     p = rotate_y(p, rotation); n = rotate_y(n, rotation); t = rotate_y(t, rotation);

@@ -64452,7 +64452,7 @@
       "evidence": [
         {
           "path": "crates/engine/src/streaming.rs",
-          "anchor": "collision_candidate: terrain_physics"
+          "anchor": "collision_candidate: solid"
         }
       ],
       "issue": "#1079"

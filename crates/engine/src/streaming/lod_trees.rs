@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{
     config::{EngineConfig, TerrainLodDistances},
+    fade_in::Arriving,
     world::{
         components::{CELL_SIZE, FormId, StreamingCamera},
         database::{LodChunkMetadata, LodTreeAtlas, WorldDatabase, verify_lod_tree_atlas},
@@ -734,7 +735,7 @@ pub(super) fn update_lod_trees(
             Some(atlas),
             config.assets_dir(),
             Some(camera_world),
-            config.terrain_lod().tree_load_distance(),
+            config.distant_object_distances().tree_load_distance(),
         );
     }
 
@@ -770,12 +771,13 @@ pub(super) fn update_lod_trees(
         return;
     }
 
-    let tree_load_distance = config.terrain_lod().tree_load_distance();
+    let distances = config.distant_object_distances();
+    let tree_load_distance = distances.tree_load_distance();
     if trees.last_camera != Some(camera_world) || trees.last_distance != Some(tree_load_distance) {
         trees.last_camera = Some(camera_world);
         trees.last_distance = Some(tree_load_distance);
         let new_wanted: HashSet<ChunkKey> =
-            wanted_tree_chunks(&trees.chunks, camera_world, config.terrain_lod())
+            wanted_tree_chunks(&trees.chunks, camera_world, &distances)
                 .into_iter()
                 .collect();
         trees.decoding.retain(|key, _| new_wanted.contains(key));
@@ -988,6 +990,9 @@ fn apply_initial_fade_to_mesh(
 
 pub(super) type ChangedTreeFormFilter = (With<DrawableReplacementReady>, Added<FormId>);
 
+/// A full tree that is drawn, not only loaded: a billboard that left earlier would leave a gap.
+pub(super) type StandingTree = (With<DrawableReplacementReady>, Without<Arriving>);
+
 /// Advances the fade-in of attached full trees and writes each billboard's fade into vertex alpha.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update_tree_lod_fade(
@@ -997,11 +1002,12 @@ pub(super) fn update_tree_lod_fade(
     mut meshes: ResMut<Assets<Mesh>>,
     added_disabled: Query<(Entity, &DisabledCellRefs), Added<DisabledCellRefs>>,
     mut removed_cells: RemovedComponents<DisabledCellRefs>,
-    ready_forms: Query<&FormId, With<DrawableReplacementReady>>,
+    ready_forms: Query<&FormId, StandingTree>,
     added_ready: Query<Entity, Added<DrawableReplacementReady>>,
     added_forms: Query<Entity, ChangedTreeFormFilter>,
     mut removed_ready: RemovedComponents<DrawableReplacementReady>,
     mut removed_forms: RemovedComponents<FormId>,
+    mut arrived: RemovedComponents<Arriving>,
 ) {
     for (entity, disabled) in &added_disabled {
         trees.disabled_forms.extend(disabled.0.iter().copied());
@@ -1024,7 +1030,9 @@ pub(super) fn update_tree_lod_fade(
     let need_refresh = !added_ready.is_empty()
         || !added_forms.is_empty()
         || !removed_ready.is_empty()
-        || !removed_forms.is_empty();
+        || !removed_forms.is_empty()
+        || !arrived.is_empty();
+    for _ in arrived.read() {}
     for _ in removed_ready.read() {}
     for _ in removed_forms.read() {}
     let LodTrees {
@@ -1282,6 +1290,23 @@ mod tests {
         // A new full tree starts a new fade.
         app.world_mut()
             .spawn((FormId(22), DrawableReplacementReady));
+        app.update();
+        assert!((mesh_fade(&app, &mesh, 0) - 0.95).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn a_billboard_stays_whole_until_its_full_tree_is_drawn() {
+        let mut app = fade_app(Duration::from_millis(60));
+        let mesh = resident_trees(&mut app, &[22]);
+        let full = app
+            .world_mut()
+            .spawn((FormId(22), DrawableReplacementReady, Arriving))
+            .id();
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(mesh_fade(&app, &mesh, 0), 1.0);
+        app.world_mut().entity_mut(full).remove::<Arriving>();
         app.update();
         assert!((mesh_fade(&app, &mesh, 0) - 0.95).abs() < 1.0e-5);
     }

@@ -15,6 +15,7 @@ use color_eyre::{
 use memmap2::Mmap;
 use rkyv::{rancor::Error, util::AlignedVec};
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
@@ -262,6 +263,7 @@ impl Areas {
             references: with_features(area.references, features),
             land_hide_flags: area.land_hide_flags,
             authors_land: area.authors_land,
+            for_looks: Default::default(),
         })
     }
 
@@ -293,19 +295,63 @@ impl Areas {
         })
     }
 
-    /// One placed reference by its FormID.
-    pub fn reference(&self, id: u32) -> Result<Option<ReferenceRow>> {
+    /// The area that holds a reference, and its row there.
+    fn place_of(&self, id: u32) -> Option<(usize, usize)> {
         let (start, count) = self.references;
         let id_at = |place: usize| self.u32_at(start + place * REFERENCE_ENTRY);
         let place = first_not_before(count, |place| id_at(place) < id);
         if place == count || id_at(place) != id {
-            return Ok(None);
+            return None;
         }
         let at = start + place * REFERENCE_ENTRY;
-        let (area, row) = (self.u32_at(at + 4) as usize, self.u32_at(at + 8) as usize);
+        Some((self.u32_at(at + 4) as usize, self.u32_at(at + 8) as usize))
+    }
+
+    /// One placed reference by its FormID.
+    pub fn reference(&self, id: u32) -> Result<Option<ReferenceRow>> {
+        let Some((area, row)) = self.place_of(id) else {
+            return Ok(None);
+        };
         ensure!(area < self.areas.1, "a reference in no packed area");
         let references = self.area(area)?.references;
         Ok(references.into_iter().nth(row))
+    }
+}
+
+impl Areas {
+    /// The rows of `ids` that stand in an exterior cell of a worldspace, each area read once.
+    pub fn exterior_references(
+        &self,
+        features: WorldDatabaseFeatures,
+        worldspace_id: u32,
+        ids: impl IntoIterator<Item = u32>,
+    ) -> Result<Vec<ReferenceRow>> {
+        let mut wanted = BTreeMap::<usize, Vec<usize>>::new();
+        for id in ids {
+            let Some((area, row)) = self.place_of(id) else {
+                continue;
+            };
+            ensure!(area < self.areas.1, "a reference in no packed area");
+            let (kind, world, ..) = self.area_key(area);
+            if (kind, world) == (EXTERIOR, worldspace_id) {
+                wanted.entry(area).or_default().push(row);
+            }
+        }
+        let mut found = Vec::new();
+        for (area, mut rows) in wanted {
+            rows.sort_unstable();
+            let references = self.area(area)?.references;
+            let count = found.len() + rows.len();
+            found.extend(
+                references
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(row, _)| rows.binary_search(row).is_ok())
+                    .map(|(_, reference)| reference),
+            );
+            ensure!(found.len() == count, "a packed area lacks a reference");
+        }
+        Ok(with_features(found, features))
     }
 }
 

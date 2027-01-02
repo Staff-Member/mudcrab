@@ -1045,8 +1045,13 @@ pub(crate) fn specialize_material_meshes(
                     }
                 }
 
-                if render_visibility_ranges
-                    .entity_has_crossfading_visibility_ranges(*visible_entity)
+                // mudcrab: `StandardMaterial` always has the crossfade in its shader. With a variant
+                // of its own, a mesh that starts or ends a fade waits for a pipeline while the
+                // prepass has already written its depth, which leaves a hole in its shape.
+                if material_instance.asset_id.type_id()
+                    == TypeId::of::<StandardMaterial>()
+                    || render_visibility_ranges
+                        .entity_has_crossfading_visibility_ranges(*visible_entity)
                 {
                     mesh_key |= MeshPipelineKey::VISIBILITY_RANGE_DITHER;
                 }

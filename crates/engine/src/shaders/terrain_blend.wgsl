@@ -83,7 +83,14 @@ fn lod_land_drop(
 struct LodOverlap {
     rect: vec4<f32>,
     holes: array<vec4<u32>, 8>,
+    // The cells whose real ground blends in, in the same form: here a set bit marks such a cell.
+    arriving_rect: vec4<f32>,
+    arriving: array<vec4<u32>, 8>,
 }
+
+// Distant land can lie above the real ground and would hide it until the end of its blend, so it
+// steps back in depth there, by this share of its distance (reverse-Z: smaller is farther).
+const ARRIVING_LAND_DEPTH_SCALE: f32 = 0.96;
 
 // The column or row that the point `side` units (15 or -15) away from `position` lies in.
 fn lod_overlap_cell(position: f32, rect_centre: f32, rect_half: f32, side: f32) -> f32 {

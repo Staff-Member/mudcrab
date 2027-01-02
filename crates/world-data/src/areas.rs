@@ -1,6 +1,7 @@
 //! The placed references of one cell, with everything the game needs to spawn them.
 
 use crate::tables::{Result as TableResult, Row, WorldTables};
+use std::collections::HashSet;
 
 /// The edge of an exterior cell in Creation units.
 pub(crate) const CELL_SIZE: f32 = 4096.0;
@@ -153,6 +154,8 @@ pub struct CellPayload {
     /// The database holds a `LAND` record or a `land` row for this exterior cell. A cell with one
     /// and no terrain snapshot has land that the pack omitted (#1210).
     pub authors_land: bool,
+    /// References that are only seen here: copies of objects of another worldspace.
+    pub for_looks: HashSet<u32>,
 }
 
 #[derive(Debug)]
@@ -289,6 +292,111 @@ pub fn exterior_cell_id_at(
         best = best.max(Some((has_land, id)));
     }
     Ok(best.map(|(_, id)| id))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CellXclcWarning {
+    MissingDataColumn,
+    NullData,
+    CorruptRecord,
+    MissingXclc,
+    TruncatedXclc,
+    LegacyEightByteXclc,
+    UnexpectedXclcLength,
+    UpperNibbleBits,
+}
+
+pub fn decode_cell_land_hide_flags(
+    cell_id: u32,
+    record: Option<&[u8]>,
+    warnings: &mut HashSet<CellXclcWarning>,
+) -> u8 {
+    let Some(bytes) = record else {
+        if warnings.insert(CellXclcWarning::NullData) {
+            tracing::warn!(
+                cell = format_args!("{cell_id:08X}"),
+                "exterior CELL has NULL data; hiding no terrain quadrants"
+            );
+        }
+        return 0;
+    };
+    let mut aligned = rkyv::util::AlignedVec::<16>::with_capacity(bytes.len());
+    aligned.extend_from_slice(bytes);
+    let Ok(record) =
+        rkyv::from_bytes::<shared::records::ArchivedRecordData, rkyv::rancor::Error>(&aligned)
+    else {
+        if warnings.insert(CellXclcWarning::CorruptRecord) {
+            tracing::warn!(
+                cell = format_args!("{cell_id:08X}"),
+                "failed to decode exterior CELL record data; hiding no terrain quadrants"
+            );
+        }
+        return 0;
+    };
+    let Some(xclc) = record
+        .subrecords
+        .iter()
+        .find(|subrecord| &subrecord.tag == b"XCLC")
+        .map(|subrecord| subrecord.data.as_slice())
+    else {
+        if warnings.insert(CellXclcWarning::MissingXclc) {
+            tracing::warn!(
+                cell = format_args!("{cell_id:08X}"),
+                "exterior CELL has no XCLC subrecord; hiding no terrain quadrants"
+            );
+        }
+        return 0;
+    };
+    let parsed = shared::xclc_land_hide_flags(xclc);
+    match parsed.issue {
+        Some(shared::XclcIssue::Truncated(len))
+            if warnings.insert(CellXclcWarning::TruncatedXclc) =>
+        {
+            tracing::warn!(
+                cell = format_args!("{cell_id:08X}"),
+                len,
+                "exterior CELL XCLC is shorter than 8 bytes; hiding no terrain quadrants"
+            );
+        }
+        Some(shared::XclcIssue::LegacyNoFlags)
+            if warnings.insert(CellXclcWarning::LegacyEightByteXclc) =>
+        {
+            tracing::info!(
+                cell = format_args!("{cell_id:08X}"),
+                "exterior CELL has 8-byte XCLC without land-hide flags; hiding no terrain quadrants"
+            );
+        }
+        Some(shared::XclcIssue::UnexpectedLength(len))
+            if warnings.insert(CellXclcWarning::UnexpectedXclcLength) =>
+        {
+            tracing::warn!(
+                cell = format_args!("{cell_id:08X}"),
+                len,
+                "exterior CELL XCLC has unexpected length"
+            );
+        }
+        Some(shared::XclcIssue::UpperNibbleBits(bits))
+            if warnings.insert(CellXclcWarning::UpperNibbleBits) =>
+        {
+            tracing::warn!(
+                cell = format_args!("{cell_id:08X}"),
+                bits = format_args!("{bits:#04x}"),
+                "exterior CELL XCLC has non-zero upper land-flag bits; ignoring them"
+            );
+        }
+        None | Some(_) => {}
+    }
+    if parsed.upper_nibble_bits != 0
+        && !matches!(parsed.issue, Some(shared::XclcIssue::UpperNibbleBits(_)))
+        && warnings.insert(CellXclcWarning::UpperNibbleBits)
+    {
+        tracing::warn!(
+            cell = format_args!("{cell_id:08X}"),
+            bits = format_args!("{:#04x}", parsed.upper_nibble_bits),
+            "exterior CELL XCLC has non-zero upper land-flag bits; ignoring them"
+        );
+    }
+    parsed.flags
 }
 
 #[cfg(all(test, feature = "sqlite"))]

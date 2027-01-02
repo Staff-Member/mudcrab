@@ -412,7 +412,8 @@ fn stage_generation(
     force: bool,
 ) -> Result<(StagedGeneration, CoreReport)> {
     // The existing texture stage turns the retail DDS into the KTX2 atlas the chunks share.
-    let atlas = TextureConverter::convert(atlas_dds, TextureEncoding::ColorSrgb)
+    let atlas_dds = crate::lod::objects::object_atlas_with_smaller_sizes(atlas_dds)?;
+    let atlas = TextureConverter::convert(&atlas_dds, TextureEncoding::ColorSrgb)
         .wrap_err("the object atlas could not be converted to KTX2")?;
     let metadata = inspect_ktx2(&atlas, TextureEncoding::ColorSrgb)?;
     let (chunks, skipped) = compile_candidates(world, candidates, atlas_sha256)?;
@@ -598,6 +599,7 @@ mod tests {
             rotation_columns: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             scale: 16.0,
             shader_property: u32::MAX,
+            own_texture: None,
             vertices: vec![
                 vertex([0.0, 0.0, 0.0]),
                 vertex([10.0, 0.0, 0.0]),

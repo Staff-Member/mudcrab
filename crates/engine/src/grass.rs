@@ -1,6 +1,12 @@
 //! CPU grass streaming observes committed cells after streaming has finished.
+mod clumps;
 pub mod generation;
+mod tint;
 pub mod wind;
+
+pub use clumps::GrassClumps;
+pub(crate) use tint::FarTint;
+pub use tint::{GrassTintBuffer, create_tint_buffer};
 
 #[cfg(test)]
 use bevy::tasks::AsyncComputeTaskPool;
@@ -9,7 +15,7 @@ use crate::{
     config::EngineConfig,
     grass_render::GrassRenderPlugin,
     profiling::ProfilingState,
-    streaming::{ActiveSpace, RenderOrigin},
+    streaming::{ActiveSpace, RenderOrigin, far_ground::FarGroundCell},
     world::{
         cache::TerrainSnapshot,
         components::{CELL_SIZE, CellRef, ExteriorCellGrid, StreamedCellRoot, StreamingCamera},
@@ -30,7 +36,7 @@ use std::{
 
 /// Immutable surface actually committed by terrain streaming, after edge welding.
 #[derive(Component, Clone)]
-pub(crate) struct GrassTerrain(Arc<GrassSurface>);
+pub struct GrassTerrain(Arc<GrassSurface>);
 
 struct GrassSurface {
     /// One 33x33 height plane, followed by an optional 33x33 VCLR luminance plane.
@@ -63,7 +69,6 @@ impl GrassTerrain {
     }
 
     /// Build a worker-owned speculative surface before terrain has committed.
-    #[cfg(test)]
     fn from_cache(cell: &shared::grass::ArchivedGrassCell) -> Self {
         Self::new(
             cell.heights
@@ -75,7 +80,6 @@ impl GrassTerrain {
     }
 
     /// Own the height and optional luminance planes in one accounted allocation.
-    #[cfg(test)]
     fn new(samples: Vec<f32>, water_height: Option<f32>) -> Self {
         Self::with_hide_flags(samples, water_height, 0)
     }
@@ -163,6 +167,11 @@ impl GrassInstance {
 /// Grass that appears at full size flickers into view while the player walks.
 pub(crate) const GRASS_GROW_BAND: f32 = 0.25;
 
+/// Share of a steep fade's whole reach in which its last tufts go (`steep_share` in grass.wgsl).
+pub(crate) const GRASS_LAST_BAND: f32 = 0.25;
+/// The widest that a distant tuft gets (`tuft_width` in grass.wgsl).
+pub(crate) const GRASS_WIDEST: f32 = 6.0;
+
 /// Tufts with a rank below this many slots are drawn, at whatever size, where the share `fraction`
 /// of the grass stands.
 pub(crate) fn drawn_slots(fraction: f32, slots: u32) -> f32 {
@@ -174,21 +183,19 @@ pub(crate) fn submitted_instance_count(
     instances: &[GrassInstance],
     slots: u32,
     eye_in_cell: Vec3,
-    fade_start: f32,
-    fade_end: f32,
-    enabled: bool,
+    side: f32,
+    fade: &GrassFade,
 ) -> usize {
-    if !enabled {
+    if !fade.enabled {
         return instances.len();
     }
     let closest = Vec3::new(
-        eye_in_cell.x.clamp(0.0, 4096.0),
+        eye_in_cell.x.clamp(0.0, side),
         eye_in_cell.y,
-        eye_in_cell.z.clamp(-4096.0, 0.0),
+        eye_in_cell.z.clamp(-side, 0.0),
     );
     let distance = eye_in_cell.distance(closest);
-    let fraction = ((fade_end - distance) / (fade_end - fade_start).max(1.0)).clamp(0.0, 1.0);
-    let limit = drawn_slots(fraction, slots).ceil() as u32;
+    let limit = drawn_slots(fade.share(distance), slots).ceil() as u32;
     instances.partition_point(|instance| instance.candidate_slot() < limit)
 }
 
@@ -214,11 +221,40 @@ impl GrassBatch {
     }
 }
 
-#[derive(Resource, Clone, Copy)]
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct GrassFade {
     pub enabled: bool,
     pub start: f32,
     pub end: f32,
+    /// Keep the number of tufts per piece of the picture the same: twice as far away stands a
+    /// quarter of them, each twice as wide. For grass beyond Skyrim's distance.
+    pub steep: bool,
+}
+
+impl GrassFade {
+    /// The fade that fills [`EngineConfig::grass_reach`].
+    pub(crate) fn of(config: &EngineConfig) -> Self {
+        let (start, end) = config.grass_reach_fade();
+        Self {
+            enabled: config.grass_enable_fade,
+            start,
+            end,
+            steep: config.grass_reach() > config.effective_grass_radius(),
+        }
+    }
+
+    /// The share of the grass that stands at this distance, as in `grass.wgsl`.
+    pub(crate) fn share(&self, distance: f32) -> f32 {
+        if !self.enabled {
+            return 1.0;
+        }
+        if self.steep {
+            let thinned = self.start.max(1.0) / distance.max(self.start).max(1.0);
+            let last = (self.end * GRASS_LAST_BAND).max(1.0);
+            return thinned * thinned * ((self.end - distance) / last).clamp(0.0, 1.0);
+        }
+        ((self.end - distance) / (self.end - self.start).max(1.0)).clamp(0.0, 1.0)
+    }
 }
 
 /// Renderer lifecycle systems run after worker results have been admitted.
@@ -237,17 +273,19 @@ impl Plugin for GrassPlugin {
             }
             return;
         }
-        let (start, end) = config.effective_grass_fade();
-        let enabled = config.grass_enable_fade;
-        app.insert_resource(GrassFade {
-            enabled,
-            start,
-            end,
-        })
-        .init_resource::<GrassState>()
-        .init_resource::<GrassMetrics>()
-        .add_systems(PostUpdate, stream_grass.in_set(GrassStreaming))
-        .add_plugins(GrassRenderPlugin);
+        let fade = GrassFade::of(config);
+        app.insert_resource(fade)
+            .init_resource::<GrassState>()
+            .init_resource::<GrassMetrics>()
+            .init_resource::<clumps::FarClumps>()
+            .init_resource::<FarTint>()
+            .add_systems(
+                PostUpdate,
+                (stream_grass, clumps::stream_clumps, tint::stream_tint)
+                    .chain()
+                    .in_set(GrassStreaming),
+            )
+            .add_plugins(GrassRenderPlugin);
     }
 }
 
@@ -377,6 +415,8 @@ fn stream_grass(
     space: Option<Res<ActiveSpace>>,
     camera: Query<&Transform, With<StreamingCamera>>,
     cells: Query<(Entity, &CellRef, &ExteriorCellGrid, &GrassTerrain), With<StreamedCellRoot>>,
+    far_cells: Query<(Entity, &FarGroundCell, &GrassTerrain), Without<StreamedCellRoot>>,
+    planted: Query<(), With<GrassBatch>>,
     mut state: ResMut<GrassState>,
     mut metrics: ResMut<GrassMetrics>,
     mut profiler: ResMut<ProfilingState>,
@@ -385,7 +425,7 @@ fn stream_grass(
     let Ok(camera) = camera.single() else {
         return;
     };
-    let radius = config.effective_grass_radius();
+    let radius = config.grass_reach();
     let absolute = Vec2::new(
         camera.translation.x + origin.0.x as f32 * CELL_SIZE,
         -camera.translation.z + origin.0.y as f32 * CELL_SIZE,
@@ -429,16 +469,30 @@ fn stream_grass(
                     .is_some_and(|cell| u32::from(cell.worldspace_id) == active_worldspace)
         })
     };
+    let away = |grid: IVec2| grid.x.abs_diff(center.x).max(grid.y.abs_diff(center.y));
     let mut wanted: Vec<_> = if no_grass {
         Vec::new()
     } else {
-        cells
+        // A cell that is about to be unloaded hands its grass to the ground that stays.
+        let loaded = config.stream_radius().max(0) as u32;
+        let far: HashMap<_, _> = far_cells
+            .iter()
+            .filter(|(_, cell, _)| matches_space(cell.id) && away(cell.grid) <= radius as u32)
+            .map(|(root, cell, terrain)| (cell.id, (root, cell.grid, terrain)))
+            .collect();
+        let near: HashMap<_, _> = cells
             .iter()
             .filter(|(_, id, grid, _)| {
                 matches_space(id.0)
-                    && grid.0.x.abs_diff(center.x).max(grid.0.y.abs_diff(center.y)) <= radius as u32
+                    && away(grid.0) <= radius as u32
+                    && (away(grid.0) <= loaded || !far.contains_key(&id.0))
             })
-            .map(|(root, id, grid, terrain)| (id.0, root, grid.0, terrain.clone()))
+            .map(|(root, id, grid, terrain)| (id.0, (root, grid.0, terrain)))
+            .collect();
+        far.iter()
+            .filter(|(id, _)| !near.contains_key(id))
+            .chain(&near)
+            .map(|(&id, &(root, grid, terrain))| (id, root, grid, terrain.clone()))
             .collect()
     };
     wanted.sort_by_key(|(id, _, grid, _)| {
@@ -475,7 +529,22 @@ fn stream_grass(
         .map(|(&id, _)| id)
         .collect();
     for id in retiring {
-        if let Some(attached) = state.attached.remove(&id) {
+        if let Some(mut attached) = state.attached.remove(&id) {
+            // The same ground under another root: the grass stays and only changes its parent.
+            if let Some((root, _)) = desired.get(&id)
+                && state.pool.contains_key(&id)
+                && attached
+                    .entities
+                    .iter()
+                    .all(|&entity| planted.contains(entity))
+            {
+                for &entity in &attached.entities {
+                    commands.entity(entity).insert(ChildOf(*root));
+                }
+                attached.root = *root;
+                state.attached.insert(id, attached);
+                continue;
+            }
             for entity in attached.entities {
                 commands.entity(entity).try_despawn();
             }
@@ -714,6 +783,94 @@ mod tests {
         let absent = GrassTerrain::from_snapshot(&snapshot);
         assert!(plain.same_surface(&absent));
         assert!(absent.luminance().is_none());
+    }
+
+    #[test]
+    fn clumps_stand_where_the_grass_of_the_real_ground_stands() {
+        let (app, _directory) = surface_streaming_app();
+        let cache = app.world().resource::<GrassCache>();
+        let config = EngineConfig {
+            grass: true,
+            grass_min_spacing: 256.0,
+            ..EngineConfig::default()
+        };
+        let ground = GrassTerrain::from_cache(cache.cell(42).unwrap());
+        let near = generation::generate_on_terrain(cache, 42, &config, &ground).batches;
+        let far = clumps::grow(cache, 3, IVec2::ZERO, &config, 16_384.0);
+        assert_eq!((near.len(), far.len()), (1, 1));
+        let share = GrassFade::of(&config).share(16_384.0);
+        let kept = near[0].instances.iter();
+        let kept: Vec<_> = kept.filter(|tuft| near[0].draws_at(tuft, share)).collect();
+        assert!(!kept.is_empty() && kept.len() < near[0].instances.len());
+        assert_eq!(kept.len(), far[0].instances.len());
+        for (near, far) in kept.into_iter().zip(far[0].instances.iter()) {
+            assert_eq!(near.candidate_slot(), far.candidate_slot());
+            for axis in 0..2 {
+                let apart = f32::from(near.position[axis]) / 4.0 - f32::from(far.position[axis]);
+                assert!(apart.abs() <= 1.0, "a quarter of a unit at most");
+            }
+        }
+    }
+
+    #[test]
+    fn clumps_come_up_on_distant_land_and_leave_when_it_is_too_far_away() {
+        let (mut app, _directory) = surface_streaming_app();
+        {
+            let mut config = app.world_mut().resource_mut::<EngineConfig>();
+            config.worldspace_id = 3;
+            assert_eq!(config.grass_clump_reach(), Some(12));
+        }
+        app.init_resource::<clumps::FarClumps>()
+            .add_systems(Update, clumps::stream_clumps);
+        let mut stand_at = |cells: f32| {
+            let world = app.world_mut();
+            world
+                .query_filtered::<&mut Transform, With<StreamingCamera>>()
+                .single_mut(world)
+                .unwrap()
+                .translation
+                .x = cells * CELL_SIZE;
+            let start = Instant::now();
+            loop {
+                app.update();
+                let world = app.world_mut();
+                let count = world
+                    .query_filtered::<&GrassBatch, With<GrassClumps>>()
+                    .iter(world)
+                    .count();
+                if (count == 1) == (cells < 12.0) || start.elapsed().as_secs() > 20 {
+                    return count;
+                }
+                std::thread::yield_now();
+            }
+        };
+        assert_eq!(stand_at(8.5), 1);
+        assert_eq!(stand_at(40.5), 0);
+    }
+
+    /// Prints what a block of real cells costs. Needs `GRASS_CACHE`, the path of a converted file.
+    #[test]
+    #[ignore = "needs converted game data"]
+    fn time_a_block_of_real_clumps() {
+        let path = std::env::var("GRASS_CACHE").unwrap();
+        let cache = GrassCache::open(std::path::Path::new(&path)).unwrap();
+        let config = EngineConfig {
+            grass: true,
+            ..EngineConfig::default()
+        };
+        for block in [IVec2::new(-2, -2), IVec2::new(0, 1), IVec2::new(0, -1)] {
+            let start = Instant::now();
+            let batches = clumps::grow(&cache, 60, block, &config, 16_384.0);
+            let tufts: usize = batches.iter().map(|batch| batch.instances.len()).sum();
+            let kinds = batches.len();
+            println!(
+                "{block}: {kinds} kinds, {tufts} tufts, {:?}",
+                start.elapsed()
+            );
+            let start = Instant::now();
+            let covered = tint::cover(&cache, 60, block, &config).len();
+            println!("{block}: colour of {covered} kinds, {:?}", start.elapsed());
+        }
     }
 
     #[test]
@@ -1431,6 +1588,25 @@ mod submission_count_tests {
     use super::*;
     use bytemuck::Zeroable;
 
+    #[test]
+    fn distant_grass_thins_out_faster_and_ends_at_the_same_place() {
+        let near = GrassFade {
+            enabled: true,
+            start: 7000.0,
+            end: 17000.0,
+            steep: false,
+        };
+        let far = GrassFade {
+            steep: true,
+            ..near
+        };
+        assert_eq!(near.share(12000.0), 0.5);
+        assert!((far.share(12000.0) - 0.340).abs() < 0.001);
+        for distance in [0.0, 7000.0, 17000.0, 20000.0] {
+            assert_eq!(near.share(distance), far.share(distance));
+        }
+    }
+
     /// Equal ranks survive together, and shot evidence shares the renderer's conservative prefix.
     #[test]
     fn conservative_prefix_preserves_rank_collisions() {
@@ -1446,9 +1622,13 @@ mod submission_count_tests {
                 &instances,
                 4,
                 Vec3::new(-7500.0, 0.0, 0.0),
-                7000.0,
-                8000.0,
-                true
+                4096.0,
+                &GrassFade {
+                    enabled: true,
+                    start: 7000.0,
+                    end: 8000.0,
+                    steep: false,
+                }
             ),
             2
         );
@@ -1457,9 +1637,13 @@ mod submission_count_tests {
                 &instances,
                 4,
                 Vec3::new(-9000.0, 0.0, 0.0),
-                7000.0,
-                8000.0,
-                true
+                4096.0,
+                &GrassFade {
+                    enabled: true,
+                    start: 7000.0,
+                    end: 8000.0,
+                    steep: false,
+                }
             ),
             0
         );
@@ -1468,9 +1652,13 @@ mod submission_count_tests {
                 &instances,
                 4,
                 Vec3::new(-9000.0, 0.0, 0.0),
-                7000.0,
-                8000.0,
-                false
+                4096.0,
+                &GrassFade {
+                    enabled: false,
+                    start: 7000.0,
+                    end: 8000.0,
+                    steep: false,
+                }
             ),
             3
         );

@@ -18,6 +18,7 @@ use color_eyre::{
     Result,
     eyre::{WrapErr, ensure},
 };
+use project_wormhole_nif::{nif_block::NifBlock, nif_file::NifFile};
 use std::{collections::BTreeMap, path::Path};
 
 /// The block type whose payload is kept as opaque bytes.
@@ -45,6 +46,16 @@ pub struct ObjectLodSegment {
     pub num_primitives: u32,
 }
 
+/// The game textures of a shape that does not use the object atlas of its world. The mountains of
+/// the level-4 blocks repeat their own rock texture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectLodTexture {
+    /// Path of the colour texture in the game data: lowercase, forward slashes, `textures/….dds`.
+    pub diffuse: String,
+    /// Path of the normal map, in the same form.
+    pub normal: Option<String>,
+}
+
 /// One geometry block of a `.bto`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObjectLodShape {
@@ -63,6 +74,8 @@ pub struct ObjectLodShape {
     pub scale: f32,
     /// Raw block reference of the shader property, for the importer's material lookup.
     pub shader_property: u32,
+    /// The shape's own textures, or `None` when it uses the object atlas.
+    pub own_texture: Option<ObjectLodTexture>,
     pub vertices: Vec<ObjectLodVertex>,
     pub triangles: Vec<[u16; 3]>,
     pub segments: Vec<ObjectLodSegment>,
@@ -122,6 +135,91 @@ fn packed_basis_preserves_float_x_and_decodes_the_signed_bytes() {
     assert!((green[1] + 1.0 / 255.0).abs() < 1e-6);
 }
 
+/// The textures of a shape whose shader names something else than an object atlas
+/// (`<world>.objects.dds`, or `<world>objectslod.dds` in some worlds). A shape without a shader or a
+/// colour texture uses the atlas.
+fn own_texture(nif: &NifFile, shader_property: u32) -> Result<Option<ObjectLodTexture>> {
+    let Some(NifBlock::BSLightingShaderProperty(property)) =
+        nif.blocks.get(shader_property as usize)
+    else {
+        return Ok(None);
+    };
+    let Some(NifBlock::BSShaderTextureSet(set)) = nif.blocks.get(property.texture_set as usize)
+    else {
+        return Ok(None);
+    };
+    let slot = |index: usize| {
+        set.textures
+            .get(index)
+            .and_then(Option::as_deref)
+            .map(|path| path.trim_matches(['\0', ' ']))
+            .filter(|path| !path.is_empty())
+            .map(game_texture_path)
+            .transpose()
+    };
+    let Some(diffuse) = slot(0)?.filter(|path| !is_object_atlas(path)) else {
+        return Ok(None);
+    };
+    Ok(Some(ObjectLodTexture {
+        diffuse,
+        normal: slot(1)?,
+    }))
+}
+
+fn is_object_atlas(path: &str) -> bool {
+    path.ends_with(".objects.dds") || path.ends_with("objectslod.dds")
+}
+
+/// The path of a texture as the game data names it. The mountain shaders write `data\textures\…`,
+/// and the NIF reader puts another `textures/` in front of that.
+fn game_texture_path(path: &str) -> Result<String> {
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    let path = lower
+        .strip_prefix("textures/")
+        .filter(|rest| rest.starts_with("data/"))
+        .unwrap_or(&lower);
+    let path = path.strip_prefix("data/").unwrap_or(path);
+    ensure!(
+        path.starts_with("textures/")
+            && path.ends_with(".dds")
+            && !path.contains(':')
+            && !path.split('/').any(|part| matches!(part, "" | "." | "..")),
+        "names the unusable texture `{path}`"
+    );
+    Ok(path.to_owned())
+}
+
+#[test]
+fn a_texture_path_is_read_as_the_game_data_names_it() {
+    for path in [
+        "Data\\Textures\\Landscape\\Mountains\\MountainSlab02.dds",
+        "textures/data/textures/landscape/mountains/mountainslab02.dds",
+        "textures/landscape/mountains/mountainslab02.dds",
+    ] {
+        assert_eq!(
+            game_texture_path(path).unwrap(),
+            "textures/landscape/mountains/mountainslab02.dds"
+        );
+    }
+    for bad in [
+        "textures/../a.dds",
+        "c:/textures/a.dds",
+        "a.dds",
+        "textures/a.png",
+    ] {
+        assert!(game_texture_path(bad).is_err(), "{bad}");
+    }
+    assert!(is_object_atlas(
+        "textures/terrain/tamriel/objects/tamriel.objects.dds"
+    ));
+    assert!(is_object_atlas(
+        "textures/terrain/a/objects/aobjectslod.dds"
+    ));
+    assert!(!is_object_atlas(
+        "textures/landscape/mountains/mountainslab02.dds"
+    ));
+}
+
 /// Parses the bytes of one `.bto`. `label` only names the file in errors.
 ///
 /// Fails if the NIF is malformed, a shape has no vertex positions, or a triangle indexes past
@@ -179,6 +277,8 @@ pub fn read_object_lod(bytes: &[u8], label: &Path) -> Result<ObjectLodFile> {
             rotation_columns: base.av.rotation.0.0.to_cols_array_2d(),
             scale: base.av.scale.0,
             shader_property: base.shader_property,
+            own_texture: own_texture(&nif, base.shader_property)
+                .wrap_err_with(|| format!("a shape in {}", label.display()))?,
             vertices,
             triangles,
             segments: shape

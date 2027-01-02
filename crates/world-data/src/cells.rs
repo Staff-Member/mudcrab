@@ -4,13 +4,14 @@
 //! its database.
 
 #[cfg(feature = "sqlite")]
-use crate::database::{ReferenceQuery, load_cell, load_large_references};
+use crate::database::{ReferenceQuery, load_cell, load_large_references, load_placed_models};
 use crate::{
-    areas::{CellKey, CellPayload, LargeReferenceRows, WorldDatabaseFeatures},
+    areas::{CellKey, CellPayload, LargeReferenceRows, ReferenceRow, WorldDatabaseFeatures},
     packed::Areas,
+    tables::{Result as TableResult, WorldTables},
 };
 use color_eyre::eyre::Result;
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 enum From {
     Packed(Areas),
@@ -54,6 +55,57 @@ impl Cells {
             }
         }
     }
+
+    /// The placements in the exterior cells of a worldspace whose model lies in `folder`, which is
+    /// in lower case with a `\\` at its end.
+    pub fn placed_models(
+        &mut self,
+        tables: &WorldTables,
+        worldspace_id: u32,
+        folder: &str,
+    ) -> Result<Vec<ReferenceRow>> {
+        match &mut self.from {
+            From::Packed(areas) => {
+                let placed = placed_from(tables, folder)?;
+                areas.exterior_references(self.features, worldspace_id, placed)
+            }
+            #[cfg(feature = "sqlite")]
+            From::Database(connection, query) => {
+                load_placed_models(connection, query, worldspace_id, folder)
+            }
+        }
+    }
+}
+
+/// The references in any world whose base record has a model in `folder`.
+pub fn placed_from(tables: &WorldTables, folder: &str) -> TableResult<Vec<u32>> {
+    let statics = tables.table("statics")?;
+    let [id, model] = statics.columns(["id", "model_path"])?;
+    let mut bases = HashSet::new();
+    for row in statics.rows() {
+        let path: Option<&str> = row.at(model)?;
+        if path.is_some_and(|path| is_in(path, folder)) {
+            bases.insert(row.at::<u32>(id)?);
+        }
+    }
+    let references = tables.table("references")?;
+    let [id, base] = references.columns(["id", "base_form_id"])?;
+    let mut placed = Vec::new();
+    for row in references.rows() {
+        let of: Option<u32> = row.at(base)?;
+        if of.is_some_and(|of| bases.contains(&of)) {
+            placed.push(row.at(id)?);
+        }
+    }
+    Ok(placed)
+}
+
+fn is_in(path: &str, folder: &str) -> bool {
+    path.len() >= folder.len()
+        && path.bytes().zip(folder.bytes()).all(|(a, b)| {
+            let a = if a == b'/' { b'\\' } else { a };
+            a.to_ascii_lowercase() == b
+        })
 }
 
 #[cfg(feature = "sqlite")]

@@ -1431,7 +1431,11 @@ Display bUseMultipleLuminanceReferences 1 - -
         assert_eq!(config.lod_fade.mesh_lod_level1_fade_distance, 4_000.0);
         assert_eq!(config.lod_fade.mesh_lod_level2_fade_distance, 1_600.0);
         assert_eq!(config.large_ref_grid_size, 9);
-        assert_eq!(config.large_ref_grid_radius(), 4);
+        let skyrim = EngineConfig {
+            far_view: crate::config::FarView::SKYRIM,
+            ..config
+        };
+        assert_eq!(skyrim.large_ref_grid_radius(), 4);
 
         let defaults = EngineConfig::default();
         for text in [
