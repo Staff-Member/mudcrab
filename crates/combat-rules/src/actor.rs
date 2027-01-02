@@ -60,14 +60,21 @@ impl Race {
 pub struct Class {
     skills: [u8; SKILLS],
     three: [u8; 3],
+    is_guard: bool,
 }
 
 impl Class {
+    /// Whether the people of this class are guards.
+    pub fn is_guard(&self) -> bool {
+        self.is_guard
+    }
+
     /// Reads the field `DATA` of a class.
     pub fn read(data: &[u8]) -> Option<Self> {
         Some(Self {
             skills: bytes(data, 6)?,
             three: bytes(data, 32)?,
+            is_guard: data.get(35).is_some_and(|flags| flags & 1 != 0),
         })
     }
 }
@@ -187,5 +194,17 @@ mod tests {
         assert_eq!(Race::read(&[0; 60]), None);
         assert_eq!(Class::read(&[0; 20]), None);
         assert!(Race::read(&[0; 128]).is_some());
+    }
+
+    #[test]
+    fn only_the_first_flag_of_a_class_makes_guards() {
+        let mut data = [0; 36];
+        for (flags, is_guard) in [(0, false), (1, true), (2, false), (3, true)] {
+            data[35] = flags;
+            assert_eq!(
+                Class::read(&data).map(|class| class.is_guard()),
+                Some(is_guard)
+            );
+        }
     }
 }

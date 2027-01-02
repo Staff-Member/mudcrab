@@ -8,6 +8,7 @@ use crate::{
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
 use color_eyre::eyre::Result;
+use combat_rules::actor::Class;
 use inventory_rules::{
     crime::{Crime, Law, Record},
     inventory::GOLD,
@@ -215,8 +216,12 @@ impl Things {
         base == owner || person::factions(self, base).contains(&owner)
     }
 
+    /// Whether somebody does the work of a guard. Commanders and soldiers can belong to the guards
+    /// without the class for it, and then they have no words for an arrest.
     pub fn is_guard(&self, base: u32) -> bool {
-        person::factions(self, base).contains(&GUARDS)
+        let class = person::stats(self, base).and_then(|stats| stats.class);
+        let class = class.and_then(|class| self.classes.get(&class));
+        class.is_some_and(Class::is_guard) && person::factions(self, base).contains(&GUARDS)
     }
 
     /// The faction that hears of crimes against somebody.
