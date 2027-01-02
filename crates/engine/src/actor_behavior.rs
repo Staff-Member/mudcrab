@@ -152,6 +152,8 @@ struct Kind {
     speed: Option<u32>,
     is_player: Option<u32>,
     is_npc: Option<u32>,
+    /// Chooses the movements of arms that are seen from the eyes. It is on in the files.
+    from_the_eyes: Option<u32>,
     move_start: Option<u32>,
     move_stop: Option<u32>,
 }
@@ -202,6 +204,7 @@ impl Kind {
             speed: rules.graph.variable("Speed"),
             is_player: rules.graph.variable("IsPlayer"),
             is_npc: rules.graph.variable("IsNPC"),
+            from_the_eyes: rules.graph.variable("i1stPerson"),
             move_start: rules.graph.event("moveStart"),
             move_stop: rules.graph.event("moveStop"),
             skeleton,
@@ -217,7 +220,12 @@ impl Kind {
 
     fn player(&self) -> Player {
         let mut player = Player::new(&self.rules);
-        for (variable, value) in [(self.is_player, 0.0), (self.is_npc, 1.0)] {
+        let values = [
+            (self.is_player, 0.0),
+            (self.is_npc, 1.0),
+            (self.from_the_eyes, 0.0),
+        ];
+        for (variable, value) in values {
             if let Some(variable) = variable {
                 player.set(variable, value);
             }
@@ -372,6 +380,8 @@ fn raise_arms(
     let slot = slot.get_or_insert_with(|| kinds.project(OWN_ARMS));
     if let Some(Some(kind)) = slot.get() {
         let mut behaving = Behaving::new(kind.clone(), Vec::new(), 0.0);
+        // Before it is told to the body, which is seen from behind.
+        behaving.set("i1stPerson", 1.0);
         behaving.told = Some(Told::default());
         behaving.set("IsPlayer", 1.0);
         behaving.set("IsNPC", 0.0);
