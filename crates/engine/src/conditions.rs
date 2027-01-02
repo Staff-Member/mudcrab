@@ -104,11 +104,8 @@ const WEATHER_FLAGS: usize = 11;
 const ACBS_TEMPLATE_FLAGS: usize = 18;
 const USE_TRAITS: u16 = 0x0001;
 const USE_STATS: u16 = 0x0002;
-/// Place of the flags in `CLAS/DATA`.
-const CLASS_FLAGS: usize = 35;
-/// The class is one of guards. Four classes have this flag, and they are the ones whose editor id
-/// starts with "Guard".
-const GUARD_CLASS: u8 = 0x01;
+/// `IsGuardFaction`, which the game names as its faction of guards (`GFAC` of the default objects).
+const GUARDS: FormId = FormId(0x8_6EEE);
 const USE_FACTIONS: u16 = 0x0004;
 const USE_SPELLS_AND_PERKS: u16 = 0x0008;
 const USE_AI_DATA: u16 = 0x0010;
@@ -2931,9 +2928,8 @@ impl GameState for EngineFacts<'_> {
         if let Some(guard) = self.binding(|c| c.references.get(&reference)?.guard) {
             return Some(guard);
         }
-        let actor = self.actor_part(self.authored_base(reference)?, USE_STATS)?;
-        let class = self.fields(actor.link(b"CNAM")?, "CLAS")?;
-        Some(*class.find(b"DATA")?.get(CLASS_FLAGS)? & GUARD_CLASS != 0)
+        let rank = self.faction_rank(reference, GUARDS)?;
+        Some(rank.is_some_and(|rank| rank >= 0))
     }
 
     fn script_variable(&self, reference: FormId, name: &str) -> Option<f32> {
@@ -5753,16 +5749,13 @@ mod tests {
     }
 
     #[test]
-    fn the_class_of_an_actor_says_whether_it_is_a_guard() {
+    fn whoever_is_in_the_faction_of_guards_is_a_guard() {
         const FIRST: u32 = 0x180;
         let connection = pack();
-        for (at, flags) in [(0, GUARD_CLASS), (1, 0)] {
-            let mut data = vec![0; CLASS_FLAGS];
-            data.push(flags);
-            insert(&connection, FIRST + at, "CLAS", vec![(*b"DATA", data)]);
-            let class = link(FIRST + at);
+        for (at, faction) in [(0, GUARDS.0), (1, NORD)] {
             let traits = (*b"ACBS", acbs(false, 0));
-            let actor = vec![traits, (*b"CNAM", class)];
+            let member = [&link(faction)[..], &[0; 4]].concat();
+            let actor = vec![traits, (*b"SNAM", member)];
             insert(&connection, FIRST + 2 + at, "NPC_", actor);
             let place = format!(
                 "INSERT INTO \"references\" VALUES ({}, 40, NULL, {}, 0, 0, 0, 0, NULL, NULL);",

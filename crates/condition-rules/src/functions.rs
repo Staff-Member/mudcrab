@@ -454,7 +454,7 @@ pub enum ConditionFunction {
     GetRefTypeCount(LifeState),
     /// Number of living or dead references of a type in the location that fills a quest alias.
     GetLocAliasRefTypeCount(LifeState),
-    /// Whether the class of the subject is one of guards.
+    /// Whether the subject is a guard.
     IsGuard,
     /// Whether the spell that the subject has equipped has a keyword.
     SpellHasKeyword,
@@ -1337,7 +1337,7 @@ pub trait GameState {
         None
     }
 
-    /// Whether the class of a reference is one of guards.
+    /// Whether a reference is in the faction of guards.
     fn is_guard(&self, _reference: FormId) -> Option<bool> {
         None
     }
@@ -1914,7 +1914,7 @@ impl<G: GameState + ?Sized> Facts for Functions<'_, G> {
             }
             // Creation Kit wiki, `IsGuard` (revision 12330).
             ConditionFunction::IsGuard => {
-                yes_no(game.is_guard(subject(call)?), "the class of the subject")
+                yes_no(game.is_guard(subject(call)?), "the factions of the subject")
             }
             // Creation Kit wiki, `GetNumericPackageData` (revision 24711).
             ConditionFunction::GetNumericPackageData => {
