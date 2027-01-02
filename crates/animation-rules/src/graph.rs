@@ -390,8 +390,9 @@ mod tests {
 
     #[test]
     fn a_switch_takes_the_bones_that_the_character_names() {
+        // One that plays nothing would take no bones.
         let child = |bones: &[f32], bindings| BlendChild {
-            generator: None,
+            generator: Some(NodeId(0)),
             weight: 1.0,
             motion_weight: 1.0,
             bones: bones.to_vec(),
