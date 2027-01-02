@@ -362,7 +362,7 @@ outside cell when it is read and adds the city's own objects, except those that 
 has. The large references of these cells change in the same way, so the real houses show as far out as
 the stand-ins did. They are for looks only: nobody lives there, no door opens, and the gate keeps its
 loading screen. `--no-real-cities` brings the stand-ins back. Object LOD further out is unchanged.
-Squares under one stand-in change together, since the castle and the terraces reach over several.
+Squares under one stand-in change together, since the castle reaches over two. Terraces do not count.
 Only Whiterun is listed; another city needs its two worlds compared first.
 
 ### Objects and trees further out

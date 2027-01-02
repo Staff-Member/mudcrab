@@ -198,6 +198,7 @@ pub(super) fn all_large_references(
 
 /// The squares that have to change from stand-ins to the real city at the same moment: a stand-in
 /// of one covers pieces of the real city in the others. Half a castle would be seen otherwise.
+/// The terraces do not count: they reach over a whole district, and a part of one is no gap.
 pub(super) fn squares_that_change_together(
     shown: &[(CellKey, Vec<ReferenceRow>)],
     cities: &Cities,
@@ -218,7 +219,7 @@ pub(super) fn squares_that_change_together(
         let stand_ins: Vec<_> = own
             .references
             .iter()
-            .filter(|row| is_stand_in(row, square.folder))
+            .filter(|row| is_stand_in(row, square.folder) && !is_ground(row, square.folder))
             .collect();
         let covered = shown.iter().filter(|(other, rows)| {
             *other != key
@@ -345,6 +346,11 @@ fn are_two_sides(row: &ReferenceRow, other: &ReferenceRow, folder: &str) -> bool
 
 fn offsets(a: &ReferenceRow, b: &ReferenceRow) -> [f32; 3] {
     std::array::from_fn(|axis| (a.position[axis] - b.position[axis]).abs())
+}
+
+/// The terraces that a district of the city stands on.
+fn is_ground(row: &ReferenceRow, folder: &str) -> bool {
+    path_in(row, folder).is_some_and(|path| path.starts_with("wrterrain\\"))
 }
 
 fn is_stand_in(row: &ReferenceRow, folder: &str) -> bool {
@@ -646,6 +652,17 @@ mod tests {
             .collect();
         squares.sort_unstable();
         assert_eq!(squares, [(2, -3), (3, -3)]);
+
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "UPDATE statics SET model_path='Architecture\\Whiterun\\WRTerrain\\TerraceLOD.nif'
+                 WHERE id=1;",
+            )
+            .unwrap();
+        let mut reader = Cells::open(&path, Default::default()).unwrap();
+        let shown = all_large_references(&cities, &tables, &mut reader);
+        assert!(squares_that_change_together(&shown, &cities, &mut reader).is_empty());
     }
 
     #[test]
