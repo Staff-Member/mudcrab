@@ -9,7 +9,7 @@ use std::sync::Arc;
 use ui::{InterfacePlugin, Library, Rows, Screen, ShowsInterface, movie::raster::view};
 
 /// The movies that the engine opens so far. What they need themselves comes with them.
-const MOVIES: [&str; 12] = [
+const MOVIES: [&str; 13] = [
     HUD,
     CONVERSATION,
     INVENTORY,
@@ -20,6 +20,7 @@ const MOVIES: [&str; 12] = [
     SKILLS_MENU,
     JOURNAL,
     WAIT,
+    MESSAGE,
     LOADING,
     START,
 ];
@@ -33,6 +34,7 @@ pub const LEVEL_UP: &str = "levelupmenu.swf";
 pub const SKILLS_MENU: &str = "statsmenu.swf";
 pub const JOURNAL: &str = "quest_journal.swf";
 pub const WAIT: &str = "sleepwaitmenu.swf";
+pub const MESSAGE: &str = "messagebox.swf";
 pub const LOADING: &str = "loadingmenu.swf";
 pub const START: &str = "startmenu.swf";
 

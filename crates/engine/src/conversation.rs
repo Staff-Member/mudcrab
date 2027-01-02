@@ -3,6 +3,7 @@
 //! The answers need thousands of condition lists, so a thread of their own works them out from the
 //! state at the moment of the question, and the game goes on meanwhile. See `docs/specs/engine/dialogue.md`.
 
+mod greet;
 mod screen;
 
 use std::path::PathBuf;
@@ -44,6 +45,8 @@ const SECONDS_PER_LETTER: f32 = 0.05;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ask {
     Start,
+    /// A greeting in passing.
+    Greet,
     Say(u32),
     /// Go on after the scripts of a line, with the lines since the last choice.
     GoOn(u32, Vec<u32>),
@@ -159,6 +162,7 @@ fn answer(sources: &FactSources, question: Question) -> Result<Told, String> {
     let name = dialogue.name()?;
     let mut step = match question.ask {
         Ask::Start => dialogue.start(),
+        Ask::Greet => dialogue.greet(),
         Ask::Say(topic) => dialogue.say(topic),
         Ask::GoOn(line, told) => dialogue.go_on(line, told),
         Ask::Leave(walk_away) => dialogue.leave(walk_away),
@@ -190,7 +194,7 @@ struct Talk {
     marked: usize,
 }
 
-/// What an actor says after the player left. The player already has the control back.
+/// What an actor says after the player left, or in passing. The player has the control.
 #[derive(Debug)]
 struct Farewell {
     speaker: u32,
@@ -455,6 +459,7 @@ impl Plugin for ConversationPlugin {
                 Update,
                 (
                     start_conversation.in_set(ConversationStartSet),
+                    greet::in_passing,
                     end_without_speaker,
                     screen::read_mouse,
                     screen::choose_clicked,
@@ -656,6 +661,7 @@ fn receive_replies(
     mut memory: ResMut<DialogueMemory>,
     mut scripts: MessageWriter<LineSaid>,
     mut says: MessageWriter<Says>,
+    people: Query<(&FormId, &GlobalTransform), With<Actor>>,
 ) {
     while let Some(reply) = worker.reply() {
         let number = reply.as_ref().map_or(0, |reply| reply.number);
@@ -674,7 +680,11 @@ fn receive_replies(
                 let spoken = std::mem::take(&mut told.step.spoken);
                 // New words without a voice still end those before them.
                 if !spoken.is_empty() || !told.step.said.is_empty() {
-                    says.write(Says(spoken));
+                    // Who talks with the player is heard from everywhere.
+                    let speaks = |(id, _): &(&FormId, &GlobalTransform)| id.0 == speaker;
+                    let place = people.iter().find(speaks).filter(|_| is_farewell);
+                    let at = place.map(|(_, place)| place.translation());
+                    says.write(Says::new(spoken, at));
                 }
                 let said = std::mem::take(&mut told.step.scripts).into_iter();
                 scripts.write_batch(said.map(|script| LineSaid::new(speaker, script)));

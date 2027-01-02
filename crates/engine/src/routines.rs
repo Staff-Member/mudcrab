@@ -142,7 +142,20 @@ struct Sliding {
 
 /// Is in a seat, or about to be.
 #[derive(Component)]
-struct Seated(Use);
+pub struct Seated(Use);
+
+/// How somebody rests.
+#[derive(bevy::ecs::query::QueryData)]
+pub struct Rest {
+    seated: Option<&'static Seated>,
+}
+
+impl RestItem<'_, '_> {
+    /// Whether they are in a bed, or about to be.
+    pub fn is_in_bed(&self) -> bool {
+        self.seated.is_some_and(|seated| seated.0.is_bed)
+    }
+}
 
 /// An event that the animation rules of the actor do not know yet.
 #[derive(Component)]
@@ -865,6 +878,7 @@ mod tests {
             at_once: "AtOnce".into(),
             enter: "Enter".into(),
             leave: "FrontExit".into(),
+            is_bed: false,
         }
     }
 

@@ -28,6 +28,8 @@ pub struct Use {
     pub at_once: Arc<str>,
     pub enter: Arc<str>,
     pub leave: Arc<str>,
+    /// It is a bed.
+    pub is_bed: bool,
 }
 
 /// One place at one piece of furniture.
@@ -319,6 +321,7 @@ impl Furniture {
             at_once: event(0.0, true)?,
             enter: event(2.0, false)?,
             leave: event(3.0, false)?,
+            is_bed: seat.posture == Posture::Lie,
         })
     }
 }

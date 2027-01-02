@@ -1,11 +1,11 @@
 //! What people say. Each sentence of the dialogue is a file, and they follow one another.
 //!
-//! STAND-IN(#891): only the lines of conversations are spoken, as loud wherever the speaker
-//! stands. The lips do not move, and the words on the screen do not wait for the voice.
+//! STAND-IN(#891): only conversations and greetings are spoken, and who talks with the player is as loud wherever they
+//! stand. The lips do not move, and the words on the screen do not wait for the voice.
 
 use super::{Files, Library, Voice};
 use bevy::{
-    audio::{PlaybackMode, Volume},
+    audio::{PlaybackMode, SpatialScale, Volume},
     prelude::*,
 };
 use color_eyre::eyre::{Result, eyre};
@@ -56,15 +56,31 @@ impl Sentence {
     }
 }
 
+/// From where on a voice gets quieter, and from where on nobody hears it.
+///
+/// STAND-IN(#1321): this engine's own choice; the game has its own for voices.
+const REACH: (f32, f32) = (200.0, 2000.0);
+
 /// Somebody speaks. What was said before stops.
 #[derive(Message, Debug, Clone)]
-pub struct Says(pub Vec<Sentence>);
+pub struct Says {
+    sentences: Vec<Sentence>,
+    at: Option<Vec3>,
+}
+
+impl Says {
+    /// `at` is where they stand. Without a place they are heard everywhere.
+    pub fn new(sentences: Vec<Sentence>, at: Option<Vec3>) -> Self {
+        Self { sentences, at }
+    }
+}
 
 /// The sentences that are still to come, and the one that is heard.
 #[derive(Resource, Default)]
 pub(super) struct Speech {
     next: VecDeque<String>,
     now: Option<Entity>,
+    at: Option<Vec3>,
 }
 
 /// Takes the sound out of a file that also holds the movements of the lips.
@@ -84,7 +100,8 @@ pub(super) fn talk(
     library: Res<Library>,
     voices: Query<(), With<Voice>>,
 ) {
-    if let Some(Says(sentences)) = says.read().last() {
+    if let Some(Says { sentences, at }) = says.read().last() {
+        speech.at = *at;
         if let Some(old) = speech.now.take()
             && voices.contains(old)
         {
@@ -106,10 +123,16 @@ pub(super) fn talk(
     let voice = Voice {
         sound: 0,
         source: None,
-        at: None,
-        output: Output {
-            reach: None,
-            curve: [100; 5],
+        at: speech.at,
+        output: match speech.at {
+            Some(_) => Output {
+                reach: Some(REACH),
+                curve: [100, 50, 20, 5, 0],
+            },
+            None => Output {
+                reach: None,
+                curve: [100; 5],
+            },
         },
         loudness: library.sounds.group_loudness(GROUP),
         asked: 1.0,
@@ -119,6 +142,8 @@ pub(super) fn talk(
     let settings = PlaybackSettings {
         mode: PlaybackMode::Despawn,
         volume: Volume::Linear(0.0),
+        spatial: speech.at.is_some(),
+        spatial_scale: Some(SpatialScale::new(super::NEAR)),
         ..PlaybackSettings::ONCE
     };
     let sound = (
@@ -126,6 +151,7 @@ pub(super) fn talk(
         voice,
         AudioPlayer::new(file),
         settings,
+        super::stand(speech.at),
     );
     speech.now = Some(commands.spawn(sound).id());
 }

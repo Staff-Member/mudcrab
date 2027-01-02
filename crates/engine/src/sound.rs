@@ -67,6 +67,14 @@ impl Hear {
             loudness: 1.0,
         }
     }
+
+    /// A sound in full at a place in the world.
+    pub fn from(sound: u32, place: Vec3) -> Self {
+        Self {
+            at: Some(place),
+            ..Self::near(sound)
+        }
+    }
 }
 
 /// Plays a sound once by the name of its record, as the models of the game name it.

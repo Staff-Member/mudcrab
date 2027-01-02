@@ -304,6 +304,13 @@ impl Kinds {
 #[derive(Component)]
 pub struct Lives;
 
+/// A thing that the rules of a project move, such as a lever. The path is below `meshes/`.
+#[derive(Component, Debug)]
+pub struct Contraption(pub String);
+
+/// Seconds without a movement after which a contraption rests until it is told something.
+const RESTS: f32 = 1.0;
+
 /// Lets the game's rules move an actor.
 pub fn let_live(actor: &mut EntityCommands) {
     actor.insert(Lives);
@@ -327,6 +334,8 @@ pub struct Behaving {
     sent: Vec<u32>,
     /// What was told to these rules, for others that do the same. Only the player's arms keep it.
     told: Option<Told>,
+    /// Seconds since something last moved.
+    still: f32,
 }
 
 /// What somebody was told to do.
@@ -401,6 +410,7 @@ impl Plugin for ActorBehaviorPlugin {
                     receive_kinds.run_if(resource_exists::<ReadingKinds>),
                     (
                         take_over,
+                        start_contraptions,
                         raise_arms,
                         animate_actors.in_set(ActorsMove),
                         leave_converted_clips,
@@ -515,6 +525,48 @@ fn take_over(
     }
 }
 
+type NewContraptions<'w, 's> =
+    Query<'w, 's, (Entity, &'static Contraption), (Without<Behaving>, Without<Unruled>)>;
+
+/// Lets the rules move the things that have some.
+fn start_contraptions(
+    mut commands: Commands,
+    mut kinds: ResMut<Kinds>,
+    things: NewContraptions,
+    names: Query<&Name>,
+    children: Query<&Children>,
+) {
+    for (entity, contraption) in &things {
+        let path = plain(&contraption.0);
+        let project = match path.starts_with("meshes\\") {
+            true => path,
+            false => format!("meshes\\{path}"),
+        };
+        let kind = match kinds.project(&project).get() {
+            None => continue,
+            Some(Some(kind)) => kind.clone(),
+            Some(None) => {
+                commands.entity(entity).insert(Unruled);
+                continue;
+            }
+        };
+        let mut known = HashMap::new();
+        for node in children.iter_descendants(entity) {
+            if let Ok(name) = names.get(node) {
+                known.entry(name.to_lowercase()).or_insert(node);
+            }
+        }
+        let mut behaving = Behaving::new(kind, Vec::new(), 0.0);
+        behaving.take_bones(&known);
+        if behaving.bones.iter().all(Option::is_none) {
+            debug!("{project} moves no part of its model");
+            commands.entity(entity).insert(Unruled);
+            continue;
+        }
+        commands.entity(entity).insert(behaving);
+    }
+}
+
 /// An actor that plays its converted clips until the rules have their first pose. That takes until
 /// the first clips of the game are read, and never happens if they cannot be.
 #[derive(Component)]
@@ -533,12 +585,25 @@ fn leave_converted_clips(
     }
 }
 
-fn animate_actors(time: Res<Time>, mut actors: Query<(Option<&ActorDrive>, &mut Behaving)>) {
+type Movers = (
+    Option<&'static ActorDrive>,
+    &'static mut Behaving,
+    Has<Contraption>,
+);
+
+fn animate_actors(time: Res<Time>, mut actors: Query<Movers>) {
     let seconds = time.delta_secs();
-    actors.par_iter_mut().for_each(|(drive, mut behaving)| {
-        let speed = drive.and_then(ActorDrive::animation_speed);
-        behaving.step(speed.unwrap_or(0.0), seconds);
-    });
+    actors
+        .par_iter_mut()
+        .for_each(|(drive, mut behaving, is_thing)| {
+            if is_thing && behaving.rests() {
+                behaving.bypass_change_detection().moments.clear();
+                behaving.bypass_change_detection().sent.clear();
+                return;
+            }
+            let speed = drive.and_then(ActorDrive::animation_speed);
+            behaving.step(speed.unwrap_or(0.0), seconds);
+        });
 }
 
 /// The door for other systems to the rules of an actor. They can send events and set values, and
@@ -563,6 +628,11 @@ impl MovesItem<'_, '_> {
     /// Whether the rules or a clip said this in this frame.
     pub fn has(&self, word: &str) -> bool {
         self.behaving.has(word)
+    }
+
+    /// The words that the clips passed in this frame.
+    pub fn words(&self) -> &[String] {
+        self.behaving.moments()
     }
 
     /// What these rules were told, for a body that follows them.
@@ -604,7 +674,13 @@ impl Behaving {
             moments: Vec::new(),
             sent: Vec::new(),
             told: None,
+            still: 0.0,
         }
+    }
+
+    /// Whether nothing moves, and nothing is about to.
+    fn rests(&self) -> bool {
+        self.still > RESTS && !self.player.has_news()
     }
 
     /// What these rules were told.
@@ -717,7 +793,7 @@ impl Behaving {
             });
         self.sent.clear();
         self.sent.extend(update.sent.iter().map(|sent| sent.event));
-        self.placed.clear();
+        let before = std::mem::take(&mut self.placed);
         // Until the first clips are read, the body keeps its pose.
         if update.clips.is_empty() {
             self.clocks.clear();
@@ -774,6 +850,11 @@ impl Behaving {
                 self.placed.push((*bone, transform));
             }
         }
+        if self.placed == before {
+            self.still += seconds;
+        } else {
+            self.still = 0.0;
+        }
     }
 }
 
@@ -801,7 +882,10 @@ fn passed(
     notes.map(|(_, word)| word.clone())
 }
 
-fn place_bones(actors: Query<&Behaving, With<Lives>>, mut transforms: Query<&mut Transform>) {
+fn place_bones(
+    actors: Query<&Behaving, Or<(With<Lives>, With<Contraption>)>>,
+    mut transforms: Query<&mut Transform>,
+) {
     for behaving in &actors {
         for (bone, placed) in &behaving.placed {
             if let Ok(mut transform) = transforms.get_mut(*bone) {
@@ -846,20 +930,9 @@ mod tests {
         println!("read in {:?}", start.elapsed());
         assert!(kind.clips["Animations\\male\\MT_Idle.HKX"].ends_with("female\\mt_idle.hkx"));
         let kind = Arc::new(kind);
-        let mut person = Behaving {
-            player: kind.player(),
-            kind: kind.clone(),
-            bones: (0..kind.skeleton.bone_names.len() as u32)
-                .map(|at| Entity::from_raw_u32(at + 1))
-                .collect(),
-            placed: Vec::new(),
-            moves: false,
-            ahead: 0.0,
-            clocks: HashMap::new(),
-            moments: Vec::new(),
-            sent: Vec::new(),
-            told: None,
-        };
+        let bones = 1..=kind.skeleton.bone_names.len() as u32;
+        let bones = bones.map(Entity::from_raw_u32).collect();
+        let mut person = Behaving::new(kind.clone(), bones, 0.0);
         let thigh = |side: &str| {
             let bone = kind
                 .skeleton
@@ -910,5 +983,77 @@ mod tests {
             assert!(run[leg] > walk[leg], "{run:?}");
         }
         println!("not run: {:#?}", person.player.skipped);
+    }
+
+    /// What scripts send to each thing, and the word that they wait for.
+    const THINGS: [(&str, &[(&str, &str)]); 6] = [
+        (
+            "dungeons\\nordic\\levers\\ruinslever01\\norlever01.hkx",
+            &[("FullPush", "FullPushedUp"), ("FullPull", "FullPulledDown")],
+        ),
+        (
+            "dungeons\\dwemer\\levers\\ruinslever02\\dwelever02.hkx",
+            &[("FullPush", "FullPushedUp"), ("FullPull", "FullPulledDown")],
+        ),
+        (
+            "dungeons\\imperial\\portculliskit\\portimpgate01.hkx",
+            &[("Open", "done"), ("Close", "done")],
+        ),
+        (
+            "dungeons\\nordic\\levers\\pullchain\\norpullchain01.hkx",
+            &[("Pull", "Reset")],
+        ),
+        (
+            "traps\\pressureplate\\trapstonepressureplate01.hkx",
+            &[("Down", "done"), ("Up", "done")],
+        ),
+        (
+            "clutter\\ruins\\pillar\\ruinspuzzlepillar01.hkx",
+            &[("State01", "done"), ("State02", "done")],
+        ),
+    ];
+
+    #[test]
+    #[ignore = "needs an installed Skyrim"]
+    fn levers_and_gates_move_and_say_when_they_are_done() {
+        AsyncComputeTaskPool::get_or_init(TaskPool::new);
+        let files = Files::open(&detection::find_skyrim_data_dir().unwrap()).unwrap();
+        let files = Arc::new(files);
+        let mut lacks = Vec::new();
+        for (path, orders) in THINGS {
+            let kind = Kind::read(&files, &format!("meshes\\{path}"), &[]);
+            let kind = Arc::new(kind.unwrap_or_else(|error| panic!("{path}: {error:#}")));
+            println!("{path}: {:?}", kind.rules.graph.events);
+            let bones = 1..=kind.skeleton.bone_names.len() as u32;
+            let bones = bones.map(Entity::from_raw_u32).collect();
+            let mut thing = Behaving::new(kind, bones, 0.0);
+            // The clips are read meanwhile.
+            for _ in 0..40 {
+                thing.step(0.0, 1.0 / 60.0);
+                std::thread::sleep(std::time::Duration::from_millis(3));
+            }
+            for (event, word) in orders {
+                let before = thing.placed.clone();
+                thing.send(event);
+                let mut said = None;
+                for frame in 0..600 {
+                    thing.step(0.0, 1.0 / 60.0);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    if thing.has(word) {
+                        said = Some(frame);
+                        break;
+                    }
+                }
+                println!(
+                    "  {event}: {word} after {said:?}, moved {}",
+                    thing.placed != before
+                );
+                if said.is_none() || thing.placed == before {
+                    lacks.push(format!("{path}: {event}"));
+                }
+            }
+            println!("  not run: {:?}", thing.player.skipped);
+        }
+        assert!(lacks.is_empty(), "{lacks:#?}");
     }
 }

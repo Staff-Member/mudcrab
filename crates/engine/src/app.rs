@@ -1029,6 +1029,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 crate::conversation::ConversationPlugin,
                 crate::journal::JournalPlugin,
                 crate::waiting::WaitingPlugin,
+                crate::messages::MessagesPlugin,
                 crate::main_menu::MainMenuPlugin,
                 crate::objectives::ObjectivesPlugin,
             ));
