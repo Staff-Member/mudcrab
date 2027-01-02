@@ -325,6 +325,12 @@ impl Plugin for LandPlugin {
 }
 
 #[cfg(test)]
+pub(super) fn start_systems(world: &mut World) {
+    IntoSystem::into_system(dress).initialize(world);
+    IntoSystem::into_system(refine).initialize(world);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

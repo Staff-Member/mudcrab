@@ -302,6 +302,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_keys_can_start() {
+        IntoSystem::into_system(keys).initialize(&mut World::new());
+    }
+
+    #[test]
     fn the_answer_is_the_number_of_the_marked_button() {
         let mut windows = Windows::default();
         let buttons = vec![(0, "Take".into()), (2, "Leave".into())];

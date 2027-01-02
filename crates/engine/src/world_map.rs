@@ -376,7 +376,7 @@ struct Mark {
 
 fn draw(
     mut map: ResMut<WorldMap>,
-    (clock, pointer): (Option<Res<GameClock>>, Pointer),
+    clock: Option<Res<GameClock>>,
     cameras: Query<(&Camera, &GlobalTransform), With<MapCamera>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut screen: ResMut<Screen>,
@@ -388,9 +388,6 @@ fn draw(
         }
         return;
     };
-    let mouse = pointer.place(MAP);
-    // It reads the screen too.
-    drop(pointer);
     let screen = screen.bypass_change_detection();
     if !*is_open {
         let Some(layer) = screen.open(MAP, DEPTH) else {
@@ -411,6 +408,8 @@ fn draw(
     let Some(stage) = view(layer.player().movie().stage, size).back() else {
         return;
     };
+    let mouse = window.physical_cursor_position();
+    let mouse = mouse.map(|mouse| stage.apply(mouse.to_array()));
     let on_stage = |at: [f32; 3]| {
         // silent-ok: what lies behind the camera has no place on the stage.
         let at = camera.world_to_viewport(view_from, place(at)).ok()?;
@@ -535,6 +534,17 @@ mod tests {
             asks: None,
             pauses: true,
         }
+    }
+
+    /// A system that asks for the same thing twice ends the game at its start.
+    #[test]
+    fn every_system_of_the_map_can_start() {
+        let mut world = World::new();
+        IntoSystem::into_system(answer).initialize(&mut world);
+        IntoSystem::into_system(use_keys).initialize(&mut world);
+        IntoSystem::into_system(fly).initialize(&mut world);
+        IntoSystem::into_system(draw).initialize(&mut world);
+        land::start_systems(&mut world);
     }
 
     #[test]

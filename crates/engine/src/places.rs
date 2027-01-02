@@ -52,6 +52,7 @@ pub struct Sight {
 const NO_TRAVEL: u32 = 0x2;
 /// The flag of a house that the player can travel away from.
 const LETS_TRAVEL: u32 = 0x4;
+const INSIDE: u32 = 0x1;
 
 /// A world that has a map of its own.
 #[derive(Debug)]
@@ -146,9 +147,6 @@ impl Places {
         let records = tables.table("records")?;
         for row in tables.table("worldspaces")?.rows() {
             let id = row.get::<u32>("id")?;
-            if row.get::<u32>("flags")? & NO_TRAVEL != 0 {
-                self.closed.insert(id);
-            }
             let Some(record) = records.first("form_id", id)? else {
                 continue;
             };
@@ -166,11 +164,16 @@ impl Places {
                 self.charts.insert(id, Charted { chart, land });
             }
         }
-        for row in tables.table("cells")?.rows() {
-            let is_house = row.get::<Option<u32>>("worldspace_id")?.is_none();
-            let flags = row.get::<Option<u32>>("flags")?;
-            if is_house && flags.is_some_and(|flags| flags & LETS_TRAVEL != 0) {
-                self.open_houses.insert(row.get("id")?);
+        for row in tables.table("worldspace_environment")?.rows() {
+            let flags = row.get::<Option<u32>>("data_flags")?;
+            if flags.is_some_and(|flags| flags & NO_TRAVEL != 0) {
+                self.closed.insert(row.get("worldspace_id")?);
+            }
+        }
+        for row in tables.table("cell_environment")?.rows() {
+            let flags = row.get::<Option<u32>>("data_flags")?;
+            if flags.is_some_and(|flags| flags & (INSIDE | LETS_TRAVEL) == INSIDE | LETS_TRAVEL) {
+                self.open_houses.insert(row.get("cell_id")?);
             }
         }
         Ok(())
@@ -534,6 +537,7 @@ mod tests {
             places.closed,
             places.open_houses.len()
         );
+        assert!(!places.closed.is_empty() && !places.closed.contains(&0x3C));
         for sight in places.sights.values().flatten() {
             let picture = map_rules::picture(sight.kind);
             assert!(sight.kind == 0 || picture.is_some(), "{sight:?}");

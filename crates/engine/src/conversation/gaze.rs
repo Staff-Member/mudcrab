@@ -1,11 +1,7 @@
 //! The view turns to whoever speaks with the player, also when they speak first from the side.
 
 use super::Conversation;
-use crate::{
-    actor_head::HEAD_BONE,
-    physics::View,
-    world::components::StreamingCamera,
-};
+use crate::{actor_head::HEAD_BONE, physics::View, world::components::StreamingCamera};
 use bevy::prelude::*;
 
 /// Where the face of a person without a head bone is, in game units above the feet.
@@ -71,6 +67,11 @@ pub(super) fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_turn_can_start() {
+        IntoSystem::into_system(follow).initialize(&mut World::new());
+    }
 
     #[test]
     fn the_angles_look_along_the_way() {
