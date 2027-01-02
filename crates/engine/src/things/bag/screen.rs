@@ -161,6 +161,8 @@ fn fill(layer: &mut Layer, things: &Things, shows: &Shows, view: &View) {
     let title = |shelf: &Option<Shelf>| shelf.map_or_else(String::new, |it| it.title(things));
     let titles: Vec<_> = view.shelves.iter().map(title).collect();
     SHELVES.fill(layer, view.at, &titles);
+    // The last row would be behind the bar with the keys.
+    layer.set_visible(&SHELVES.path(SHELVES.count - 1), false);
     for row in 0..SHELVES.count {
         let line = SHELVES.line(row, view.at, view.shelves.len());
         let is_line = line.is_some_and(|line| view.shelves.get(line) == Some(&None));
