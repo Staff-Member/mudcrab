@@ -3,14 +3,16 @@
 //! STAND-IN(#1321): targets of quests, enemies and the mark of the player are not shown yet, and
 //! inside houses there is nothing. How a mark fades is this engine's own.
 
-use super::{COMPASS, Hud, MOVIE, heading, path};
+use super::{COMPASS, Hud, MOVIE, STRIP, heading, path};
 use crate::{
     coordinates::skyrim_place, places::Near, streaming::RenderOrigin,
     world::components::StreamingCamera,
 };
 use bevy::prelude::*;
-use ui::{Layer, Screen, movie::player::Node};
+use ui::Screen;
 
+/// The part of the strip that holds them. It moves with the strip, and ends where the strip does.
+const HOLDER: &str = "MarkerHolder";
 /// The clip of the movie with a picture for everything that the compass can show.
 const MARK: &str = "Compass Marker";
 /// Its pictures of places begin here, for those that are known and for the others. The kinds of
@@ -19,53 +21,11 @@ const KNOWN: usize = 4;
 const UNKNOWN: usize = 71;
 /// So many marks are seen at once.
 const MOST: usize = 16;
+/// More of a turn than the compass shows to each side.
+const SIDE: f32 = 0.25;
 /// `iMapMarkerFadeStartDistance` and `iMapMarkerVisibleDistance`.
 const FADES: f32 = 10_000.0;
 const FARTHEST: f32 = 12_500.0;
-
-/// Where the marks stand: the middle of what is seen of the compass, and half its width.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Window {
-    middle: [f32; 2],
-    half: f32,
-}
-
-/// The left, upper, right and lower end of all shapes in a part, where the part stands.
-fn ends(node: &Node) -> Option<[f32; 4]> {
-    let own = node.shape().into_iter().flat_map(|shape| {
-        let extents = shape.extents().into_iter();
-        extents.map(|[across, down]| [across[0], down[0], across[1], down[1]])
-    });
-    let below = node.children().filter_map(|(_, child)| ends(child));
-    let all = own.chain(below).reduce(|one, other| {
-        [
-            one[0].min(other[0]),
-            one[1].min(other[1]),
-            one[2].max(other[2]),
-            one[3].max(other[3]),
-        ]
-    })?;
-    // The parts of the compass are not turned.
-    let [wide, _, _, high, x, y] = node.matrix.0;
-    Some([
-        all[0] * wide + x,
-        all[1] * high + y,
-        all[2] * wide + x,
-        all[3] * high + y,
-    ])
-}
-
-/// The window that the movie cuts the strip of the compass with.
-pub(super) fn window(layer: &Layer) -> Option<Window> {
-    let mask = layer
-        .player()
-        .find(&path(&format!("{COMPASS}.CompassMask_mc")))?;
-    let [left, top, right, bottom] = ends(mask)?;
-    Some(Window {
-        middle: [(left + right) * 0.5, (top + bottom) * 0.5],
-        half: (right - left).abs() * 0.5,
-    })
-}
 
 /// How far to the right of the view something is, as a part of a whole turn. Less than zero is left.
 fn aside(heading: f32, way: [f32; 2]) -> f32 {
@@ -91,9 +51,7 @@ pub(super) fn show(
     cameras: Query<&GlobalTransform, With<StreamingCamera>>,
     mut screen: ResMut<Screen>,
 ) {
-    let (Some([_, turn]), Some(window), Some(camera)) =
-        (hud.compass, hud.window, cameras.iter().next())
-    else {
+    let (Some([_, turn, north_sign]), Some(camera)) = (hud.compass, cameras.iter().next()) else {
         return;
     };
     let Some(layer) = screen.bypass_change_detection().layer_mut(MOVIE) else {
@@ -107,23 +65,24 @@ pub(super) fn show(
     let heading = heading(camera);
     let seen = near.0.iter().filter_map(|mark| {
         let way = [mark.at[0] - east, mark.at[1] - north];
-        let x = aside(heading, way) * turn;
+        let aside = aside(heading, way);
+        // The strip shows a whole turn and north again. Where it stands now, this is the nearest.
+        let x = north_sign + (heading + aside) * turn;
         let opacity = opacity(way[0].hypot(way[1]));
         let picture = picture(mark.kind, mark.is_known)?;
-        (x.abs() < window.half && opacity > 0.0).then_some((picture, x, opacity))
+        (aside.abs() < SIDE && opacity > 0.0).then_some((picture, x, opacity))
     });
     let seen: Vec<_> = seen.take(MOST).collect();
-    let compass = path(COMPASS);
+    let holder = path(&format!("{COMPASS}.{STRIP}.{HOLDER}"));
     let marks = &mut hud.bypass_change_detection().marks;
     for (number, (picture, x, opacity)) in seen.iter().enumerate() {
         let name = format!("Mark{number}");
-        let mark = format!("{compass}.{name}");
+        let mark = format!("{holder}.{name}");
         if number == marks.len() {
-            if !layer.attach(&compass, MARK, &name) {
+            if !layer.attach(&holder, MARK, &name) {
                 debug!("the movie of the HUD has no marks");
                 return;
             }
-            layer.set_y(&mark, window.middle[1]);
             marks.push(usize::MAX);
         }
         if marks[number] != *picture {
@@ -132,11 +91,11 @@ pub(super) fn show(
         }
         layer.set_visible(&mark, true);
         // Smaller steps would not be seen, and each draws the interface anew.
-        layer.set_x(&mark, ((window.middle[0] + x) * 4.0).round() / 4.0);
+        layer.set_x(&mark, (x * 4.0).round() / 4.0);
         layer.set_opacity(&mark, (opacity * 20.0).round() / 20.0);
     }
     for number in seen.len()..marks.len() {
-        layer.set_visible(&format!("{compass}.Mark{number}"), false);
+        layer.set_visible(&format!("{holder}.Mark{number}"), false);
     }
 }
 

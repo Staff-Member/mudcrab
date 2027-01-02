@@ -96,10 +96,8 @@ impl Plugin for HudPlugin {
 #[derive(Resource, Default)]
 struct Hud {
     /// Where the strip of the compass lies when the player looks north, and how far it moves in a
-    /// whole turn.
-    compass: Option<[f32; 2]>,
-    /// What is seen of the compass.
-    window: Option<marks::Window>,
+    /// whole turn. Then where its first sign for north is on the strip.
+    compass: Option<[f32; 3]>,
     /// The picture of each mark that was put on it.
     marks: Vec<usize>,
 }
@@ -128,7 +126,6 @@ fn open(mut hud: ResMut<Hud>, mut screen: ResMut<Screen>) {
     player.go_to(&path(CROSSHAIR), "NoTarget", false);
     player.cut(&path(COMPASS), STRIP, "CompassMask_mc");
     hud.compass = compass(layer);
-    hud.window = marks::window(layer);
     hud.marks.clear();
     if hud.compass.is_none() {
         warn!("the compass does not turn: its strip is not as expected");
@@ -136,7 +133,7 @@ fn open(mut hud: ResMut<Hud>, mut screen: ResMut<Screen>) {
 }
 
 /// The strip shows the four directions and then north again, as the five high signs on it.
-fn compass(layer: &Layer) -> Option<[f32; 2]> {
+fn compass(layer: &Layer) -> Option<[f32; 3]> {
     let strip = layer.player().find(&path(&format!("{COMPASS}.{STRIP}")))?;
     let shape = strip.children().find_map(|(_, child)| child.shape())?;
     let signs = shape.extents();
@@ -148,7 +145,7 @@ fn compass(layer: &Layer) -> Option<[f32; 2]> {
         .collect();
     middles.sort_by(f32::total_cmp);
     match middles[..] {
-        [north, _, _, _, again] => Some([strip.matrix.0[4], again - north]),
+        [north, _, _, _, again] => Some([strip.matrix.0[4], again - north, north]),
         _ => None,
     }
 }
@@ -236,7 +233,7 @@ fn turn(
     cameras: Query<&GlobalTransform, With<StreamingCamera>>,
     mut screen: ResMut<Screen>,
 ) {
-    let (Some([north, turn]), Some(camera)) = (hud.compass, cameras.iter().next()) else {
+    let (Some([north, turn, _]), Some(camera)) = (hud.compass, cameras.iter().next()) else {
         return;
     };
     let strip = path(&format!("{COMPASS}.{STRIP}"));
