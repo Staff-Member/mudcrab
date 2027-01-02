@@ -3660,6 +3660,7 @@ fn neutralize_blocked_walk_input(
 }
 
 /// Fixed-step walk integration + controller feed (V10, V11, V18).
+#[allow(clippy::too_many_arguments)]
 pub fn walk_movement_system(
     fixed_time: Res<Time<Fixed>>,
     mode: Res<MoveMode>,
