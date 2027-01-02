@@ -549,8 +549,17 @@ fn take_over(
     }
 }
 
-type NewContraptions<'w, 's> =
-    Query<'w, 's, (Entity, &'static Contraption), (Without<Behaving>, Without<Unruled>)>;
+/// The size of a model is checked first, and that is the size at rest.
+type NewContraptions<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static Contraption),
+    (
+        Without<Behaving>,
+        Without<Unruled>,
+        Without<crate::streaming::PendingAssetProfile>,
+    ),
+>;
 
 /// Lets the rules move the things that have some.
 fn start_contraptions(
