@@ -6,9 +6,9 @@ How the engine runs the Luau scripts the converter emits from Skyrim's Papyrus s
 (the sandboxed VM and its budgets) and `crates/shared/src/papyrus_runtime.luau` (the runtime the
 scripts call). Issue #632 sizes the slice.
 
-Scripts are **opt-in**: nothing in this document happens unless the engine is run with
-`--papyrus-scripts`. The flag only takes effect in an interactive run (a window with the player), so
-`--headless` and `--hidden-window` do not install the plugin.
+Scripts run **by default** in a run with a player; `--no-papyrus-scripts` turns them off. A run
+without a player (`--headless`, a benchmark) and one in which time stands still do not install the
+plugin.
 
 ---
 

@@ -1,4 +1,4 @@
-//! Bevy glue for converted Papyrus scripts (`--papyrus-scripts`).
+//! Bevy glue for converted Papyrus scripts. `--no-papyrus-scripts` turns them off.
 //!
 //! The first running slice: when a placed reference spawns, the allowed scripts attached to
 //! it (or to its base record) load and run `OnInit`, `OnCellAttach` and `OnLoad`. Pressing E
@@ -87,11 +87,10 @@ pub struct PapyrusScriptsPlugin;
 impl Plugin for PapyrusScriptsPlugin {
     fn build(&self, app: &mut App) {
         let Some(config) = app.world().get_resource::<crate::config::EngineConfig>() else {
-            warn!(target: "papyrus", "--papyrus-scripts needs a loaded world; scripts stay off");
+            warn!(target: "papyrus", "papyrus needs a loaded world; scripts stay off");
             return;
         };
-        // Off unless asked for: a pack loads exactly as before, whatever script ABI it has.
-        if !config.papyrus_scripts {
+        if !config.papyrus_scripts || crate::sun::is_frozen_run(config) {
             return;
         }
         let database = config.assets_dir.join("skyrim_world.db");
@@ -99,7 +98,7 @@ impl Plugin for PapyrusScriptsPlugin {
         if !scripts.is_dir() {
             warn!(
                 target: "papyrus",
-                "--papyrus-scripts: no converted scripts folder at {}; scripts stay off",
+                "papyrus: no converted scripts folder at {}; scripts stay off",
                 scripts.display()
             );
             return;
@@ -107,7 +106,7 @@ impl Plugin for PapyrusScriptsPlugin {
         let forms = match PackedForms::open(&database) {
             Ok(forms) => forms,
             Err(error) => {
-                warn!(target: "papyrus", "--papyrus-scripts: {error}; scripts stay off");
+                warn!(target: "papyrus", "papyrus: {error}; scripts stay off");
                 return;
             }
         };
@@ -115,7 +114,7 @@ impl Plugin for PapyrusScriptsPlugin {
         let host = match PapyrusHost::new(host_config, Rc::new(forms)) {
             Ok(host) => host,
             Err(error) => {
-                warn!(target: "papyrus", "--papyrus-scripts: the script VM did not start: {error}; scripts stay off");
+                warn!(target: "papyrus", "papyrus: the script VM did not start: {error}; scripts stay off");
                 return;
             }
         };
@@ -848,7 +847,7 @@ mod tests {
         let mut app = app_for_pack(&pack, false);
         assert!(
             app.world().get_non_send::<PapyrusHostResource>().is_none(),
-            "no host without --papyrus-scripts"
+            "no host with --no-papyrus-scripts"
         );
         let entity = app
             .world_mut()
