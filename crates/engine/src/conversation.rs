@@ -467,7 +467,9 @@ impl Plugin for ConversationPlugin {
                     receive_replies.in_set(ConversationReplySet),
                     fade_last_words,
                     screen::draw.run_if(
-                        resource_changed::<Conversation>.or_else(resource_added::<MoviesAreHere>),
+                        resource_changed::<Conversation>
+                            .or_else(resource_added::<MoviesAreHere>)
+                            .or_else(resource_exists_and_changed::<Bag>),
                     ),
                 )
                     .chain(),

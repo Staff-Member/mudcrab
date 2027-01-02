@@ -166,8 +166,9 @@ pub(super) fn write_down(
         return None;
     };
     let fine = record.charge(faction, law, crime);
-    let words = things.word("sAddCrimeGold");
-    (fine > 0).then(|| format!("{fine}{words}{}", things.law_name(faction)))
+    // The data of the game can come without the spaces at the ends.
+    let words = things.word("sAddCrimeGold").trim();
+    (fine > 0).then(|| format!("{fine} {words} {}", things.law_name(faction)))
 }
 
 /// Looks who noticed the crimes of this frame.

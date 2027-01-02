@@ -163,8 +163,8 @@ impl Ambush<'_, '_> {
     pub(super) fn tell(&mut self, things: &Things, harm: &Harm) {
         if let Some(times) = harm.sneak {
             let [before, after] = ["sSuccessfulSneakAttackMain", "sSuccessfulSneakAttackEnd"]
-                .map(|it| things.word(it));
-            let words = format!("{before}{times:.1}{after}");
+                .map(|it| things.word(it).trim());
+            let words = format!("{before} {times:.1}{after}");
             self.messages.write(ObjectiveNotice::words(words));
         }
     }

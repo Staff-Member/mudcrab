@@ -226,8 +226,8 @@ pub(super) fn carry_out(
                 if goes {
                     led.0 = things.jail(law).map(|jail| jail.outside.clone());
                 }
-                let words = things.word("sRemoveCrimeGold");
-                let words = format!("{owes}{words}{}", things.law_name(law));
+                let words = things.word("sRemoveCrimeGold").trim();
+                let words = format!("{owes} {words} {}", things.law_name(law));
                 messages.write(ObjectiveNotice::words(words));
             }
             Justice::Jail { law, all } => {
