@@ -71,6 +71,7 @@ use shared::{leveled::LeveledList, records::ArchivedRecordData};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::Path,
+    sync::Arc,
 };
 use world_data::tables::WorldTables;
 
