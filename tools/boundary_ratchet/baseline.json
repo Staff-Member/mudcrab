@@ -755,7 +755,6 @@
     "shots|streaming|non_pub_reach|streaming_center": 1,
     "shots|streaming|non_pub_reach|unload_all_cells_now": 1,
     "streaming|actors|foreign_field_reach|ActorIdleLibrary.body_scene": 1,
-    "streaming|actors|foreign_write|ActorBodyWeight": 1,
     "streaming|actors|foreign_write|ActorClips": 3,
     "streaming|actors|foreign_write|ActorDrive": 1,
     "streaming|actors|foreign_write|ActorIdleLibrary": 1,
@@ -908,5 +907,5 @@
     "world|streaming|non_pub_reach|converted_model_path": 1,
     "world|streaming|non_pub_reach|streaming::lod::verify_payload_hash": 2
   },
-  "revision": 24
+  "revision": 26
 }

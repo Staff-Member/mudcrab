@@ -559,7 +559,8 @@ fn the_alias_and_package_data_flags_are_reported() {
                 scope: SCOPE,
             });
             // The flags change a reference parameter. They cannot matter without a parameter, or
-            // for one that is the number of an alias anyway. For the others their effect is open.
+            // for one that is the number of an alias anyway, nor for a record that is no reference.
+            // For the others their effect is open.
             let named = [
                 1, 32, 42, 43, 44, 99, 180, 414, 513, 577, 584, 603, 136, 258, 259, 403, 630, 639,
                 650, 720,
@@ -575,10 +576,11 @@ fn the_alias_and_package_data_flags_are_reported() {
             if named.contains(&item.function) || without.contains(&item.function) {
                 assert!(matches!(answer, Err(UnknownReason::Fact(_))), "{item:?}");
             } else {
-                assert!(
-                    matches!(answer, Err(UnknownReason::Unsettled(_))),
-                    "{item:?}"
+                let is_open = matches!(
+                    answer,
+                    Err(UnknownReason::Unsettled(why)) if why.contains("alias and package data")
                 );
+                assert_eq!(is_open, item.parameters[0].form.is_none(), "{item:?}");
             }
         }
     }

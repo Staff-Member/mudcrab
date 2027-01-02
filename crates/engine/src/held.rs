@@ -3,6 +3,7 @@
 //! The skeleton has a bone for each of these places, and the animation rules say `weaponDraw` in
 //! the moment in which the hand takes the weapon. The scabbard stays where it is.
 
+pub mod body;
 mod own;
 
 use crate::{
@@ -79,6 +80,8 @@ struct Fetches {
     model: Handle<WorldAsset>,
     rest: Entity,
     hand: Entity,
+    /// The animation has drawn it while it was being read.
+    is_drawn: bool,
 }
 
 /// The weapon of somebody.
@@ -87,6 +90,8 @@ struct Carries {
     weapon: Entity,
     rest: Entity,
     hand: Entity,
+    /// It came into the hand at once, so its scabbard still has to go to the bone of rest.
+    is_late: bool,
 }
 
 /// The model of a weapon, below one of two bones.
@@ -119,6 +124,7 @@ impl Plugin for HeldPlugin {
                 .run_if(resource_exists::<Things>),
         );
         own::build(app);
+        body::build(app);
     }
 }
 
@@ -127,6 +133,7 @@ type Unarmed = (
     With<Lives>,
     Without<Armed>,
     Without<PendingAssetProfile>,
+    Without<body::OwnBody>,
 );
 
 /// Gives everybody the weapon that they fight with.
@@ -157,6 +164,7 @@ fn arm(
                 model: scene(&server, model),
                 rest: *rest,
                 hand: *hand,
+                is_drawn: false,
             });
         }
     }
@@ -172,12 +180,16 @@ fn fetch(mut commands: Commands, server: Res<AssetServer>, fetching: Query<(Enti
                     HeldModel::default(),
                     WorldAssetRoot(fetches.model.clone()),
                     under_a_bone(),
-                    ChildOf(fetches.rest),
+                    ChildOf(match fetches.is_drawn {
+                        true => fetches.hand,
+                        false => fetches.rest,
+                    }),
                 ));
                 let carries = Carries {
                     weapon: weapon.id(),
                     rest: fetches.rest,
                     hand: fetches.hand,
+                    is_late: fetches.is_drawn,
                 };
                 commands.entity(entity).insert(carries);
             }
@@ -231,17 +243,28 @@ fn prepare(
 /// Takes the weapon into the hand and puts it back.
 fn pass_over(
     mut commands: Commands,
-    people: Query<(&Behaving, &Carries)>,
+    mut people: Query<(&Behaving, &mut Carries)>,
+    mut waiting: Query<(&Behaving, &mut Fetches)>,
     models: Query<&HeldModel>,
 ) {
-    for (behaving, carries) in &people {
+    let draws = |behaving: &Behaving| {
         let draws = behaving.has("weaponDraw");
-        if draws == behaving.has("weaponSheathe") {
-            continue;
+        (draws != behaving.has("weaponSheathe")).then_some(draws)
+    };
+    for (behaving, mut fetches) in &mut waiting {
+        if let Some(draws) = draws(behaving) {
+            fetches.is_drawn = draws;
         }
+    }
+    for (behaving, mut carries) in &mut people {
         // silent-ok: a model that is not there yet has no scabbard.
         let model = models.get(carries.weapon).ok();
-        pass(&mut commands, carries, model, draws);
+        let has_scabbard = model.is_some_and(|model| model.scabbard.is_some());
+        let catches_up = (carries.is_late && has_scabbard).then_some(true);
+        if let Some(draws) = draws(behaving).or(catches_up) {
+            pass(&mut commands, &carries, model, draws);
+            carries.is_late &= draws && !has_scabbard;
+        }
     }
 }
 

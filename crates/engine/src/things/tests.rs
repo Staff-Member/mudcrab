@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     papyrus_host::PLAYER_REFERENCE,
     vitals::{Vital, Vitals},
+    world::components::StreamingCamera,
 };
 use rusqlite::{Connection, params};
 use shared::records::ArchivedSubRecord;

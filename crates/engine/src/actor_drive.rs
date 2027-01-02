@@ -88,6 +88,11 @@ pub struct Steps {
 }
 
 impl StepsItem<'_, '_> {
+    /// Walks as fast as the player does.
+    pub fn walk(&mut self, speed: f32) {
+        self.drive.speed = speed;
+    }
+
     pub fn halt(&mut self) {
         if self.drive.speed != 0.0 {
             self.drive.speed = 0.0;

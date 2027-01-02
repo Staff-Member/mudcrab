@@ -725,6 +725,21 @@ impl ActorCatalog {
         Ok(plan)
     }
 
+    /// The models of a piece of armour on a body like that of `actor`, as somebody else wears it.
+    pub fn parts_of(&self, armour: u32, actor: &Actor) -> Vec<shared::actor_outfits::OutfitPart> {
+        let fits = |npc: u32| {
+            let model = self.models.get(&npc);
+            model.is_some_and(|it| actor.has_body_of(it.race_id, it.sex))
+        };
+        let outfits = self.outfits.outfits.iter();
+        let mut worn = outfits.filter(|outfit| fits(outfit.npc_id)).map(|outfit| {
+            let parts = outfit.parts.iter().filter(|part| part.armo_id == armour);
+            parts.cloned().collect::<Vec<_>>()
+        });
+        // silent-ok: nobody wears it, so nobody knows its model.
+        worn.find(|parts| !parts.is_empty()).unwrap_or_default()
+    }
+
     /// What `model` wears over the body scene of `plan`. The composed body already holds the hands
     /// and feet; a catalog body part (a child, an Argonian) holds only the torso.
     fn outfit(&self, model: &ActorModel, plan: &ActorSpawnPlan) -> ActorOutfit {

@@ -22,7 +22,12 @@ fn the_scabbard_stays_where_the_weapon_was() {
     world.flush();
     assert_eq!(world.get::<Visibility>(blood), Some(&Visibility::Hidden));
 
-    let carries = Carries { weapon, rest, hand };
+    let carries = Carries {
+        weapon,
+        rest,
+        hand,
+        is_late: false,
+    };
     let mut pass_it = |draws: bool| {
         let model = world.get::<HeldModel>(weapon).unwrap();
         let model = HeldModel {

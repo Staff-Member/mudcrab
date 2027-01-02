@@ -12,11 +12,11 @@ use crate::{
     actor_drive::ActorDrive,
     config::EngineConfig,
     door_crossing::{DoorTarget, no_door_crossing, ray_hits_door},
-    physics::{GROUP_WORLD, world_collision_groups},
+    physics::{GROUP_WORLD, behind::Eyes, world_collision_groups},
     sound::HearNamed,
     streaming::{PendingAssetProfile, door_shapes},
     things::Locks,
-    world::components::{ExpectedModelBounds, FormId, StreamingCamera},
+    world::components::{ExpectedModelBounds, FormId},
 };
 use bevy::{gltf::GltfSceneExtras, prelude::*};
 use bevy_rapier3d::prelude::{
@@ -363,7 +363,7 @@ fn hang(
 
 /// Finds the door that the player looks at.
 fn look(
-    camera: Query<&GlobalTransform, With<StreamingCamera>>,
+    eyes: Eyes,
     doors: Query<(Entity, &GlobalTransform, &ExpectedModelBounds), With<SwingDoor>>,
     other: Option<Res<DoorTarget>>,
     physics: ReadRapierContext,
@@ -375,8 +375,8 @@ fn look(
         if other.is_some_and(|other| other.door().is_some()) {
             return None;
         }
-        let view = camera.single().ok()?; // silent-ok: without a camera nobody looks.
-        let (from, way) = (view.translation(), view.forward().as_vec3());
+        let view = eyes.view()?;
+        let (from, way) = (view.translation, view.forward().as_vec3());
         let hits = doors.iter().filter_map(|(entity, place, bounds)| {
             let distance = ray_hits_door(from, way, place, bounds, REACH)?;
             Some((entity, distance))

@@ -192,8 +192,8 @@ pub(super) fn cast(
     let Some(mut cast) = hands.cast.filter(|cast| cast.is_ready) else {
         return;
     };
-    let (Some(spell), Ok(view), Ok(player)) =
-        (things.spell(cast.form), view.single(), players.single())
+    let (Some(spell), Some(view), Ok(player)) =
+        (things.spell(cast.form), view.view(), players.single())
     else {
         return;
     };
@@ -212,7 +212,7 @@ pub(super) fn cast(
                     vitals.change(&things, me, &Change { amount, ..change });
                 }
             } else if let Some((who, _, actor, id)) = faced(
-                view,
+                &view,
                 things.spell_range(cast.form),
                 &others,
                 &physics,
@@ -244,7 +244,7 @@ pub(super) fn cast(
         debug!("{} cannot fly", spell.name);
         return;
     };
-    let (_, turn, from) = view.to_scale_rotation_translation();
+    let (turn, from) = (view.rotation, view.translation);
     let origin = origin.map_or(IVec2::ZERO, |origin| origin.0);
     let bolt = Arrow::new(
         *flight,
@@ -265,7 +265,7 @@ pub(super) fn cast(
 
 /// Whoever a stream from the eyes meets, with nothing solid between.
 fn faced<'a>(
-    view: &GlobalTransform,
+    view: &Transform,
     range: f32,
     others: &'a Others,
     physics: &ReadRapierContext,
@@ -276,7 +276,7 @@ fn faced<'a>(
     &'a Actor,
     &'a crate::world::components::FormId,
 )> {
-    let (from, ahead) = (view.translation(), view.forward().as_vec3());
+    let (from, ahead) = (view.translation, view.forward().as_vec3());
     let near = others.iter().filter(|(_, place, ..)| {
         let to = place.translation() + Vec3::Y * MIDDLE - from;
         let wide = WIDTH / to.length().max(1.0) / PI;

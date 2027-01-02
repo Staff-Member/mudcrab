@@ -38,14 +38,14 @@ use crate::{
     objectives::ObjectiveNotice,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     papyrus_plugin::ScriptDisabled,
-    physics::{GROUP_WORLD, PlayerInput, Speeds, speeds_by_state},
+    physics::{GROUP_WORLD, PlayerInput, Speeds, behind::Eyes, speeds_by_state},
     saving::AppSavingExt,
     settings_ui::SettingsMenuState,
     sound::Hear,
     swing_doors::SwingTarget,
     vitals::strength,
     world::{
-        components::{ExpectedModelBounds, FormId, StreamingCamera},
+        components::{ExpectedModelBounds, FormId},
         database::ACTOR_STARTS_DEAD,
     },
 };
@@ -243,6 +243,8 @@ const WORDS: &[(&str, &str)] = &[
     ),
     ("sHarvest", "Harvest"),
     ("sTake", "Take"),
+    ("sBuy", "Buy"),
+    ("sSell", "Sell"),
     ("sCreate", "Create"),
     ("sSteal", "Steal"),
     ("sSearch", "Search"),
@@ -1842,7 +1844,7 @@ fn lying() -> Option<ExpectedModelBounds> {
 
 /// Finds what the player looks at.
 fn look(
-    camera: Query<&GlobalTransform, With<StreamingCamera>>,
+    eyes: Eyes,
     usable: Query<UsableFields, StillThere>,
     (door, swing): (Option<Res<DoorTarget>>, Option<Res<SwingTarget>>),
     physics: ReadRapierContext,
@@ -1857,8 +1859,8 @@ fn look(
         {
             return None;
         }
-        let view = camera.single().ok()?; // silent-ok: without a camera nobody looks.
-        let (from, way) = (view.translation(), view.forward().as_vec3());
+        let view = eyes.view()?;
+        let (from, way) = (view.translation, view.forward().as_vec3());
         let near =
             |place: &GlobalTransform| place.translation().distance_squared(from) < NEAR * NEAR;
         let hits = usable

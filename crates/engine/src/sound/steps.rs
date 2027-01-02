@@ -210,7 +210,8 @@ pub(super) fn listen_to_actors(
     library: Res<Library>,
     ground: Ground,
     ears: Query<&GlobalTransform, With<StreamingCamera>>,
-    actors: Query<Heard>,
+    // The steps of the player are heard on their own.
+    actors: Query<Heard, Without<crate::held::body::OwnBody>>,
     mut hear: MessageWriter<Hear>,
 ) {
     let Ok(ears) = ears.single().map(GlobalTransform::translation) else {

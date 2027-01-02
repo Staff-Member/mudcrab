@@ -1019,9 +1019,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 crate::loading::LoadingPlugin,
                 crate::coordinates::CoordinatesPlugin,
             ));
-            if app.world().resource::<EngineConfig>().papyrus_scripts {
-                app.add_plugins(crate::papyrus_plugin::PapyrusScriptsPlugin);
-            }
+            app.add_plugins(crate::papyrus_plugin::PapyrusScriptsPlugin);
             // `coc`/`coe` move the player, so they come with it, as `tcl` does: a run without a
             // player (a benchmark, `--shots`, headless) lists neither in Help.
             crate::cell_commands::register_cell_commands(&mut app);

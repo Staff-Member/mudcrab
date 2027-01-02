@@ -227,6 +227,11 @@ pub struct Actor {
 }
 
 impl Actor {
+    /// Whether clothes made for this race and sex fit.
+    pub fn has_body_of(&self, race_id: u32, sex: ActorSex) -> bool {
+        self.race_id == race_id && self.sex == sex
+    }
+
     pub fn new(
         base_form_id: u32,
         race_id: u32,

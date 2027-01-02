@@ -124,6 +124,9 @@ pub(super) fn draw(
         layer.say(TITLE, &things.materials(recipe, &holders.player));
     }
     fill_card(layer, &things, chosen);
+    if shows.deal.is_some() && !view.shelf().own {
+        layer.set_visible(&format!("{CARD}.StolenTextInstance"), false);
+    }
     if let Some((deal, stack)) = shows.deal.as_ref().zip(chosen) {
         let price = deal.price(&things, stack.form, view.shelf().own);
         layer.say(&format!("{CARD}.ItemValueText"), &price.to_string());
@@ -137,6 +140,7 @@ pub(super) fn draw(
                 .map(|key| key.map(str::to_owned))
                 .to_vec()
         }
+        None if shows.deal.is_some() => keys_of_shop(&things, &view),
         None => keys_of(&things, &view, view.shelves.contains(&None)),
     };
     fill_bar(layer, &library, &things, &holders, keys);
@@ -161,6 +165,8 @@ fn fill(layer: &mut Layer, things: &Things, shows: &Shows, view: &View) {
     let title = |shelf: &Option<Shelf>| shelf.map_or_else(String::new, |it| it.title(things));
     let titles: Vec<_> = view.shelves.iter().map(title).collect();
     SHELVES.fill(layer, view.at, &titles);
+    // The last row would be behind the bar with the keys.
+    layer.set_visible(&SHELVES.path(SHELVES.count - 1), false);
     for row in 0..SHELVES.count {
         let line = SHELVES.line(row, view.at, view.shelves.len());
         let is_line = line.is_some_and(|line| view.shelves.get(line) == Some(&None));
@@ -311,6 +317,15 @@ fn fill_spell(layer: &mut Layer, things: &Things, form: u32, spell: &Spell) {
     ] {
         layer.set_visible(&format!("{CARD}.{part}"), false);
     }
+}
+
+/// What the keys do in a shop.
+fn keys_of_shop(things: &Things, view: &View) -> Vec<[String; 2]> {
+    let deals = view.stack().filter(|_| !view.on_shelves);
+    let word = if view.shelf().own { "sSell" } else { "sBuy" };
+    let deals = deals.map(|_| ["E", things.word(word)]);
+    let keys = deals.into_iter().chain([["Tab", "$Exit"]]);
+    keys.map(|key| key.map(str::to_owned)).collect()
 }
 
 /// What the keys do at the moment, by the names that the movies give to their pictures.

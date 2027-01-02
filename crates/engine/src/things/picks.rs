@@ -1,9 +1,9 @@
 //! Picking a lock: the mouse turns the pick, A or D the lock, and Escape leaves it.
 //!
-//! The lock, the blade and the pick are the game's own models, held before the camera as the
-//! player's arms are. `lockpickingmenu.swf` shows the words.
+//! The lock, the blade and the pick are the game's own models with their own movements, held before
+//! the camera as the player's arms are. `lockpickingmenu.swf` shows the words.
 //!
-//! STAND-IN(#362): the scene behind is the world as it is.
+//! STAND-IN(#362): the scene behind is the world as it is, and no broken pick flies away.
 
 use super::{
     Holders, LOCKPICK, Learns, Offence, PlayerMoved, SKELETON_KEY, Things, bag::BagInputSet,
@@ -12,6 +12,7 @@ use crate::{
     console::ConsoleState,
     held::scene,
     interface::LOCKPICKING,
+    moving::Tool,
     objectives::ObjectiveNotice,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     physics::PlayerInput,
@@ -32,14 +33,12 @@ use inventory_rules::{
     lock::{Hardness, Outcome, Pick, Picking},
     perk,
 };
-use std::{
-    f32::consts::FRAC_PI_2,
-    hash::{BuildHasher, Hasher, RandomState},
-};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use ui::{Screen, ShowInterface};
 
 const LOCK: &str = "meshes/interface/lockpicking/lockpickshiv01.glb";
 const PICK: &str = "meshes/interface/lockpicking/lockpick01.glb";
+const KEY: &str = "meshes/interface/lockpicking/lockpickskeletonkey01.glb";
 /// The middle of the keyhole in the models, to the right and up, in their units.
 const KEYHOLE: Vec2 = Vec2::new(14.5, 1.5);
 /// The models are this much smaller, and this far before the camera, so that no wall is before them.
@@ -145,26 +144,23 @@ struct Shown;
 #[derive(Component)]
 struct Needle;
 
-/// A part of the lock that turns with the blade, as it is at rest.
-#[derive(Component)]
-struct Tumbler {
-    rest: Transform,
-    around: Vec3,
-}
+/// The lock or the pick. The seconds since it came into view.
+#[derive(Component, Default)]
+struct Seen(f32);
 
 pub struct PicksPlugin;
 
 impl Plugin for PicksPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Picks>()
-            .add_observer(find_tumbler)
+            .add_observer(drop_no_shadow)
             .add_systems(
                 PreUpdate,
                 work.after(InputSystems)
                     .in_set(BagInputSet)
                     .run_if(resource_exists::<Things>),
             )
-            .add_systems(Update, hold)
+            .add_systems(Update, (hold, play).chain())
             .add_systems(
                 PostUpdate,
                 draw.run_if(resource_exists::<Things>)
@@ -299,20 +295,6 @@ fn needle(angle: f32) -> Quat {
     Quat::from_rotation_z((90.0 - angle).to_radians())
 }
 
-/// Turns a part around the keyhole. The axis goes away from the player, as in the models.
-fn turned(tumbler: &Tumbler, turned: f32) -> Transform {
-    let turn = Quat::from_rotation_y(turned * FRAC_PI_2);
-    let around = Transform::from_translation(tumbler.around)
-        * Transform::from_rotation(turn)
-        * Transform::from_translation(-tumbler.around);
-    around * tumbler.rest
-}
-
-/// How far the pick shakes while it suffers, in degrees.
-fn shaking(seconds: f32) -> f32 {
-    (seconds * 71.0).sin() * 1.2 + (seconds * 113.0).sin() * 0.8
-}
-
 /// The camera that shows the world.
 type Eye = (With<StreamingCamera>, With<Camera3d>);
 
@@ -320,13 +302,11 @@ type Eye = (With<StreamingCamera>, With<Camera3d>);
 #[allow(clippy::too_many_arguments)]
 fn hold(
     mut commands: Commands,
-    time: Res<Time<Real>>,
     server: Option<Res<AssetServer>>,
     picks: Res<Picks>,
     (cameras, profile): (Query<Entity, Eye>, Option<Res<VisualProfile>>),
     shown: Query<Entity, With<Shown>>,
-    mut needles: Query<&mut Transform, (With<Needle>, Without<Tumbler>)>,
-    mut tumblers: Query<(&Tumbler, &mut Transform), Without<Needle>>,
+    mut needles: Query<&mut Transform, With<Needle>>,
 ) {
     let Some(open) = &picks.open else {
         for entity in &shown {
@@ -342,9 +322,15 @@ fn hold(
         let model = |model| {
             let to_middle = (-KEYHOLE * SIZE).extend(0.0);
             (
+                Seen::default(),
                 WorldAssetRoot(scene(&server, model)),
                 Transform::from_translation(to_middle).with_scale(Vec3::splat(SIZE)),
             )
+        };
+        let pick = if open.picking.lasts_forever {
+            KEY
+        } else {
+            PICK
         };
         commands.spawn((
             Name::new("Lock"),
@@ -358,7 +344,7 @@ fn hold(
                     Needle,
                     Transform::from_rotation(needle(open.picking.angle)),
                     Visibility::default(),
-                    children![model(PICK)],
+                    children![model(pick)],
                 ),
                 // Most locks are in the dark.
                 (
@@ -375,47 +361,56 @@ fn hold(
         ));
         return;
     }
-    let shakes = match open.last {
-        Outcome::Strains => shaking(time.elapsed_secs_wrapped()),
-        _ => 0.0,
-    };
     for mut place in &mut needles {
-        let angle = open.picking.angle + shakes;
-        place.set_if_neq(Transform::from_rotation(needle(angle)));
-    }
-    for (tumbler, mut place) in &mut tumblers {
-        let part = open.picking.turned + shakes / 90.0;
-        place.set_if_neq(turned(tumbler, part));
+        place.set_if_neq(Transform::from_rotation(needle(open.picking.angle)));
     }
 }
 
-/// Finds the parts that turn as soon as the model is there.
-fn find_tumbler(
+/// Plays the movements of the lock and the pick: in front of the player they come together first.
+fn play(
+    time: Res<Time<Real>>,
+    picks: Res<Picks>,
+    mut tools: Query<(&Tool, &mut Seen)>,
+    mut places: Query<&mut Transform>,
+) {
+    let Some(open) = &picks.open else { return };
+    for (tool, mut seen) in &mut tools {
+        let is_lock = tool.seconds("Rotate").is_some();
+        if open.last == Outcome::Breaks && !is_lock {
+            // The next pick comes as the first one did.
+            seen.0 = 0.0;
+        }
+        seen.0 += time.delta_secs();
+        // silent-ok: a model without this movement is in its place at once.
+        let comes = tool.seconds("Intro").unwrap_or_default();
+        let (motion, seconds) = match (is_lock, tool.seconds("PickDamage")) {
+            (true, _) if open.picking.turned > 0.0 => {
+                // A player who turns at once does not wait for the blade.
+                tool.place("Intro", comes, &mut places);
+                // silent-ok: it has the movement, as was just asked.
+                let all = tool.seconds("Rotate").unwrap_or_default();
+                ("Rotate", open.picking.turned * all)
+            }
+            (false, Some(all)) if seen.0 >= comes && open.last == Outcome::Strains => {
+                ("PickDamage", seen.0 % all.max(f32::EPSILON))
+            }
+            _ => ("Intro", seen.0),
+        };
+        tool.place(motion, seconds, &mut places);
+    }
+}
+
+/// The lock and the tools throw no shadow into the world.
+fn drop_no_shadow(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
-    shown: Query<(), With<Shown>>,
-    parents: Query<&ChildOf>,
+    tools: Query<(), With<Seen>>,
     children: Query<&Children>,
-    parts: Query<(&Name, &Transform)>,
 ) {
-    if !(parents.iter_ancestors(ready.entity)).any(|above| shown.contains(above)) {
-        return;
-    }
-    for entity in children.iter_descendants(ready.entity) {
-        commands.entity(entity).insert(NotShadowCaster);
-        let Ok((name, rest)) = parts.get(entity) else {
-            continue;
-        };
-        let around = match name.as_str() {
-            // It lies in the lock, which is turned by a half, with its own middle in the keyhole.
-            "LockPickLockTumble" => rest.translation,
-            "Shiv" => Vec3::new(KEYHOLE.x, 0.0, KEYHOLE.y),
-            _ => continue,
-        };
-        commands.entity(entity).insert(Tumbler {
-            rest: *rest,
-            around,
-        });
+    if tools.contains(ready.entity) {
+        for entity in children.iter_descendants(ready.entity) {
+            commands.entity(entity).insert(NotShadowCaster);
+        }
     }
 }
 
@@ -477,18 +472,6 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_blade_turns_around_the_keyhole() {
-        let tumbler = Tumbler {
-            rest: Transform::from_xyz(14.5, -3.0, -8.5),
-            around: Vec3::new(14.5, 0.0, 1.5),
-        };
-        assert_eq!(turned(&tumbler, 0.0).translation, tumbler.rest.translation);
-        // What hangs below the keyhole goes to its left, as a clock does.
-        let way = turned(&tumbler, 1.0).translation - Vec3::new(4.5, -3.0, 1.5);
-        assert!(way.length() < 1e-4, "{way}");
-    }
 
     #[test]
     fn the_pick_goes_from_the_left_to_the_right() {

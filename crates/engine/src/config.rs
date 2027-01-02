@@ -823,8 +823,8 @@ pub struct EngineConfig {
     /// `bUseFilmicCurve`, the white scales, the eye adaptation scales, `fGamma` and the global
     /// boosts. Every default is the compiled retail value (`retail_hdr.rs`).
     pub retail_hdr: crate::retail_hdr::RetailHdrConfig,
-    /// Whether converted Papyrus scripts run (`--papyrus-scripts`): the first slice attaches a
-    /// small vetted set to the references that carry them. Off by default.
+    /// Whether converted Papyrus scripts run: those of quests and dialogue, and a small vetted set
+    /// of those that things carry. On by default, since trade, arrests and quests need them.
     pub papyrus_scripts: bool,
     pub physics_fixture: bool,
 }
@@ -1072,7 +1072,7 @@ impl Default for EngineConfig {
             light_lod_range: RETAIL_LIGHT_LOD_RANGE,
             flickering_light_distance: RETAIL_FLICKERING_LIGHT_DISTANCE,
             retail_hdr: crate::retail_hdr::RetailHdrConfig::default(),
-            papyrus_scripts: false,
+            papyrus_scripts: true,
             physics_fixture: false,
         }
     }
@@ -1112,7 +1112,8 @@ Assets and start position:
   --start-minimized                     open the window minimised, without taking focus; it draws nothing until restored
   --lights                              place a point light for each streamed LIGH reference (the default)
   --no-lights                           place no point lights, for example for profiling
-  --papyrus-scripts                     run the first slice of converted Papyrus scripts
+  --papyrus-scripts                     run the converted Papyrus scripts (the default)
+  --no-papyrus-scripts                  run no scripts: no trade, no arrests and no quests
 
 Streaming:
   --ini <file>                        layer Skyrim INI settings; CLI options override files.
@@ -2642,6 +2643,7 @@ impl EngineConfig {
                 "--lights" => config.lights = true,
                 "--no-lights" => config.lights = false,
                 "--papyrus-scripts" => config.papyrus_scripts = true,
+                "--no-papyrus-scripts" => config.papyrus_scripts = false,
                 "--physics-fixture" => config.physics_fixture = true,
                 unknown => return Err(ConfigError::unrecognized(unknown)),
             }
@@ -5160,12 +5162,11 @@ mod tests {
         assert_eq!(missing.terrain_lod, TerrainLodDistances::default());
     }
 
-    /// Converted Papyrus scripts are opt-in: the flag is off unless it is given.
     #[test]
-    fn papyrus_scripts_are_off_until_the_flag_is_given() {
-        assert!(!EngineConfig::default().papyrus_scripts);
-        assert!(!run_config(&["--lights"]).papyrus_scripts);
+    fn papyrus_scripts_run_unless_they_are_turned_off() {
+        assert!(EngineConfig::default().papyrus_scripts);
         assert!(run_config(&["--papyrus-scripts"]).papyrus_scripts);
+        assert!(!run_config(&["--no-papyrus-scripts"]).papyrus_scripts);
     }
 
     /// Retail lights every placed `LIGH` reference and has no INI key to turn them off, so the

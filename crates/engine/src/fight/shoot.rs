@@ -113,7 +113,7 @@ pub(super) fn loose(
     if !has("arrowRelease") || !std::mem::take(&mut hands.nocked) {
         return;
     }
-    let (Ok(view), Some((held, bow))) = (view.single(), things.held_weapon(&holders)) else {
+    let (Some(view), Some((held, bow))) = (view.view(), things.held_weapon(&holders)) else {
         return;
     };
     let Some((form, arrow)) = things.arrow_for(&holders, bow.hold) else {
@@ -134,7 +134,7 @@ pub(super) fn loose(
         "an arrow flies with {damage:.1} damage, drawn {:.2}",
         hands.drew
     );
-    let (_, turn, from) = view.to_scale_rotation_translation();
+    let (turn, from) = (view.rotation, view.translation);
     let arrow = Arrow::new(
         *flight,
         turn * Vec3::NEG_Z * flight.speed * hands.drew.max(LEAST),
