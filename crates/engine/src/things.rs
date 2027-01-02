@@ -243,6 +243,8 @@ const WORDS: &[(&str, &str)] = &[
     ),
     ("sHarvest", "Harvest"),
     ("sTake", "Take"),
+    ("sBuy", "Buy"),
+    ("sSell", "Sell"),
     ("sCreate", "Create"),
     ("sSteal", "Steal"),
     ("sSearch", "Search"),

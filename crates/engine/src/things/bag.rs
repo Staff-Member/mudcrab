@@ -168,7 +168,7 @@ impl Shows {
     }
 
     /// Moves `count` of a stack to the other side. What the player puts away stays the property of
-    /// whom it was stolen from.
+    /// whom it was stolen from, and what was paid for belongs to whoever has it.
     fn give(
         &self,
         holders: &mut Holders,
@@ -191,7 +191,11 @@ impl Shows {
         };
         let count = from.take(stack.form, count, stack.owner);
         worn.keep(if own { from } else { to });
-        to.add(stack.form, count, stack.owner);
+        to.add(
+            stack.form,
+            count,
+            stack.owner.filter(|_| self.deal.is_none()),
+        );
         let (from, to) = if own {
             (PLAYER_REFERENCE, *reference)
         } else {

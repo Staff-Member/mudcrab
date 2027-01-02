@@ -11,6 +11,7 @@ use crate::{
     console::ConsoleState,
     interface::{CONVERSATION as MOVIE, Pointer},
     settings_ui::SettingsMenuState,
+    things::Bag,
 };
 use bevy::prelude::*;
 use ui::{Layer, Rows, Screen};
@@ -63,10 +64,16 @@ impl Conversation {
     }
 }
 
-/// Runs when the conversation has changed.
-pub(super) fn draw(conversation: Res<Conversation>, screen: Option<ResMut<Screen>>) {
+/// Runs when the conversation has changed, or what the player looks into. A merchant's goods are
+/// shown in place of the words.
+pub(super) fn draw(
+    conversation: Res<Conversation>,
+    bag: Option<Res<Bag>>,
+    screen: Option<ResMut<Screen>>,
+) {
     let Some(mut screen) = screen else { return };
-    let Some(shown) = conversation.shown() else {
+    let is_behind = bag.is_some_and(|bag| bag.is_open());
+    let Some(shown) = conversation.shown().filter(|_| !is_behind) else {
         screen.close(MOVIE);
         return;
     };
