@@ -1,3 +1,8 @@
+pub use far_view::{
+    FAR_VIEW_FLAGS, FarView, MAX_DISTANT_OBJECT_SCALE, MAX_DISTANT_TREE_RADIUS,
+    MAX_FULL_DETAIL_RADIUS, MAX_GRASS_CLUMP_RADIUS, MAX_MOUNTAIN_RADIUS, MAX_SUN_SHADOW_RADIUS,
+};
+
 use crate::{
     color_pipeline::{SCENE_GRADE_VALUES, SceneGradeMode, SceneVisualPreset},
     skyrim_ini::SkyrimIni,
@@ -515,6 +520,7 @@ impl TerrainLodDistances {
     }
 }
 
+mod far_view;
 mod grass_ini;
 
 #[cfg(test)]
@@ -625,6 +631,8 @@ pub struct EngineConfig {
     pub grass_disabled_by_terrain: bool,
     /// Radius in exterior cells, clamped below the terrain stream radius.
     pub grass_radius: i32,
+    /// What is drawn beyond the limits of the original game.
+    pub far_view: FarView,
     /// Species batches admitted to the renderer each frame. Zero is unlimited.
     pub grass_uploads_per_frame: usize,
     pub grass_density_multiplier: f32,
@@ -770,6 +778,8 @@ pub struct EngineConfig {
     /// The sample count the terrain/water fixture camera draws with
     /// (`--terrain-water-fixture-msaa`). Off by default, so the fixture renders as it always has.
     pub terrain_water_fixture_msaa: Msaa,
+    /// MSAA samples of flights and picture runs (`--msaa`), which read no settings.
+    pub measured_msaa: Option<Msaa>,
     pub transform_bounds_fixture: bool,
     pub renderer_fixture: bool,
     pub streaming_fixture: bool,
@@ -964,12 +974,13 @@ impl Default for EngineConfig {
             grass: true,
             grass_disabled_by_terrain: false,
             grass_radius: grass.cell_radius,
+            far_view: FarView::default(),
             grass_uploads_per_frame: 64,
             grass_density_multiplier: 1.0,
             grass_min_spacing: grass.min_grass_size as f32,
             grass_fade_start: grass.start_fade_distance as f32,
             grass_fade_end: (grass.start_fade_distance + grass.fade_range) as f32,
-            grass_cache_mib: 64,
+            grass_cache_mib: 256,
             grass_max_types_per_texture: grass.max_grass_types_per_texture as usize,
             grass_texture_threshold: grass.texture_pct_threshold as f32,
             grass_enable_fade: grass.enable_grass_fade,
@@ -1043,6 +1054,7 @@ impl Default for EngineConfig {
             material_fixture: false,
             terrain_water_fixture: false,
             terrain_water_fixture_msaa: Msaa::Off,
+            measured_msaa: None,
             transform_bounds_fixture: false,
             renderer_fixture: false,
             streaming_fixture: false,
@@ -1124,6 +1136,34 @@ Streaming:
   --route <file>                        follow a route file's waypoints at its speed (a JSON file; see scripts/routes)
 
 Grass (enabled by default with a valid cache):
+  --detailed-ground-radius <cells>     draw the real ground out to this cell (default: 4, maximum: 8);
+                                       0 is Skyrim's own: the loaded cells only
+  --distant-grass-radius <cells>       thin the grass out to this cell (default: 4, maximum: 8);
+                                       0 is Skyrim's own distance
+  --grass-clump-radius <cells>         draw a few wide clumps of grass on the distant land out to this
+                                       cell (default: 12, maximum: 24); 0 draws none, as Skyrim does
+  --grass-colour                       give the distant land the colour of its grass (the default)
+  --no-grass-colour                    leave the distant land as Skyrim colours it
+  --distant-tree-radius <cells>        draw real trees instead of flat pictures out to this cell
+                                       (default: 8, maximum: 20); 0 is Skyrim's own distance
+  --distant-flora-radius <cells>       draw real bushes and plants out to this cell
+                                       (default: 4, maximum: 8); 0 is Skyrim's own distance
+  --distant-detail-radius <cells>      draw rocks, banners, carts and ruins that have no distant model
+                                       out to this cell (default: 6, maximum: 8); 0 is Skyrim's own
+                                       distance
+  --full-detail-radius <cells>         keep the real models of rocks, houses and other big objects out
+                                       to this cell (default: 8, maximum: 16); 0 is Skyrim's own
+  --mountain-radius <cells>            keep the real models of peaks, cliffs and ridges out to this
+                                       cell (default: 30, maximum: 60); 0 is Skyrim's own distance
+  --sun-shadow-radius <cells>          draw sun shadows out to this distance, in cells (default: 8,
+                                       maximum: 32); 0 is Skyrim's own distance
+  --real-cities                        show the real Whiterun from outside its walls (the default)
+  --no-real-cities                     show Skyrim's rough stand-ins for it
+  --distant-object-scale <times>       draw distant objects and trees this many times as far out as
+                                       the game's settings say (default: 2, maximum: 4); 1 is
+                                       Skyrim's own distance
+  --fair-weather-haze <share>          thickness of the haze in fair weather (default: 0.1); 1 is
+                                       Skyrim's own
   --grass                              force authored grass on for this session
   --no-grass                           force grass off for this session (last switch wins)
   --grass-tuning <path>                hot-reload appearance TOML (or MUDCRAB_GRASS_TUNING)
@@ -1134,7 +1174,7 @@ Grass (enabled by default with a valid cache):
   --grass-min-spacing <units>          candidate spacing (default: 20)
   --grass-fade-start <units>           fade start distance (default: 7000)
   --grass-fade-end <units>             fade end distance (default: 8000)
-  --grass-cache-mib <MiB>              generated CPU cache; 0 is unlimited (default: 64)
+  --grass-cache-mib <MiB>              generated CPU cache; 0 is unlimited (default: 256)
 
 Benchmark and profiling:
   --benchmark-only                      run the synthetic benchmark; opens no world database
@@ -1196,6 +1236,8 @@ Diagnostics:
   --diagnostic-asset-fallbacks          log every fallback asset substitution
   --material-fixture                    run the material fixture (no world database)
   --terrain-water-fixture               run the terrain-water fixture (no world database)
+  --msaa <n>                            MSAA samples of flights and picture runs: 1, 2, 4 or 8; in play the
+                                        settings decide
   --terrain-water-fixture-msaa <n>      terrain-water fixture MSAA samples: 1, 2, 4 or 8 (default: 1)
   --transform-bounds-fixture            run the transform-bounds fixture (no world database)
   --renderer-fixture                    run the renderer fixture (no world database)
@@ -1396,6 +1438,45 @@ impl EngineConfig {
         }
     }
 
+    pub fn far_view(&self) -> &FarView {
+        &self.far_view
+    }
+
+    /// MSAA samples that the launch asks for, in place of the run's own choice.
+    pub(crate) fn measured_msaa(&self) -> Option<Msaa> {
+        self.measured_msaa
+    }
+
+    /// Whether this run draws one fixed picture with nothing beyond Skyrim's own distances.
+    pub(crate) fn is_acceptance_picture(&self) -> bool {
+        self.acceptance_screenshot.is_some()
+    }
+
+    pub(crate) fn set_far_view(&mut self, far_view: FarView) {
+        self.far_view = far_view.clamped();
+    }
+
+    /// The one distance that changes while the game runs.
+    pub(crate) fn set_distant_object_scale(&mut self, far_view: &FarView) {
+        self.far_view.distant_object_scale = far_view.clamped().distant_object_scale;
+    }
+
+    /// The distances of distant objects and trees, pushed out by
+    /// [`FarView::distant_object_scale`]. Nothing is drawn past the land it stands on.
+    pub(crate) fn distant_object_distances(&self) -> TerrainLodDistances {
+        let own = self.terrain_lod;
+        let scale = self.far_view.distant_object_scale;
+        let land = own.block_maximum_distance * own.split_distance_mult;
+        let reach = |distance: f32| (distance * scale).min(land.max(distance));
+        TerrainLodDistances {
+            block_level0_distance: reach(own.block_level0_distance),
+            block_level1_distance: reach(own.block_level1_distance),
+            block_maximum_distance: reach(own.block_maximum_distance),
+            tree_load_distance: reach(own.tree_load_distance),
+            ..own
+        }
+    }
+
     pub fn assets_dir(&self) -> &std::path::Path {
         &self.assets_dir
     }
@@ -1408,8 +1489,9 @@ impl EngineConfig {
         self.stream_radius
     }
 
-    pub(crate) fn terrain_lod(&self) -> &TerrainLodDistances {
-        &self.terrain_lod
+    /// A run that draws the poses of a shots file.
+    pub(crate) fn takes_shots(&self) -> bool {
+        self.shots.is_some() || self.matched_route.is_some()
     }
 
     pub(crate) fn visual_profile(&self) -> VisualProfile {
@@ -1423,7 +1505,10 @@ impl EngineConfig {
     /// Cells from the camera's cell to the edge of the large-reference grid:
     /// `uLargeRefLODGridSize` is the side, so the radius is half of it, rounded down.
     pub fn large_ref_grid_radius(&self) -> i32 {
-        self.large_ref_grid_size.max(1) / 2
+        self.effective_large_ref_grid_size()
+            .unwrap_or(self.large_ref_grid_size)
+            .max(1)
+            / 2
     }
 
     /// Effective width (in exterior cells around the camera's cell) of the `0x8000`
@@ -1433,8 +1518,10 @@ impl EngineConfig {
     /// drawn (`stream_radius >= 0`) and `large_ref_grid_size > 0`, without requiring
     /// `uLargeRefLODGridSize / 2 > stream_radius` (so Low preset width 5 stays active).
     pub fn effective_large_ref_grid_size(&self) -> Option<i32> {
-        (self.stream_radius >= 0 && self.large_ref_grid_size > 0)
-            .then_some(self.large_ref_grid_size)
+        (self.stream_radius >= 0 && self.large_ref_grid_size > 0).then_some(
+            self.large_ref_grid_size
+                .max(2 * self.far_view.full_detail_radius + 1),
+        )
     }
 
     /// The horizontal field of view this run's camera starts with, in degrees. Retail uses the
@@ -1588,6 +1675,51 @@ impl EngineConfig {
             .grass_fade_end
             .min(self.effective_grass_radius() as f32 * shared::grass::GRASS_CELL_SIZE);
         (self.grass_fade_start * (end / self.grass_fade_end), end)
+    }
+
+    /// Cells around the camera with grass: Skyrim's own ring, or further where real ground is drawn.
+    pub fn grass_reach(&self) -> i32 {
+        let near = self.effective_grass_radius();
+        if !self.grass_enable_fade || self.is_acceptance_picture() {
+            return near;
+        }
+        let ground = if self.far_view.detailed_ground_radius > self.stream_radius {
+            self.far_view.detailed_ground_radius
+        } else {
+            self.stream_radius.saturating_sub(1)
+        };
+        near.max(self.far_view.distant_grass_radius.min(ground))
+    }
+
+    /// Cells around the camera with clumps of grass on the distant land, or none.
+    pub fn grass_clump_reach(&self) -> Option<i32> {
+        let reach = self.far_view.grass_clump_radius;
+        (self.grass
+            && self.grass_enable_fade
+            && self.stream_radius >= 0
+            && reach > self.grass_reach()
+            && self.grass_reach() > self.effective_grass_radius()
+            && !self.is_acceptance_picture())
+        .then_some(reach)
+    }
+
+    /// Whether the distant land takes the colour of its grass.
+    pub fn colours_distant_land(&self) -> bool {
+        self.grass
+            && self.far_view.grass_colour
+            && self.stream_radius >= 0
+            && !self.is_acceptance_picture()
+    }
+
+    /// The fade that fills [`Self::grass_reach`], or the clumps beyond it. It starts where Skyrim's own fade starts.
+    pub fn grass_reach_fade(&self) -> (f32, f32) {
+        if self.grass_reach() <= self.effective_grass_radius() {
+            return self.effective_grass_fade();
+        }
+        let reach = self.grass_clump_reach().unwrap_or(self.grass_reach());
+        let end = reach as f32 * shared::grass::GRASS_CELL_SIZE;
+        let start = self.grass_fade_start * (end / self.grass_fade_end).min(1.0);
+        (start, end)
     }
 
     /// Whether the window opens minimised and behind the others (`--start-minimized`).
@@ -1904,6 +2036,65 @@ impl EngineConfig {
                         args.next(),
                     )?));
                     config.grass_tuning_info = true;
+                }
+                "--detailed-ground-radius" => {
+                    config.far_view.detailed_ground_radius =
+                        detail_radius("--detailed-ground-radius", args.next())?;
+                }
+                "--distant-tree-radius" => {
+                    config.far_view.distant_tree_radius = cell_count(
+                        "--distant-tree-radius",
+                        MAX_DISTANT_TREE_RADIUS,
+                        args.next(),
+                    )?;
+                }
+                "--distant-flora-radius" => {
+                    config.far_view.distant_flora_radius =
+                        detail_radius("--distant-flora-radius", args.next())?;
+                }
+                "--distant-detail-radius" => {
+                    config.far_view.distant_detail_radius =
+                        detail_radius("--distant-detail-radius", args.next())?;
+                }
+                "--full-detail-radius" => {
+                    config.far_view.full_detail_radius =
+                        cell_count("--full-detail-radius", MAX_FULL_DETAIL_RADIUS, args.next())?;
+                }
+                "--grass-clump-radius" => {
+                    config.far_view.grass_clump_radius =
+                        cell_count("--grass-clump-radius", MAX_GRASS_CLUMP_RADIUS, args.next())?;
+                }
+                "--sun-shadow-radius" => {
+                    config.far_view.sun_shadow_radius =
+                        cell_count("--sun-shadow-radius", MAX_SUN_SHADOW_RADIUS, args.next())?;
+                }
+                "--mountain-radius" => {
+                    config.far_view.mountain_radius =
+                        cell_count("--mountain-radius", MAX_MOUNTAIN_RADIUS, args.next())?;
+                }
+                "--distant-object-scale" => {
+                    config.far_view.distant_object_scale = ranged(
+                        "--distant-object-scale",
+                        "a number from 1 to 4",
+                        1.0..=MAX_DISTANT_OBJECT_SCALE,
+                        args.next(),
+                    )?;
+                }
+                "--fair-weather-haze" => {
+                    config.far_view.fair_weather_haze = ranged(
+                        "--fair-weather-haze",
+                        "a number from 0 to 1",
+                        0.0..=1.0,
+                        args.next(),
+                    )?;
+                }
+                "--grass-colour" => config.far_view.grass_colour = true,
+                "--no-grass-colour" => config.far_view.grass_colour = false,
+                "--real-cities" => config.far_view.real_cities = true,
+                "--no-real-cities" => config.far_view.real_cities = false,
+                "--distant-grass-radius" => {
+                    config.far_view.distant_grass_radius =
+                        detail_radius("--distant-grass-radius", args.next())?;
                 }
                 "--grass-radius"
                 | "--grass-uploads-per-frame"
@@ -2427,6 +2618,7 @@ impl EngineConfig {
                 "--diagnostic-asset-fallbacks" => config.diagnostic_asset_fallbacks = true,
                 "--material-fixture" => config.material_fixture = true,
                 "--terrain-water-fixture" => config.terrain_water_fixture = true,
+                "--msaa" => config.measured_msaa = Some(parse_msaa("--msaa", args.next())?),
                 "--terrain-water-fixture-msaa" => {
                     config.terrain_water_fixture_msaa =
                         parse_msaa("--terrain-water-fixture-msaa", args.next())?
@@ -2594,6 +2786,44 @@ impl EngineConfig {
 /// streamer measures that ring as `2 * unload_radius + 1` cells across in an `i32`, which this
 /// keeps from overflowing.
 pub const MAX_STREAM_RADIUS: i32 = (i32::MAX - 3) / 2;
+
+/// The finest distant land ends a little further out, and only it lines up with the cells.
+pub const MAX_DETAILED_GROUND_RADIUS: i32 = 8;
+
+/// A number inside `range`, which `expected` spells out.
+fn ranged(
+    flag: &'static str,
+    expected: &'static str,
+    range: std::ops::RangeInclusive<f32>,
+    value: Option<String>,
+) -> Result<f32, ConfigError> {
+    let raw = take_raw(flag, expected, value)?;
+    match raw.parse::<f32>() {
+        Ok(value) if range.contains(&value) => Ok(value),
+        _ => Err(ConfigError::invalid_value(flag, Some(raw), expected)),
+    }
+}
+
+fn detail_radius(flag: &'static str, value: Option<String>) -> Result<i32, ConfigError> {
+    cell_count(flag, MAX_DETAILED_GROUND_RADIUS, value)
+}
+
+/// A number of cells up to `most`.
+fn cell_count(flag: &'static str, most: i32, value: Option<String>) -> Result<i32, ConfigError> {
+    let expected = match most {
+        MAX_GRASS_CLUMP_RADIUS => "a whole number of cells from 0 to 24",
+        MAX_MOUNTAIN_RADIUS => "a whole number of cells from 0 to 60",
+        MAX_SUN_SHADOW_RADIUS => "a whole number of cells from 0 to 32",
+        MAX_FULL_DETAIL_RADIUS => "a whole number of cells from 0 to 16",
+        MAX_DISTANT_TREE_RADIUS => "a whole number of cells from 0 to 20",
+        _ => "a whole number of cells from 0 to 8",
+    };
+    let raw = take_raw(flag, expected, value)?;
+    match raw.parse::<i32>() {
+        Ok(cells) if (0..=most).contains(&cells) => Ok(cells),
+        _ => Err(ConfigError::invalid_value(flag, Some(raw), expected)),
+    }
+}
 
 /// What `--stream-radius` takes, with [`MAX_STREAM_RADIUS`] spelled out; a test holds the two
 /// equal.
@@ -3373,6 +3603,63 @@ mod tests {
         let (start, end) = EngineConfig::default().effective_grass_fade();
         assert!((start - 3584.0).abs() < 0.001);
         assert_eq!(end, 4096.0);
+    }
+
+    #[test]
+    fn distant_objects_reach_further_but_not_past_the_land_and_one_is_skyrims_own() {
+        let distances = |flags: &[&str]| run_config(flags).distant_object_distances();
+        let own = EngineConfig::default().terrain_lod;
+        assert_eq!(distances(&["--distant-object-scale", "1"]), own);
+        let wide = distances(&["--distant-object-scale", "2"]);
+        assert_eq!(wide.block_level0_distance, own.block_level0_distance * 2.0);
+        assert_eq!(wide.tree_load_distance, own.tree_load_distance * 2.0);
+        assert_eq!(wide.split_distance_mult, own.split_distance_mult);
+        let land = own.block_maximum_distance * own.split_distance_mult;
+        assert_eq!(wide.block_maximum_distance, land);
+        for bad in ["0.5", "5", "NaN"] {
+            assert!(
+                parse_error(&["--distant-object-scale", bad])
+                    .to_string()
+                    .contains("1 to 4")
+            );
+        }
+    }
+
+    #[test]
+    fn distant_grass_needs_real_ground_and_zero_is_skyrims_own_distance() {
+        let config = |flags: &[&str]| {
+            run_config(&[&["--grass", "--grass-clump-radius", "0"], flags].concat())
+        };
+        let wide = config(&[]);
+        assert_eq!(wide.grass_reach(), 4);
+        assert_eq!(wide.grass_reach_fade(), (7000.0, 16384.0));
+        let grass = ["--distant-grass-radius", "6"];
+        assert_eq!(config(&grass).grass_reach(), 4);
+        let ground = ["--detailed-ground-radius", "6"];
+        assert_eq!(config(&[grass, ground].concat()).grass_reach(), 6);
+        let own = config(&["--distant-grass-radius", "0"]);
+        assert_eq!(own.grass_reach(), own.effective_grass_radius());
+        assert_eq!(own.grass_reach_fade(), own.effective_grass_fade());
+        let clumps = config(&["--grass-clump-radius", "12"]);
+        assert_eq!(
+            (clumps.grass_reach(), clumps.grass_clump_reach()),
+            (4, Some(12))
+        );
+        assert_eq!(clumps.grass_reach_fade(), (7000.0, 49152.0));
+        assert!(clumps.colours_distant_land());
+        assert!(!config(&["--no-grass-colour"]).colours_distant_land());
+        assert!(!config(&["--no-grass"]).colours_distant_land());
+        let mut picture = clumps;
+        picture.acceptance_screenshot = Some("picture.png".into());
+        assert_eq!(picture.grass_reach(), picture.effective_grass_radius());
+        assert_eq!(picture.grass_clump_reach(), None);
+        assert_eq!(picture.grass_reach_fade(), picture.effective_grass_fade());
+    }
+
+    #[test]
+    fn a_wrong_tree_distance_names_the_real_limit() {
+        let error = parse_error(&["--distant-tree-radius", "21"]).to_string();
+        assert!(error.contains("0 to 20"), "{error}");
     }
 
     #[test]
@@ -4731,6 +5018,13 @@ mod tests {
         assert!(config.streaming_fixture);
         assert!(config.lights);
         assert!(config.physics_fixture);
+    }
+
+    #[test]
+    fn flights_and_picture_runs_take_their_samples_from_the_launch() {
+        assert_eq!(run_config(&[]).measured_msaa(), None);
+        let eight = run_config(&["--msaa", "8"]);
+        assert_eq!(eight.measured_msaa(), Some(Msaa::Sample8));
     }
 
     #[test]
@@ -6505,7 +6799,11 @@ mod tests {
             "fMeshLODLevel2FadeDist"
         );
         assert_eq!(config.large_ref_grid_size, 11, "uLargeRefLODGridSize");
-        assert_eq!(config.large_ref_grid_radius(), 5);
+        let skyrim = EngineConfig {
+            far_view: FarView::SKYRIM,
+            ..EngineConfig::default()
+        };
+        assert_eq!(skyrim.large_ref_grid_radius(), 5);
         assert!(config.settings_overrides.is_empty());
     }
 
@@ -6792,6 +7090,12 @@ mod tests {
     #[test]
     fn effective_large_ref_grid_size_tracks_exterior_lod_without_promotion_gate() {
         let mut config = EngineConfig::default();
+        assert_eq!(
+            config.effective_large_ref_grid_size(),
+            Some(2 * config.far_view.full_detail_radius + 1),
+            "the far view widens the grid"
+        );
+        config.far_view = FarView::SKYRIM;
         assert_eq!(config.stream_radius, 2);
         assert_eq!(config.large_ref_grid_size, 11);
         assert_eq!(config.effective_large_ref_grid_size(), Some(11));

@@ -239,6 +239,14 @@ pub(crate) fn water_sun_terms(r_dot_sun: f32, n_dot_sparkle: f32, terms: [f32; 4
     term(r_dot_sun, terms[0], terms[1]) + term(n_dot_sparkle, terms[2], terms[3])
 }
 
+/// One of those terms, widened for a direction that turns by `variance` (squared radians) inside the
+/// pixel. Mirrors `water_highlight` in `water.wgsl`.
+#[cfg(test)]
+fn water_highlight(base: f32, power: f32, magnitude: f32, variance: f32) -> f32 {
+    let widening = 1.0 / (1.0 + power * variance);
+    (power * widening * base.clamp(0.0, 1.0).max(1.0e-30).log2()).exp2() * magnitude * widening
+}
+
 /// The body colour of the retail variants that have no depth (RF-WATER-017): `lerp(Shallow, Deep, F)`
 /// times `sat(sunDir.N)` for the exterior no-depth program, and without that factor for the
 /// interior program, which has no sun and no light.
@@ -1502,38 +1510,16 @@ impl WaterExtension {
         self
     }
 
-    /// Builds the LOD water material from `[Water]` INI flags (`bUseWaterReflections`,
-    /// `bUseCubeMapReflections`).
-    ///
-    /// STAND-IN(#1236): uses near-water default colours and factors until the LOD water constants
-    /// are captured.
-    pub fn for_lod(
-        reflection: Option<Handle<Image>>,
-        reflections: bool,
-        cubemap: bool,
-        units: LightUnits,
-    ) -> Self {
-        let mut ext = Self {
-            reflection: if reflections { reflection } else { None },
-            ..Self::default()
-        };
-        ext.settings.fresnel_reflectivity = Vec4::new(
-            DEFAULT_WATER_FRESNEL,
-            DEFAULT_WATER_REFLECTIVITY,
-            if reflections || cubemap { 1.0 } else { 0.0 },
-            crate::world::database::DEFAULT_WATER_REFLECTION_MAGNITUDE,
-        );
-        let sky = cubemap.then(|| {
-            let sky = crate::sky::SkyUniform::new(&crate::sky::SkyPalette::default());
-            if units.is_retail() {
-                sky.with_default_retail_sky_scale()
-            } else {
-                sky
-            }
-        });
-        ext.with_light_units(units)
-            .with_sky(sky.as_ref())
-            .with_lod_mode(reflections, cubemap)
+    /// Makes the water of a near cell that cell's distant water, with the `[Water]` INI flags
+    /// `bUseWaterReflections` and `bUseCubeMapReflections`.
+    pub(crate) fn into_lod(mut self, reflections: bool, cubemap: bool) -> Self {
+        if !reflections {
+            self.reflection = None;
+        }
+        if !cubemap {
+            self = self.with_sky(None);
+        }
+        self.with_lod_mode(reflections, cubemap)
     }
 
     /// x = opacity 0..1, y/z = above-water fog near and far, w = fog amount, as the shader reads them.
@@ -3577,8 +3563,8 @@ mod tests {
         // The sparkle direction is the retail literal in the engine's shader.
         let source = include_str!("shaders/water.wgsl");
         assert!(source.contains("vec3<f32>(-0.099, -0.099, 0.99)"));
-        assert!(source.contains("exp2(water.sun_terms.x * log2("));
-        assert!(source.contains("exp2(water.sun_terms.z * log2("));
+        assert!(source.contains("water.sun_terms.x, water.sun_terms.y, mirror_variance"));
+        assert!(source.contains("water.sun_terms.z, water.sun_terms.w, normal_variance"));
         // The material carries the record's four fields and the sun colour.
         let water = WaterExtension::default()
             .with_noise(
@@ -3592,6 +3578,28 @@ mod tests {
         assert_eq!(water.settings.sun_terms, Vec4::from_array(terms));
         let expected = Color::srgb_u8(190, 181, 171).to_linear();
         assert_eq!(water.settings.sun_color.x, expected.red);
+    }
+
+    #[test]
+    fn highlights_smaller_than_a_pixel_widen_but_keep_their_light() {
+        let (power, magnitude) = (3521.0, 2.89);
+        // A surface that is flat within the pixel gets the retail term.
+        for angle in [0.0_f32, 0.01, 0.03] {
+            let retail = water_sun_terms(angle.cos(), 0.0, [power, magnitude, 1.0, 0.0]);
+            assert_eq!(water_highlight(angle.cos(), power, magnitude, 0.0), retail);
+        }
+        // The light over all directions around the highlight.
+        let light = |variance: f32| -> f32 {
+            (0..4000)
+                .map(|step| step as f32 * 1.0e-4)
+                .map(|angle| angle * water_highlight(angle.cos(), power, magnitude, variance))
+                .sum()
+        };
+        let variance = 0.05 * 0.05;
+        assert!((light(variance) / light(0.0) - 1.0).abs() < 0.05);
+        assert!(water_highlight(1.0, power, magnitude, variance) < magnitude / 8.0);
+        // Water without the term stays without it.
+        assert_eq!(water_highlight(0.3, 0.0, 0.0, variance), 0.0);
     }
 
     #[test]
@@ -3666,7 +3674,7 @@ mod tests {
                 "textureSampleLevel(view_transmission_texture, view_transmission_sampler"
             )
         );
-        assert!(source.contains("refracted * (1.0 - a) * (1.0 - m) + water_colour * (1.0 - m) * a + reflection * m + sun, 1.0)"));
+        assert!(source.contains("refracted * (1.0 - a) * (1.0 - mirrored) + water_colour * (1.0 - mirrored) * a + reflection * mirrored + sun, 1.0)"));
     }
 
     #[test]
@@ -5258,8 +5266,10 @@ mod water_body_tests {
     }
 
     #[test]
-    fn for_lod_initializes_sky_participation_only_when_cubemap_enabled() {
-        assert!(WaterExtension::for_lod(None, true, true, LightUnits::Mudcrab).reflects_sky());
-        assert!(!WaterExtension::for_lod(None, true, false, LightUnits::Mudcrab).reflects_sky());
+    fn distant_water_reflects_the_sky_only_with_cube_map_reflections() {
+        let sky = crate::sky::SkyUniform::new(&crate::sky::SkyPalette::default());
+        let near = WaterExtension::default().with_sky(Some(&sky));
+        assert!(near.clone().into_lod(true, true).reflects_sky());
+        assert!(!near.into_lod(true, false).reflects_sky());
     }
 }

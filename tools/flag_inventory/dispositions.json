@@ -3034,7 +3034,7 @@
         },
         {
           "anchor": "fn decode_cell_land_hide_flags(",
-          "path": "crates/world-data/src/database.rs"
+          "path": "crates/world-data/src/areas.rs"
         },
         {
           "anchor": "!terrain.is_quadrant_hidden(quadrant)",
@@ -3053,7 +3053,7 @@
         },
         {
           "anchor": "fn decode_cell_land_hide_flags(",
-          "path": "crates/world-data/src/database.rs"
+          "path": "crates/world-data/src/areas.rs"
         },
         {
           "anchor": "!terrain.is_quadrant_hidden(quadrant)",
@@ -3072,7 +3072,7 @@
         },
         {
           "anchor": "fn decode_cell_land_hide_flags(",
-          "path": "crates/world-data/src/database.rs"
+          "path": "crates/world-data/src/areas.rs"
         },
         {
           "anchor": "!terrain.is_quadrant_hidden(quadrant)",
@@ -3091,7 +3091,7 @@
         },
         {
           "anchor": "fn decode_cell_land_hide_flags(",
-          "path": "crates/world-data/src/database.rs"
+          "path": "crates/world-data/src/areas.rs"
         },
         {
           "anchor": "!terrain.is_quadrant_hidden(quadrant)",

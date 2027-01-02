@@ -141,8 +141,10 @@ fn get_visibility_range_dither_level(instance_index: u32, world_position: vec4<f
 #endif  // AVAILABLE_STORAGE_BUFFER_BINDINGS >= 6
 
     let visibility_buffer_index = mesh[instance_index].flags & 0xffffu;
-    if (visibility_buffer_index > visibility_buffer_array_len) {
-        return -16;
+    // mudcrab: a mesh without a range is drawn whole. Bevy returned -16 (hidden) here, but the
+    // material pass now uses this function for meshes without a range too (`material.rs`).
+    if (visibility_buffer_index >= visibility_buffer_array_len) {
+        return 0;
     }
 
     let lod_range = visibility_ranges[visibility_buffer_index];

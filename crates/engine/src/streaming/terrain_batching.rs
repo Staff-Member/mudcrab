@@ -5,13 +5,15 @@
 //! limit the loss of culling granularity; batches never cross a chunk, material, or render state.
 
 use super::{QuadrantMap, TerrainCoverage, TerrainSurfaceReady};
-use crate::streaming::runtime::MergedGroundCost;
+use crate::fade_in::{FADE_TIME, Leaving, drawn_by_no_pixel, replacing};
+use crate::streaming::{LoadingPhase, runtime::MergedGroundCost};
+use crate::swap_bridge::{SwapDrawn, await_drawn};
 use crate::terrain_lod_noise::NoisyTerrainLodMaterial;
 use crate::terrain_upload::TerrainMeshUploadReadiness;
 use crate::visibility_optimization::StructuralHierarchyNode;
 use bevy::{
     animation::AnimatedBy,
-    asset::RenderAssetUsages,
+    asset::{RenderAssetUsages, UntypedAssetId},
     camera::{
         primitives::{Aabb, Frustum, Sphere},
         visibility::{
@@ -54,6 +56,74 @@ pub(crate) struct LodTerrainBatch;
 /// through it, since these meshes carry no coverage component.
 #[derive(Component)]
 pub(crate) struct LandMesh;
+
+/// Whether a tile can blend when its tier changes. Until the GPU has the pipelines for it, the
+/// change is made at once: a mesh without a pipeline would be a hole in the land.
+#[derive(Resource, Default)]
+pub(crate) struct LandBlend {
+    ready: bool,
+    /// The anti-aliasing that the pipelines were made for. Each has pipelines of its own.
+    samples: Option<u32>,
+    /// Draws no pixel. It is there so that the pipelines are made.
+    probe: Option<Entity>,
+}
+
+pub(in crate::streaming) fn prepare_land_blend(
+    mut commands: Commands,
+    mut blend: ResMut<LandBlend>,
+    chunks: Query<(Entity, &LodTerrainBatches), With<TerrainSurfaceReady>>,
+    probes: Query<Has<SwapDrawn>>,
+    camera: Query<&Msaa, With<crate::world::components::StreamingCamera>>,
+) {
+    let samples = camera.iter().next().map(Msaa::samples);
+    if blend.samples != samples {
+        if let Some(probe) = blend.probe.take() {
+            commands.entity(probe).try_despawn();
+        }
+        blend.ready = false;
+        blend.samples = samples;
+    }
+    if blend.ready {
+        return;
+    }
+    if let Some(probe) = blend.probe {
+        match probes.get(probe) {
+            Ok(false) => {}
+            Ok(true) => {
+                commands.entity(probe).try_despawn();
+                blend.probe = None;
+                blend.ready = true;
+            }
+            // Its chunk was unloaded.
+            Err(_) => blend.probe = None,
+        }
+        return;
+    }
+    let Some((root, batch)) = chunks
+        .iter()
+        .filter(|(_, chunk)| chunk.source_children.is_none())
+        .find_map(|(root, chunk)| Some((root, chunk.batches.first()?)))
+    else {
+        return;
+    };
+    let Some(member) = batch.members.first() else {
+        return;
+    };
+    let probe = spawn_render_mesh(
+        &mut commands,
+        root,
+        member.source.clone(),
+        &batch.state,
+        Visibility::Inherited,
+        Some(member.bounds),
+    );
+    commands.entity(probe).insert((
+        NoFrustumCulling,
+        drawn_by_no_pixel(),
+        await_drawn(batch.state.material.id()),
+    ));
+    blend.probe = Some(probe);
+}
 
 #[derive(Component)]
 pub(crate) struct PendingLodTerrainBatching {
@@ -140,6 +210,18 @@ struct TerrainBatch {
     state: RenderState,
     pending_upload: bool,
     fallback_entities: Vec<Entity>,
+    /// The member that each of them draws.
+    fallback_members: Vec<usize>,
+    /// Its fallback quadrants blend in until then, and the merged mesh waits for them.
+    blends_until: Option<Instant>,
+}
+
+impl TerrainBatch {
+    fn can_activate(&self, readiness: &TerrainMeshUploadReadiness) -> bool {
+        self.pending_upload
+            && self.blends_until.is_none_or(|end| Instant::now() >= end)
+            && readiness.is_ready(self.mesh.id())
+    }
 }
 
 struct BatchMember {
@@ -154,6 +236,15 @@ struct BatchMember {
 enum TerrainMaterialHandle {
     Standard(Handle<StandardMaterial>),
     Noisy(Handle<NoisyTerrainLodMaterial>),
+}
+
+impl TerrainMaterialHandle {
+    fn id(&self) -> UntypedAssetId {
+        match self {
+            Self::Standard(handle) => handle.id().untyped(),
+            Self::Noisy(handle) => handle.id().untyped(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -701,6 +792,8 @@ pub(super) fn install(
                 state: prepared.state,
                 pending_upload: prepared.selected != 0,
                 fallback_entities: Vec::new(),
+                fallback_members: Vec::new(),
+                blends_until: None,
             }
         })
         .collect();
@@ -790,6 +883,8 @@ pub(crate) struct LodBatchVisibility<'w, 's> {
     commands: Commands<'w, 's>,
     readiness: Option<Res<'w, TerrainMeshUploadReadiness>>,
     finalize_budget: Option<Res<'w, super::TerrainBatchFinalizeBudget>>,
+    blend: Option<Res<'w, LandBlend>>,
+    loading: Option<Res<'w, LoadingPhase>>,
     /// The last chunk that activation looked at. The next frame goes on behind it, so that chunks
     /// that still wait for the GPU cannot hold up the others.
     last_checked: Local<'s, Option<Entity>>,
@@ -956,7 +1051,7 @@ impl LodBatchVisibility<'_, '_> {
                 && chunk
                     .batches
                     .iter()
-                    .any(|batch| batch.pending_upload && readiness.is_ready(batch.mesh.id()))
+                    .any(|batch| batch.can_activate(readiness))
         })
     }
 
@@ -1004,7 +1099,7 @@ impl LodBatchVisibility<'_, '_> {
                 continue;
             }
             for batch in &mut chunk.batches {
-                if batch.pending_upload && readiness.is_ready(batch.mesh.id()) {
+                if batch.can_activate(readiness) {
                     activate_uploaded_batch(batch, readiness, &mut self.commands);
                 }
             }
@@ -1024,9 +1119,15 @@ impl LodBatchVisibility<'_, '_> {
         let Some(readiness) = self.readiness.as_deref() else {
             return (0, 0, 0);
         };
+        // Behind a loading screen there is nothing to blend.
+        let blends = self.blend.as_deref().is_some_and(|blend| blend.ready)
+            && !self.loading.as_deref().is_some_and(LoadingPhase::is_active);
         let mut visible_quadrants = 0;
         let mut visible_batches = 0;
         let mut changed_batches = 0;
+        // Quarters that leave in this pass, and those that take a place.
+        let mut left = HashSet::new();
+        let mut taken = Vec::new();
         for (root, mut chunk, ready) in &mut self.chunks {
             let initial_upload = chunk.source_children.is_some();
             for batch in &mut chunk.batches {
@@ -1070,13 +1171,41 @@ impl LodBatchVisibility<'_, '_> {
                     readiness.forget(batch.mesh.id());
                     meshes.remove(batch.mesh.id());
                     batch.mesh = replacement;
-                    batch.selected = selected;
+                    let before = std::mem::replace(&mut batch.selected, selected);
+                    let blends = blends && !initial_upload;
+                    batch.blends_until = blends.then(|| Instant::now() + FADE_TIME);
+                    if blends {
+                        // The other tier's quadrants take their place in this same pass.
+                        for (index, member) in batch.members.iter().enumerate() {
+                            if before & !selected & (1 << index) != 0 {
+                                let old = spawn_render_mesh(
+                                    &mut self.commands,
+                                    root,
+                                    member.source.clone(),
+                                    &batch.state,
+                                    Visibility::Inherited,
+                                    Some(member.bounds),
+                                );
+                                self.commands.entity(old).insert(Leaving::default());
+                                let coverage = &batch.coverage[index];
+                                left.insert((coverage.grid, coverage.quadrant));
+                            }
+                        }
+                    }
                     batch.pending_upload = selected != 0;
                     self.commands
                         .entity(batch.entity)
                         .insert((Mesh3d(batch.mesh.clone()), Visibility::Hidden));
-                    for fallback in batch.fallback_entities.drain(..) {
-                        self.commands.entity(fallback).try_despawn();
+                    // One that stays selected keeps its entity, and with it a fade in progress.
+                    let members = std::mem::take(&mut batch.fallback_members);
+                    let drawn = std::mem::take(&mut batch.fallback_entities);
+                    for (index, fallback) in members.into_iter().zip(drawn) {
+                        if selected & (1 << index) != 0 {
+                            batch.fallback_members.push(index);
+                            batch.fallback_entities.push(fallback);
+                        } else {
+                            self.commands.entity(fallback).try_despawn();
+                        }
                     }
                     if selected != 0 {
                         readiness.request(batch.mesh.id());
@@ -1085,29 +1214,41 @@ impl LodBatchVisibility<'_, '_> {
                             // lifetime. Draw the exact newly selected coverage while its merged GPU
                             // buffers wait for upload; old batch triangles stay hidden.
                             for (index, member) in batch.members.iter().enumerate() {
-                                if selected & (1 << index) != 0 {
-                                    batch.fallback_entities.push(spawn_render_mesh(
+                                if selected & (1 << index) != 0
+                                    && !batch.fallback_members.contains(&index)
+                                {
+                                    let quadrant = spawn_render_mesh(
                                         &mut self.commands,
                                         root,
                                         member.source.clone(),
                                         &batch.state,
                                         Visibility::Inherited,
                                         Some(member.bounds),
-                                    ));
+                                    );
+                                    if blends && before & (1 << index) == 0 {
+                                        let coverage = &batch.coverage[index];
+                                        taken.push((quadrant, (coverage.grid, coverage.quadrant)));
+                                    }
+                                    batch.fallback_members.push(index);
+                                    batch.fallback_entities.push(quadrant);
                                 }
                             }
                         }
                     }
                     changed_batches += 1;
-                } else if !initial_upload
-                    && batch.pending_upload
-                    && readiness.is_ready(batch.mesh.id())
-                {
+                } else if !initial_upload && batch.can_activate(readiness) {
                     activate_uploaded_batch(batch, readiness, &mut self.commands);
                 }
                 if !initial_upload {
                     visible_batches += usize::from(selected != 0 && !batch.pending_upload);
                 }
+            }
+        }
+        // Land outside the batches switches off at once. What takes its place is solid at once too:
+        // blended in over nothing, it would show a hole.
+        for (quadrant, place) in taken {
+            if left.contains(&place) {
+                self.commands.entity(quadrant).insert(replacing());
             }
         }
         (visible_quadrants, visible_batches, changed_batches)
@@ -1124,6 +1265,7 @@ fn activate_uploaded_batch(
     }
     readiness.forget(batch.mesh.id());
     batch.pending_upload = false;
+    batch.fallback_members.clear();
     for fallback in batch.fallback_entities.drain(..) {
         commands.entity(fallback).try_despawn();
     }
@@ -2398,6 +2540,64 @@ mod tests {
             prepare(&mut app, &fixture).is_err(),
             "simulation content cannot be flattened"
         );
+    }
+
+    /// One tier-4 chunk over the camera's cell, drawn by its merged mesh, with the blend allowed.
+    fn blending_app() -> (App, Entity) {
+        let mut app = selection_app();
+        let chunk = fixture(&mut app, &[IVec2::ZERO], LodTier::Tier4);
+        let prepared = prepare(&mut app, &chunk).unwrap();
+        install_fixture(&mut app, &chunk, prepared);
+        app.insert_resource(LandBlend {
+            ready: true,
+            samples: None,
+            probe: None,
+        });
+        app.world_mut()
+            .resource_mut::<LodStreaming>()
+            .visibility_dirty = true;
+        app.update();
+        acknowledge_uploads(&app, chunk.root);
+        for _ in 0..3 {
+            finalize_initial(&mut app);
+            app.update();
+        }
+        (app, chunk.root)
+    }
+
+    fn count<C: Component>(app: &mut App) -> usize {
+        let mut query = app.world_mut().query::<&C>();
+        query.iter(app.world()).count()
+    }
+
+    #[test]
+    fn a_changed_quadrant_blends_and_the_merged_mesh_waits_for_it() {
+        let (mut app, root) = blending_app();
+        let hidden = hide_quadrants(&mut app, IVec2::ZERO, 0x01);
+        app.update();
+        assert_eq!(count::<Leaving>(&mut app), 1, "the old quadrant blends out");
+        assert_eq!(count::<crate::fade_in::Replacing>(&mut app), 0);
+        app.world_mut().entity_mut(hidden).despawn();
+        app.update();
+        assert_eq!(
+            count::<crate::fade_in::Replacing>(&mut app),
+            0,
+            "no distant land leaves the place, so the quadrant is solid at once"
+        );
+        acknowledge_uploads(&app, root);
+        app.update();
+        let pending = |app: &App| {
+            let batches = app.world().get::<LodTerrainBatches>(root).unwrap();
+            batches.batches[0].pending_upload
+        };
+        assert!(pending(&app), "the merged mesh would cut the blend short");
+        app.world_mut()
+            .get_mut::<LodTerrainBatches>(root)
+            .unwrap()
+            .batches[0]
+            .blends_until = Some(Instant::now());
+        app.update();
+        assert!(!pending(&app));
     }
 
     #[test]

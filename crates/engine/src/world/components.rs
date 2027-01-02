@@ -8,6 +8,16 @@ pub struct FormId(pub u32);
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CellRef(pub u32);
 
+/// A copy of an object that stands elsewhere or is not loaded yet. It is only seen: it shares the
+/// FormID of the real one, but no script runs on it.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct ForLooks;
+
+/// What marks an entity as such a copy.
+pub fn for_looks_only() -> impl Bundle {
+    ForLooks
+}
+
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct WorldPosition {
     pub grid: IVec2,

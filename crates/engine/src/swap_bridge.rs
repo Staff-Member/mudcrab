@@ -66,6 +66,11 @@ pub struct SwapSurface {
     stand_in: Option<Entity>,
 }
 
+/// What a mesh needs so that [`SwapDrawn`] arrives once its material is drawn.
+pub fn await_drawn(material: UntypedAssetId) -> impl Bundle {
+    (SwapWaiting, SwapSurface::new(material, []))
+}
+
 impl SwapSurface {
     /// A surface's draw needs: its material and every image that material binds.
     ///

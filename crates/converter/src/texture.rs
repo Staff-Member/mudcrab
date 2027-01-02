@@ -1781,6 +1781,11 @@ fn for_each_packed_mip(
     Ok(())
 }
 
+/// Whether [`decode_packed_rgba8_mips`] can read `dds`.
+pub(crate) fn is_packed_rgba8(dds: &Dds) -> bool {
+    packed_rgba8_layout(dds).is_some()
+}
+
 /// Decodes a packed 8-bit-per-channel DDS (24-bit, X8R8G8B8, ...) to RGBA8
 /// mips, for the GPU encoder's sources it cannot read in place.
 pub(crate) fn decode_packed_rgba8_mips(dds: &Dds) -> Result<Vec<(u32, u32, Vec<u8>)>> {

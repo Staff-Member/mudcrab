@@ -65,6 +65,11 @@ use std::time::Instant;
 
 pub(crate) mod admission;
 pub(crate) mod control;
+mod far_flora;
+pub mod far_ground;
+mod far_mountains;
+mod far_roads;
+mod far_shadows;
 mod large_references;
 #[cfg(test)]
 mod local_light_tests;
@@ -133,7 +138,7 @@ pub(crate) struct TerrainBlockCoverage {
 }
 
 #[derive(Component)]
-struct TerrainSurfaceReady;
+pub(crate) struct TerrainSurfaceReady;
 
 /// The full-detail terrain of one exterior cell drawn as a single merged mesh (#215). It covers
 /// all four quadrants of `grid`, so the LOD hand-off treats each of them as ready when this
@@ -209,9 +214,11 @@ impl Plugin for StreamingPlugin {
             .init_resource::<StreamingCommitBudget>()
             .insert_resource(LoadingPhase::initial_startup())
             .init_resource::<lod::LodStreaming>()
+            .init_resource::<lod::terrain_batching::LandBlend>()
             .init_resource::<lod_objects::LodObjects>()
             .init_resource::<lod_trees::LodTrees>()
             .init_resource::<large_references::LargeReferences>()
+            .init_resource::<far_roads::FarRoads>()
             .init_resource::<DiagnosticFallbackAssets>()
             .init_resource::<TerrainContinuity>()
             .init_resource::<SceneSpawnBatch>()
@@ -221,6 +228,7 @@ impl Plugin for StreamingPlugin {
             .init_resource::<requests::SceneSchedulingState>()
             .init_resource::<runtime::StreamingRuntime>()
             .add_plugins(crate::streaming_preparation::StreamingPreparationPlugin)
+            .add_plugins(crate::fade_in::FadeInPlugin)
             .init_resource::<crate::pacing::PacingTracker>()
             .add_observer(mark_world_instance_ready)
             .add_observer(lod::mark_lod_world_instance_ready)
@@ -240,7 +248,11 @@ impl Plugin for StreamingPlugin {
             )
             .add_systems(
                 Update,
-                apply_land_shadow_policy.after(lod::update_terrain_lod_visibility),
+                (
+                    apply_land_shadow_policy,
+                    lod::terrain_batching::prepare_land_blend,
+                )
+                    .after(lod::update_terrain_lod_visibility),
             )
             .add_systems(
                 Update,
@@ -250,6 +262,57 @@ impl Plugin for StreamingPlugin {
                     .after(lod::collect_lod_chunks)
                     .before(finish_streaming_commit_budget)
                     .before(update_render_origin),
+            )
+            .add_systems(PostUpdate, far_shadows::join_sun_shadows)
+            .init_resource::<far_mountains::FarMountains>()
+            .add_systems(
+                Update,
+                far_mountains::update
+                    .after(collect_cells)
+                    .before(requests::dispatch_scene_requests)
+                    .before(update_render_origin),
+            )
+            .add_systems(
+                PostUpdate,
+                far_mountains::tag_rough_mountains.after(lod_objects::tag_object_cells),
+            )
+            .init_resource::<far_flora::FarFlora<{ far_flora::TREES }>>()
+            .init_resource::<far_flora::FarFlora<{ far_flora::PLANTS }>>()
+            .init_resource::<far_flora::FarFlora<{ far_flora::DETAILS }>>()
+            .add_systems(
+                Update,
+                (
+                    far_flora::update::<{ far_flora::TREES }>,
+                    far_flora::update::<{ far_flora::PLANTS }>,
+                    far_flora::update::<{ far_flora::DETAILS }>,
+                )
+                    .after(collect_cells)
+                    .before(requests::dispatch_scene_requests)
+                    .before(update_render_origin),
+            )
+            .init_resource::<far_ground::FarGround>()
+            .add_systems(
+                Update,
+                (far_ground::update, far_ground::drop_failed_normals)
+                    .chain()
+                    .after(collect_cells)
+                    .before(update_render_origin)
+                    .run_if(
+                        resource_exists::<Assets<TerrainMaterial>>
+                            .and_then(resource_exists::<Assets<Mesh>>)
+                            .and_then(resource_exists::<crate::world::cache::CellCache>)
+                            .and_then(resource_exists::<VisualProfile>),
+                    ),
+            )
+            .add_systems(
+                Update,
+                far_roads::update
+                    .after(collect_cells)
+                    .before(update_render_origin)
+                    .run_if(
+                        resource_exists::<Assets<StandardMaterial>>
+                            .and_then(resource_exists::<Assets<Mesh>>),
+                    ),
             )
             .add_systems(
                 Update,
@@ -1688,6 +1751,7 @@ fn admit_arrivals(
             schedule_scenes: requests::enabled(&config),
             colour_srgb: profile.decodes_colour_srgb(),
             large_members: None,
+            for_looks: None,
             model_sequence: &mut streaming.next_model_sequence,
             profiler: None,
         };
@@ -2391,17 +2455,7 @@ fn spawn_cell(
                     colour_srgb,
                 )
                 .expect("validated terrain material must build");
-                let material = terrain_materials.add(TerrainMaterial {
-                    base: StandardMaterial {
-                        base_color: Color::WHITE,
-                        perceptual_roughness: 0.92,
-                        cull_mode: None,
-                        double_sided: true,
-                        retail_surface: crate::render::retail_terrain_surface(colour_srgb),
-                        ..default()
-                    },
-                    extension,
-                });
+                let material = terrain_materials.add(terrain_material(extension, colour_srgb));
                 // The quadrant declares what its draw needs, for the render→main swap bridge
                 // (`crate::swap_bridge`): the material it draws with and every image that material
                 // binds. The images are the ones the readiness pass validates below, and the
@@ -2434,11 +2488,14 @@ fn spawn_cell(
                     surface,
                 ));
                 if let Some(grid) = terrain_grid {
-                    patch.insert(TerrainCoverage {
-                        grid,
-                        quadrant,
-                        tier: None,
-                    });
+                    patch.insert((
+                        TerrainCoverage {
+                            grid,
+                            quadrant,
+                            tier: None,
+                        },
+                        crate::fade_in::ground_arriving(),
+                    ));
                 }
                 if let Some(collider) = collider {
                     patch.insert((
@@ -2570,7 +2627,8 @@ fn spawn_cell(
                     RenderLayers::layer(WATER_LAYER),
                 ));
                 if let Some(body) = FlatWaterBody::from_terrain(payload.key, &terrain) {
-                    water.insert(body);
+                    // The distant water below it stays until it is solid.
+                    water.insert((body, crate::fade_in::FadesIn));
                 }
             }
         }
@@ -2586,6 +2644,7 @@ fn spawn_cell(
             schedule_scenes,
             colour_srgb,
             large_members,
+            for_looks: Some(&payload.for_looks),
             model_sequence,
             profiler: Some(&mut *profiler),
         }
@@ -2617,6 +2676,8 @@ pub(crate) struct ReferenceSpawner<'a> {
     pub schedule_scenes: bool,
     pub colour_srgb: bool,
     pub large_members: Option<&'a HashSet<u32>>,
+    /// Those that are only seen.
+    pub for_looks: Option<&'a HashSet<u32>>,
     pub model_sequence: &'a mut u64,
     pub profiler: Option<&'a mut ProfilingState>,
 }
@@ -2635,6 +2696,7 @@ impl ReferenceSpawner<'_> {
             schedule_scenes,
             colour_srgb,
             large_members,
+            for_looks,
             model_sequence,
             mut profiler,
         } = self;
@@ -2683,6 +2745,18 @@ impl ReferenceSpawner<'_> {
                 // instead of inserted here; see `render::add_placed_object_layer_propagation`.
                 Propagate(PLACED_OBJECT_RENDER_LAYERS),
             ));
+            let only_seen = for_looks.is_some_and(|copies| copies.contains(&reference.form_id));
+            let solid = terrain_physics && !only_seen;
+            if only_seen {
+                entity.insert(crate::world::components::for_looks_only());
+            }
+            if matches!(key, CellKey::Exterior { .. })
+                && actor_plan.is_none()
+                // Takes over from the promoted copy, which is already on screen.
+                && !large_member
+            {
+                entity.insert(crate::fade_in::FadesIn);
+            }
             if large_member {
                 entity.insert((
                     large_references::LargeReferenceModel { ready: false },
@@ -2885,7 +2959,7 @@ impl ReferenceSpawner<'_> {
                         sequence,
                         center,
                         radius,
-                        collision_candidate: terrain_physics
+                        collision_candidate: solid
                             && fixed_collision_record_eligible(
                                 reference.base_record_type.as_deref(),
                                 &path,
@@ -2911,7 +2985,7 @@ impl ReferenceSpawner<'_> {
                         form_id: reference.form_id,
                         base_form_id: reference.base_form_id,
                         base_record_type: reference.base_record_type,
-                        static_physics: terrain_physics,
+                        static_physics: solid,
                         cell_id: reference.cell_id,
                         actor_scene: actor_plan.is_some(),
                     },
@@ -6154,6 +6228,23 @@ pub(crate) fn build_terrain_quadrant_mesh(
     Ok(mesh)
 }
 
+fn terrain_material(
+    extension: crate::render::TerrainExtension,
+    colour_srgb: bool,
+) -> TerrainMaterial {
+    TerrainMaterial {
+        base: StandardMaterial {
+            base_color: Color::WHITE,
+            perceptual_roughness: 0.92,
+            cull_mode: None,
+            double_sided: true,
+            retail_surface: crate::render::retail_terrain_surface(colour_srgb),
+            ..default()
+        },
+        extension,
+    }
+}
+
 /// The largest difference between an arriving cell's edge and a resident neighbour's that is still
 /// treated as a seam to weld.
 ///
@@ -7007,6 +7098,7 @@ mod tests {
                         references: Vec::new(),
                         land_hide_flags: 0,
                         authors_land: false,
+                        for_looks: Default::default(),
                     },
                     Some(terrain),
                     None,
@@ -8466,6 +8558,7 @@ mod tests {
                             references: Vec::new(),
                             land_hide_flags: flags,
                             authors_land: false,
+                            for_looks: Default::default(),
                         },
                         Some(terrain),
                         None,
@@ -11537,6 +11630,7 @@ mod tests {
                 }],
                 land_hide_flags: 0,
                 authors_land: false,
+                for_looks: Default::default(),
             },
             Some(terrain),
             None,
@@ -12656,6 +12750,7 @@ mod tests {
                     references: queued.0.clone(),
                     land_hide_flags: 0,
                     authors_land: false,
+                    for_looks: Default::default(),
                 },
                 None,
                 None,

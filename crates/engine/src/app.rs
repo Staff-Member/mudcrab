@@ -250,9 +250,16 @@ fn open_world_catalogs_parallel(
         let actor_handle = scope.spawn(|| ActorCatalog::open(database_path));
         let environment_handle =
             scope.spawn(|| crate::world::environment::EnvironmentCatalog::open(database_path));
-        let asset_handle = scope.spawn(|| AssetCatalog::open(database_path));
+        let asset_handle = scope.spawn(|| {
+            let mut catalog = AssetCatalog::open(database_path)?;
+            if config.far_view().real_cities {
+                catalog.show_real_cities(database_path, database_features);
+            }
+            Ok(catalog)
+        });
         let aux_handle = scope.spawn(|| {
-            let database = WorldDatabase::open_with(database_path, database_features);
+            let database = WorldDatabase::open_with(database_path, database_features)
+                .inspect(|database| database.show_real_cities(config.far_view().real_cities));
             let terrain_merge = crate::terrain_merge::TerrainMerge::open(&config.assets_dir);
             let grade_source = SceneGradeSource::load(config, retail_world);
             let movement_tuning =
@@ -3081,10 +3088,21 @@ fn setup_world(
         perspective.fov =
             crate::shots::vertical_fov_degrees(pose.shot.hfov, pose.aspect).to_radians();
     }
-    // The samples of a pixel are fixed at the start, so the first picture decides for a run.
-    let first = shots.as_deref().and_then(|run| run.file.shots.first());
-    let first = first.or(start_camera.as_deref().map(|pose| &pose.shot));
-    let smooth = first.is_some_and(|shot| shot.has_smooth_edges());
+    // In play the settings take over. A flight reads no settings and should look like play. A run of
+    // shots compares exact colors, so its first picture decides: the samples are fixed at the start.
+    let msaa = if let Some(msaa) = config.measured_msaa() {
+        msaa
+    } else if config.takes_shots() {
+        let first = shots.as_deref().and_then(|run| run.file.shots.first());
+        let first = first.or(start_camera.as_deref().map(|pose| &pose.shot));
+        if first.is_some_and(|shot| shot.has_smooth_edges()) {
+            Msaa::Sample4
+        } else {
+            Msaa::Off
+        }
+    } else {
+        crate::settings::MSAA_MODES[crate::settings::DEFAULT_MSAA]
+    };
     let mut camera = commands.spawn((
         Camera3d::default(),
         crate::color_pipeline::SceneColorPipeline::default(),
@@ -3097,7 +3115,7 @@ fn setup_world(
         FogCamera,
         // The sky draws a dome around this camera and clears it to the weather's fog colour.
         SkyCamera,
-        if smooth { Msaa::Sample4 } else { Msaa::Off },
+        msaa,
         DepthPrepass,
         OcclusionCulling,
         RenderLayers::from_layers(MAIN_VIEW_LAYERS),
@@ -3930,7 +3948,7 @@ mod tests {
         }
         let disabled = camera_settings(false);
         let requested = camera_settings(true);
-        assert_eq!(disabled.0, Msaa::Off);
+        assert_eq!(disabled.0, Msaa::Sample4);
         assert_eq!(requested, disabled);
     }
 

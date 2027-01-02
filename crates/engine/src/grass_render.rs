@@ -3,7 +3,7 @@
 //! The low-level draw follows Bevy's `custom_shader_instancing` example. Both
 //! passes use our own shader and bindings; no Bevy shader source is patched.
 use crate::{
-    grass::{GrassBatch, GrassFade, GrassInstance, GrassStreaming},
+    grass::{GRASS_WIDEST, GrassBatch, GrassClumps, GrassFade, GrassInstance, GrassStreaming},
     world::components::StreamingCamera,
 };
 use bevy::{
@@ -17,7 +17,7 @@ use bevy::{
     },
     ecs::{
         query::QueryItem,
-        system::{SystemParamItem, lifetimeless::*},
+        system::{SystemParam, SystemParamItem, lifetimeless::*},
     },
     gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
     mesh::{MeshVertexBufferLayoutRef, VertexBufferLayout},
@@ -41,6 +41,7 @@ use bevy::{
         view::{ExtractedView, RetainedViewEntity, ViewUniform, ViewUniformOffset, ViewUniforms},
     },
 };
+use game_files::dds::Block;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -313,13 +314,91 @@ struct GrassUniform {
     tuning_surface: Vec4,
     tuning_color: Vec4,
     tuning_specular: Vec4,
-    /// `x`: how far the batch has grown since it arrived, 0 to 1.
+    /// `x`: how far the batch has grown since it arrived, 0 to 1. `y`: [`GrassFade::steep`]. `z` and
+    /// `w`: [`GrassClumps`], or one cell.
     growth: Vec4,
+}
+
+/// Mean colours of the loaded grass models.
+#[derive(SystemParam)]
+pub(crate) struct GrassColours<'w> {
+    models: Option<Res<'w, GrassModels>>,
+    images: Option<Res<'w, Assets<Image>>>,
+}
+
+impl GrassColours<'_> {
+    /// `None` while the model still loads, and `Some(None)` when it has no colour to read.
+    pub(crate) fn mean(&self, path: &str) -> Option<Option<Vec3>> {
+        let model = self.models.as_ref()?.0.get(path)?;
+        if model.failed {
+            return Some(None);
+        }
+        let template = model.templates.as_ref()?.first()?;
+        let image = self.images.as_ref()?.get(&template.texture)?;
+        Some(mean_colour(image).map(|mean| mean * template.color.truncate()))
+    }
+}
+
+/// The mean colour of the pixels of an image that are not see-through, as the shader samples it.
+fn mean_colour(image: &Image) -> Option<Vec3> {
+    let format = image.texture_descriptor.format;
+    let block = match format.remove_srgb_suffix() {
+        TextureFormat::Bc1RgbaUnorm => Some(Block::Bc1),
+        TextureFormat::Bc2RgbaUnorm => Some(Block::Bc2),
+        TextureFormat::Bc3RgbaUnorm => Some(Block::Bc3),
+        TextureFormat::Bc7RgbaUnorm => Some(Block::Bc7),
+        TextureFormat::Rgba8Unorm => None,
+        other => {
+            warn!("no mean colour for a grass texture of format {other:?}");
+            return None;
+        }
+    };
+    let Some(data) = image.data.as_deref() else {
+        warn!("no mean colour for a grass texture whose pixels are gone");
+        return None;
+    };
+    let (mut width, mut height) = (image.width() as usize, image.height() as usize);
+    let bytes = |width: usize, height: usize| match block {
+        Some(block) => width.div_ceil(4) * height.div_ceil(4) * block.bytes(),
+        None => width * height * 4,
+    };
+    // A smaller copy of the image has the same mean.
+    let mut start = 0;
+    for _ in 1..image.texture_descriptor.mip_level_count {
+        if width.max(height) <= 64 {
+            break;
+        }
+        start += bytes(width, height);
+        (width, height) = ((width / 2).max(1), (height / 2).max(1));
+    }
+    let level = data.get(start..start + bytes(width, height))?;
+    let pixels = match block {
+        Some(block) => game_files::dds::read_blocks(level, block, width, height)
+            .inspect_err(|error| warn!("no mean colour for a grass texture: {error:#}"))
+            // silent-ok: reported above.
+            .ok()?,
+        None => level.to_vec(),
+    };
+    let (mut sum, mut weight) = (Vec3::ZERO, 0.0);
+    for &[red, green, blue, alpha] in pixels.as_chunks::<4>().0 {
+        // colour-space: mudcrab-only, so that the mean is in the units the shader reads.
+        let stored = Color::srgb_u8(red, green, blue);
+        let colour = if format.is_srgb() {
+            // colour-space: mudcrab-only, so that the mean is in the units the shader reads.
+            stored.to_linear().to_vec3()
+        } else {
+            stored.to_srgba().to_vec3()
+        };
+        sum += colour * f32::from(alpha);
+        weight += f32::from(alpha);
+    }
+    (weight > 0.0).then(|| sum / weight)
 }
 
 /// Load requested grass species and release handles after their last batch leaves.
 fn load_grass_models(
     batches: Query<&GrassBatch>,
+    tint: Option<Res<crate::grass::FarTint>>,
     server: Res<AssetServer>,
     mut models: ResMut<GrassModels>,
     mut metrics: ResMut<GrassRenderMetrics>,
@@ -327,6 +406,7 @@ fn load_grass_models(
     let needed: HashSet<_> = batches
         .iter()
         .map(|batch| batch.model_path.as_str())
+        .chain(tint.iter().flat_map(|tint| tint.models_wanted()))
         .collect();
     models.0.retain(|path, model| {
         let keep = needed.contains(path.as_str());
@@ -335,12 +415,12 @@ fn load_grass_models(
         }
         keep
     });
-    for batch in &batches {
+    for path in needed {
         models
             .0
-            .entry(batch.model_path.clone())
+            .entry(path.to_owned())
             .or_insert_with(|| GrassModel {
-                handle: server.load(batch.model_path.clone()),
+                handle: server.load(path.to_owned()),
                 templates: None,
                 build: TemplateBuild::default(),
                 failed: false,
@@ -510,10 +590,18 @@ fn fail_model(
 }
 
 /// Admit primitives gradually; expensive hierarchy work is shared by every species and cell.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn attach_grass_primitives(
     mut commands: Commands,
-    batches: Query<(Entity, &GrassBatch, Option<&GrassAttachmentProgress>), Without<GrassAttached>>,
+    batches: Query<
+        (
+            Entity,
+            &GrassBatch,
+            Option<&GrassAttachmentProgress>,
+            Option<&GrassClumps>,
+        ),
+        Without<GrassAttached>,
+    >,
     mut models: ResMut<GrassModels>,
     gltfs: Res<Assets<Gltf>>,
     nodes: Res<Assets<GltfNode>>,
@@ -525,6 +613,11 @@ fn attach_grass_primitives(
     mut metrics: ResMut<GrassRenderMetrics>,
 ) {
     let mut budget = FrameBudget::new(config.grass_uploads_per_frame);
+    let widest = if GrassFade::of(&config).steep {
+        GRASS_WIDEST
+    } else {
+        1.0
+    };
     for (path, model) in &mut models.0 {
         if model.failed || model.templates.is_some() {
             continue;
@@ -559,7 +652,7 @@ fn attach_grass_primitives(
             Err(reason) => fail_model(model, path, reason, &mut metrics),
         }
     }
-    for (entity, batch, progress) in &batches {
+    for (entity, batch, progress, clumps) in &batches {
         let Some(templates) = models
             .0
             .get(&batch.model_path)
@@ -588,6 +681,7 @@ fn attach_grass_primitives(
                                     .transform_point3(Vec3::from_array(*position))
                                     .length()
                                     * 2.3
+                                    * widest
                             })
                             .fold(0.0_f32, f32::max)
                     }),
@@ -627,7 +721,10 @@ fn attach_grass_primitives(
                     tuning_surface: crate::grass_tuning::GrassTuning::default().as_uniforms()[1],
                     tuning_color: crate::grass_tuning::GrassTuning::default().as_uniforms()[2],
                     tuning_specular: crate::grass_tuning::GrassTuning::default().as_uniforms()[3],
-                    growth: Vec4::ZERO,
+                    growth: match clumps {
+                        Some(clumps) => Vec4::new(0.0, 0.0, clumps.side, clumps.nearest),
+                        None => Vec4::Z,
+                    },
                 },
             };
             commands.entity(entity).with_children(|parent| {
@@ -749,6 +846,7 @@ fn update_grass_uniforms(
         primitive.uniform.world_from_cell = transform.to_matrix();
         primitive.uniform.model = primitive.model;
         primitive.uniform.growth.x = (primitive.uniform.growth.x + growth).min(1.0);
+        primitive.uniform.growth.y = f32::from(fade.steep);
         if let Some(tuning) = &tuning {
             let [light, surface, color, specular] = tuning.effective.as_uniforms();
             primitive.uniform.tuning_light = light;
@@ -1311,7 +1409,7 @@ pub(crate) fn spawn_grass_primitive_for_binding_test(
                 tuning_surface: crate::grass_tuning::GrassTuning::default().as_uniforms()[1],
                 tuning_color: crate::grass_tuning::GrassTuning::default().as_uniforms()[2],
                 tuning_specular: crate::grass_tuning::GrassTuning::default().as_uniforms()[3],
-                growth: Vec4::X,
+                growth: Vec4::new(1.0, 0.0, 1.0, 0.0),
             },
         })
         .id()
@@ -1605,9 +1703,10 @@ fn grass_in_frustum(data: &GrassPrimitive, clip_from_world: Mat4) -> bool {
     if !reach.is_finite() {
         return true;
     }
-    let low = Vec3::new(-reach, data.uniform.height_wind.x - reach, -4096.0 - reach);
+    let side = data.side();
+    let low = Vec3::new(-reach, data.uniform.height_wind.x - reach, -side - reach);
     let high = Vec3::new(
-        4096.0 + reach,
+        side + reach,
         data.uniform.height_wind.x + data.uniform.height_wind.y + reach,
         reach,
     );
@@ -1658,6 +1757,13 @@ fn clear_queued_grass(
 
 type DrawGrass = (SetItemPipeline, DrawGrassInstances);
 
+impl GrassPrimitive {
+    /// Units per side of the square that the tufts stand in.
+    fn side(&self) -> f32 {
+        self.uniform.growth.z.max(1.0) * 4096.0
+    }
+}
+
 /// Conservative cell-distance bound; the shader applies per-instance distance thinning.
 fn visible_instance_count(data: &GrassPrimitive, eye_world: Vec3) -> usize {
     if data.uniform.fade.w != 0.0 {
@@ -1672,9 +1778,13 @@ fn visible_instance_count(data: &GrassPrimitive, eye_world: Vec3) -> usize {
         &data.instances,
         data.slot_count,
         eye,
-        data.uniform.fade.x,
-        data.uniform.fade.y,
-        true,
+        data.side(),
+        &GrassFade {
+            enabled: true,
+            start: data.uniform.fade.x,
+            end: data.uniform.fade.y,
+            steep: data.uniform.growth.y != 0.0,
+        },
     )
 }
 
@@ -1841,6 +1951,7 @@ mod tests {
                 enabled: true,
                 start: 1000.0,
                 end: 2000.0,
+                steep: false,
             })
             .insert_resource(GrassModels::default())
             .insert_resource(GrassRenderMetrics::default())
@@ -1901,6 +2012,7 @@ mod tests {
                 enabled: true,
                 start: 1000.0,
                 end: 2000.0,
+                steep: false,
             })
             .insert_resource(GrassModels::default())
             .insert_resource(GrassRenderMetrics::default())
@@ -2048,6 +2160,7 @@ mod tests {
             enabled: false,
             start: 1000.0,
             end: 2000.0,
+            steep: false,
         })
         .init_resource::<GrassModels>()
         .init_resource::<GrassRenderMetrics>()
@@ -2205,6 +2318,7 @@ mod tests {
             enabled: false,
             start: 1000.0,
             end: 2000.0,
+            steep: false,
         })
         .init_resource::<GrassModels>()
         .init_resource::<GrassRenderMetrics>()
@@ -2248,6 +2362,7 @@ mod tests {
                 enabled: false,
                 start: 1000.0,
                 end: 2000.0,
+                steep: false,
             });
             if camera_phase_first {
                 app.add_systems(
@@ -2311,6 +2426,7 @@ mod tests {
             enabled: false,
             start: 1000.0,
             end: 2000.0,
+            steep: false,
         })
         .init_resource::<GrassModels>()
         .init_resource::<GrassRenderMetrics>()
@@ -2819,6 +2935,7 @@ mod tests {
                 enabled: true,
                 start: 1000.0,
                 end: 2000.0,
+                steep: false,
             })
             .add_plugins(GrassRenderPlugin)
             .add_systems(PostUpdate, admit_batch.in_set(GrassStreaming));
@@ -3258,7 +3375,7 @@ mod tests {
                 tuning_surface: crate::grass_tuning::GrassTuning::default().as_uniforms()[1],
                 tuning_color: crate::grass_tuning::GrassTuning::default().as_uniforms()[2],
                 tuning_specular: crate::grass_tuning::GrassTuning::default().as_uniforms()[3],
-                growth: Vec4::X,
+                growth: Vec4::new(1.0, 0.0, 1.0, 0.0),
             },
         }
     }
@@ -3311,6 +3428,7 @@ mod tests {
                 enabled: true,
                 start: 1000.0,
                 end: 2000.0,
+                steep: false,
             })
             .init_resource::<GrassModels>()
             .init_resource::<GrassRenderMetrics>()
@@ -3552,6 +3670,7 @@ mod tests {
                 enabled: true,
                 start: 1000.0,
                 end: 2000.0,
+                steep: false,
             })
             .init_resource::<GrassModels>()
             .init_resource::<GrassRenderMetrics>()
@@ -3638,6 +3757,7 @@ mod tests {
             enabled: true,
             start: 1000.0,
             end: 2000.0,
+            steep: false,
         })
         .insert_resource(GrassModels(HashMap::from([(failed_path.clone(), failed)])))
         .insert_resource(metrics)

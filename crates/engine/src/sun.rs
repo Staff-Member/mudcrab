@@ -371,16 +371,26 @@ pub(crate) fn sun_shadow_cascades_for(
     let nominal = config.sun_shadow_distance_limit.unwrap_or(grid_distance);
     let range = grid_distance.min(nominal);
     let scaled_range = range * distance_scale;
+    let mut bounds = retail_cascade_bounds(
+        cascades.clamp(1, MAX_SUN_SHADOW_CASCADES),
+        config.sun_first_slice_distance,
+        nominal * distance_scale,
+        scaled_range,
+        // A Mudcrab-only cap, to keep the bounds increasing: the split needs the near
+        // distance below the range, and `fNearDistance` accepts up to 1000.
+        config.near_distance.min(scaled_range * 0.5),
+    );
+    // Beyond Skyrim's own range lies one more cascade. The near ones keep their bounds, and with
+    // them their sharpness.
+    let far = config.far_view().sun_shadow_radius as f32
+        * crate::world::components::CELL_SIZE
+        * distance_scale;
+    if far > scaled_range && config.stream_radius() >= 0 && !config.is_acceptance_picture() {
+        bounds.truncate(MAX_SUN_SHADOW_CASCADES - 1);
+        bounds.push(far);
+    }
     CascadeShadowConfig {
-        bounds: retail_cascade_bounds(
-            cascades.clamp(1, MAX_SUN_SHADOW_CASCADES),
-            config.sun_first_slice_distance,
-            nominal * distance_scale,
-            scaled_range,
-            // A Mudcrab-only cap, to keep the bounds increasing: the split needs the near
-            // distance below the range, and `fNearDistance` accepts up to 1000.
-            config.near_distance.min(scaled_range * 0.5),
-        ),
+        bounds,
         // The overlap stays at Bevy's default. Retail's `fSplitOverlap=100` is in units; its
         // fraction for this layout is not derived yet (#949 audit row 8).
         overlap_proportion: CascadeShadowConfigBuilder::default().overlap_proportion,
@@ -960,6 +970,33 @@ mod tests {
         let mut clock = GameClock::from_config(&config);
         clock.advance(1234.0);
         assert_eq!(clock.hour, 9.25);
+    }
+
+    /// The cascades without the far one, which the tests of Skyrim's own split are about.
+    fn sun_shadow_cascades(config: &EngineConfig) -> CascadeShadowConfig {
+        super::sun_shadow_cascades(&EngineConfig {
+            far_view: crate::config::FarView::SKYRIM,
+            ..config.clone()
+        })
+    }
+
+    #[test]
+    fn far_shadows_get_a_cascade_of_their_own_and_leave_the_near_ones_alone() {
+        let near = sun_shadow_cascades(&EngineConfig::default()).bounds;
+        let mut config = EngineConfig::default();
+        let with_far = |config: &EngineConfig| super::sun_shadow_cascades(config).bounds;
+        config.far_view.sun_shadow_radius = 8;
+        assert_eq!(with_far(&config), [near[0], near[1], 32_768.0]);
+        let cascades = config.sun_shadow_cascades;
+        let half = sun_shadow_cascades_for(&config, cascades, 0.5).bounds;
+        assert_eq!(half.last(), Some(&16_384.0));
+        config.far_view.sun_shadow_radius = 1;
+        assert_eq!(with_far(&config), near, "nearer than Skyrim's own range");
+        config.far_view.sun_shadow_radius = 8;
+        config.sun_shadow_cascades = 4;
+        let full = with_far(&config);
+        assert_eq!(full.len(), MAX_SUN_SHADOW_CASCADES);
+        assert!(full.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     /// A configuration whose sun shadow range is the drawn grid, with no `fShadowDistance` cap.

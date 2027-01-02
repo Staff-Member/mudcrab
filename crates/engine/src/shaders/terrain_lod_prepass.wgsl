@@ -1,4 +1,4 @@
-#import engine::terrain_blend::{LodOverlap, TerrainLodSettings, lod_clip_z_bias, lod_land_drop, lod_overlap_cell}
+#import engine::terrain_blend::{ARRIVING_LAND_DEPTH_SCALE, LodOverlap, TerrainLodSettings, lod_clip_z_bias, lod_land_drop, lod_overlap_cell}
 
 #import bevy_pbr::{
     mesh_bindings::mesh,
@@ -26,6 +26,18 @@ fn over_undrawn_land(creation_xy: vec2<f32>) -> bool {
     return false;
 }
 
+// Whether the point lies in a cell whose real ground blends in.
+fn in_arriving_cell(creation_xy: vec2<f32>) -> bool {
+    let rect = lod_overlap.arriving_rect;
+    let delta = abs(creation_xy - rect.xy);
+    if delta.x > rect.z + 15.0 || delta.y > rect.w + 15.0 {
+        return false;
+    }
+    let column = u32(lod_overlap_cell(creation_xy.x, rect.x, rect.z, 0.0));
+    let row = u32(lod_overlap_cell(creation_xy.y, rect.y, rect.w, 0.0));
+    return ((lod_overlap.arriving[row / 4u][row % 4u] >> column) & 1u) != 0u;
+}
+
 @vertex
 fn vertex(in: Vertex) -> VertexOutput {
     var out: VertexOutput;
@@ -48,6 +60,9 @@ fn vertex(in: Vertex) -> VertexOutput {
     clip.z = min(clip.z, 1.0);
 #else
     clip.z = lod_clip_z_bias(clip.z, clip.w);
+    if in_arriving_cell(creation_xy) {
+        clip.z *= ARRIVING_LAND_DEPTH_SCALE;
+    }
 #endif
     out.position = clip;
 

@@ -273,7 +273,11 @@ fn parts(
 }
 
 /// Doors that have their model and do not hang yet.
-type Unhung = (Without<SwingDoor>, Without<PendingAssetProfile>);
+type Unhung = (
+    Without<SwingDoor>,
+    Without<PendingAssetProfile>,
+    Without<crate::world::components::ForLooks>,
+);
 
 /// Hangs the doors whose model has come.
 #[expect(

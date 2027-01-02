@@ -233,7 +233,7 @@ chunks. A pack without the table has no object LOD and the engine does nothing f
 object path (`streaming/lod_objects.rs`) works as follows.
 
 - **Rule (RF-LOD-004, RF-LOD-005, RF-LOD-006).** A block is dropped when its box distance is at or beyond
-  `fBlockMaximumDistance`, checked at every visited block and never scaled. Otherwise a level-16
+  `fBlockMaximumDistance`, checked at every visited block and never scaled by `NAMA`. Otherwise a level-16
   block splits under `fBlockLevel1Distance` x sqrt(NAMA) and a level-8 block under
   `fBlockLevel0Distance` x sqrt(NAMA), or whenever its closed cell-edge rectangle overlaps
   `[camera_cell - floor(uLargeRefLODGridSize / 2), + uLargeRefLODGridSize]` on both axes
@@ -271,7 +271,8 @@ object path (`streaming/lod_objects.rs`) works as follows.
 - **Shared atlas.** When the worldspace has a row in `lod_object_atlases`, its chunks reference one
   KTX2 file (`lod/<world>/objects_atlas.opensky-srgb.ktx2`). The engine hash-checks it like a chunk, loads it
   once and keeps the handle, so every chunk shares the image. A chunk that embeds its atlas (an
-  earlier pack) loads as before.
+  earlier pack) loads as before. The retail atlases have their full size only; the converter adds
+  four smaller ones, because fine lines on distant buildings shimmer without them.
 - **Normal atlas material.** Compiler 6 preserves the BTO vertex basis and lists the optional linear
   atlas and its hash in `lod-manifest.json`. After the normal image loads, the object material uses
   signed RGB with blue as Z and transforms the result through the vertex basis for diffuse lighting.
@@ -305,6 +306,83 @@ object path (`streaming/lod_objects.rs`) works as follows.
 - **Doors.** The verified rows are kept while the worldspace is unchanged, so an interior visit
   drops the roots but does not read or hash the rows again.
 - **Not yet.** Fade and scene-name validation of object chunk GLBs remain unimplemented.
+
+### Roads beyond the loaded cells
+
+The game's data marks no road piece as having a distant version, so side roads used to end at the
+loaded cells. `streaming/far_roads.rs` builds them while the game runs; the pack needs no conversion.
+
+- One background query finds every placement whose model lies in `landscape\roads\`.
+- Each road model is loaded once, hidden, through the normal model path with its texture swaps. The
+  far meshes borrow its materials, so road mods and the snow variant look the same near and far.
+- The pieces of a cell are merged into one mesh per surface on a worker thread, up to 16 cells
+  from the camera. Points that the tier-4 land would cover are raised to 8 units above it.
+- The meshes cast no shadow and carry `LodObjectCell`, so the hand-over above hides them 1,200 ms
+  after the cell's own models are ready and shows them again when the cell unloads.
+
+Mudcrab adds this; retail draws nothing there.
+
+### Real ground and grass beyond the loaded cells
+
+`streaming/far_ground.rs` draws the game's real ground out to `--detailed-ground-radius` cells (4),
+and grass grows on it out to `--distant-grass-radius` cells (4), with fewer but wider tufts the further
+out it stands. `grass/clumps.rs` carries the same tufts on over distant land out to
+`--grass-clump-radius` cells (12), in blocks of 4 by 4 cells. 0 puts any of them back to Skyrim's own distance.
+Grass needs real ground, so it never reaches further than `--detailed-ground-radius`, and clumps only
+follow on grass beyond Skyrim's own distance: with either of the first two at 0 there are no clumps. Where near ground arrives below distant land, the
+distant land steps back in depth, so the near ground fills in instead of switching on. Cells that the camera
+leaves behind keep the distant land lowered while their own ground still stands.
+
+### Real trees, plants and mountains further out
+
+Skyrim draws plants only in the loaded cells and shows trees beyond as flat pictures.
+`streaming/far_flora.rs` places the real models, trees out to `--distant-tree-radius` cells (8), the rest out to
+`--distant-flora-radius` (4). It also places the objects that have neither a distant model nor a place
+among the large references, such as the rocks of a camp, banners and rubble, out to
+`--distant-detail-radius` (6), when they are 280 units or more across. The picture of
+a tree leaves by itself when the tree with its FormID stands. `--full-detail-radius` (8) widens the grid
+of `uLargeRefLODGridSize`, so rocks, houses and other big objects keep their real models that many cells
+out. Peaks, cliffs and ridges keep theirs out to `--mountain-radius` cells (30), or as far as the finest
+distant object files reach: their rough copies are pieces of their own there, and
+`streaming/far_mountains.rs` hides a piece once the real models of its cell stand. 0 puts each back to
+Skyrim's own distance.
+
+### Sun shadows further out
+
+Skyrim ends its sun shadows at `fShadowDistance`, 10,000 units on Ultra. One more cascade reaches from
+there to `--sun-shadow-radius` cells (8). The near cascades keep their bounds and their sharpness, and the
+fade moves to the new end. Distant land and objects are shaded, and distant objects and trees cast
+shadows (`streaming/far_shadows.rs`); distant land does not cast. 0 puts Skyrim's own distance back.
+
+### The real Whiterun from outside
+
+Skyrim shows 22 rough stand-ins for the houses of Whiterun, because the city is a world of its own.
+Both worlds use the same coordinates. `world/database/city.rs` therefore takes the stand-ins out of an
+outside cell when it is read and adds the city's own objects, except those that the outside already
+has. The large references of these cells change in the same way, so the real houses show as far out as
+the stand-ins did. They are for looks only: nobody lives there, no door opens, and the gate keeps its
+loading screen. `--no-real-cities` brings the stand-ins back. Object LOD further out is unchanged.
+Squares under one stand-in change together, since the castle reaches over two. Terraces do not count.
+Only Whiterun is listed; another city needs its two worlds compared first.
+
+### Objects and trees further out
+
+`--distant-object-scale` (2) multiplies the object LOD distances and `fTreeLoadDistance` after the
+game's INI files are read, up to the end of the distant land. The distances named for
+object LOD above are the ones before this step. 1 is Skyrim's own. Terrain keeps its
+distances.
+
+### Blending near objects in
+
+A cell's placed objects and the promoted large references do not switch on. `fade_in.rs` holds each
+mesh back until its model and textures are loaded and the render world confirms that its material is
+drawn, then fills it in over 0.4 s with Bevy's crossfade pattern. The object LOD of the cell hides
+1.2 s after the cell is loaded, and a tree's billboard starts its own fade only when the full tree is
+solid, so nothing is missing between the two. Behind the loading screen objects appear at once. A
+mesh that is out of sight when it is ready does not fade. This is a Mudcrab addition: retail blends
+only trees.
+Such an object, and near water, counts as `Arriving` from the moment it is spawned, so its distant
+version stays drawn until it is solid.
 
 ### Tree LOD at run time
 
