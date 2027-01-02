@@ -42,7 +42,7 @@ pub(super) fn reach(
     let base = actor.base_form_id;
     let name = things.person_name(base);
     if holders.wary.contains(&id.0) {
-        let words = format!("{name}{}", things.word("sNoPickPocketAgain"));
+        let words = format!("{name} {}", things.word("sNoPickPocketAgain").trim());
         notices.write(ObjectiveNotice::words(words));
         return;
     }
