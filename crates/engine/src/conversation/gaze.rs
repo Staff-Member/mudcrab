@@ -1,7 +1,11 @@
 //! The view turns to whoever speaks with the player, also when they speak first from the side.
 
 use super::Conversation;
-use crate::{actor_head::HEAD_BONE, physics::LookIntent, world::components::StreamingCamera};
+use crate::{
+    actor_head::HEAD_BONE,
+    physics::{LookIntent, PlayerBody},
+    world::components::StreamingCamera,
+};
 use bevy::prelude::*;
 
 /// Where the face of a person without a head bone is, in game units above the feet.
@@ -30,6 +34,7 @@ pub(super) fn follow(
     conversation: Res<Conversation>,
     look: Option<ResMut<LookIntent>>,
     cameras: Query<&GlobalTransform, With<StreamingCamera>>,
+    mut bodies: Query<&mut Transform, With<PlayerBody>>,
     places: Query<&GlobalTransform>,
     (children, names): (Query<&Children>, Query<&Name>),
     mut known: Local<Option<(Entity, Entity)>>,
@@ -61,6 +66,10 @@ pub(super) fn follow(
         return;
     };
     (look.yaw, look.pitch) = turned((look.yaw, look.pitch), aim, time.delta_secs());
+    // The keys turn the body, and they are not the player's while somebody speaks.
+    for mut body in &mut bodies {
+        body.rotation = Quat::from_rotation_y(look.yaw);
+    }
 }
 
 #[cfg(test)]

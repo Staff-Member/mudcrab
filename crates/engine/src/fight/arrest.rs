@@ -331,6 +331,9 @@ pub(super) fn lead(
             // Until it works nobody has escaped.
             warn_once!("the player cannot be led away yet: {error}");
             world.resource_mut::<Led>().0 = Some(place);
+        } else {
+            // The talk tilted the view to the speaker.
+            crate::physics::LookIntent::raise(world, 0.0);
         }
     });
 }

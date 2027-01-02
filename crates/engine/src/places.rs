@@ -10,6 +10,7 @@ use crate::{
     papyrus_plugin::switched,
     physics::PlayerBody,
     saving::AppSavingExt,
+    startup_cover::startup_uncovered,
     streaming::{ActiveSpace, RenderOrigin},
     things::{Things, decode},
 };
@@ -144,7 +145,12 @@ impl Plugin for PlacesPlugin {
                 Update,
                 (
                     receive.run_if(resource_exists::<Reading>),
-                    look.run_if(resource_exists::<Places>.and_then(on_timer(LOOK))),
+                    // Before that it is not known in which space the player is.
+                    look.run_if(
+                        resource_exists::<Places>
+                            .and_then(startup_uncovered)
+                            .and_then(on_timer(LOOK)),
+                    ),
                 ),
             );
     }

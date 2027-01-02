@@ -1921,7 +1921,12 @@ impl PapyrusHost {
                 if *form_id == 0 {
                     return Ok(Value::Nil);
                 }
-                match self.forms.record_type(*form_id) {
+                // The player is placed by the engine, so no file of the game has a record of them.
+                let record = match *form_id {
+                    PLAYER_REFERENCE => Some("ACHR".to_owned()),
+                    form_id => self.forms.record_type(form_id),
+                };
+                match record {
                     Some(record) => {
                         let proxy: Function = self.runtime.get("proxy")?;
                         proxy.call((self.runtime.clone(), *form_id, class_for_record(&record)))?
@@ -5432,6 +5437,28 @@ return Script
         assert_eq!(report.attached.len(), 1, "one script, merged: {report:?}");
         let object = host.object(REFERENCE).unwrap();
         assert_eq!(object.get::<i64>("::unlockStage_var").unwrap(), 7);
+    }
+
+    #[test]
+    fn a_property_can_be_the_player_who_has_no_record() {
+        let dir = fixture_dir();
+        let mut forms = base_forms();
+        let player = PropertyValue::Object {
+            form_id: PLAYER_REFERENCE,
+            alias: None,
+        };
+        attach(
+            &mut forms,
+            REFERENCE,
+            "defaultUnlockOnLoad",
+            vec![ScriptProperty::edited("myQuest", player)],
+        );
+        let mut host = host_with(dir.path(), forms, true);
+        host.attach_reference(REFERENCE);
+        let object = host.object(REFERENCE).unwrap();
+        let player: Table = object.get("::myQuest_var").unwrap();
+        assert_eq!(form_of(&player).unwrap(), PLAYER_REFERENCE);
+        assert_eq!(warnings(&host), Vec::<String>::new());
     }
 
     // ---- #1052 removed properties, #1095 NULL columns, #1051 alias-bound objects ----------
