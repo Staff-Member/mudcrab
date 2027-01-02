@@ -28,8 +28,8 @@ use crate::{
     messages::{Answer, Question},
     objectives::ObjectiveNotice,
     papyrus_host::{
-        Effect, HostConfig, PLAYER_REFERENCE, PackedForms, PapyrusHost, SLICE_SCRIPTS,
-        SavedScripts, WorldState,
+        Effect, HostConfig, OrdersChanged, PLAYER_REFERENCE, PackedForms, PapyrusHost,
+        SLICE_SCRIPTS, SavedScripts, SceneLine, SceneLineOver, WorldState,
     },
     physics::{CursorCapture, PlayerBody},
     saving::AppSavingExt,
@@ -143,6 +143,9 @@ pub fn install(app: &mut App, host: PapyrusHost) {
         .add_message::<Hear>()
         .add_message::<movements::Move>()
         .add_message::<Question>()
+        .add_message::<OrdersChanged>()
+        .add_message::<SceneLine>()
+        .add_message::<SceneLineOver>()
         .add_message::<Answer>()
         .add_message::<crate::conditions::StoryDispatch>()
         .add_message::<crate::conditions::StoryEvent>()
@@ -174,6 +177,7 @@ pub fn install(app: &mut App, host: PapyrusHost) {
                 activate_scripted_reference,
                 movements::answer,
                 tick_scripts,
+                play_scenes,
                 apply_effects,
                 movements::tell,
                 // The next question of a conversation counts what its last line gave.
@@ -227,6 +231,18 @@ fn note_answers(host: NonSend<PapyrusHostResource>, mut answers: MessageReader<A
     for Answer { number, button } in answers.read() {
         host.0.world().answers.insert(*number, *button);
     }
+}
+
+/// Lets the scenes go on.
+fn play_scenes(
+    host: NonSend<PapyrusHostResource>,
+    time: Res<Time>,
+    mut over: MessageReader<SceneLineOver>,
+) {
+    for SceneLineOver { scene, action } in over.read() {
+        host.0.world().line_is_over(*scene, *action);
+    }
+    host.0.play_scenes(time.delta_secs());
 }
 
 /// Tells the scripts which perks the player has.
@@ -492,6 +508,12 @@ fn apply_effects(
                 target: "papyrus",
                 "lock state of {reference:08X} is now {locked}; the engine has no lock system yet"
             ),
+            Effect::OrdersChanged => {
+                commands.write_message(OrdersChanged);
+            }
+            Effect::SceneLine(line) => {
+                commands.write_message(line);
+            }
             Effect::Notice(words) => {
                 commands.write_message(ObjectiveNotice::words(words));
             }

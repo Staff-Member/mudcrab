@@ -55,8 +55,8 @@ use crate::config::EngineConfig;
 use crate::console::{AppConsoleExt, ConsoleCommand};
 use crate::dialogue_memory::DialogueMemory;
 use crate::papyrus_host::{
-    PropertyStatus, PropertyValue, QuestState, ScriptDefaults, ScriptVariable, WorldState,
-    authored_properties,
+    PropertyStatus, PropertyValue, QuestState, SceneLineOver, ScriptDefaults, ScriptVariable,
+    WorldState, authored_properties,
 };
 use crate::physics::{MoveMode, MovementTuning, PlayerBody, body_height_above_feet};
 use crate::quests::{AliasFlags, Candidate, Fill, Gift, Holder, QuestStart, matches_follow};
@@ -3299,9 +3299,9 @@ impl GameState for EngineFacts<'_> {
         self.is_actor(reference).map(|is_actor| is_actor && speaks)
     }
 
-    // The engine plays no scenes yet.
     fn is_scene_playing(&self, scene: FormId) -> Option<bool> {
-        self.is_record(scene.0, "SCEN")?.then_some(false)
+        let plays = (self.scripts).is_some_and(|scripts| scripts.plays_scene(scene.0));
+        self.is_record(scene.0, "SCEN")?.then_some(plays)
     }
 
     fn is_scene_action_complete(&self, scene: FormId, _action: i32) -> Option<bool> {
@@ -4153,6 +4153,11 @@ pub struct Moment {
 }
 
 impl Moment {
+    /// What scenes want people to do at this moment.
+    pub fn scene_orders(&self) -> impl Iterator<Item = (SceneLineOver, u32, u16, &[u32])> {
+        self.scripts.iter().flat_map(WorldState::scene_orders)
+    }
+
     /// The state of the running game.
     pub fn now(world: &mut World) -> Self {
         let clock = world.get_resource::<GameClock>().copied();

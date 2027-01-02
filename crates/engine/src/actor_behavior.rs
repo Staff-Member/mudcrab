@@ -985,6 +985,55 @@ mod tests {
         println!("not run: {:#?}", person.player.skipped);
     }
 
+    #[test]
+    #[ignore = "needs an installed Skyrim"]
+    fn whoever_sneaks_crouches_also_with_fists_up() {
+        AsyncComputeTaskPool::get_or_init(TaskPool::new);
+        let files = Files::open(&detection::find_skyrim_data_dir().unwrap()).unwrap();
+        let folder = "meshes\\actors\\character";
+        let projects = ["male", "female"].map(|sex| format!("{folder}\\default{sex}.hkx"));
+        let kind = Arc::new(Kind::read(&Arc::new(files), &projects[0], &projects).unwrap());
+        let names = &kind.skeleton.bone_names;
+        let middle = names.iter().position(|bone| bone.contains("COM")).unwrap();
+        let middle = Entity::from_raw_u32(middle as u32 + 1).unwrap();
+        let height = |orders: &[&str]| {
+            let bones = 1..=names.len() as u32;
+            let bones = bones.map(Entity::from_raw_u32).collect();
+            let mut person = Behaving::new(kind.clone(), bones, 0.0);
+            let mut heights = Vec::new();
+            for order in [&["", ""], orders].concat() {
+                match order {
+                    "" => {}
+                    "SneakStart" => {
+                        person.set("iIsInSneak", 1.0);
+                        person.set("IsSneaking", 1.0);
+                        person.send(order);
+                    }
+                    _ => person.send(order),
+                }
+                for _ in 0..90 {
+                    person.step(0.0, 1.0 / 60.0);
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                }
+                let placed = person.placed.iter().find(|(bone, _)| *bone == middle);
+                heights.push(placed.unwrap().1.translation);
+            }
+            println!("{orders:?}: {heights:?}");
+            heights
+        };
+        let ways: [&[&str]; 4] = [
+            &["SneakStart"],
+            &["WeapEquip", "SneakStart"],
+            &["SneakStart", "WeapEquip"],
+            &["WeapEquip", "attackStart", "SneakStart"],
+        ];
+        for way in ways {
+            let heights = height(way);
+            let (first, last) = (heights[1], heights[heights.len() - 1]);
+            assert!((first - last).length() > 8.0, "{way:?}");
+        }
+    }
+
     /// What scripts send to each thing, and the word that they wait for.
     const THINGS: [(&str, &[(&str, &str)]); 6] = [
         (
@@ -997,7 +1046,7 @@ mod tests {
         ),
         (
             "dungeons\\imperial\\portculliskit\\portimpgate01.hkx",
-            &[("Open", "done"), ("Close", "done")],
+            &[("Open", "Opening"), ("Close", "Closing")],
         ),
         (
             "dungeons\\nordic\\levers\\pullchain\\norpullchain01.hkx",
@@ -1005,11 +1054,11 @@ mod tests {
         ),
         (
             "traps\\pressureplate\\trapstonepressureplate01.hkx",
-            &[("Down", "done"), ("Up", "done")],
+            &[("Down", "TransDown"), ("Up", "TransUp")],
         ),
         (
             "clutter\\ruins\\pillar\\ruinspuzzlepillar01.hkx",
-            &[("State01", "done"), ("State02", "done")],
+            &[("Trigger01", "Turned01"), ("Trigger02", "Turned02")],
         ),
     ];
 
@@ -1024,6 +1073,7 @@ mod tests {
             let kind = Kind::read(&files, &format!("meshes\\{path}"), &[]);
             let kind = Arc::new(kind.unwrap_or_else(|error| panic!("{path}: {error:#}")));
             println!("{path}: {:?}", kind.rules.graph.events);
+            let events = kind.rules.graph.events.clone();
             let bones = 1..=kind.skeleton.bone_names.len() as u32;
             let bones = bones.map(Entity::from_raw_u32).collect();
             let mut thing = Behaving::new(kind, bones, 0.0);
@@ -1035,20 +1085,21 @@ mod tests {
             for (event, word) in orders {
                 let before = thing.placed.clone();
                 thing.send(event);
-                let mut said = None;
-                for frame in 0..600 {
+                let (mut said, mut moved) = (None, false);
+                let mut all = Vec::new();
+                for frame in 0..400 {
                     thing.step(0.0, 1.0 / 60.0);
                     std::thread::sleep(std::time::Duration::from_millis(1));
-                    if thing.has(word) {
+                    moved |= thing.placed != before;
+                    let sent = thing.sent.iter().map(|id| events[*id as usize].clone());
+                    all.extend(sent.chain(thing.moments.clone()).map(|it| (frame, it)));
+                    if said.is_none() && thing.has(word) {
                         said = Some(frame);
-                        break;
                     }
                 }
-                println!(
-                    "  {event}: {word} after {said:?}, moved {}",
-                    thing.placed != before
-                );
-                if said.is_none() || thing.placed == before {
+                println!("  {event} says {all:?}");
+                println!("  {event}: {word} after {said:?}, moved {moved}");
+                if said.is_none() || !moved {
                     lacks.push(format!("{path}: {event}"));
                 }
             }

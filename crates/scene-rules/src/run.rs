@@ -48,6 +48,12 @@ impl Run {
         self.phase
     }
 
+    /// The places of the actions that are not done yet.
+    pub fn goes_on(&self) -> impl Iterator<Item = usize> + '_ {
+        let open = self.doing.iter().filter(|doing| !doing.is_done);
+        open.map(|doing| doing.action)
+    }
+
     /// Something that somebody did for the scene is done: a line is said, a package is through.
     pub fn done(&mut self, action: usize) {
         for doing in &mut self.doing {

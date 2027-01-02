@@ -10,7 +10,7 @@ use bevy::{
 };
 use color_eyre::eyre::{Result, eyre};
 use game_files::sounds::Output;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 /// Letters of the quest and the topic in the name of a file, and those of a quest that is cut.
 const LETTERS: usize = 25;
@@ -61,23 +61,34 @@ impl Sentence {
 /// STAND-IN(#1321): this engine's own choice; the game has its own for voices.
 const REACH: (f32, f32) = (200.0, 2000.0);
 
-/// Somebody speaks. What was said before stops.
+/// Somebody speaks. What they said before stops.
 #[derive(Message, Debug, Clone)]
 pub struct Says {
+    speaker: u32,
     sentences: Vec<Sentence>,
     at: Option<Vec3>,
 }
 
 impl Says {
     /// `at` is where they stand. Without a place they are heard everywhere.
-    pub fn new(sentences: Vec<Sentence>, at: Option<Vec3>) -> Self {
-        Self { sentences, at }
+    pub fn new(speaker: u32, sentences: Vec<Sentence>, at: Option<Vec3>) -> Self {
+        Self {
+            speaker,
+            sentences,
+            at,
+        }
     }
 }
 
-/// The sentences that are still to come, and the one that is heard.
+/// Somebody has said all their sentences.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spoke(pub u32);
+
+/// The sentences that are still to come, and the one that is heard, for each speaker.
 #[derive(Resource, Default)]
-pub(super) struct Speech {
+pub(super) struct Speech(HashMap<u32, Words>);
+
+struct Words {
     next: VecDeque<String>,
     now: Option<Entity>,
     at: Option<Vec3>,
@@ -94,37 +105,60 @@ pub(super) fn unpack(file: &[u8]) -> Result<Vec<u8>> {
 
 pub(super) fn talk(
     mut commands: Commands,
-    mut says: MessageReader<Says>,
+    (mut says, mut spoke): (MessageReader<Says>, MessageWriter<Spoke>),
     mut speech: ResMut<Speech>,
     mut files: ResMut<Files>,
     library: Res<Library>,
     voices: Query<(), With<Voice>>,
 ) {
-    if let Some(Says { sentences, at }) = says.read().last() {
-        speech.at = *at;
-        if let Some(old) = speech.now.take()
+    for wanted in says.read() {
+        let names = wanted.sentences.iter();
+        let names = names.filter_map(|it| it.file(&library.plugins));
+        let words = Words {
+            next: names.collect(),
+            now: None,
+            at: wanted.at,
+        };
+        let before = speech.0.insert(wanted.speaker, words);
+        if let Some(old) = before.and_then(|before| before.now)
             && voices.contains(old)
         {
             commands.entity(old).despawn();
         }
-        let names = sentences.iter().filter_map(|it| it.file(&library.plugins));
-        speech.next = names.collect();
     }
-    if speech.now.is_some_and(|now| voices.contains(now)) {
-        return;
-    }
-    speech.now = None;
-    let Some(file) = speech.next.front().and_then(|name| files.get(name)) else {
-        return;
-    };
-    let name = speech.next.pop_front();
-    let Some(file) = file else { return };
-    debug!("somebody says {name:?}");
+    speech.0.retain(|speaker, words| {
+        if words.now.is_some_and(|now| voices.contains(now)) {
+            return true;
+        }
+        words.now = None;
+        let Some(name) = words.next.front() else {
+            spoke.write(Spoke(*speaker));
+            return false;
+        };
+        let Some(file) = files.get(name) else {
+            return true;
+        };
+        let name = words.next.pop_front();
+        if let Some(file) = file {
+            debug!("somebody says {name:?}");
+            words.now = Some(utter(&mut commands, &library, file, words.at));
+        }
+        true
+    });
+}
+
+/// Lets a sentence be heard.
+fn utter(
+    commands: &mut Commands,
+    library: &Library,
+    file: Handle<AudioSource>,
+    at: Option<Vec3>,
+) -> Entity {
     let voice = Voice {
         sound: 0,
         source: None,
-        at: speech.at,
-        output: match speech.at {
+        at,
+        output: match at {
             Some(_) => Output {
                 reach: Some(REACH),
                 curve: [100, 50, 20, 5, 0],
@@ -142,7 +176,7 @@ pub(super) fn talk(
     let settings = PlaybackSettings {
         mode: PlaybackMode::Despawn,
         volume: Volume::Linear(0.0),
-        spatial: speech.at.is_some(),
+        spatial: at.is_some(),
         spatial_scale: Some(SpatialScale::new(super::NEAR)),
         ..PlaybackSettings::ONCE
     };
@@ -151,9 +185,9 @@ pub(super) fn talk(
         voice,
         AudioPlayer::new(file),
         settings,
-        super::stand(speech.at),
+        super::stand(at),
     );
-    speech.now = Some(commands.spawn(sound).id());
+    commands.spawn(sound).id()
 }
 
 #[cfg(test)]

@@ -391,6 +391,14 @@ impl<'a> Dialogue<'a> {
         Ok(self.left(self.tell_answer(self.unasked(HELLO)?)?))
     }
 
+    /// The actor says a line of a topic to somebody else.
+    pub fn overheard(&self, topic: u32) -> Result<Step, String> {
+        if self.facts.is_dead(self.speaker) == Some(true) {
+            return Err(format!("{:08X} is dead", self.speaker.0));
+        }
+        Ok(self.left(self.tell_answer(self.answer(topic)?)?))
+    }
+
     /// The player chooses a topic.
     pub fn say(&self, topic: u32) -> Result<Step, String> {
         let step = self.tell_answer(self.answer(topic)?)?;

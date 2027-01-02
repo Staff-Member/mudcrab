@@ -1,8 +1,11 @@
 //! Works out on a thread of its own where everybody should be, and the ways there.
 
 use super::doors::{Door, Doors};
+use super::orders::{Order, orders};
 use super::seats::{Folk, Furniture, Reading, Taken, Use, folk};
+use super::staged::Staged;
 use crate::conditions::{ConditionList, FactSources, Moment, load_lists};
+use crate::papyrus_host::PLAYER_REFERENCE;
 use ai_rules::{
     choice::{Now, Person, choose, packages_of},
     package::{At, Input, Package, Procedure, What},
@@ -11,7 +14,7 @@ use ai_rules::{
 };
 use bevy::log::{debug, warn};
 use color_eyre::eyre::{Result, WrapErr, eyre};
-use condition_rules::{FormId, Scope, Verdict};
+use condition_rules::{FormId, GameState as _, Scope, Verdict};
 use game_files::plugin::{Plugins, Record, fields};
 use std::{
     cell::RefCell,
@@ -104,6 +107,8 @@ pub struct Table {
     pub visitors: HashMap<CellKey, Vec<ReferenceRow>>,
     /// Who has gone to another place since the last list, and where they come out.
     pub arrivals: HashMap<u32, Option<Stand>>,
+    /// Who goes somewhere for a scene.
+    pub staged: Vec<Staged>,
 }
 
 struct Resident {
@@ -144,9 +149,11 @@ pub struct Planner {
     facts: FactSources,
     areas: Areas,
     packages: HashMap<u32, Package>,
-    conditions: PackageConditions,
+    conditions: RefCell<PackageConditions>,
     /// What each kind of person may do, by the base record.
     choices: HashMap<u32, Vec<u32>>,
+    /// What quests want, the most important first.
+    orders: Vec<Order>,
     residents: Vec<Resident>,
     ground: WalkMaps,
     furniture: Furniture,
@@ -327,7 +334,8 @@ impl Planner {
         let (mut lists, mut maps) = (HashMap::new(), HashMap::new());
         let (mut races, mut race_of) = (HashMap::new(), HashMap::new());
         let mut reading = Reading::default();
-        let mut kinds = vec![*b"PACK", *b"NPC_", *b"FLST", *b"NAVM", *b"RACE"];
+        let mut wanted = Vec::new();
+        let mut kinds = vec![*b"PACK", *b"NPC_", *b"FLST", *b"NAVM", *b"RACE", *b"QUST"];
         kinds.extend(Reading::KINDS);
         for (id, record) in plugins.records(&kinds)? {
             if record.kind == *b"NAVM" {
@@ -350,6 +358,7 @@ impl Planner {
                     people.insert(id, person);
                     race_of.insert(id, race(&body, &form));
                 }),
+                b"QUST" => orders(id, fields(&body), &form).map(|orders| wanted.extend(orders)),
                 b"RACE" => folk(&record).map(|folk| {
                     races.insert(id, folk);
                 }),
@@ -361,6 +370,7 @@ impl Planner {
                 warn!("a record about daily routines is not used: {id:08X}: {error:#}");
             }
         }
+        wanted.sort_by_key(|order: &Order| (std::cmp::Reverse(order.priority), order.quest));
         // silent-ok: most lists of other things and no list at all are both empty here.
         let list = |id| lists.get(&id).cloned().unwrap_or_default();
         let choices = people
@@ -426,8 +436,9 @@ impl Planner {
             facts,
             areas,
             packages,
-            conditions: PackageConditions::default(),
+            conditions: RefCell::default(),
             choices,
+            orders: wanted,
             residents,
             ground: WalkMaps::open(maps),
             furniture,
@@ -446,24 +457,39 @@ impl Planner {
         let mut away = Vec::new();
         let mut taken = HashSet::new();
         let minutes = days.max(0.0) as u32 * 1_440 + now.minute;
+        let mut ordered: HashMap<u32, Vec<&Order>> = HashMap::new();
+        for order in &self.orders {
+            let quest = FormId(order.quest);
+            if facts.is_quest_running(quest) == Some(true)
+                && let Some(Some(person)) = facts.alias_reference(quest, order.alias.into())
+            {
+                ordered.entry(person.0).or_default().push(order);
+            }
+        }
+        // A scene comes before all other orders.
+        let mut staged: HashMap<u32, Vec<_>> = HashMap::new();
+        for (over, quest, alias, packages) in moment.scene_orders() {
+            match facts.alias_reference(FormId(quest), alias.into()) {
+                Some(Some(person)) => {
+                    let orders = staged.entry(person.0).or_default();
+                    orders.push((over, quest, packages));
+                }
+                _ => table.staged.push(Staged { over, goes: None }),
+            }
+        }
         for resident in &self.residents {
-            let Some(choices) = self.choices.get(&resident.base) else {
-                continue;
-            };
-            let holds = |id: u32| {
-                let own = match self
-                    .conditions
-                    .get(id, || load_lists(self.facts.records(), id))
-                {
+            let holds = |id: u32, of: Option<u32>| {
+                let mut conditions = self.conditions.borrow_mut();
+                let own = match conditions.get(id, || load_lists(self.facts.records(), id)) {
                     Ok(own) => own,
                     Err(error) => {
                         debug!("{error}");
                         return false;
                     }
                 };
-                let quest = self.packages[&id].owner_quest;
+                let quest = Some(self.packages[&id].owner_quest).filter(|quest| *quest != 0);
                 let scope = Scope {
-                    quest: (quest != 0).then_some(FormId(quest)),
+                    quest: of.or(quest).map(FormId),
                     subject: Some(FormId(resident.id)),
                     target: None,
                     package: Some(FormId(id)),
@@ -471,12 +497,40 @@ impl Planner {
                 // A question without an answer does not send anybody away.
                 own.is_some_and(|list| list.verdict(scope, &facts) == Verdict::True)
             };
-            let Some(package) = choose(choices, &self.packages, now, holds) else {
+            let in_alias = |quest: u32, alias: u32| {
+                let alias = i32::try_from(alias).ok()?; // silent-ok: no alias has such a number.
+                facts.alias_reference(FormId(quest), alias)?
+            };
+            let mut of_scene = None;
+            for (over, quest, packages) in staged.remove(&resident.id).into_iter().flatten() {
+                if of_scene.is_none() {
+                    let holds = |id| holds(id, Some(quest));
+                    let package = choose(packages, &self.packages, now, holds);
+                    let alias = |alias| in_alias(quest, alias).map(|it| it.0);
+                    of_scene = package.and_then(|package| {
+                        self.errand(resident, package, minutes, &mut taken, Some(&alias))
+                    });
+                }
+                let goes = of_scene.as_ref().map(|errand| (resident.id, errand.stand));
+                table.staged.push(Staged { over, goes });
+            }
+            let orders = ordered.get(&resident.id).into_iter().flatten();
+            let mut orders = orders.filter_map(|order| {
+                let quest = order.quest;
+                let holds = |id| holds(id, Some(quest));
+                let package = choose(&order.packages, &self.packages, now, holds)?;
+                let alias = |alias| in_alias(quest, alias).map(|it| it.0);
+                self.errand(resident, package, minutes, &mut taken, Some(&alias))
+            });
+            let errand = of_scene.or_else(|| orders.next()).or_else(|| {
+                let choices = self.choices.get(&resident.base)?;
+                let package = choose(choices, &self.packages, now, |id| holds(id, None))?;
+                self.errand(resident, package, minutes, &mut taken, None)
+            });
+            let Some(errand) = errand else {
                 continue;
             };
-            let Some(errand) = self.errand(resident, package, minutes, &mut taken) else {
-                continue;
-            };
+            let package = errand.package;
             if let Some(before) = self.before.insert(resident.id, errand.stand)
                 && before.cell() != errand.stand.cell()
             {
@@ -495,6 +549,9 @@ impl Planner {
                 table.serving.insert(resident.id);
             }
             table.people.insert(resident.id, errand);
+        }
+        for (over, ..) in staged.into_values().flatten() {
+            table.staged.push(Staged { over, goes: None });
         }
         for fault in facts.take_faults() {
             debug!("daily routines: {fault}");
@@ -526,6 +583,7 @@ impl Planner {
         id: u32,
         minutes: u32,
         taken: &mut HashSet<(u32, u8)>,
+        of_quest: Option<&dyn Fn(u32) -> Option<u32>>,
     ) -> Option<Errand> {
         let package = self.packages.get(&id)?;
         let template = self.packages.get(&package.template);
@@ -538,13 +596,18 @@ impl Planner {
         let procedures = steps.procedures();
         let goal = procedures
             .iter()
-            .find_map(|procedure| self.goal(resident, procedure, input));
+            .find_map(|procedure| self.goal(resident, procedure, input, of_quest));
+        // STAND-IN(#1321): an order without a place that is known, like following somebody, is left
+        // out, and the next one counts.
+        if of_quest.is_some() && goal.is_none() {
+            return None;
+        }
         // silent-ok: a package without a place of its own keeps people where they were placed.
         let (mut stand, radius) = goal.unwrap_or((resident.home, 0.0));
         let runs = package.speed == Some(ai_rules::package::Speed::Run);
         let named = |name: &str| procedures.iter().find(|procedure| procedure.name == name);
         if let Some(patrol) = named("Patrol")
-            && let Some((first, _)) = self.goal(resident, patrol, input)
+            && let Some((first, _)) = self.goal(resident, patrol, input, of_quest)
             && let Some(marker) = self
                 .patrol(first)
                 // Two people on one round do not walk in step.
@@ -695,6 +758,7 @@ impl Planner {
         resident: &Resident,
         procedure: &Procedure,
         input: impl Fn(&u8) -> Option<&'a Input>,
+        of_quest: Option<&dyn Fn(u32) -> Option<u32>>,
     ) -> Option<(Stand, f32)> {
         let records = self.facts.records();
         let reference = |id: u32| {
@@ -709,6 +773,11 @@ impl Planner {
             let link = known(records.link(resident.id, keyword))?;
             reference(link.linked?)
         };
+        // Somebody is where the last list sent them. Nobody knows yet where the player is.
+        let in_alias = |alias: u32| {
+            let id = of_quest?(alias).filter(|id| *id != PLAYER_REFERENCE)?;
+            self.before.get(&id).copied().or_else(|| reference(id))
+        };
         procedure
             .inputs
             .iter()
@@ -719,6 +788,8 @@ impl Planner {
                         At::Reference(id) => reference(id)?,
                         At::Linked(keyword) => linked(keyword)?,
                         At::Cell(cell) => self.middle_of(resident, cell)?,
+                        At::Alias(alias) if of_quest.is_some() => in_alias(alias)?,
+                        At::AliasPlace(_) | At::Other(..) if of_quest.is_some() => return None,
                         _ => resident.home,
                     };
                     Some((at, place.radius as f32))
@@ -726,6 +797,7 @@ impl Planner {
                 Input::Target(target) => match target.what {
                     What::Reference(id) => Some((reference(id)?, 0.0)),
                     What::Linked(keyword) => Some((linked(keyword)?, 0.0)),
+                    What::Alias(alias) => Some((in_alias(alias)?, 0.0)),
                     _ => None,
                 },
                 _ => None,

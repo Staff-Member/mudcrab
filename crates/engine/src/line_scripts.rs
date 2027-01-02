@@ -73,6 +73,34 @@ pub fn stage_functions(quest: u32, data: &[u8]) -> Result<Vec<StageFunction>, St
     }
 }
 
+/// When a function of a scene runs. Phases count from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneMoment {
+    Begins,
+    Ends,
+    PhaseBegins(usize),
+    PhaseEnds(usize),
+}
+
+/// A function that runs in a scene.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneFunction {
+    pub moment: SceneMoment,
+    pub script: String,
+    pub function: String,
+}
+
+/// Read the functions of a scene from its script data.
+pub fn scene_functions(scene: u32, data: &[u8]) -> Result<Vec<SceneFunction>, String> {
+    let mut reader = Reader(data);
+    match reader.scene_functions() {
+        Some(functions) if reader.0.is_empty() => Ok(functions),
+        _ => Err(format!(
+            "the script data of scene {scene:08X} cannot be read; it runs no scripts"
+        )),
+    }
+}
+
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
@@ -162,6 +190,41 @@ impl<'a> Reader<'a> {
         Some(functions)
     }
 
+    fn scene_functions(&mut self) -> Option<Vec<SceneFunction>> {
+        self.skip_scripts()?;
+        let mut functions = Vec::new();
+        if self.0.is_empty() {
+            return Some(functions);
+        }
+        let _format = self.byte()?;
+        let flags = self.byte()?;
+        let _script = self.text()?;
+        for (flag, moment) in [(BEGIN, SceneMoment::Begins), (END, SceneMoment::Ends)] {
+            if flags & flag != 0 {
+                let _unknown = self.byte()?;
+                functions.push(SceneFunction {
+                    moment,
+                    script: self.text()?,
+                    function: self.text()?,
+                });
+            }
+        }
+        for _ in 0..self.short()? {
+            let flags = self.byte()?;
+            let phase = usize::from(self.byte()?);
+            self.take(4)?;
+            functions.push(SceneFunction {
+                moment: match flags & END {
+                    0 => SceneMoment::PhaseBegins(phase),
+                    _ => SceneMoment::PhaseEnds(phase),
+                },
+                script: self.text()?,
+                function: self.text()?,
+            });
+        }
+        Some(functions)
+    }
+
     fn line_script(&mut self, line: u32) -> Option<Option<LineScript>> {
         self.skip_scripts()?;
         if self.0.is_empty() {
@@ -240,6 +303,29 @@ mod tests {
         assert!(stage_functions(1, &data[..data.len() - 1]).is_err());
         assert!(stage_functions(1, &[data, vec![0]].concat()).is_err());
         assert_eq!(stage_functions(1, &[5, 0, 2, 0, 0, 0]), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_scene_has_functions_for_itself_and_its_phases() {
+        let text = |text: &str| [&[text.len() as u8, 0], text.as_bytes()].concat();
+        let mut data = vec![5, 0, 2, 0, 0, 0, 2, END];
+        data.extend(text("SF_1"));
+        data.extend([vec![1], text("SF_1"), text("Fragment_0")].concat());
+        data.extend([2, 0]);
+        for (flags, phase, name) in [(BEGIN, 1, "Fragment_1"), (END, 3, "Fragment_2")] {
+            data.extend([flags, phase, 0, 0, 0, 1]);
+            data.extend([text("SF_1"), text(name)].concat());
+        }
+        let functions = scene_functions(1, &data).unwrap();
+        let moments: Vec<_> = functions.iter().map(|it| it.moment).collect();
+        let wanted = [
+            SceneMoment::Ends,
+            SceneMoment::PhaseBegins(1),
+            SceneMoment::PhaseEnds(3),
+        ];
+        assert_eq!(moments, wanted);
+        assert_eq!(functions[2].function, "Fragment_2");
+        assert!(scene_functions(1, &data[..data.len() - 1]).is_err());
     }
 
     #[test]

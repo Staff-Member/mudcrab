@@ -17,7 +17,9 @@ use crate::conditions::{
     StoryDispatch, StoryEvent, StoryHistory, StoryMember, StorySchedule, actor_value_number,
     is_clock, load_lists, open_records, single,
 };
-use crate::line_scripts::{LineScript, StageFunction, stage_functions};
+use crate::line_scripts::{
+    LineScript, SceneFunction, StageFunction, scene_functions, stage_functions,
+};
 use crate::objectives::{ObjectiveChange, ObjectiveText};
 use crate::papyrus_runtime::{
     self as runtime, DEFAULT_CALL_BUDGET, DEFAULT_FRAME_BUDGET, DEFAULT_MEMORY_LIMIT,
@@ -64,6 +66,8 @@ mod commands;
 mod known;
 mod messages;
 mod saved;
+mod scenes;
+pub use scenes::{OrdersChanged, SceneLine, SceneLineOver};
 
 pub use commands::Room;
 pub use saved::SavedScripts;
@@ -107,6 +111,10 @@ pub enum Effect {
     AddToMap {
         reference: u32,
     },
+    /// People look again at what they have to do.
+    OrdersChanged,
+    /// Somebody speaks in a scene.
+    SceneLine(SceneLine),
     /// Words on the screen for a moment.
     Notice(String),
     /// A window that waits for the player.
@@ -223,6 +231,9 @@ pub struct WorldState {
     /// Who stands in each trigger.
     #[serde(skip)]
     inside: HashMap<u32, BTreeSet<u32>>,
+    /// The scenes that play.
+    #[serde(skip)]
+    scenes: BTreeMap<u32, scenes::Playing>,
     /// How many windows were shown, and the answers that no script has taken yet.
     #[serde(skip)]
     questions: u32,
@@ -566,6 +577,27 @@ pub trait FormSource {
     fn owner(&self, _reference: u32) -> Option<u32> {
         None
     }
+    fn scene(&self, _scene: u32) -> Option<std::sync::Arc<scene_rules::record::Scene>> {
+        None
+    }
+    /// The scenes of a quest.
+    fn scenes_of(&self, _quest: u32) -> Vec<u32> {
+        Vec::new()
+    }
+    /// Whether the conditions at a place of a scene hold.
+    fn scene_holds(
+        &self,
+        _world: &WorldState,
+        _id: u32,
+        _scene: &scene_rules::record::Scene,
+        _place: &scene_rules::record::Place,
+    ) -> bool {
+        false
+    }
+    /// What runs in a scene, and when.
+    fn scene_functions(&self, _scene: u32) -> Vec<SceneFunction> {
+        Vec::new()
+    }
     /// The words of a message, with numbers from a script.
     fn message(
         &self,
@@ -891,6 +923,7 @@ impl PapyrusHost {
         bind_natives(&lua, &runtime_table, &parts)?;
         commands::bind(&lua, &runtime_table, &parts)?;
         messages::bind(&lua, &runtime_table, &parts)?;
+        scenes::bind(&lua, &runtime_table, &parts)?;
         if config.allow_known {
             let natives: Table = runtime_table.get("natives")?;
             let mut answered = HashSet::new();
@@ -1207,6 +1240,7 @@ impl PapyrusHost {
                 self.run_stage(quest, *stage);
             }
         }
+        self.begin_scenes_of(quest);
     }
 
     /// Stop a quest: its shut-down stages run.
@@ -1223,6 +1257,7 @@ impl PapyrusHost {
         state.stages_done.extend(&stages);
         self.world().quests.insert(quest, state);
         self.forget_updates(quest);
+        self.end_scenes_of(quest);
         let outer_stop = self.world().shutting_down.insert(quest);
         // The functions of these stages can wait. Until they are through, they read the aliases.
         let owner = self.runtime.get::<Value>("owner").unwrap_or(Value::Nil); // silent-ok: a table field
@@ -3824,6 +3859,45 @@ impl FormSource for PackedForms {
         self.ask_now(Some(world), |facts| {
             messages::words(facts, message, numbers)
         })
+    }
+
+    fn scene(&self, scene: u32) -> Option<std::sync::Arc<scene_rules::record::Scene>> {
+        self.ask(|facts| scenes::read(facts, scene))
+            .map(std::sync::Arc::new)
+    }
+
+    fn scenes_of(&self, quest: u32) -> Vec<u32> {
+        let found = self.records.of_type_with(*b"SCEN", quest.to_le_bytes());
+        let found = self.read(found.map(Some)).unwrap_or_default(); // silent-ok: a pack without scenes has none for a quest.
+        let is_of_it = |scene: &u32| {
+            // The search only leaves out most of the others.
+            let quest_of = self.ask(|facts| scenes::read(facts, *scene)?.quest);
+            quest_of == Some(quest)
+        };
+        found.into_iter().filter(is_of_it).collect()
+    }
+
+    fn scene_holds(
+        &self,
+        world: &WorldState,
+        id: u32,
+        scene: &scene_rules::record::Scene,
+        place: &scene_rules::record::Place,
+    ) -> bool {
+        self.ask_now(Some(world), |facts| scenes::holds(facts, id, scene, place))
+    }
+
+    fn scene_functions(&self, scene: u32) -> Vec<SceneFunction> {
+        let read = self.ask(|facts| {
+            let data = facts.fields(scene, "SCEN")?.find(b"VMAD")?.to_vec();
+            Some(scene_functions(scene, &data))
+        });
+        read.transpose()
+            .unwrap_or_else(|error| {
+                self.faults.borrow_mut().push(error);
+                None
+            })
+            .unwrap_or_default() // silent-ok: a scene without scripts runs none.
     }
 
     fn has_perk(&self, reference: u32, perk: u32) -> bool {
