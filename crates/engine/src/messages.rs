@@ -104,20 +104,23 @@ impl Plugin for MessagesPlugin {
     }
 }
 
+/// What else can have the input of the player.
+type OtherWindows<'w> = (
+    Option<Res<'w, SettingsMenuState>>,
+    Option<Res<'w, Conversation>>,
+    Option<Res<'w, Bag>>,
+);
+
 fn keys(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     pointer: Pointer,
     mut wanted: MessageReader<Question>,
     mut windows: ResMut<Windows>,
     mut input: PlayerInput,
-    (menu, talks, bag): (
-        Option<Res<SettingsMenuState>>,
-        Option<Res<Conversation>>,
-        Option<Res<Bag>>,
-    ),
+    (menu, talks, bag): OtherWindows,
     mut answers: MessageWriter<Answer>,
 ) {
-    if wanted.len() > 0 {
+    if !wanted.is_empty() {
         windows.open.extend(wanted.read().cloned());
     }
     if windows.closing {

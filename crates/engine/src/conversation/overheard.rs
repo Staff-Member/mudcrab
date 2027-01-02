@@ -88,7 +88,9 @@ pub(super) fn say(
     (mut says, mut scripts): (MessageWriter<Says>, MessageWriter<LineSaid>),
     mut over: MessageWriter<SceneLineOver>,
 ) {
-    let mut all_over = |line: SceneLine| drop(over.write(line.over()));
+    let mut all_over = |line: SceneLine| {
+        over.write(line.over());
+    };
     while let Some(reply) = overheard.worker.reply() {
         let reply = match reply {
             Ok(reply) => reply,
