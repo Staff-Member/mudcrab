@@ -29,6 +29,7 @@ pub(super) fn tell(
     // A thing gets its orders one after the other, in their order.
     waiting.retain_mut(|(wanted, since)| {
         let thing = entities.0.get(&wanted.reference);
+        // silent-ok: it is not there yet, and the order waits.
         if let Some(mut moves) = thing.and_then(|thing| things.get_mut(*thing).ok()) {
             moves.send(&wanted.event);
             return false;

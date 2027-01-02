@@ -366,12 +366,8 @@ fn bind_lists(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<()>
             let form = at.and_then(|at| list.get(at).copied());
             let kind = form.and_then(|form| forms.record_type(form));
             // silent-ok: nothing is there, and then the class does not matter.
-            named(
-                lua,
-                target,
-                form,
-                class_for_record(&kind.unwrap_or_default()),
-            )
+            let kind = kind.unwrap_or_default();
+            named(lua, target, form, class_for_record(&kind))
         },
     )?;
     let forms = parts.forms.clone();
