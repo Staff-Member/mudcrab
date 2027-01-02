@@ -149,13 +149,16 @@ impl Plugin for ParticlesPlugin {
 /// What the things of one model share, for each place that gives off particles.
 type Shared = (Handle<Mesh>, Handle<ParticleMaterial>, Aabb);
 
+/// What each model shows, with the model itself.
+type Looks = HashMap<usize, (Arc<Own>, Vec<Shared>)>;
+
 fn begin(
     // The size of a model is checked first, and particles are no part of it.
     new: Query<(Entity, &Gives), Without<PendingAssetProfile>>,
     server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ParticleMaterial>>,
-    mut looks: Local<HashMap<usize, (Arc<Own>, Vec<Shared>)>>,
+    mut looks: Local<Looks>,
     mut commands: Commands,
 ) {
     for (thing, gives) in &new {

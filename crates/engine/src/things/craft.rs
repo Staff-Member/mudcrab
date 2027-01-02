@@ -216,8 +216,10 @@ mod tests {
 
     #[test]
     fn a_forge_turns_ingots_into_a_dagger() {
-        let mut things = Things::default();
-        things.recipes = vec![recipe(DAGGER, FORGES[0]), recipe(9, IMPROVES[0])];
+        let mut things = Things {
+            recipes: vec![recipe(DAGGER, FORGES[0]), recipe(9, IMPROVES[0])],
+            ..Things::default()
+        };
         let bench = |keyword| Bench {
             name: "Bench".into(),
             keywords: vec![keyword],

@@ -4,14 +4,11 @@
 //! places and falling are not asked about.
 
 use crate::{
-    console::ConsoleState,
-    conversation::Conversation,
     fight::Foe,
     interface::WAIT,
     physics::PlayerInput,
-    settings_ui::SettingsMenuState,
     sun::{GameClock, HourPasses, pass_hours},
-    things::{Bag, GoesToBed, Learns, Things},
+    things::{Above, Bag, GoesToBed, Learns, Things},
 };
 use bevy::{input::InputSystems, prelude::*};
 use inventory_rules::growth::RESTED_HOURS;
@@ -69,13 +66,7 @@ impl Plugin for WaitingPlugin {
 fn wait(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     (time, real): (Res<Time<Virtual>>, Res<Time<Real>>),
-    (console, menu, talks, bag, foe): (
-        Option<Res<ConsoleState>>,
-        Option<Res<SettingsMenuState>>,
-        Option<Res<Conversation>>,
-        Option<Res<Bag>>,
-        Option<Res<Foe>>,
-    ),
+    ((console, menu, talks), bag, foe): (Above, Option<Res<Bag>>, Option<Res<Foe>>),
     (things, clock): (Res<Things>, Res<GameClock>),
     mut learns: MessageWriter<Learns>,
     mut waiting: ResMut<Waiting>,

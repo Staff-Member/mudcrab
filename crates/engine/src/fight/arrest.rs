@@ -90,6 +90,7 @@ type Guards<'w, 's> = Query<
 >;
 
 /// Sends a guard who notices the player, and lets them speak once they are there.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn come(
     mut commands: Commands,
     (time, things, holders): (Res<Time>, Res<Things>, Res<Holders>),
@@ -194,6 +195,7 @@ pub(super) fn come(
 }
 
 /// Does what the scripts of the talk ask for.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn carry_out(
     mut commands: Commands,
     mut orders: MessageReader<Justice>,
