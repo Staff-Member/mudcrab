@@ -47499,7 +47499,7 @@
         },
         {
           "path": "crates/engine/src/streaming.rs",
-          "anchor": "if let Some(weight) = plan.weight {"
+          "anchor": "give_weight(&mut entity, plan.weight)"
         },
         {
           "path": "crates/engine/src/actor_body_weight.rs",
