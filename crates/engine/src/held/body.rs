@@ -30,6 +30,9 @@ use bevy::{
     app::Propagate, prelude::*, transform::TransformSystems, world_serialization::WorldAssetRoot,
 };
 
+/// `WindhelmPitFan3`, a Nord without a beard, scars or war paint.
+const FACE: u32 = 0x5_58F1;
+
 /// The body of the player.
 #[derive(Component)]
 pub struct OwnBody;
@@ -115,7 +118,14 @@ fn dress(
     if !plan.parts.is_empty() {
         body.insert(plan.parts);
     }
-    if let Some(head) = plan.head {
+    // STAND-IN(#1321): the game has no ready face for the player, who makes one at the start. Until
+    // that can be done here, this is the face of somebody of the same race with the same skin.
+    let face = catalog.get(FACE).and_then(|model| {
+        let face = catalog.spawn_plan(model).ok()?; // silent-ok: then the player keeps the own one.
+        let is_alike = (face.actor.race_id, face.actor.sex) == (plan.actor.race_id, plan.actor.sex);
+        face.head.filter(|_| is_alike)
+    });
+    if let Some(head) = face.or(plan.head) {
         body.insert(head);
     }
     give_weight(&mut body, plan.weight);
