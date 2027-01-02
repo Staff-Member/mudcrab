@@ -1,0 +1,19 @@
+[package]
+name = "ui-movie"
+description = "Reads the movies of the game's interface: shapes, pictures, text and timelines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Keep this crate free of Bevy, so that it builds quickly and can be tested without the game.
+[dependencies]
+flate2 = "1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+swf = "0.4.0"
+
+[dev-dependencies]
+game-files = { path = "../game-files" }
+
+[lints]
+workspace = true

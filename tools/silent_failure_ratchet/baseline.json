@@ -7,6 +7,7 @@
     "dummy-content": 3,
     "engine": 184,
     "game-files": 10,
+    "inventory-rules": 7,
     "launcher": 4,
     "mo2": 2,
     "retail-rules": 0,
@@ -14,5 +15,5 @@
     "world-data": 6,
     "world-tables": 3
   },
-  "revision": 7
+  "revision": 8
 }

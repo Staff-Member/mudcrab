@@ -119,6 +119,7 @@
         "open_file_limit",
         "fingerprint",
         "extensions",
+        "interface",
         "swap_bridge"
       ],
       "paths": [
@@ -129,6 +130,7 @@
         "crates/engine/src/open_file_limit.rs",
         "crates/engine/src/fingerprint.rs",
         "crates/engine/src/extensions.rs",
+        "crates/engine/src/interface.rs",
         "crates/engine/src/swap_bridge.rs"
       ],
       "api": [],
@@ -299,8 +301,37 @@
       "modules": ["conversation", "dialogue", "dialogue_memory"],
       "paths": [
         "crates/engine/src/conversation.rs",
+        "crates/engine/src/conversation/screen.rs",
         "crates/engine/src/dialogue.rs",
         "crates/engine/src/dialogue_memory.rs"
+      ],
+      "api": [],
+      "enforce_api": false,
+      "allowed_deps": ["*"]
+    },
+    "saving": {
+      "layer": 2,
+      "owner": "saving",
+      "modules": ["saving"],
+      "paths": [
+        "crates/engine/src/saving.rs",
+        "crates/engine/src/saving/tests.rs"
+      ],
+      "api": [],
+      "enforce_api": false,
+      "allowed_deps": ["*"]
+    },
+    "things": {
+      "layer": 2,
+      "owner": "things",
+      "modules": ["things"],
+      "paths": [
+        "crates/engine/src/things.rs",
+        "crates/engine/src/things/bag.rs",
+        "crates/engine/src/things/bag/screen.rs",
+        "crates/engine/src/things/bag/shelves.rs",
+        "crates/engine/src/things/pages.rs",
+        "crates/engine/src/things/tests.rs"
       ],
       "api": [],
       "enforce_api": false,
@@ -483,7 +514,8 @@
       "owner": "engine",
       "modules": ["hud", "coordinates"],
       "paths": [
-        "crates/engine/src/hud.rs"
+        "crates/engine/src/hud.rs",
+        "crates/engine/src/hud/notices.rs"
       ],
       "api": [],
       "enforce_api": false,

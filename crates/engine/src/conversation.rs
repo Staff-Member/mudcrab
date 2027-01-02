@@ -4,9 +4,11 @@
 //! state at the moment of the question, and the game goes on meanwhile. The lines are shown as text
 //! and not spoken. See `docs/specs/engine/dialogue.md`.
 
+mod screen;
+
 use std::path::PathBuf;
 
-use bevy::input::InputSystems;
+use bevy::input::{InputSystems, mouse::MouseWheel};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 use condition_rules::FormId as Form;
@@ -20,8 +22,10 @@ use crate::dialogue_memory::DialogueMemory;
 use crate::door_crossing::{
     DOOR_BLOCKER_SLACK, DOOR_REACH, DoorCrossing, no_door_crossing, ray_hits_door,
 };
+use crate::interface::MoviesAreHere;
 use crate::line_scripts::LineSaid;
 use crate::physics::{PlayerBody, PlayerInput};
+use crate::saving::AppSavingExt;
 use crate::settings_ui::SettingsMenuState;
 use crate::world::components::{ExpectedModelBounds, FormId, StreamingCamera};
 
@@ -29,16 +33,9 @@ use crate::world::components::{ExpectedModelBounds, FormId, StreamingCamera};
 /// 128 high. This engine's own choice, for creatures of another size as well.
 const PERSON_MIN: Vec3 = Vec3::new(-30.0, 0.0, -30.0);
 const PERSON_MAX: Vec3 = Vec3::new(30.0, 135.0, 30.0);
-/// How many topics fit on the screen.
-const SHOWN_CHOICES: usize = 9;
 /// How long the last words of a conversation stay on the screen, because nothing speaks them.
 const LAST_WORDS_SECONDS: f32 = 3.0;
 const SECONDS_PER_LETTER: f32 = 0.05;
-
-const TEXT: Color = Color::srgb(0.9, 0.92, 0.95);
-const TEXT_MUTED: Color = Color::srgb(0.58, 0.63, 0.7);
-const PANEL: Color = Color::srgba(0.03, 0.035, 0.045, 0.82);
-const CHOSEN: Color = Color::srgba(0.28, 0.38, 0.5, 0.6);
 
 /// What the player does in a conversation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,8 +185,6 @@ struct Talk {
     walk_away: Option<u32>,
     /// The place of the marked choice.
     marked: usize,
-    /// The place of the first choice on the screen.
-    first: usize,
 }
 
 /// What an actor says after the player left. The player already has the control back.
@@ -206,18 +201,16 @@ struct Farewell {
 /// The last words of an actor, after the player has the control back.
 #[derive(Debug)]
 struct LastWords {
-    name: Option<String>,
     said: Vec<String>,
     seconds: f32,
 }
 
 impl LastWords {
-    fn new(name: Option<String>, said: Vec<String>) -> Option<Self> {
+    fn new(said: Vec<String>) -> Option<Self> {
         let letters = said.iter().flat_map(|text| text.chars()).count();
         // silent-ok: more letters than that would only stay for long.
         let letters = u16::try_from(letters).unwrap_or(u16::MAX);
         (letters > 0).then(|| Self {
-            name,
             said,
             seconds: LAST_WORDS_SECONDS + SECONDS_PER_LETTER * f32::from(letters),
         })
@@ -279,7 +272,6 @@ impl Conversation {
             spoke: false,
             walk_away: None,
             marked: 0,
-            first: 0,
         });
     }
 
@@ -289,9 +281,6 @@ impl Conversation {
         {
             let last = choices.len().saturating_sub(1);
             talk.marked = talk.marked.saturating_add_signed(change).min(last);
-            // The list only moves when the marked choice would leave the screen.
-            let first = (talk.marked + 1).saturating_sub(SHOWN_CHOICES);
-            talk.first = talk.first.clamp(first, talk.marked);
         }
     }
 
@@ -326,20 +315,25 @@ impl Conversation {
         Some(talk)
     }
 
+    /// Whether the last words of a conversation are still to come. They can run scripts.
+    pub fn says_farewell(&self) -> bool {
+        self.farewell.is_some()
+    }
+
     /// Whether the thread has a farewell with this number to answer.
     fn awaits_farewell(&self, number: u64) -> bool {
         let farewell = self.farewell.as_ref();
         farewell.is_some_and(|farewell| farewell.ask.is_none() && farewell.number == number)
     }
 
-    fn receive_farewell(&mut self, name: Option<String>, step: Step) {
+    fn receive_farewell(&mut self, step: Step) {
         let Some(mut farewell) = self.farewell.take() else {
             return;
         };
         farewell.said.extend(step.said);
         // The words of the next conversation come first on the screen.
         if self.talk.is_none() {
-            self.last_words = LastWords::new(name, farewell.said.clone());
+            self.last_words = LastWords::new(farewell.said.clone());
         }
         if let Some(line) = step.goes_on {
             farewell.ask = Some(Ask::LeaveOn(line, step.told));
@@ -358,7 +352,7 @@ impl Conversation {
             if self.talk.take().is_some() {
                 self.closing = true;
             }
-            self.last_words = LastWords::new(name, step.said);
+            self.last_words = LastWords::new(step.said);
         } else if let Some(talk) = &mut self.talk {
             talk.name = name;
             talk.said = step.said;
@@ -372,7 +366,6 @@ impl Conversation {
                 .map(|line| (talk.speaker, Ask::GoOn(line, told)));
             talk.walk_away = step.walk_away;
             talk.marked = 0;
-            talk.first = 0;
         }
     }
 }
@@ -396,9 +389,14 @@ impl Plugin for ConversationPlugin {
         app.init_resource::<Conversation>()
             .init_resource::<Worker>()
             .init_resource::<DialogueMemory>()
-            .add_message::<CursorMoved>()
+            .add_saved(
+                "conversations",
+                |world| world.resource::<DialogueMemory>().clone(),
+                |world, memory: DialogueMemory| world.insert_resource(memory),
+            )
+            .add_message::<MouseWheel>()
+            .add_message::<screen::RowClicked>()
             .add_message::<LineSaid>()
-            .add_systems(Startup, spawn_panel)
             .add_systems(
                 PreUpdate,
                 conversation_keys
@@ -410,11 +408,14 @@ impl Plugin for ConversationPlugin {
                 (
                     start_conversation.in_set(ConversationStartSet),
                     end_without_speaker,
-                    click_choices,
+                    screen::read_mouse,
+                    screen::choose_clicked,
                     send_question,
                     receive_replies.in_set(ConversationReplySet),
                     fade_last_words,
-                    draw_panel.run_if(resource_changed::<Conversation>),
+                    screen::draw.run_if(
+                        resource_changed::<Conversation>.or_else(resource_added::<MoviesAreHere>),
+                    ),
                 )
                     .chain(),
             );
@@ -466,9 +467,6 @@ type ActorFields = (
     &'static GlobalTransform,
     Option<&'static InheritedVisibility>,
 );
-
-type Panel<'w, 's, This, Other> =
-    Query<'w, 's, (Entity, &'static mut Node), (With<This>, Without<Other>)>;
 
 /// E at a person: the same camera ray as for doors, and nothing solid in between.
 fn start_conversation(
@@ -616,7 +614,7 @@ fn receive_replies(
                 let said = std::mem::take(&mut told.step.scripts).into_iter();
                 scripts.write_batch(said.map(|script| LineSaid::new(speaker, script)));
                 if is_farewell {
-                    conversation.receive_farewell(told.name, told.step);
+                    conversation.receive_farewell(told.step);
                 } else {
                     conversation.receive(told.name, told.step);
                 }
@@ -636,164 +634,6 @@ fn fade_last_words(mut conversation: ResMut<Conversation>, time: Res<Time>) {
     words.seconds -= time.delta_secs();
     if words.seconds <= 0.0 {
         conversation.last_words = None;
-    }
-}
-
-/// The text of the speaker at the bottom.
-#[derive(Component)]
-struct WordsPanel;
-
-/// The list of topics on the right.
-#[derive(Component)]
-struct ChoicesPanel;
-
-/// The place of a topic in the list.
-#[derive(Component, Clone, Copy)]
-struct ChoiceButton(usize);
-
-fn spawn_panel(mut commands: Commands) {
-    let panel = |node: Node| {
-        (
-            Node {
-                position_type: PositionType::Absolute,
-                flex_direction: FlexDirection::Column,
-                display: Display::None,
-                ..node
-            },
-            BackgroundColor(PANEL),
-            GlobalZIndex(20),
-        )
-    };
-    commands.spawn((
-        WordsPanel,
-        panel(Node {
-            left: Val::Percent(20.0),
-            width: Val::Percent(60.0),
-            bottom: Val::Percent(6.0),
-            align_items: AlignItems::Center,
-            padding: UiRect::axes(Val::Px(24.0), Val::Px(14.0)),
-            row_gap: Val::Px(6.0),
-            ..default()
-        }),
-    ));
-    commands.spawn((
-        ChoicesPanel,
-        panel(Node {
-            left: Val::Percent(58.0),
-            width: Val::Percent(34.0),
-            top: Val::Percent(26.0),
-            padding: UiRect::all(Val::Px(10.0)),
-            row_gap: Val::Px(2.0),
-            ..default()
-        }),
-    ));
-}
-
-fn label(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
-    (
-        Text::new(text),
-        TextFont::from_font_size(size),
-        TextColor(color),
-    )
-}
-
-fn draw_panel(
-    mut commands: Commands,
-    conversation: Res<Conversation>,
-    mut words: Panel<WordsPanel, ChoicesPanel>,
-    mut list: Panel<ChoicesPanel, WordsPanel>,
-) {
-    let (Ok((words, mut words_node)), Ok((list, mut list_node))) =
-        (words.single_mut(), list.single_mut())
-    else {
-        return;
-    };
-    let display = |shown: bool| if shown { Display::Flex } else { Display::None };
-    let speech = match (&conversation.talk, &conversation.last_words) {
-        (Some(talk), _) => Some((&talk.name, &talk.said, talk.choices.is_none())),
-        (None, Some(last)) => Some((&last.name, &last.said, false)),
-        (None, None) => None,
-    };
-    let has_words = speech.is_some_and(|(_, said, waits)| waits || !said.is_empty());
-    words_node.display = display(has_words);
-    commands.entity(words).despawn_children();
-    if let Some((name, said, waits)) = speech {
-        commands.entity(words).with_children(|parent| {
-            if let Some(name) = name {
-                parent.spawn(label(name, 16.0, TEXT_MUTED));
-            }
-            let text = if waits { "...".into() } else { said.join(" ") };
-            parent.spawn((
-                label(text, 20.0, TEXT),
-                TextLayout::justify(Justify::Center),
-            ));
-        });
-    }
-
-    let choices = conversation.talk.as_ref().and_then(|talk| {
-        let choices = talk.choices.as_ref()?;
-        Some((choices, talk.first, talk.marked))
-    });
-    list_node.display = display(choices.is_some());
-    commands.entity(list).despawn_children();
-    if let Some((choices, first, marked)) = choices {
-        commands.entity(list).with_children(|parent| {
-            if first > 0 {
-                parent.spawn(label(format!("{first} more above"), 13.0, TEXT_MUTED));
-            }
-            let part = choices.iter().enumerate().skip(first);
-            for (at, (_, prompt)) in part.take(SHOWN_CHOICES) {
-                let color = if at == marked { CHOSEN } else { Color::NONE };
-                parent
-                    .spawn((
-                        Button,
-                        ChoiceButton(at),
-                        Node {
-                            padding: UiRect::axes(Val::Px(12.0), Val::Px(7.0)),
-                            ..default()
-                        },
-                        BackgroundColor(color),
-                    ))
-                    .with_children(|parent| {
-                        parent.spawn(label(prompt, 18.0, TEXT));
-                    });
-            }
-            let below = choices.len().saturating_sub(first + SHOWN_CHOICES);
-            if below > 0 {
-                parent.spawn(label(format!("{below} more below"), 13.0, TEXT_MUTED));
-            }
-            parent.spawn(label("E choose    Tab leave", 13.0, TEXT_MUTED));
-        });
-    }
-}
-
-/// The mouse marks a topic, and a click chooses it. A mouse that rests over the list leaves the mark
-/// to the keys, although the list is new after each change.
-fn click_choices(
-    mut conversation: ResMut<Conversation>,
-    console: Option<Res<ConsoleState>>,
-    menu: Option<Res<SettingsMenuState>>,
-    mut moves: MessageReader<CursorMoved>,
-    buttons: Query<(Ref<Interaction>, &ChoiceButton)>,
-) {
-    let moved = moves.read().count() > 0;
-    if others_have_input(console.as_deref(), menu.as_deref()) {
-        return;
-    }
-    for (interaction, ChoiceButton(at)) in &buttons {
-        let clicks = *interaction == Interaction::Pressed && interaction.is_changed();
-        let hovers = *interaction == Interaction::Hovered && moved;
-        // A change draws the list again, so only a real one may count as a change.
-        let marked = conversation.talk.as_ref().map(|talk| talk.marked);
-        if (hovers || clicks)
-            && marked != Some(*at)
-            && let Some(talk) = &mut conversation.talk
-        {
-            talk.marked = *at;
-        }
-        if clicks {
-            conversation.choose();
-        }
     }
 }
 
@@ -944,12 +784,9 @@ mod tests {
         }
 
         /// The texts on the screen.
-        fn screen(&mut self) -> Vec<String> {
-            let mut texts = self.app.world_mut().query::<&Text>();
-            texts
-                .iter(self.app.world())
-                .map(|text| text.0.clone())
-                .collect()
+        fn screen(&self) -> Vec<String> {
+            let shown = self.conversation().shown().unwrap();
+            [vec![shown.name, shown.words], shown.topics].concat()
         }
     }
 
@@ -1100,13 +937,7 @@ mod tests {
         assert!(game.conversation().talk.is_some());
         // The list stays visible above the console, but a click there is not for it.
         let click = |game: &mut Game| {
-            let world = game.app.world_mut();
-            let mut buttons = world.query::<(&mut Interaction, &ChoiceButton)>();
-            for (mut interaction, ChoiceButton(at)) in buttons.iter_mut(world) {
-                if *at == 1 {
-                    *interaction = Interaction::Pressed;
-                }
-            }
+            game.app.world_mut().write_message(screen::RowClicked(5));
             game.app.update();
             let talk = game.conversation().talk.as_ref();
             talk.map(|talk| (talk.marked, talk.choices.is_some()))
@@ -1183,63 +1014,6 @@ mod tests {
             });
             assert!(talked(&game));
         }
-    }
-
-    #[test]
-    fn a_resting_mouse_leaves_the_mark_to_the_keys() {
-        let mut game = Game::new(3);
-        game.person(100.0);
-        game.press(KeyCode::KeyE);
-        game.choices();
-        let hover = |game: &mut Game, place: usize| {
-            let world = game.app.world_mut();
-            let mut buttons = world.query::<(&mut Interaction, &ChoiceButton)>();
-            for (mut interaction, ChoiceButton(at)) in buttons.iter_mut(world) {
-                if *at == place {
-                    *interaction = Interaction::Hovered;
-                }
-            }
-        };
-        let marked = |game: &Game| game.conversation().talk.as_ref().unwrap().marked;
-        game.press(KeyCode::ArrowDown);
-        // The new button under the mouse gets its state.
-        hover(&mut game, 0);
-        game.app.update();
-        assert_eq!(marked(&game), 1);
-        game.app.world_mut().write_message(CursorMoved {
-            window: Entity::PLACEHOLDER,
-            position: Vec2::ZERO,
-            delta: None,
-        });
-        game.app.update();
-        assert_eq!(marked(&game), 0);
-    }
-
-    #[test]
-    fn a_long_list_moves_with_the_marked_topic() {
-        let mut game = Game::new(12);
-        game.person(100.0);
-        game.press(KeyCode::KeyE);
-        assert_eq!(game.choices().len(), 12);
-        let place = |game: &Game| {
-            let talk = game.conversation().talk.as_ref().unwrap();
-            (talk.first, talk.marked)
-        };
-        for _ in 0..8 {
-            game.press(KeyCode::ArrowDown);
-        }
-        assert_eq!(place(&game), (0, 8));
-        game.press(KeyCode::ArrowDown);
-        assert_eq!(place(&game), (1, 9));
-        let screen = game.screen();
-        assert!(screen.contains(&"1 more above".to_owned()), "{screen:?}");
-        assert!(screen.contains(&"2 more below".to_owned()), "{screen:?}");
-        for _ in 0..5 {
-            game.press(KeyCode::ArrowDown);
-        }
-        assert_eq!(place(&game), (3, 11));
-        game.press(KeyCode::ArrowUp);
-        assert_eq!(place(&game), (3, 10));
     }
 
     #[test]

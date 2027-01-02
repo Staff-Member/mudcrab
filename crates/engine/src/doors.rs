@@ -38,14 +38,15 @@ impl DoorFlags {
 }
 
 /// Where a load door leads, as converted from the source door's `XTEL` subrecord.
-#[derive(Reflect, Debug, Clone, PartialEq)]
+#[derive(Reflect, Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DoorDestination {
     /// The destination door reference (`XTEL` bytes 0..4, after plugin FormID remapping).
     pub destination_ref_id: u32,
     /// `Some(cell_id)` when the destination is an interior cell.
     pub interior_cell_id: Option<u32>,
     /// `Some(worldspace_id)` when the destination is in a worldspace. Exactly one of
-    /// `interior_cell_id` and `worldspace_id` is `Some` for a usable door.
+    /// `interior_cell_id` and `worldspace_id` is `Some` for a usable door. A place of a saved game
+    /// in an interior has both: the worldspace is the one outside.
     pub worldspace_id: Option<u32>,
     /// Arrival position in Creation-engine units (`XTEL` bytes 4..16). This is not the destination
     /// door's own position.

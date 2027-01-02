@@ -1,0 +1,18 @@
+[package]
+name = "ui"
+description = "Shows the movies of the game's interface on the screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bevy = { workspace = true }
+ui-movie = { path = "../ui-movie" }
+
+[dev-dependencies]
+game-files = { path = "../game-files" }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[lints]
+workspace = true

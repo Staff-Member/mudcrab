@@ -27,6 +27,7 @@ use crate::quests::{Fill, QuestStart};
 use crate::world::enable_state::INITIALLY_DISABLED;
 use condition_rules::{FormId, GameState, Scope, Verdict};
 use mlua::{Function, IntoLua, Lua, MultiValue, Table, Value};
+use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -55,6 +56,10 @@ const VMAD_NO_ALIAS: u16 = u16::MAX;
 /// The alias types the engine declares natively, as `__types` spells them in lowercase.
 /// Any other type that derives from `Alias` is a script with its own property values.
 const BASE_ALIAS_TYPES: [&str; 3] = ["alias", "referencealias", "locationalias"];
+
+mod saved;
+
+pub use saved::SavedScripts;
 
 /// `VMAD.Property.Flags` as the converter writes them to `script_properties.status`
 /// (xEdit 053da98 `wbDefinitionsTES5.pas`, the `Flags` enum of a VMAD property: `1 = Edited`,
@@ -101,10 +106,34 @@ pub enum Effect {
         number: i64,
         change: ObjectiveChange,
     },
+    /// A script gave or took things.
+    Items(ItemsMoved),
+}
+
+/// Things that go from one holder to another. `None` is out of the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bevy::prelude::Message)]
+pub struct ItemsMoved {
+    pub from: Option<u32>,
+    pub to: Option<u32>,
+    /// A form, or a reference that lies in the world.
+    pub item: u32,
+    pub count: u32,
+}
+
+impl ItemsMoved {
+    /// From one holder to another.
+    pub fn between(from: Option<u32>, to: Option<u32>, item: u32, count: u32) -> Self {
+        Self {
+            from,
+            to,
+            item,
+            count,
+        }
+    }
 }
 
 /// Per-quest state the stage natives read and write.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestState {
     pub running: bool,
     /// The stage that was set last.
@@ -130,7 +159,8 @@ impl QuestState {
 }
 
 /// Everything the natives read and write. Public so tests can seed and inspect it.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WorldState {
     /// References a script disabled, and references a script enabled although they start disabled.
     pub disabled: HashSet<u32>,
@@ -138,22 +168,29 @@ pub struct WorldState {
     pub locked: HashMap<u32, bool>,
     /// Items that scripts added, per (container reference, item form). They come on top of what the
     /// reference has in a new game.
+    #[serde(with = "crate::saving::pairs")]
     pub items: HashMap<(u32, u32), i64>,
     /// Faction rank per (actor reference, faction form). `None` when a script removed the actor.
     /// An absent entry leaves the membership of the actor record in force.
+    #[serde(with = "crate::saving::pairs")]
     pub factions: HashMap<(u32, u32), Option<i64>>,
     /// The rank between two actor references that a script set, the lower id first.
+    #[serde(with = "crate::saving::pairs")]
     pub relationships: HashMap<(u32, u32), i8>,
     /// The global variables that scripts set. The clock keeps its own.
     pub globals: HashMap<u32, f32>,
     /// The quests that scripts changed. The others are as a new game starts them.
     pub quests: HashMap<u32, QuestState>,
     /// Shutdown fragments can still read aliases after IsRunning becomes false.
+    #[serde(skip)]
     shutting_down: HashSet<u32>,
     /// Those of them whose shutdown fragments wait, for example in `Utility.Wait`.
+    #[serde(skip)]
     waiting_stops: BTreeSet<u32>,
-    /// The triggering payload lives through the shutdown fragments of this quest.
+    /// What started a quest. It lasts until the quest is over, shutdown fragments included.
+    #[serde(with = "saved::events")]
     pub(crate) story_events: HashMap<u32, HashMap<u16, StoryMember>>,
+    #[serde(skip)]
     pending_story: Vec<StoryEvent>,
     story_history: StoryHistory,
     last_location: Option<Option<u32>>,
@@ -162,36 +199,48 @@ pub struct WorldState {
     attached: HashSet<u32>,
     /// The numbers in the variables of attached scripts, by form and lowercase name. There is one
     /// for each script of the form that has the variable.
+    #[serde(skip)]
     variables: HashMap<(u32, String), Vec<f32>>,
     /// Reference bound to each (quest, alias id). `None` when a script cleared the alias.
+    #[serde(with = "crate::saving::pairs")]
     pub aliases: HashMap<(u32, u16), Option<u32>>,
     /// The same for the aliases of locations.
+    #[serde(with = "crate::saving::pairs")]
     locations: HashMap<(u32, u16), Option<u32>>,
     /// What scripts did to the actor values, by actor reference and number of the value.
+    #[serde(with = "crate::saving::pairs")]
     actor_values: HashMap<(u32, i32), ActorValueChange>,
     /// The reaction of a faction to another one that a script set.
+    #[serde(with = "crate::saving::pairs")]
     reactions: HashMap<(u32, u32), u8>,
     /// The objectives that scripts touched, by quest and number.
+    #[serde(with = "crate::saving::pairs")]
     pub objectives: BTreeMap<(u32, i64), Objective>,
     /// The time of the game: days since the start and hour of the day.
+    #[serde(skip)]
     clock: Option<(f64, f64)>,
     /// What the conditions of scripts can ask about the running game.
+    #[serde(skip)]
     pub live: LiveFacts,
+    #[serde(skip)]
     pub effects: Vec<Effect>,
     /// The numbers that scripts stored on a keyword of a location.
+    #[serde(with = "crate::saving::pairs")]
     keyword_data: HashMap<(u32, u32), f32>,
 }
 
 /// What scripts did to one actor value (Creation Kit wiki, Actor Value, revision 23158).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct ActorValueChange {
+    #[serde(with = "saved::odd")]
     base: Option<f32>,
     /// The permanent modifier. It is added to the base.
+    #[serde(with = "saved::odd")]
     modifier: f32,
 }
 
 /// What scripts did to an objective of a quest.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Objective {
     pub displayed: bool,
     pub completed: bool,
@@ -229,6 +278,25 @@ impl WorldState {
     pub(crate) fn aliases_expired(&self, quest: u32) -> bool {
         self.quests.get(&quest).is_some_and(|state| !state.running)
             && !self.shutting_down.contains(&quest)
+    }
+
+    /// Drops what a quest had while it ran. An explicit empty entry for an alias would block the next
+    /// ordinary start from inserting its fresh fill.
+    fn forget_quest(&mut self, quest: u32) {
+        self.story_events.remove(&quest);
+        self.aliases.retain(|(owner, _), _| *owner != quest);
+        self.locations.retain(|(owner, _), _| *owner != quest);
+    }
+
+    /// Ends the stops whose last functions a saved game cannot keep. Answers which quests they are.
+    fn end_lost_stops(&mut self) -> BTreeSet<u32> {
+        let mut lost = std::mem::take(&mut self.waiting_stops);
+        lost.retain(|quest| self.quests.get(quest).is_some_and(|state| !state.running));
+        for quest in &lost {
+            self.shutting_down.remove(quest);
+            self.forget_quest(*quest);
+        }
+        lost
     }
 
     /// The location that a script or the start of a quest put into an alias. The inner `None` when a
@@ -856,6 +924,29 @@ impl PapyrusHost {
     }
 
     /// Dispatch one selected candidate. Rejection leaves all quest state untouched.
+    /// Tells the scripts and the story what the player took or put away.
+    pub fn note_items(&self, moved: ItemsMoved) {
+        let ItemsMoved {
+            from,
+            to,
+            item,
+            count,
+        } = moved;
+        let count = i64::from(count);
+        let mut world = self.world();
+        if let Some(from) = from {
+            *world.items.entry((from, item)).or_insert(0) -= count;
+        }
+        if let Some(to) = to {
+            *world.items.entry((to, item)).or_insert(0) += count;
+        }
+        if to == Some(PLAYER_REFERENCE) {
+            world.inventory_story(&*self.forms, item, true, from);
+        } else if from == Some(PLAYER_REFERENCE) {
+            world.inventory_story(&*self.forms, item, false, None);
+        }
+    }
+
     pub fn dispatch_story(&self, request: &StoryDispatch) -> bool {
         self.try_story(request, &mut HashMap::new())
     }
@@ -992,12 +1083,7 @@ impl PapyrusHost {
         // The functions of the last stages can set timers too, or start the quest again.
         if !quest_now(&self.world(), &*self.forms, quest).running {
             self.forget_updates(quest);
-            let mut world = self.world();
-            world.story_events.remove(&quest);
-            // Drop the old fills entirely. An explicit empty entry would block
-            // the next ordinary start from inserting its fresh fill.
-            world.aliases.retain(|(owner, _), _| *owner != quest);
-            world.locations.retain(|(owner, _), _| *owner != quest);
+            self.world().forget_quest(quest);
         }
     }
 
@@ -2506,15 +2592,19 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
                 return Err(mlua::Error::runtime("AddItem needs an item form"));
             };
             let count = int_arg(args.get(1)).unwrap_or(1);
-            *state
-                .borrow_mut()
-                .items
-                .entry((container, item))
-                .or_insert(0) += count;
+            let mut world = state.borrow_mut();
+            *world.items.entry((container, item)).or_insert(0) += count;
             if container == PLAYER_REFERENCE && count > 0 {
-                state
-                    .borrow_mut()
-                    .inventory_story(&*added_forms, item, true, None);
+                world.inventory_story(&*added_forms, item, true, None);
+            }
+            // silent-ok: a script that gives less than one thing gives nothing.
+            if let Some(count) = u32::try_from(count).ok().filter(|count| *count > 0) {
+                world.effects.push(Effect::Items(ItemsMoved {
+                    from: None,
+                    to: Some(container),
+                    item,
+                    count,
+                }));
             }
             Ok(Value::Nil)
         },
@@ -2548,6 +2638,18 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
             let receiver = form_arg(args.get(3));
             if let Some(receiver) = receiver {
                 *world.items.entry((receiver, item)).or_insert(0) += removed;
+            }
+            // silent-ok: nothing was there to remove, or it stays where it is.
+            if let Some(count) = u32::try_from(removed)
+                .ok()
+                .filter(|count| *count > 0 && receiver != Some(container))
+            {
+                world.effects.push(Effect::Items(ItemsMoved {
+                    from: Some(container),
+                    to: receiver,
+                    item,
+                    count,
+                }));
             }
             if removed > 0 && receiver != Some(container) {
                 if container == PLAYER_REFERENCE {
@@ -2583,6 +2685,8 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
             }
             let known = [start.map(i64::from), added];
             let count: i64 = known.into_iter().flatten().sum();
+            // What was taken out of an unknown start must not count as less than nothing.
+            let count = if start.is_none() { count.max(0) } else { count };
             Ok(Value::Number(count as f64))
         },
     )?;

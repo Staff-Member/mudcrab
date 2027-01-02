@@ -1,0 +1,15 @@
+[package]
+name = "inventory-rules"
+description = "What things are worth and weigh, and what containers and people hold"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Keep this crate free of Bevy, so that it builds quickly and can be tested without the game.
+[dependencies]
+serde.workspace = true
+shared = { path = "../shared", default-features = false }
+
+[lints]
+workspace = true

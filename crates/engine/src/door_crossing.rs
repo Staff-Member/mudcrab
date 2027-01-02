@@ -29,7 +29,7 @@
 //! There is no preload: the fade simply holds until the destination is resident and uploaded.
 
 use crate::{
-    doors::LoadDoor,
+    doors::{DoorDestination, LoadDoor},
     nif_material::{EffectPaletteDepthSource, EffectPaletteMaterial},
     physics::{
         CursorCapture, MoveMode, MovementTuning, PlayerBody, TeleportPlayer, WalkSpawnHold,
@@ -86,6 +86,8 @@ impl Plugin for DoorCrossingPlugin {
         app.init_resource::<DoorCrossing>()
             .init_resource::<CameraSpace>()
             .add_message::<TeleportPlayer>()
+            // A locked door says what it needs.
+            .add_message::<crate::objectives::ObjectiveNotice>()
             .init_resource::<DoorTarget>()
             .add_systems(Startup, spawn_fade_overlay)
             // After the streaming chain in `Update`, so the pending counts are this frame's.
@@ -109,11 +111,6 @@ impl DoorTarget {
     /// The looked-at door's entity.
     pub fn door(self) -> Option<Entity> {
         self.0
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test(door: Entity) -> Self {
-        Self(Some(door))
     }
 }
 
@@ -300,7 +297,33 @@ pub const ALREADY_CROSSING: &str = "the player is already on the way through a d
 /// Go where `door` leads without standing at it, for the console's `coc` and `coe`. The fade, the
 /// loading and the way back after a failure are those of a door the player opens.
 pub fn travel_through(world: &mut World, door: LoadDoor) -> Result<(), String> {
-    const NO_WORLD: &str = "no world is streaming in this run";
+    let restore = standing(world)?;
+    let mut crossing = world.get_resource_mut::<DoorCrossing>().ok_or(NO_WORLD)?;
+    if crossing.is_active() {
+        return Err(ALREADY_CROSSING.to_owned());
+    }
+    crossing.start(door, restore);
+    Ok(())
+}
+
+const NO_WORLD: &str = "no world is streaming in this run";
+
+/// Where the player is, as a destination to come back to.
+pub fn player_destination(world: &mut World) -> Result<DoorDestination, String> {
+    let now = standing(world)?;
+    let Vec3 { x, y, z } = now.feet;
+    Ok(DoorDestination {
+        destination_ref_id: 0,
+        interior_cell_id: now.space.interior_cell(),
+        worldspace_id: Some(now.space.exterior_worldspace(now.configured_worldspace)),
+        arrival_position: [x, -z, y],
+        // The game turns clockwise around its up axis, the engine counter-clockwise.
+        arrival_rotation: [0.0, 0.0, -now.yaw],
+    })
+}
+
+/// Where the player is.
+fn standing(world: &mut World) -> Result<Restore, String> {
     let mut cameras = world.query_filtered::<&Transform, With<StreamingCamera>>();
     let view = *cameras
         .single(world)
@@ -319,7 +342,7 @@ pub fn travel_through(world: &mut World, door: LoadDoor) -> Result<(), String> {
         world.get_resource::<crate::physics::MoveMode>() == Some(&crate::physics::MoveMode::Walk);
     let tuning = world.get_resource::<MovementTuning>().ok_or(NO_WORLD)?;
     let feet = crossing_feet(walking, body, view.translation, tuning);
-    let restore = Restore {
+    Ok(Restore {
         space,
         camera_space,
         configured_worldspace,
@@ -329,13 +352,7 @@ pub fn travel_through(world: &mut World, door: LoadDoor) -> Result<(), String> {
             absolute_feet(feet, origin)
         },
         yaw: view.rotation.to_euler(EulerRot::YXZ).0,
-    };
-    let mut crossing = world.get_resource_mut::<DoorCrossing>().ok_or(NO_WORLD)?;
-    if crossing.is_active() {
-        return Err(ALREADY_CROSSING.to_owned());
-    }
-    crossing.start(door, restore);
-    Ok(())
+    })
 }
 
 /// Run condition for the player's movement systems: true unless a door crossing is in progress (a
@@ -678,7 +695,10 @@ fn landing_for(door: &LoadDoor, current: &ActiveSpace, configured_worldspace: u3
         // Interiors are placed in absolute coordinates and the origin stays as it is.
         return Landing {
             space: ActiveSpace {
-                worldspace_id: Some(current.exterior_worldspace(configured_worldspace)),
+                worldspace_id: Some(
+                    (destination.worldspace_id)
+                        .unwrap_or_else(|| current.exterior_worldspace(configured_worldspace)),
+                ),
                 interior: Some(cell_id),
             },
             key: CellKey::Interior(cell_id),
@@ -1052,9 +1072,10 @@ fn drive_door_crossing(
         )>,
         Query<(&Transform, Option<&ChildOf>)>,
     ),
-    (player, mode): (
+    (player, mode, mut locks): (
         Query<&Transform, With<PlayerBody>>,
         Res<crate::physics::MoveMode>,
+        crate::things::Locks,
     ),
     mut crossing: ResMut<DoorCrossing>,
     mut overlay: Query<&mut BackgroundColor, With<FadeOverlay>>,
@@ -1104,6 +1125,9 @@ fn drive_door_crossing(
                 let Ok((door, ..)) = doors.get(entity) else {
                     return;
                 };
+                if !locks.open(door.ref_id) {
+                    return;
+                }
                 door
             }
         };

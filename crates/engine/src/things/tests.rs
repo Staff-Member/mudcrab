@@ -1,0 +1,385 @@
+use super::*;
+use rusqlite::{Connection, params};
+use shared::records::ArchivedSubRecord;
+
+const SWORD: u32 = 0x10;
+const CHEST: u32 = 0x20;
+const LIST: u32 = 0x30;
+const OWNER: u32 = 0x40;
+
+fn blob(fields: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let fields = fields.iter().map(|(tag, data)| ArchivedSubRecord {
+        tag: **tag,
+        data: data.clone(),
+    });
+    let record = ArchivedRecordData {
+        subrecords: fields.collect(),
+    };
+    rkyv::to_bytes::<rkyv::rancor::Error>(&record)
+        .unwrap()
+        .to_vec()
+}
+
+fn bytes(numbers: &[u32]) -> Vec<u8> {
+    let bytes = numbers.iter().flat_map(|number| number.to_le_bytes());
+    bytes.collect()
+}
+
+/// A sword that lies twice in an owned cell, and a chest with gold and a list of swords.
+fn things() -> Things {
+    let database = Connection::open_in_memory().unwrap();
+    database
+        .execute_batch(
+            "CREATE TABLE records(form_id INTEGER PRIMARY KEY, record_type TEXT, data BLOB);
+             CREATE TABLE cells(id INTEGER PRIMARY KEY, data BLOB);
+             CREATE TABLE \"references\"(id INTEGER PRIMARY KEY, base_form_id INTEGER,
+                cell_id INTEGER, data BLOB, header_flags INTEGER);
+             CREATE TABLE reference_details(reference_id INTEGER PRIMARY KEY, owner_id INTEGER,
+                lock_level INTEGER, lock_key_id INTEGER);
+             INSERT INTO reference_details VALUES(3, NULL, 25, 0x60);",
+        )
+        .unwrap();
+    let name = |name: &str| (b"FULL", format!("{name}\0").into_bytes());
+    let weight = 2.0_f32.to_bits();
+    // Whoever plays can carry two swords.
+    let mut race = vec![0; 48];
+    race.extend(5.0_f32.to_le_bytes());
+    let records = [
+        (
+            SWORD,
+            "WEAP",
+            blob(&[name("Sword"), (b"DATA", bytes(&[5, weight]))]),
+        ),
+        (
+            CHEST,
+            "CONT",
+            blob(&[
+                name("Chest"),
+                (b"CNTO", bytes(&[0xF, 20])),
+                (b"CNTO", bytes(&[LIST, 1])),
+            ]),
+        ),
+        (
+            0xF,
+            "MISC",
+            blob(&[name("Gold"), (b"DATA", bytes(&[1, 0]))]),
+        ),
+        (LIST, "LVLI", blob(&[(b"LVLO", bytes(&[1, SWORD, 1]))])),
+        (0x50, "WEAP", blob(&[])),
+        (
+            0x80,
+            "NPC_",
+            blob(&[
+                name("Unlucky"),
+                (b"DOFT", bytes(&[0x81])),
+                (b"CNTO", bytes(&[0xF, 3])),
+            ]),
+        ),
+        (0x81, "OTFT", blob(&[(b"INAM", bytes(&[LIST]))])),
+        (
+            0x90,
+            "FLOR",
+            blob(&[name("Nest"), (b"PFIG", bytes(&[SWORD]))]),
+        ),
+        (7, "NPC_", blob(&[(b"RNAM", bytes(&[0xA0]))])),
+        (0xA0, "RACE", blob(&[(b"DATA", race)])),
+        (
+            0x91,
+            "BOOK",
+            blob(&[
+                name("Diary"),
+                (b"DESC", b"One[pagebreak]Two\0".to_vec()),
+                (b"DATA", bytes(&[0, u32::MAX, 5, 0])),
+            ]),
+        ),
+        (0x60, "KEYM", blob(&[name("Small Key")])),
+        (
+            0x70,
+            "GMST",
+            blob(&[
+                (b"EDID", b"sSteal\0".to_vec()),
+                (b"DATA", b"<font color='#FF0000'>Rob</font>\0".to_vec()),
+            ]),
+        ),
+    ];
+    for (id, kind, data) in records {
+        database
+            .execute(
+                "INSERT INTO records VALUES(?1, ?2, ?3)",
+                params![id, kind, data],
+            )
+            .unwrap();
+    }
+    let cell = blob(&[(b"XOWN", bytes(&[OWNER]))]);
+    database
+        .execute("INSERT INTO cells VALUES(1, ?1)", [cell])
+        .unwrap();
+    let two = blob(&[(b"XCNT", bytes(&[2]))]);
+    for (id, base, cell, data) in [
+        (1, SWORD, 1, Some(two)),
+        (2, CHEST, 2, None),
+        (3, CHEST, 2, None),
+        (4, 0x50, 2, None),
+        (5, 0x999, 2, None),
+        (6, 0x80, 2, None),
+        (8, 0x90, 2, None),
+        (9, 0x91, 2, None),
+    ] {
+        database
+            .execute(
+                "INSERT INTO \"references\" VALUES(?1, ?2, ?3, ?4, 0)",
+                params![id, base, cell, data],
+            )
+            .unwrap();
+    }
+    // Somebody who lies there dead, and the same one alive.
+    database
+        .execute_batch(
+            "UPDATE \"references\" SET header_flags=512 WHERE id=6;
+             INSERT INTO \"references\" VALUES(7, 128, 2, NULL, 0);",
+        )
+        .unwrap();
+    Things::read(&crate::test_tables(&database)).unwrap()
+}
+
+#[test]
+fn placed_things_have_names_counts_and_owners() {
+    let things = things();
+    let holders = Holders::default();
+    let words = |id| {
+        let (action, name) = things.prompt(&holders, id)?;
+        Some(format!("{action} {name}"))
+    };
+    assert_eq!(words(1).as_deref(), Some("Rob Sword (2)"));
+    assert_eq!(words(2).as_deref(), Some("Search Chest"));
+    assert_eq!(words(3).as_deref(), Some("Unlock Chest\nApprentice"));
+    assert_eq!(words(4), None, "a thing without a name");
+    assert_eq!(words(5), None);
+    assert_eq!(words(6).as_deref(), Some("Search Unlucky"));
+    assert_eq!(words(7), None, "the living are not searched");
+    let body = things.fill(6);
+    assert_eq!((body.count(SWORD), body.count(0xF)), (1, 3));
+    let chest = things.fill(2);
+    assert_eq!((chest.count(0xF), chest.count(SWORD)), (20, 1));
+}
+
+struct Game {
+    app: App,
+}
+
+impl Game {
+    /// The player stands before the thing with this reference and looks at it.
+    fn before(reference: u32) -> (Self, Entity) {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .insert_resource(crate::physics::CursorCapture::Captured)
+            .insert_resource(things())
+            .init_resource::<ThingTarget>()
+            .init_resource::<Holders>()
+            .init_resource::<Overloaded>()
+            .add_message::<Hear>()
+            .add_message::<PlayerMoved>()
+            .add_message::<ObjectiveNotice>()
+            .add_message::<ScriptMoved>()
+            .add_plugins(BagPlugin)
+            .add_systems(
+                Update,
+                (
+                    follow_scripts,
+                    weigh,
+                    mark,
+                    keep_taken_away,
+                    look,
+                    use_thing,
+                )
+                    .chain(),
+            );
+        app.world_mut()
+            .spawn((StreamingCamera, GlobalTransform::default()));
+        let bounds = ExpectedModelBounds::new(Vec3::splat(-10.0), Vec3::splat(10.0)).unwrap();
+        let place = GlobalTransform::from_xyz(0.0, 0.0, -100.0);
+        let thing = (FormId(reference), place, bounds, Visibility::default());
+        let thing = app.world_mut().spawn(thing).id();
+        app.update();
+        app.update();
+        (Self { app }, thing)
+    }
+
+    fn press(&mut self, key: KeyCode) {
+        let world = self.app.world_mut();
+        world.resource_mut::<ButtonInput<KeyCode>>().press(key);
+        self.app.update();
+        let world = self.app.world_mut();
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        self.app.update();
+    }
+
+    fn holders(&self) -> &Holders {
+        self.app.world().resource()
+    }
+
+    fn moves(&self) -> bool {
+        *self.app.world().resource::<crate::physics::CursorCapture>()
+            == crate::physics::CursorCapture::Captured
+    }
+}
+
+#[test]
+fn a_taken_thing_is_gone_also_when_its_cell_comes_again() {
+    let (mut game, thing) = Game::before(1);
+    let prompt = game.app.world().resource::<ThingTarget>().prompt();
+    assert_eq!(prompt, Some(["Rob", "Sword (2)"]));
+    game.press(KeyCode::KeyE);
+    let stack = game.holders().player.stacks()[0];
+    assert_eq!((stack.form, stack.count), (SWORD, 2));
+    assert_eq!(stack.owner, Some(OWNER));
+    let shows = |game: &Game, entity| *game.app.world().get::<Visibility>(entity).unwrap();
+    assert_eq!(shows(&game, thing), Visibility::Hidden);
+    assert_eq!(game.app.world().resource::<ThingTarget>().prompt(), None);
+    game.press(KeyCode::KeyE);
+    assert_eq!(game.holders().player.count(SWORD), 2, "nothing is left");
+    let again = (FormId(1), Visibility::default());
+    let again = game.app.world_mut().spawn(again).id();
+    game.app.update();
+    game.app.update();
+    assert_eq!(shows(&game, again), Visibility::Hidden);
+}
+
+#[test]
+fn a_plant_gives_once_and_stays() {
+    let (mut game, plant) = Game::before(8);
+    let prompt = |game: &Game| {
+        let target = game.app.world().resource::<ThingTarget>();
+        target.prompt().map(|lines| lines.map(str::to_owned))
+    };
+    assert_eq!(prompt(&game).unwrap(), ["Harvest", "Nest"]);
+    game.press(KeyCode::KeyE);
+    game.press(KeyCode::KeyE);
+    assert_eq!(game.holders().player.count(SWORD), 1);
+    assert_eq!(prompt(&game), None);
+    let shows = game.app.world().get::<Visibility>(plant).unwrap();
+    assert_eq!(*shows, Visibility::Inherited);
+}
+
+#[test]
+fn a_book_is_read_and_then_taken() {
+    let (mut game, book) = Game::before(9);
+    let open = |game: &Game| game.app.world().resource::<pages::Pages>().is_open();
+    game.press(KeyCode::KeyE);
+    assert!(open(&game) && !game.moves());
+    assert_eq!(game.holders().player.count(0x91), 0);
+    game.press(KeyCode::KeyD);
+    assert!(open(&game));
+    // Closed without taking it, and then taken from its page.
+    game.press(KeyCode::Tab);
+    assert!(!open(&game) && game.moves());
+    assert_eq!(game.holders().player.count(0x91), 0);
+    game.press(KeyCode::KeyE);
+    game.press(KeyCode::KeyE);
+    assert!(!open(&game) && game.moves());
+    assert_eq!(game.holders().player.count(0x91), 1);
+    let shows = game.app.world().get::<Visibility>(book).unwrap();
+    assert_eq!(*shows, Visibility::Hidden);
+    // In the bag it opens over the list, which stays open below.
+    game.press(KeyCode::KeyI);
+    for _ in 0..5 {
+        game.press(KeyCode::KeyE);
+        if open(&game) {
+            break;
+        }
+        game.press(KeyCode::KeyS);
+    }
+    assert!(open(&game));
+    game.press(KeyCode::Tab);
+    assert!(!open(&game) && !game.moves());
+    game.press(KeyCode::Tab);
+    assert!(game.moves());
+}
+
+#[test]
+fn a_chest_keeps_what_is_left_and_what_is_put_in() {
+    let (mut game, _) = Game::before(2);
+    game.press(KeyCode::KeyE);
+    assert!(!game.moves(), "the panel has the keys");
+    // The sword comes before the gold.
+    game.press(KeyCode::KeyE);
+    assert_eq!(game.holders().player.count(SWORD), 1);
+    game.press(KeyCode::KeyR);
+    assert_eq!(game.holders().player.count(0xF), 20);
+    // Nothing is left on the shelves of the chest, and those of the player come below them.
+    game.press(KeyCode::KeyS);
+    game.press(KeyCode::KeyD);
+    game.press(KeyCode::KeyE);
+    assert_eq!(game.holders().player.count(SWORD), 0);
+    game.press(KeyCode::Tab);
+    assert!(game.moves(), "the player has the keys again");
+    game.press(KeyCode::KeyE);
+    assert_eq!(game.holders().containers[&2].count(SWORD), 1);
+    assert_eq!(game.holders().containers[&2].count(0xF), 0);
+}
+
+#[test]
+fn scripts_and_the_player_move_the_same_things() {
+    let (mut game, _) = Game::before(2);
+    let give = |game: &mut Game, from, to, item, count| {
+        let moved = ItemsMoved {
+            from,
+            to,
+            item,
+            count,
+        };
+        game.app.world_mut().write_message(ScriptMoved(moved));
+        game.app.update();
+    };
+    // The player gets the two swords that lie as reference 1.
+    give(&mut game, None, Some(PLAYER_REFERENCE), 1, 2);
+    assert_eq!(game.holders().player.count(SWORD), 2);
+    assert!(
+        game.holders().taken.contains(&1),
+        "they lie there no longer"
+    );
+    let overloaded = |game: &Game| game.app.world().resource::<Overloaded>().0;
+    assert!(!overloaded(&game));
+    give(&mut game, None, Some(PLAYER_REFERENCE), SWORD, 1);
+    assert!(overloaded(&game));
+    give(&mut game, Some(PLAYER_REFERENCE), None, SWORD, 1);
+    assert!(!overloaded(&game));
+    give(&mut game, Some(PLAYER_REFERENCE), Some(2), SWORD, 1);
+    assert_eq!(game.holders().player.count(SWORD), 1);
+    assert_eq!(game.holders().containers[&2].count(SWORD), 2, "on top");
+    give(&mut game, Some(0x999), None, SWORD, 1);
+
+    game.press(KeyCode::KeyE);
+    game.press(KeyCode::KeyR);
+    let moved = game.app.world().resource::<Messages<PlayerMoved>>();
+    let moved: Vec<_> = moved.get_cursor().read(moved).copied().collect();
+    let all = |item, count| {
+        PlayerMoved(ItemsMoved {
+            from: Some(2),
+            to: Some(PLAYER_REFERENCE),
+            item,
+            count,
+        })
+    };
+    assert_eq!(moved, [all(SWORD, 2), all(0xF, 20)]);
+    assert_eq!(game.holders().player.count(SWORD), 3);
+}
+
+#[test]
+fn a_locked_chest_needs_its_key() {
+    let (mut game, _) = Game::before(3);
+    game.press(KeyCode::KeyE);
+    assert!(game.moves());
+    assert!(game.holders().containers.is_empty());
+    let mut holders = game.app.world_mut().resource_mut::<Holders>();
+    holders.player.add(0x60, 1, None);
+    game.press(KeyCode::KeyE);
+    assert!(!game.moves(), "the key opens it");
+    assert_eq!(game.holders().containers[&3].count(0xF), 20);
+    game.press(KeyCode::Tab);
+    let mut holders = game.app.world_mut().resource_mut::<Holders>();
+    holders.player.remove(0x60, 1);
+    game.press(KeyCode::KeyE);
+    assert!(!game.moves(), "it stays unlocked");
+}

@@ -1,24 +1,26 @@
 //! What the actors said to the player so far.
 //!
 //! Lines that are said only once or need some hours before they come back depend on it, and so does
-//! the branch that keeps a conversation. It lasts as long as the run. See
+//! the branch that keeps a conversation. It is part of a saved game. See
 //! `docs/specs/engine/dialogue.md`.
 
 use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 
 /// When a line was said. The hours count from the start of the game, and without a clock nobody
 /// knows them.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Said {
     pub hours: Option<f64>,
 }
 
 /// What each actor said. Actors are named by their references.
-#[derive(Resource, Clone, Debug, Default, PartialEq)]
+#[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DialogueMemory {
     /// The last time for each actor and line.
+    #[serde(with = "crate::saving::pairs")]
     said: HashMap<(u32, u32), Said>,
     /// The exclusive branch that an actor is in.
     exclusive: HashMap<u32, u32>,

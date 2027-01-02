@@ -1,0 +1,900 @@
+//! Things that lie in the world or in a container, and who has them.
+//!
+//! E takes a thing that the player looks at, and opens a container. What was taken stays away, and
+//! what a container holds stays as it was left, also in a saved game.
+//!
+//! STAND-IN(#563): a taken book cannot be read yet, a lock opens with its key only, and
+//! nobody minds a theft. The dead keep the looks of clothes that were taken from them. A picked
+//! plant still looks as before.
+
+mod bag;
+mod pages;
+
+pub use bag::{Bag, BagPlugin};
+
+use crate::{
+    config::EngineConfig,
+    conversation::ConversationStartSet,
+    door_crossing::{DoorTarget, no_door_crossing, ray_hits_door},
+    objectives::ObjectiveNotice,
+    papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
+    papyrus_plugin::ScriptDisabled,
+    physics::{GROUP_WORLD, PlayerInput},
+    saving::AppSavingExt,
+    sound::Hear,
+    swing_doors::SwingTarget,
+    world::{
+        components::{ExpectedModelBounds, FormId, StreamingCamera},
+        database::ACTOR_STARTS_DEAD,
+    },
+};
+use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy_rapier3d::prelude::{
+    Collider, ColliderDisabled, CollisionGroups, Group, QueryFilter, ReadRapierContext,
+};
+use color_eyre::eyre::{Result, eyre};
+use crossbeam_channel::{Receiver, TryRecvError, bounded};
+use inventory_rules::{
+    book::Book,
+    container::Container,
+    inventory::Inventory,
+    item::{Item, Kind},
+    person::{self, Person},
+    plant::Plant,
+};
+use serde::{Deserialize, Serialize};
+use shared::{leveled::LeveledList, records::ArchivedRecordData};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
+use world_data::tables::WorldTables;
+
+/// How far the player reaches.
+const REACH: f32 = 180.0;
+/// How far the middle of a thing in reach can be.
+const NEAR: f32 = 600.0;
+/// What a thing lies on may reach this far into its box.
+const SLACK: f32 = 12.0;
+/// STAND-IN(#597): nobody has a level yet, so lists give what they give a beginner.
+const PLAYER_LEVEL: u16 = 1;
+/// The record of the player.
+const PLAYER: u32 = 0x7;
+/// Where the data of a race has what its people carry.
+const CARRIED_WEIGHT: usize = 48;
+const LOCKPICK: u32 = 0xA;
+
+/// A thing or a container in its place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Lies {
+    base: u32,
+    /// How many of a thing lie there as one.
+    count: u32,
+    owner: Option<u32>,
+}
+
+/// A lock on a container or a door.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Lock {
+    /// 255 needs a key.
+    level: u8,
+    key: Option<u32>,
+}
+
+impl Lock {
+    /// The setting with the name of its level.
+    fn level_name(self) -> &'static str {
+        match self.level {
+            0..25 => "sLockLevelNameVeryEasy",
+            25..50 => "sLockLevelNameEasy",
+            50..75 => "sLockLevelNameAverage",
+            75..100 => "sLockLevelNameHard",
+            100..=254 => "sLockLevelNameVeryHard",
+            255 => "sLockLevelNameImpossible",
+        }
+    }
+}
+
+/// The words of the game that are needed here, by the names of their settings, and what stands in
+/// for them without the setting.
+const WORDS: [(&str, &str); 37] = [
+    ("sAll", "All"),
+    ("sWeapons", "Weapons"),
+    ("sApparel", "Apparel"),
+    ("sPotions", "Potions"),
+    ("sScrolls", "Scrolls"),
+    ("sFood", "Food"),
+    ("sIngredients", "Ingredients"),
+    ("sBooks", "Books"),
+    ("sKeys", "Keys"),
+    ("sMisc", "Misc"),
+    ("sPlace", "Place"),
+    ("sRead", "Read"),
+    ("sTakeAll", "Take All"),
+    ("sQuickSaving", "Quicksaving..."),
+    ("sAutoSaving", "Autosaving..."),
+    ("sSaveFailed", "Save failed."),
+    ("sCantSaveNow", "You cannot save right now."),
+    (
+        "sCantQuickLoad",
+        "You can't Quickload while the game is paused.",
+    ),
+    ("sSaveNotAvailable", "No valid save game found."),
+    (
+        "sSaveGameIsCorrupt",
+        "The save game is corrupt.  Returning to game.",
+    ),
+    (
+        "sOverEncumbered",
+        "You are carrying too much to be able to run.",
+    ),
+    ("sHarvest", "Harvest"),
+    ("sTake", "Take"),
+    ("sSteal", "Steal"),
+    ("sSearch", "Search"),
+    ("sStealFrom", "Steal from"),
+    ("sUnlock", "Unlock"),
+    ("sAddItemtoInventory", "Added"),
+    ("sRemoveItemfromInventory", "Removed"),
+    ("sOpenWithKey", "Unlocked with %s."),
+    (
+        "sImpossibleLock",
+        "This lock cannot be picked. It requires a key to open.",
+    ),
+    ("sLockLevelNameVeryEasy", "Novice"),
+    ("sLockLevelNameEasy", "Apprentice"),
+    ("sLockLevelNameAverage", "Adept"),
+    ("sLockLevelNameHard", "Expert"),
+    ("sLockLevelNameVeryHard", "Master"),
+    ("sLockLevelNameImpossible", "Requires Key"),
+];
+
+/// All things and containers of the game.
+#[derive(Resource, Debug, Default)]
+pub struct Things {
+    items: HashMap<u32, Item>,
+    containers: HashMap<u32, Container>,
+    lists: HashMap<u32, LeveledList>,
+    people: HashMap<u32, Person>,
+    plants: HashMap<u32, Plant>,
+    books: HashMap<u32, Book>,
+    people_lists: HashMap<u32, LeveledList>,
+    outfits: HashMap<u32, Vec<u32>>,
+    /// By their references.
+    placed: HashMap<u32, Lies>,
+    /// Also those of doors.
+    locks: HashMap<u32, Lock>,
+    words: HashMap<&'static str, String>,
+    /// What the player has at the start, and how much they can carry and still run.
+    start: Inventory,
+    limit: Option<f32>,
+}
+
+#[derive(Resource)]
+struct Reading(Receiver<Result<Things>>);
+
+/// Who holds what, apart from containers that nobody opened yet.
+#[derive(Resource, Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Holders {
+    pub player: Inventory,
+    /// By the references of the containers.
+    containers: HashMap<u32, Inventory>,
+    /// The references of things that are no longer where they were.
+    taken: HashSet<u32>,
+    /// The references of plants that gave what they had.
+    picked: HashSet<u32>,
+    /// The books that the player has opened.
+    /// STAND-IN(#563): nobody learns a skill or a spell from them yet.
+    read: HashSet<u32>,
+    /// The references whose locks were opened.
+    unlocked: HashSet<u32>,
+}
+
+/// What the player took or put away, for the scripts.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerMoved(pub ItemsMoved);
+
+/// What a script gave or took.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptMoved(pub ItemsMoved);
+
+/// What the player can take or open.
+#[derive(Component, Debug)]
+struct Usable;
+
+/// Whether the player carries too much to run.
+#[derive(Resource, Debug, Default, PartialEq, Eq)]
+pub struct Overloaded(pub bool);
+
+/// The usable thing that the player looks at, and what E does with it.
+#[derive(Resource, Debug, Default, PartialEq)]
+pub struct ThingTarget(Option<Looked>);
+
+#[derive(Debug, Clone, PartialEq)]
+struct Looked {
+    entity: Entity,
+    reference: u32,
+    action: String,
+    name: String,
+}
+
+impl ThingTarget {
+    /// The lines of the prompt.
+    pub fn prompt(&self) -> Option<[&str; 2]> {
+        let looked = self.0.as_ref()?;
+        Some([&looked.action, &looked.name])
+    }
+}
+
+/// Register after the plugins that fill [`DoorTarget`] and [`SwingTarget`].
+pub struct ThingsPlugin;
+
+impl Plugin for ThingsPlugin {
+    fn build(&self, app: &mut App) {
+        let config = app.world().resource::<EngineConfig>();
+        if !config.loads_world() {
+            return;
+        }
+        let database = config.assets_dir().join("skyrim_world.db");
+        let (answer, reading) = bounded(1);
+        let started = std::thread::Builder::new()
+            .name("things".into())
+            .spawn(move || answer.send(Things::open(&database)).is_ok());
+        if let Err(error) = started {
+            warn!("nothing can be taken: {error}");
+            return;
+        }
+        app.insert_resource(Reading(reading))
+            .init_resource::<ThingTarget>()
+            .init_resource::<Holders>()
+            .init_resource::<Overloaded>()
+            .add_message::<ObjectiveNotice>()
+            .add_message::<PlayerMoved>()
+            .add_message::<ScriptMoved>()
+            .add_plugins(BagPlugin)
+            .add_saved(
+                "things",
+                |world| world.resource::<Holders>().clone(),
+                |world, holders| *world.resource_mut::<Holders>() = holders,
+            )
+            .add_systems(
+                Update,
+                (
+                    receive.run_if(resource_exists::<Reading>),
+                    (
+                        begin.run_if(resource_added::<Things>),
+                        follow_scripts,
+                        weigh.run_if(resource_changed::<Holders>),
+                        mark,
+                        keep_taken_away,
+                        look,
+                        use_thing
+                            .run_if(no_door_crossing)
+                            .after(ConversationStartSet),
+                    )
+                        .chain()
+                        .run_if(resource_exists::<Things>),
+                )
+                    .chain(),
+            );
+    }
+}
+
+fn fields(record: &ArchivedRecordData) -> impl Iterator<Item = (&[u8], &[u8])> + Clone {
+    let fields = record.subrecords.iter();
+    fields.map(|field| (field.tag.as_slice(), field.data.as_slice()))
+}
+
+fn number(record: &ArchivedRecordData, tag: &[u8; 4]) -> Option<u32> {
+    let (_, data) = fields(record).find(|(found, _)| found == tag)?;
+    data.first_chunk().copied().map(u32::from_le_bytes)
+}
+
+impl Things {
+    fn open(database: &Path) -> Result<Self> {
+        Self::read(&*world_data::tables::open(database)?)
+    }
+
+    fn read(tables: &WorldTables) -> Result<Self> {
+        let mut things = Self::default();
+        let records = tables.table("records")?;
+        let each = |kind: &str, keep: &mut dyn FnMut(u32, &ArchivedRecordData)| -> Result<()> {
+            for row in records.rows_where("record_type", kind)? {
+                let id: u32 = row.get("form_id")?;
+                match decode(row.get("data")?) {
+                    Ok(record) => keep(id, &record),
+                    Err(error) => warn!("{kind} {id:08X} is left out: {error}"),
+                }
+            }
+            Ok(())
+        };
+        for kind in [
+            "WEAP", "AMMO", "ARMO", "ALCH", "SCRL", "INGR", "BOOK", "KEYM", "SLGM", "LIGH", "MISC",
+            "APPA",
+        ] {
+            each(kind, &mut |id, record| {
+                if let Some(item) = Item::read(kind.as_bytes(), fields(record)) {
+                    things.items.insert(id, item);
+                }
+            })?;
+        }
+        each("CONT", &mut |id, record| {
+            things
+                .containers
+                .insert(id, Container::read(fields(record)));
+        })?;
+        let mut globals = HashMap::new();
+        each("GLOB", &mut |id, record| {
+            globals.extend(number(record, b"FLTV").map(|value| (id, f32::from_bits(value))));
+        })?;
+        each("LVLI", &mut |id, record| {
+            let list = LeveledList::read(fields(record), |id| globals.get(&id).copied());
+            things.lists.insert(id, list);
+        })?;
+        each("BOOK", &mut |id, record| {
+            things.books.insert(id, Book::read(fields(record)));
+        })?;
+        for kind in ["FLOR", "TREE"] {
+            each(kind, &mut |id, record| {
+                things
+                    .plants
+                    .extend(Plant::read(fields(record)).map(|plant| (id, plant)));
+            })?;
+        }
+        each("LVLN", &mut |id, record| {
+            let list = LeveledList::read(fields(record), |id| globals.get(&id).copied());
+            things.people_lists.insert(id, list);
+        })?;
+        each("OTFT", &mut |id, record| {
+            let list = fields(record).filter(|(tag, _)| *tag == b"INAM");
+            let (ids, _) = list
+                .map(|(_, data)| data.as_chunks())
+                .next()
+                .unwrap_or_default(); // silent-ok: an outfit without clothes
+            let ids = ids.iter().map(|id| u32::from_le_bytes(*id));
+            things.outfits.insert(id, ids.collect());
+        })?;
+        each("NPC_", &mut |id, record| {
+            things.people.insert(id, Person::read(fields(record)));
+        })?;
+        // silent-ok: a world without the record of the player gives nothing.
+        if let Some(row) = records.first("form_id", PLAYER)? {
+            let record = decode(row.get("data")?)?;
+            let player = Container::read(fields(&record));
+            let race = number(&record, b"RNAM");
+            let race = race
+                .map(|race| records.first("form_id", race))
+                .transpose()?;
+            if let Some(row) = race.flatten() {
+                let race = decode(row.get("data")?)?;
+                let (_, data) = fields(&race).find(|(tag, _)| *tag == b"DATA").unzip();
+                let limit = data.and_then(|data| data.get(CARRIED_WEIGHT..)?.first_chunk());
+                things.limit = limit.map(|bytes| f32::from_le_bytes(*bytes));
+            }
+            let lists = |id| things.lists.get(&id).cloned();
+            things.start = player.fill(PLAYER, PLAYER_LEVEL, None, lists);
+        }
+        each("GMST", &mut |_, record| {
+            let text = |tag: &[u8]| {
+                let (_, data) = fields(record).find(|(found, _)| *found == tag)?;
+                let data = data.split(|byte| *byte == 0).next()?;
+                Some(String::from_utf8_lossy(data).into_owned())
+            };
+            let name = text(b"EDID");
+            let known = WORDS
+                .iter()
+                .find(|(known, _)| Some(*known) == name.as_deref());
+            if let Some(((name, _), words)) = known.zip(text(b"DATA")) {
+                things.words.insert(name, plain(&words));
+            }
+        })?;
+        things.read_places(tables)?;
+        Ok(things)
+    }
+
+    fn read_places(&mut self, tables: &WorldTables) -> Result<()> {
+        // A cell names the owner of all that lies in it.
+        let mut owned_cells = HashMap::new();
+        let has_owner = |data: &[u8]| data.windows(4).any(|tag| tag == b"XOWN");
+        for (id, data) in tables.table("cells")?.read("id, data", |row| {
+            Ok((row.get::<u32>(0)?, row.get::<Option<&[u8]>>(1)?))
+        })? {
+            if let Some(data) = data.filter(|data| has_owner(data))
+                && let Some(owner) = number(&decode(data)?, b"XOWN")
+            {
+                owned_cells.insert(id, owner);
+            }
+        }
+        let details = tables.table("reference_details")?;
+        let placed = tables.table("references")?;
+        for (id, base, cell, data, flags) in
+            placed.read("id, base_form_id, cell_id, data, header_flags", |row| {
+                Ok((
+                    row.get::<u32>(0)?,
+                    row.get::<Option<u32>>(1)?,
+                    row.get::<Option<u32>>(2)?,
+                    row.get::<Option<&[u8]>>(3)?,
+                    row.get::<u32>(4)?,
+                ))
+            })?
+        {
+            let known = |base: &u32| {
+                self.items.contains_key(base)
+                    || self.containers.contains_key(base)
+                    || self.plants.contains_key(base)
+                    || (flags & ACTOR_STARTS_DEAD != 0 && self.people.contains_key(base))
+            };
+            let Some(base) = base.filter(known) else {
+                continue;
+            };
+            let owner = match details.first("reference_id", id)? {
+                Some(row) => row.get::<Option<u32>>("owner_id")?,
+                None => None,
+            };
+            let counts = |data: &&[u8]| data.windows(4).any(|tag| tag == b"XCNT");
+            let count = match data.filter(counts) {
+                Some(data) => number(&decode(data)?, b"XCNT"),
+                None => None,
+            };
+            let lies = Lies {
+                base,
+                count: count.map_or(1, |count| count.cast_signed().max(1).unsigned_abs()),
+                owner: owner.or_else(|| owned_cells.get(&cell?).copied()),
+            };
+            self.placed.insert(id, lies);
+        }
+        for row in details.rows() {
+            if let Some(level) = row.get::<Option<i64>>("lock_level")? {
+                let lock = Lock {
+                    // silent-ok: a lock that no number fits needs its key.
+                    level: u8::try_from(level).unwrap_or(u8::MAX),
+                    key: row.get("lock_key_id")?,
+                };
+                self.locks.insert(row.get("reference_id")?, lock);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a placed form is a container or somebody dead.
+    fn holds(&self, base: u32) -> bool {
+        self.containers.contains_key(&base) || self.people.contains_key(&base)
+    }
+
+    /// What one thing weighs. Arrows and lockpicks have a weight in their records, which counts in
+    /// the survival mode only.
+    fn weight(&self, form: u32) -> f32 {
+        let item = self.items.get(&form);
+        let item = item.filter(|item| item.kind != Kind::Ammo && form != LOCKPICK);
+        item.map_or(0.0, |item| item.weight)
+    }
+
+    fn item(&self, form: u32) -> Option<&Item> {
+        self.items.get(&form)
+    }
+
+    /// What a container holds when it is opened for the first time.
+    fn fill(&self, reference: u32) -> Inventory {
+        let Some(lies) = self.placed.get(&reference) else {
+            return Inventory::default();
+        };
+        let Some(container) = self.containers.get(&lies.base) else {
+            return person::belongings(self, lies.base);
+        };
+        let lists = |id| self.lists.get(&id).cloned();
+        container.fill(reference, PLAYER_LEVEL, lies.owner, lists)
+    }
+
+    /// The words of one of the settings that are known here.
+    pub fn word(&self, name: &str) -> &str {
+        let given = self.words.get(name).map(String::as_str);
+        let stands_in = || WORDS.iter().find(|(known, _)| *known == name);
+        // silent-ok: every name asked for is in the list, so nothing is ever missing.
+        given.or_else(|| Some(stands_in()?.1)).unwrap_or_default()
+    }
+
+    /// The lock that is still shut.
+    fn lock(&self, holders: &Holders, reference: u32) -> Option<Lock> {
+        let lock = self.locks.get(&reference)?;
+        (!holders.unlocked.contains(&reference)).then_some(*lock)
+    }
+
+    /// What E does with a placed thing, and its name.
+    fn prompt(&self, holders: &Holders, reference: u32) -> Option<(String, String)> {
+        let lies = self.placed.get(&reference)?;
+        if let Some(container) = self.containers.get(&lies.base) {
+            if let Some(lock) = self.lock(holders, reference) {
+                let name = format!("{}\n{}", container.name, self.word(lock.level_name()));
+                return Some((self.word("sUnlock").to_owned(), name));
+            }
+            let action = if lies.owner.is_some() {
+                "sStealFrom"
+            } else {
+                "sSearch"
+            };
+            return Some((self.word(action).to_owned(), container.name.clone()));
+        }
+        if self.people.contains_key(&lies.base) {
+            let name = person::name(self, lies.base).to_owned();
+            return Some((self.word("sSearch").to_owned(), name));
+        }
+        if let Some(plant) = self.plants.get(&lies.base) {
+            let action = plant.action.as_deref().unwrap_or(self.word("sHarvest"));
+            let prompt = (action.to_owned(), plant.name.clone());
+            return (!holders.picked.contains(&reference)).then_some(prompt);
+        }
+        let item = self.items.get(&lies.base)?;
+        let action = if lies.owner.is_some() {
+            "sSteal"
+        } else {
+            "sTake"
+        };
+        let action = self.word(action).to_owned();
+        let name = match lies.count {
+            1 => item.name.clone(),
+            count => format!("{} ({count})", item.name),
+        };
+        // A thing without a name is none that the player should see.
+        (!item.name.is_empty()).then_some((action, name))
+    }
+}
+
+impl person::World for Things {
+    fn person(&self, id: u32) -> Option<&Person> {
+        self.people.get(&id)
+    }
+
+    fn outfit(&self, id: u32) -> Option<&[u32]> {
+        self.outfits.get(&id).map(Vec::as_slice)
+    }
+
+    fn things(&self, id: u32) -> Option<LeveledList> {
+        self.lists.get(&id).cloned()
+    }
+
+    fn people(&self, id: u32) -> Option<LeveledList> {
+        self.people_lists.get(&id).cloned()
+    }
+}
+
+fn decode(data: &[u8]) -> Result<ArchivedRecordData> {
+    rkyv::from_bytes::<ArchivedRecordData, rkyv::rancor::Error>(data)
+        .map_err(|error| eyre!("{error}"))
+}
+
+/// Words without the marks of the game's menus, as `<font color='#FF0000'>`.
+fn plain(words: &str) -> String {
+    let mut inside = false;
+    let shown = words.chars().filter(|letter| {
+        inside |= *letter == '<';
+        let shown = !inside;
+        inside &= *letter != '>';
+        shown
+    });
+    shown.collect()
+}
+
+/// Opens locks with the keys of the player.
+#[derive(SystemParam)]
+pub struct Locks<'w> {
+    things: Option<Res<'w, Things>>,
+    holders: Option<ResMut<'w, Holders>>,
+    notices: MessageWriter<'w, ObjectiveNotice>,
+}
+
+impl Locks<'_> {
+    /// Whether it is known what each lock needs. Until then a locked door stays shut.
+    pub fn are_known(&self) -> bool {
+        self.things.is_some()
+    }
+
+    /// Whether a door or a container can be opened now. Uses the key and says what happened.
+    ///
+    /// STAND-IN(#362): locks cannot be picked yet.
+    pub fn open(&mut self, reference: u32) -> bool {
+        let (Some(things), Some(holders)) = (&self.things, &mut self.holders) else {
+            return true;
+        };
+        let Some(lock) = things.lock(holders, reference) else {
+            return true;
+        };
+        let key = lock.key.filter(|key| holders.player.count(*key) > 0);
+        let words = match key {
+            Some(key) => {
+                holders.unlocked.insert(reference);
+                // silent-ok: a key without a name is still the key.
+                let name = things.item(key).map_or("", |item| &item.name);
+                things.word("sOpenWithKey").replace("%s", name)
+            }
+            None if lock.level == u8::MAX => things.word("sImpossibleLock").to_owned(),
+            None => things.word(lock.level_name()).to_owned(),
+        };
+        self.notices.write(say(words));
+        key.is_some()
+    }
+}
+
+/// A line in the corner of the screen.
+fn say(words: String) -> ObjectiveNotice {
+    ObjectiveNotice::words(words)
+}
+
+fn receive(mut commands: Commands, reading: Res<Reading>) {
+    let things = match reading.0.try_recv() {
+        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Disconnected) => Err(eyre!("reading them failed")),
+        Ok(things) => things,
+    };
+    commands.remove_resource::<Reading>();
+    match things {
+        Ok(things) => {
+            let (items, containers) = (things.items.len(), things.containers.len());
+            let placed = things.placed.len();
+            info!("{items} things and {containers} containers are known, {placed} are placed");
+            commands.insert_resource(things);
+        }
+        Err(error) => warn!("nothing can be taken: {error:#}"),
+    }
+}
+
+/// A new game begins with what the record of the player has.
+fn begin(things: Res<Things>, mut holders: ResMut<Holders>) {
+    for stack in things.start.stacks() {
+        holders.player.add(stack.form, stack.count, None);
+    }
+}
+
+impl Holders {
+    /// What a holder has now. A container is filled the first time.
+    fn of(&mut self, things: &Things, holder: u32) -> Option<&mut Inventory> {
+        if holder == PLAYER_REFERENCE {
+            return Some(&mut self.player);
+        }
+        let lies = things.placed.get(&holder)?;
+        if !things.holds(lies.base) {
+            return None;
+        }
+        let held = self.containers.entry(holder);
+        Some(held.or_insert_with(|| things.fill(holder)))
+    }
+}
+
+/// STAND-IN(#563): the limit is that of the race. Effects, perks and stamina do not change it yet.
+fn weigh(
+    things: Res<Things>,
+    holders: Res<Holders>,
+    mut overloaded: ResMut<Overloaded>,
+    mut notices: MessageWriter<ObjectiveNotice>,
+) {
+    let held = holders.player.weight(|form| things.weight(form));
+    let too_much = things.limit.is_some_and(|limit| held > limit);
+    if overloaded.set_if_neq(Overloaded(too_much)) && too_much {
+        notices.write(say(things.word("sOverEncumbered").to_owned()));
+    }
+}
+
+/// STAND-IN(#563): what scripts give to or take from people other than the player is only known to
+/// the scripts.
+fn follow_scripts(
+    things: Res<Things>,
+    mut commands: Commands,
+    mut holders: ResMut<Holders>,
+    mut moved: MessageReader<ScriptMoved>,
+    references: Query<(Entity, &FormId)>,
+) {
+    for ScriptMoved(moved) in moved.read() {
+        // A script can also name a thing that lies somewhere.
+        let lies = things.placed.get(&moved.item);
+        let form = lies.map_or(moved.item, |lies| lies.base);
+        // What a script gives away lies there no longer.
+        if lies.is_some() && moved.from.is_none() && holders.taken.insert(moved.item) {
+            let here = references.iter().filter(|(_, id)| id.0 == moved.item);
+            for (entity, _) in here {
+                commands.entity(entity).insert(Taken).remove::<Usable>();
+            }
+        }
+        if let Some(from) = moved.from.and_then(|from| holders.of(&things, from)) {
+            from.remove(form, moved.count);
+        }
+        if let Some(to) = moved.to.and_then(|to| holders.of(&things, to)) {
+            to.add(form, moved.count, None);
+        }
+    }
+}
+
+/// Finds the usable ones among the references that came.
+fn mark(
+    mut commands: Commands,
+    things: Res<Things>,
+    holders: Res<Holders>,
+    fresh: Query<(Entity, &FormId), Added<FormId>>,
+    all: Query<(Entity, &FormId)>,
+) {
+    let mut mark = |(entity, id): (Entity, &FormId)| {
+        if holders.taken.contains(&id.0) {
+            commands.entity(entity).insert(Taken);
+        } else if things.prompt(&holders, id.0).is_some() {
+            commands.entity(entity).insert(Usable);
+        }
+    };
+    if things.is_added() {
+        all.iter().for_each(&mut mark);
+    } else {
+        fresh.iter().for_each(&mut mark);
+    }
+}
+
+/// A thing that is no longer there. Its cell still counts it, so it stays as an entity.
+#[derive(Component)]
+struct Taken;
+
+/// A model that comes later brings its shapes and shows itself.
+fn keep_taken_away(
+    mut commands: Commands,
+    mut taken: Query<(Entity, &mut Visibility), With<Taken>>,
+    children: Query<&Children>,
+    solid: Query<(), (With<Collider>, Without<ColliderDisabled>)>,
+) {
+    for (entity, mut visibility) in &mut taken {
+        visibility.set_if_neq(Visibility::Hidden);
+        for part in std::iter::once(entity).chain(children.iter_descendants(entity)) {
+            if solid.contains(part) {
+                commands.entity(part).insert(ColliderDisabled);
+            }
+        }
+    }
+}
+
+type UsableFields = (
+    Entity,
+    &'static FormId,
+    &'static GlobalTransform,
+    Option<&'static ExpectedModelBounds>,
+);
+type StillThere = (With<Usable>, Without<Taken>, Without<ScriptDisabled>);
+
+/// STAND-IN(#563): a box around the dead, whose bodies say nothing of their size.
+fn lying() -> Option<ExpectedModelBounds> {
+    ExpectedModelBounds::new(Vec3::new(-60.0, -20.0, -60.0), Vec3::new(60.0, 40.0, 60.0))
+}
+
+/// Finds what the player looks at.
+fn look(
+    camera: Query<&GlobalTransform, With<StreamingCamera>>,
+    usable: Query<UsableFields, StillThere>,
+    (door, swing): (Option<Res<DoorTarget>>, Option<Res<SwingTarget>>),
+    physics: ReadRapierContext,
+    parents: Query<&ChildOf>,
+    (things, holders): (Res<Things>, Res<Holders>),
+    mut target: ResMut<ThingTarget>,
+) {
+    let looked_at = || {
+        // A door comes first.
+        if door.is_some_and(|door| door.door().is_some())
+            || swing.is_some_and(|swing| swing.door().is_some())
+        {
+            return None;
+        }
+        let view = camera.single().ok()?; // silent-ok: without a camera nobody looks.
+        let (from, way) = (view.translation(), view.forward().as_vec3());
+        let near =
+            |place: &GlobalTransform| place.translation().distance_squared(from) < NEAR * NEAR;
+        let hits = usable
+            .iter()
+            .filter(|(_, _, place, _)| near(place))
+            .filter_map(|(entity, id, place, bounds)| {
+                let bounds = bounds.copied().or_else(lying)?;
+                let distance = ray_hits_door(from, way, place, &bounds, REACH)?;
+                Some((entity, id.0, distance))
+            });
+        let (entity, reference, distance) = hits.min_by(|a, b| a.2.total_cmp(&b.2))?;
+        let filter = QueryFilter::default().groups(CollisionGroups::new(Group::ALL, GROUP_WORLD));
+        let physics = physics.single().ok(); // silent-ok: without solid things nothing hides it.
+        let hit = physics.and_then(|physics| physics.cast_ray(from, way, distance, true, filter));
+        let own = |hit| hit == entity || parents.iter_ancestors(hit).any(|above| above == entity);
+        if hit.is_some_and(|(hit, at)| at < distance - SLACK && !own(hit)) {
+            return None;
+        }
+        let (action, name) = things.prompt(&holders, reference)?;
+        Some(Looked {
+            entity,
+            reference,
+            action,
+            name,
+        })
+    };
+    let looked_at = looked_at();
+    target.set_if_neq(ThingTarget(looked_at));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn use_thing(
+    mut commands: Commands,
+    (keyboard, time): (Res<ButtonInput<KeyCode>>, Res<Time<Virtual>>),
+    mut input: PlayerInput,
+    target: Res<ThingTarget>,
+    mut locks: Locks,
+    (mut bag, mut pages): (ResMut<bag::Bag>, ResMut<pages::Pages>),
+    (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
+) {
+    let uses = keyboard.just_pressed(KeyCode::KeyE) && input.moves_player();
+    let from_page = pages.bypass_change_detection().taken();
+    if time.is_paused() || !uses && from_page.is_none() {
+        return;
+    }
+    let Some(looked) = &target.0 else {
+        return;
+    };
+    // Whoever looked elsewhere meanwhile takes nothing.
+    if from_page.is_some_and(|reference| reference != looked.reference) {
+        return;
+    }
+    let may_open = locks.open(looked.reference);
+    let Locks {
+        things: Some(things),
+        holders: Some(holders),
+        notices,
+    } = &mut locks
+    else {
+        return;
+    };
+    let Some(lies) = things.placed.get(&looked.reference) else {
+        return;
+    };
+    if things.holds(lies.base) {
+        if !may_open {
+            return;
+        }
+        holders.of(things, looked.reference);
+        let container = things.containers.get(&lies.base);
+        let closes = container.and_then(|container| container.closes);
+        bag.open(looked.reference, looked.name.clone(), closes);
+        input.take();
+        let opens = container.and_then(|container| container.opens);
+        hear.write_batch(opens.map(Hear::near));
+        return;
+    }
+    if from_page.is_none() && pages.open(things, holders, lies.base, Some(looked.reference)) {
+        input.take();
+        return;
+    }
+    let (got, sound) = if let Some(plant) = things.plants.get(&lies.base) {
+        if !holders.picked.insert(looked.reference) {
+            return;
+        }
+        let lists = |id| things.lists.get(&id).cloned();
+        let got = plant.pick(looked.reference, PLAYER_LEVEL, lists);
+        (got, plant.sound)
+    } else {
+        holders.taken.insert(looked.reference);
+        commands
+            .entity(looked.entity)
+            .insert((Taken, Visibility::Hidden));
+        let item = things.item(lies.base);
+        let sound = item.and_then(|item| item.taken);
+        (vec![(lies.base, lies.count)], sound)
+    };
+    hear.write_batch(sound.map(Hear::near));
+    for (form, count) in got {
+        holders.player.add(form, count, lies.owner);
+        if let Some(item) = things.item(form) {
+            let number = match count {
+                1 => String::new(),
+                count => format!(" ({count})"),
+            };
+            let added = things.word("sAddItemtoInventory");
+            notices.write(say(format!("{}{number} {added}", item.name)));
+        }
+        moved.write(PlayerMoved(ItemsMoved::between(
+            None,
+            Some(PLAYER_REFERENCE),
+            form,
+            count,
+        )));
+        info!("took {count} x {form:08X}");
+    }
+}
+
+#[cfg(test)]
+mod tests;

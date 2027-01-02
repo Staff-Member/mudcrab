@@ -174,9 +174,9 @@ them, and the host keeps that. Nothing happens to an objective that the quest do
 (SetObjectiveDisplayed, 15637). An objective that is shown before is not shown again, unless the
 script asks for it (SetObjectiveDisplayed - Quest, 25942).
 
-`crates/engine/src/objectives.rs` shows a notice with the name of the quest and the text when an
-objective appears, and when one that is on display is completed or fails. The place, the look and the
-six seconds are choices of this engine. At most four notices are on the screen, and the others wait.
+`crates/engine/src/objectives.rs` makes the text, and `crates/engine/src/hud/notices.rs` shows it when an
+objective is shown, completed or failed: with the part and the timeline that `hudmenu.swf` has for
+it ([interface](interface.md)). At most three are seen at once, and the others wait.
 
 A text can have tags (Text Replacement, 24702). `<Alias=Name>` becomes the name of what fills the
 alias, or the title of the message that the alias has as a display name (Quest Alias Tab, 26283).

@@ -6,6 +6,7 @@ pub mod bsa;
 pub mod bsa_name;
 pub mod dds;
 pub mod detection;
+pub mod files;
 pub mod furniture;
 pub mod lighting;
 pub mod load_order;
