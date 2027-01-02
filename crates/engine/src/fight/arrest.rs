@@ -155,7 +155,9 @@ pub(super) fn come(
         }
         let sees = || {
             let who = (place, base, comes);
-            notices(&around, &things, who, (player, at), &shows) > 0.0
+            let clearly = notices(&around, &things, who, (player, at), &shows);
+            debug!("{:08X} notices a criminal: {clearly}", id.0);
+            clearly > 0.0
         };
         if !comes && !sees() {
             continue;

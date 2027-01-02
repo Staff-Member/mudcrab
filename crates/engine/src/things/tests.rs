@@ -733,3 +733,46 @@ fn a_blow_fits_the_hand_and_the_ground() {
     assert_eq!(blow(sword, 1.0, 0.8), Some("attackpowerstartforward"));
     assert_eq!(blow(big, 0.0, 0.8), Some("attackstartgschop"));
 }
+
+#[test]
+#[ignore = "needs converted data: set MUDCRAB_TEST_PACK"]
+fn the_guards_of_whiterun_arrest_whom_they_see() {
+    const WHITERUN: u32 = 0x2_67EA;
+    let pack = std::env::var("MUDCRAB_TEST_PACK").unwrap();
+    let things = Things::open(&std::path::Path::new(&pack).join("skyrim_world.db")).unwrap();
+    let serves = |base: &&u32| things.law_of(**base) == Some(WHITERUN);
+    let (guards, others): (Vec<u32>, Vec<u32>) =
+        (things.people.keys().filter(serves)).partition(|base| things.is_guard(**base));
+    println!("{} guards, {} others", guards.len(), others.len());
+    for base in others {
+        let person = &things.people[&base];
+        if person.name.contains("Guard") {
+            println!(
+                "no guard: {base:08X} {} {:?}",
+                person.name,
+                person::factions(&things, base)
+            );
+        }
+    }
+    println!("{:?}", things.law(WHITERUN));
+    assert!(!guards.is_empty() && things.law(WHITERUN).unwrap().arrests);
+    // Somebody who stands still in the hall of Dragonsreach.
+    let stands = combat_rules::notice::Sought {
+        distance: 500.0,
+        angle: 10.0,
+        is_clear: true,
+        light: 60.0,
+        ..default()
+    };
+    for base in guards {
+        let skill = things
+            .fight_skills(base)
+            .map_or(15.0, |(skills, _)| skills[9]);
+        let seen = combat_rules::notice::notice(skill, false, &stands, things.fight_settings());
+        println!(
+            "{base:08X} {} sneaking {skill} notices {seen}",
+            things.people[&base].name
+        );
+        assert!(seen > 0.0);
+    }
+}
