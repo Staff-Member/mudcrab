@@ -314,6 +314,7 @@ fn shaking(seconds: f32) -> f32 {
 }
 
 /// Shows the models while a lock is being picked, and moves them.
+#[allow(clippy::too_many_arguments)]
 fn hold(
     mut commands: Commands,
     time: Res<Time<Real>>,

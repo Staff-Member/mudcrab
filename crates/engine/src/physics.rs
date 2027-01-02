@@ -6851,11 +6851,7 @@ fn cursor_lifecycle_system(
     mut motion: MotionReset,
     console: Option<Res<ConsoleState>>,
     menu: Option<Res<crate::settings_ui::SettingsMenuState>>,
-    (conversation, bag, picks): (
-        Option<Res<crate::conversation::Conversation>>,
-        Option<Res<crate::things::Bag>>,
-        Option<Res<crate::things::Picks>>,
-    ),
+    (conversation, bag, picks): crate::things::KeyTakers,
     control: Option<Res<crate::live_control::LiveControl>>,
 ) {
     let controlled = control.is_some_and(|control| control.is_on());
