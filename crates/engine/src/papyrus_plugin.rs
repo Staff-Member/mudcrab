@@ -239,8 +239,8 @@ fn play_scenes(
     time: Res<Time>,
     mut over: MessageReader<SceneLineOver>,
 ) {
-    for SceneLineOver { scene, action } in over.read() {
-        host.0.world().line_is_over(*scene, *action);
+    for over in over.read() {
+        host.0.world().line_is_over(*over);
     }
     host.0.play_scenes(time.delta_secs());
 }

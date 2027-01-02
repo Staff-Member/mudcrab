@@ -211,8 +211,9 @@ impl<'a> Reader<'a> {
         }
         for _ in 0..self.short()? {
             let flags = self.byte()?;
-            let phase = usize::from(self.byte()?);
-            self.take(4)?;
+            let phase = u32::from_le_bytes(self.take(4)?.try_into().ok()?); // silent-ok: four bytes always fit.
+            let phase = usize::try_from(phase).ok()?; // silent-ok: the caller reports the record.
+            let _unknown = self.byte()?;
             functions.push(SceneFunction {
                 moment: match flags & END {
                     0 => SceneMoment::PhaseBegins(phase),

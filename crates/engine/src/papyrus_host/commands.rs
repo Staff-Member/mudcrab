@@ -87,19 +87,28 @@ impl WorldState {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Awaited {
     pub is_over: bool,
-    /// How long the thing has had no rules that could move it.
+    /// How long the thing has had no rules that could move it, or the movement has been over.
     pub seconds: f32,
 }
 
 impl WorldState {
     /// Whether the movement is over. Asking for the first time starts the wait.
     fn is_over(&mut self, reference: u32, word: String) -> bool {
-        let asked = (reference, word);
-        if self.awaited.entry(asked.clone()).or_default().is_over {
-            self.awaited.remove(&asked);
-            return true;
-        }
-        false
+        // Others can wait for the same one, so it stays until the next begins.
+        self.awaited.entry((reference, word)).or_default().is_over
+    }
+
+    /// What was over belongs to the movement before.
+    pub(super) fn movement_begins(&mut self, reference: u32) {
+        let is_old = |it: &Awaited| it.is_over;
+        self.awaited
+            .retain(|(of, _), it| *of != reference || !is_old(it));
+    }
+
+    /// The reference is not there any more, and nobody stands in it.
+    pub fn forget_place(&mut self, reference: u32) {
+        self.places.remove(&reference);
+        self.inside.remove(&reference);
     }
 }
 
@@ -314,6 +323,9 @@ fn bind_surroundings(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Res
                 at = at
                     .filter(|at| seen.insert(*at))
                     .and_then(|at| forms.linked_ref(at, None));
+                if at.is_none() {
+                    break;
+                }
             }
             let class = at.map_or(OBJECT, |at| super::reference_class(&*forms, at));
             named(lua, target, at, class)
@@ -436,7 +448,10 @@ mod tests {
         assert!(!world.is_over(1, "done".into()));
         assert!(!world.is_over(1, "done".into()));
         world.awaited.values_mut().for_each(|it| it.is_over = true);
+        // Everybody who waits hears it.
         assert!(world.is_over(1, "done".into()));
+        assert!(world.is_over(1, "done".into()));
+        world.movement_begins(1);
         // The next movement is waited for anew.
         assert!(!world.is_over(1, "done".into()));
     }

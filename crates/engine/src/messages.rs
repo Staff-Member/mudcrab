@@ -59,6 +59,8 @@ pub struct Windows {
     /// The player's input belongs to the first window.
     has_input: bool,
     marked: usize,
+    /// The game's window did not open, so nobody can answer the first one.
+    cannot_show: bool,
     /// The key that closed it must not do anything else, so the input goes back a frame later.
     closing: bool,
 }
@@ -137,8 +139,43 @@ fn keys(
         input.take();
         return;
     }
+    if std::mem::take(&mut windows.cannot_show) {
+        // The scripts of the game read this as no answer.
+        let question = windows.open.pop_front();
+        answers.write_batch(question.map(|question| Answer {
+            number: question.number,
+            button: -1,
+        }));
+        windows.marked = 0;
+        if windows.open.is_empty() {
+            windows.has_input = false;
+            windows.closing = true;
+        }
+        return;
+    }
+    let clicked = windows.open.front().and_then(|question| {
+        let letters = |at: usize| {
+            question
+                .buttons
+                .get(at)
+                .map_or(2, |it| it.1.chars().count())
+        };
+        pointer.clicked_on(MESSAGE, |layer, at| {
+            (0..question.buttons.len().max(1)).find(|button| {
+                let place = layer.player().place(&format!("{MENU}.Button{button}"));
+                #[allow(clippy::cast_precision_loss, reason = "a button has few letters")]
+                let wide = letters(*button) as f32 * 4.5 + GAP / 2.0;
+                place.is_some_and(|place| {
+                    (at[0] - place[0]).abs() <= wide && (at[1] - place[1]).abs() <= LINE / 2.0
+                })
+            })
+        })
+    });
+    if let Some(clicked) = clicked {
+        windows.marked = clicked;
+    }
     let pressed = |codes: &[KeyCode]| keys.any_just_pressed(codes.iter().copied());
-    if pressed(&[KeyCode::KeyE, KeyCode::Enter, KeyCode::NumpadEnter]) || pointer.clicks() {
+    if pressed(&[KeyCode::KeyE, KeyCode::Enter, KeyCode::NumpadEnter]) || clicked.is_some() {
         answers.write_batch(windows.choose());
         if windows.open.is_empty() {
             windows.has_input = false;
@@ -163,7 +200,7 @@ fn keys(
 }
 
 fn draw(
-    windows: Res<Windows>,
+    mut windows: ResMut<Windows>,
     things: Option<Res<Things>>,
     screen: Option<ResMut<Screen>>,
     mut shown: Local<Option<(u32, usize)>>,
@@ -183,6 +220,7 @@ fn draw(
     if shown.is_none() {
         if screen.open(MESSAGE, DEPTH).is_none() {
             warn_once!("a message is not shown: the game has no {MESSAGE}");
+            windows.cannot_show = true;
             return;
         }
         if let Some(layer) = screen.layer_mut(MESSAGE) {

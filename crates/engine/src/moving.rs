@@ -130,7 +130,7 @@ impl Plugin for MovingPlugin {
                     contraptions::sound,
                 )
                     .chain()
-                    .after(crate::actor_behavior::ActorsMove),
+                    .after(crate::actor_behavior::BonesPlaced),
             )
             .add_systems(
                 Update,

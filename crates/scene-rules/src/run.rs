@@ -77,6 +77,13 @@ impl Run {
             self.end(&mut events);
             return events;
         };
+        // Also those that go on from the phase before.
+        for doing in &mut self.doing {
+            doing.passed += seconds;
+            if let What::Waits(wait) = scene.actions[doing.action].what {
+                doing.is_done |= doing.passed >= wait;
+            }
+        }
         if !self.is_active {
             if phase.starts.is_some() && !holds(Ask::Starts(self.phase)) {
                 // It is left out, with what would only begin in it.
@@ -98,12 +105,6 @@ impl Run {
                 }
             }
             return events;
-        }
-        for doing in &mut self.doing {
-            doing.passed += seconds;
-            if let What::Waits(wait) = scene.actions[doing.action].what {
-                doing.is_done |= doing.passed >= wait;
-            }
         }
         let is_complete = if phase.completes.is_some() {
             holds(Ask::Completes(self.phase))
@@ -202,6 +203,21 @@ mod tests {
         let all = [&[Event::PhaseEnds(1)], &ends[..], &[Event::Over]].concat();
         assert_eq!(step(&mut run), all);
         assert!(run.is_over() && step(&mut run).is_empty());
+    }
+
+    #[test]
+    fn a_timer_goes_on_while_the_next_phase_begins() {
+        let scene = Scene {
+            phases: vec![Phase::default(), Phase::default()],
+            actions: vec![action([0, 1], What::Waits(2.0))],
+            ..Scene::default()
+        };
+        let mut run = Run::default();
+        let mut step = |seconds| run.step(&scene, seconds, |_| unreachable!());
+        assert_eq!(step(0.0).len(), 2);
+        assert_eq!(step(1.0), vec![Event::PhaseEnds(0)]);
+        assert_eq!(step(1.0), vec![Event::PhaseBegins(1)]);
+        assert_eq!(step(0.0).last(), Some(&Event::Over));
     }
 
     #[test]

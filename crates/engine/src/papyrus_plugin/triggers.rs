@@ -5,7 +5,7 @@
 //! STAND-IN(#1321): only people and animals count, by where they stand. Things that fall or fly into
 //! a trigger do not, and `OnTrigger`, which comes as long as somebody is inside, is never sent.
 
-use super::{PapyrusHostResource, ScriptDisabled};
+use super::{PapyrusHostResource, ReferenceEntities, ScriptDisabled};
 use crate::{
     actors::Actor,
     papyrus_host::{PLAYER_REFERENCE, Room},
@@ -89,9 +89,15 @@ pub(super) fn watch(
 pub(super) fn forget(
     gone: On<Remove, FormId>,
     forms: Query<&FormId>,
+    entities: Option<Res<ReferenceEntities>>,
     host: Option<NonSend<PapyrusHostResource>>,
 ) {
-    if let (Some(host), Ok(form)) = (host, forms.get(gone.entity)) {
-        host.0.world().places.remove(&form.0);
+    let (Some(host), Ok(form)) = (host, forms.get(gone.entity)) else {
+        return;
+    };
+    // A copy for looks has the same number, and so has whoever came instead of this one.
+    let real = entities.and_then(|entities| entities.0.get(&form.0).copied());
+    if real.is_none_or(|real| real == gone.entity) {
+        host.0.world().forget_place(form.0);
     }
 }

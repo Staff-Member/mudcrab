@@ -21,6 +21,7 @@ use std::sync::Arc;
 pub struct SceneLine {
     /// The scene, and the place of the action in it.
     scene: u32,
+    run: u32,
     action: usize,
     speaker: u32,
     topic: u32,
@@ -40,6 +41,7 @@ impl SceneLine {
     pub fn over(&self) -> SceneLineOver {
         SceneLineOver {
             scene: self.scene,
+            run: self.run,
             action: self.action,
         }
     }
@@ -48,8 +50,10 @@ impl SceneLine {
 /// A line of a scene is said, or cannot be said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, bevy::prelude::Message)]
 pub struct SceneLineOver {
-    pub(crate) scene: u32,
-    pub(crate) action: usize,
+    scene: u32,
+    /// A scene that plays again does not take the answers to its last run.
+    run: u32,
+    action: usize,
 }
 
 /// Somebody may have something else to do now.
@@ -59,6 +63,7 @@ pub struct OrdersChanged;
 /// A scene that plays.
 #[derive(Debug, Clone)]
 pub struct Playing {
+    number: u32,
     scene: Arc<Scene>,
     run: Run,
 }
@@ -107,6 +112,7 @@ impl WorldState {
                 };
                 let over = SceneLineOver {
                     scene: *id,
+                    run: playing.number,
                     action: at,
                 };
                 let alias = u16::try_from(action.alias).ok()?; // silent-ok: no alias has such a number.
@@ -116,17 +122,23 @@ impl WorldState {
     }
 
     /// A line of a scene is said, or cannot be said.
-    pub fn line_is_over(&mut self, scene: u32, action: usize) {
-        if let Some(playing) = self.scenes.get_mut(&scene) {
-            playing.run.done(action);
+    pub fn line_is_over(&mut self, over: SceneLineOver) {
+        let playing = self.scenes.get_mut(&over.scene);
+        if let Some(playing) = playing.filter(|playing| playing.number == over.run) {
+            playing.run.done(over.action);
         }
     }
 
     fn begin_scene(&mut self, id: u32, scene: Arc<Scene>) {
         // One that plays goes on.
-        self.scenes.entry(id).or_insert_with(|| Playing {
-            scene,
-            run: Run::default(),
+        let runs = &mut self.scene_runs;
+        self.scenes.entry(id).or_insert_with(|| {
+            *runs = runs.wrapping_add(1);
+            Playing {
+                number: *runs,
+                scene,
+                run: Run::default(),
+            }
         });
     }
 }
@@ -143,12 +155,25 @@ impl PapyrusHost {
         }
     }
 
-    /// Ends the scenes of a quest that is over.
+    /// Ends the scenes of a quest that stops. Their last scripts still read its aliases.
     pub(super) fn end_scenes_of(&self, quest: u32) {
-        let is_of_it = |playing: &&mut Playing| playing.scene.quest == Some(quest);
-        for playing in self.world().scenes.values_mut().filter(is_of_it) {
-            playing.run.stop();
+        let is_of_it = |playing: &Playing| playing.scene.quest == Some(quest);
+        let scenes = self.world().scenes.clone();
+        for (id, _) in scenes.into_iter().filter(|(_, it)| is_of_it(it)) {
+            self.stop_scene(id);
         }
+    }
+
+    /// Ends a scene before its time. It does not play again by itself.
+    pub(super) fn stop_scene(&self, id: u32) {
+        let Some(mut playing) = self.world().scenes.remove(&id) else {
+            return;
+        };
+        let scene = playing.scene.clone();
+        for event in playing.run.stop() {
+            self.follow_scene(id, playing.number, &scene, event);
+        }
+        self.run_scene_functions(id, SceneMoment::Ends);
     }
 
     /// Lets the scenes go on by `seconds`.
@@ -171,12 +196,20 @@ impl PapyrusHost {
                     place.as_ref().is_none_or(holds)
                 })
             };
-            let is_over = playing.run.is_over();
+            let (number, is_over) = (playing.number, playing.run.is_over());
             self.world().scenes.insert(id, playing);
+            let still_plays = || {
+                let world = self.world();
+                let now = world.scenes.get(&id);
+                now.is_some_and(|playing| playing.number == number)
+            };
             for event in events {
-                self.follow_scene(id, &scene, event);
+                // A script of the scene can have stopped it.
+                if still_plays() {
+                    self.follow_scene(id, number, &scene, event);
+                }
             }
-            if is_over {
+            if is_over && still_plays() {
                 self.world().scenes.remove(&id);
                 self.scene_is_over(id, &scene);
             }
@@ -186,7 +219,7 @@ impl PapyrusHost {
         }
     }
 
-    fn follow_scene(&self, id: u32, scene: &Arc<Scene>, event: Event) {
+    fn follow_scene(&self, id: u32, run: u32, scene: &Arc<Scene>, event: Event) {
         match event {
             Event::PhaseBegins(phase) => {
                 if phase == 0 {
@@ -206,6 +239,7 @@ impl PapyrusHost {
                         let speaker = alias_reference(&world, &*self.forms, quest, alias)?;
                         Some(SceneLine {
                             scene: id,
+                            run,
                             action: at,
                             speaker,
                             topic: speaks.topic?,
@@ -220,7 +254,11 @@ impl PapyrusHost {
                 match line {
                     Some(line) => self.world().effects.push(Effect::SceneLine(line)),
                     // Without a speaker or a line the scene goes on at once.
-                    None => self.world().line_is_over(id, at),
+                    None => self.world().line_is_over(SceneLineOver {
+                        scene: id,
+                        run,
+                        action: at,
+                    }),
                 }
             }
             Event::Ends(at) => {
@@ -281,11 +319,10 @@ pub(super) fn bind(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Resul
         state.borrow_mut().effects.push(Effect::OrdersChanged);
         Ok(Value::Nil)
     })?;
-    let state = parts.world.clone();
-    native(lua, runtime, "Scene", "Stop", move |_, target, _| {
-        if let Some(playing) = state.borrow_mut().scenes.get_mut(&form_of(target)?) {
-            playing.run.stop();
-        }
+    let host = parts.clone();
+    native(lua, runtime, "Scene", "Stop", move |lua, target, _| {
+        let id = form_of(target)?;
+        host.host(lua, super::runtime_of(target)?).stop_scene(id);
         Ok(Value::Nil)
     })?;
     let state = parts.world.clone();

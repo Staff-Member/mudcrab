@@ -3,7 +3,7 @@
 //! them what to do.
 
 use crate::{
-    actor_behavior::{Contraption, Moves},
+    actor_behavior::{AtRest, Contraption, Moves},
     sound::HearNamed,
     streaming::{PendingAssetProfile, door_shapes},
     world::components::ForLooks,
@@ -63,13 +63,13 @@ fn along<'a>(chain: &[Entity], place: impl Fn(Entity) -> Option<&'a Transform>) 
 /// Gives each part that the rules move a solid body of its own. The loader made one that stands.
 pub(super) fn make_solid(
     mut commands: Commands,
-    mut things: Query<(Entity, Moves), Unready>,
+    mut things: Query<(Entity, Moves, Option<&AtRest>), Unready>,
     children: Query<&Children>,
     names: Query<(&Name, &Transform)>,
     extras: Query<&GltfSceneExtras>,
     made: Query<(), (With<Collider>, Without<Name>)>,
 ) {
-    for (thing, moves) in &mut things {
+    for (thing, moves, rest) in &mut things {
         let shapes = match door_shapes(thing, &children, &extras) {
             Ok(shapes) => shapes.unwrap_or_default(), // silent-ok: a model without shapes is not solid.
             Err(error) => {
@@ -121,7 +121,11 @@ pub(super) fn make_solid(
         }
         let parts = bodies.into_iter().filter_map(|(part, body)| {
             let chain = nodes.get(&part?)?.clone();
-            let place = |node| names.get(node).ok().map(|(_, place)| place); // silent-ok: it was found by its name.
+            // The movements may have begun already.
+            let place = |node| {
+                let first = rest.and_then(|rest| rest.place(node));
+                first.or_else(|| names.get(node).ok().map(|(_, place)| place)) // silent-ok: it was found by its name.
+            };
             let back = along(&chain, place).inverse();
             Some(SolidPart { chain, back, body })
         });
@@ -142,7 +146,8 @@ pub(super) fn carry(things: Query<&Solid>, mut places: Query<&mut Transform>) {
         let moved = Transform::from_matrix(now * part.back);
         if let Ok(mut body) = places.get_mut(part.body)
             && (!body.translation.abs_diff_eq(moved.translation, 1e-3)
-                || !body.rotation.abs_diff_eq(moved.rotation, 1e-4))
+                || !body.rotation.abs_diff_eq(moved.rotation, 1e-4)
+                || !body.scale.abs_diff_eq(moved.scale, 1e-4))
         {
             *body = moved;
         }

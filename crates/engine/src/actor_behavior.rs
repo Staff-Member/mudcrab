@@ -396,6 +396,20 @@ struct ReadingKinds(Option<JoinHandle<Result<Kinds>>>);
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ActorsMove;
 
+/// When the parts of bodies and contraptions are where their movements have them.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BonesPlaced;
+
+/// Where the parts of a contraption were before it moved.
+#[derive(Component, Debug)]
+pub struct AtRest(HashMap<Entity, Transform>);
+
+impl AtRest {
+    pub fn place(&self, part: Entity) -> Option<&Transform> {
+        self.0.get(&part)
+    }
+}
+
 /// Register after `EngineConfig` is inserted.
 pub struct ActorBehaviorPlugin;
 
@@ -424,7 +438,7 @@ impl Plugin for ActorBehaviorPlugin {
                         raise_arms,
                         animate_actors.in_set(ActorsMove),
                         leave_converted_clips,
-                        place_bones,
+                        place_bones.in_set(BonesPlaced),
                     )
                         .chain()
                         .run_if(resource_exists::<Kinds>),
@@ -544,6 +558,7 @@ fn start_contraptions(
     mut kinds: ResMut<Kinds>,
     things: NewContraptions,
     names: Query<&Name>,
+    places: Query<&Transform>,
     children: Query<&Children>,
 ) {
     for (entity, contraption) in &things {
@@ -573,7 +588,10 @@ fn start_contraptions(
             commands.entity(entity).insert(Unruled);
             continue;
         }
-        commands.entity(entity).insert(behaving);
+        let parts = children.iter_descendants(entity);
+        let rest = parts.filter_map(|part| Some((part, *places.get(part).ok()?))); // silent-ok: a part without a place does not move.
+        let rest = AtRest(rest.collect());
+        commands.entity(entity).insert((behaving, rest));
     }
 }
 
@@ -772,7 +790,11 @@ impl Behaving {
             told.orders.push(Order::Send(event.to_owned()));
         }
         match self.kind.rules.graph.event(event) {
-            Some(event) => self.player.send(event),
+            Some(event) => {
+                self.player.send(event);
+                // It stays awake until the clip for it is read.
+                self.still = 0.0;
+            }
             None => debug!("an actor does not know the event {event}"),
         }
     }

@@ -2,7 +2,7 @@
 
 use super::{Doing, Routines, Sliding, THERE, Walking, place_of, planner::Stand, to_render};
 use crate::{
-    actor_behavior::Lives,
+    actors::Actor,
     config::EngineConfig,
     papyrus_host::{OrdersChanged, SceneLineOver},
     streaming::{ActiveSpace, RenderOrigin},
@@ -30,11 +30,11 @@ type Cast<'w, 's> = Query<
     (
         &'static FormId,
         &'static GlobalTransform,
-        &'static Doing,
+        Option<&'static Doing>,
         Has<Walking>,
         Has<Sliding>,
     ),
-    With<Lives>,
+    With<Actor>,
 >;
 
 /// Asks for a new list soon when the orders of somebody change.
@@ -74,7 +74,9 @@ pub(super) fn report(
             };
             let goal = to_render(stand.at, routines.inside, &origin);
             let is_near = (at.translation() - goal).xz().length() <= 2.0 * THERE;
-            let is_done = doing.0.stand == stand && !walks && !slides;
+            // Whoever has just come has not been told yet.
+            let is_told = doing.is_some_and(|doing| doing.0.stand == stand);
+            let is_done = is_told && !walks && !slides;
             is_done && is_near && stand.space == here
         });
         if is_there || *seconds > PATIENCE {

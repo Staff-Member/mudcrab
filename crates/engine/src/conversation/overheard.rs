@@ -2,7 +2,7 @@
 //!
 //! STAND-IN(#1321): they do not turn to each other, and the words are not on the screen.
 
-use super::{Ask, Conversation, Question, Worker};
+use super::{Ask, Question, Worker};
 use crate::{
     actors::Actor,
     conditions::{Moment, pack_directory},
@@ -22,9 +22,13 @@ const LETTER: f32 = 0.09;
 /// A line whose voice is missing still takes this long.
 const LEAST: f32 = 1.0;
 
-#[derive(Debug, Clone, Copy)]
+/// What comes after the scripts of a line: the line, and those that were said before it.
+type Next = (u32, Vec<u32>);
+
+#[derive(Debug, Clone)]
 struct Spoken {
     line: SceneLine,
+    next: Option<Next>,
     left: f32,
     passed: f32,
 }
@@ -36,15 +40,21 @@ pub(super) struct Overheard {
     asked: u64,
     waits: HashMap<u64, SceneLine>,
     said: Vec<Spoken>,
+    /// Lines that go on, now that their scripts ran.
+    goes_on: Vec<(SceneLine, Next)>,
 }
 
 /// Hands the lines to a thread of their own.
 pub(super) fn ask(world: &mut World) {
-    let lines: Vec<SceneLine> = world
-        .resource_mut::<Messages<SceneLine>>()
-        .drain()
-        .collect();
-    for line in lines {
+    let new = world.resource_mut::<Messages<SceneLine>>().drain();
+    let new: Vec<_> = new.map(|line| (line, Ask::Line(line.topic()))).collect();
+    if new.is_empty() && world.resource::<Overheard>().goes_on.is_empty() {
+        return;
+    }
+    let more = std::mem::take(&mut world.resource_mut::<Overheard>().goes_on);
+    let more = more.into_iter();
+    let more = more.map(|(line, (from, told))| (line, Ask::GoOn(from, told)));
+    for (line, ask) in new.into_iter().chain(more) {
         let pack = pack_directory(world);
         let moment = Moment::now(world);
         let mut overheard = world.resource_mut::<Overheard>();
@@ -54,7 +64,7 @@ pub(super) fn ask(world: &mut World) {
             overheard.worker.ask(Question {
                 number,
                 speaker: Form(line.speaker()),
-                ask: Ask::Line(line.topic()),
+                ask,
                 pack,
                 moment,
             })
@@ -72,7 +82,6 @@ pub(super) fn ask(world: &mut World) {
 /// Lets people say their lines.
 pub(super) fn say(
     mut overheard: ResMut<Overheard>,
-    conversation: Res<Conversation>,
     mut memory: ResMut<DialogueMemory>,
     people: Query<(&FormId, &GlobalTransform), With<Actor>>,
     (mut says, mut scripts): (MessageWriter<Says>, MessageWriter<LineSaid>),
@@ -99,10 +108,8 @@ pub(super) fn say(
                 continue;
             }
         };
-        // What the player's own talk changes meanwhile counts more.
-        if conversation.speaker().is_none() && !conversation.says_farewell() {
-            *memory = told.memory;
-        }
+        // Somebody else can have said something since the question.
+        memory.take_from(&told.memory, line.speaker());
         let run = told.step.scripts.into_iter();
         scripts.write_batch(run.map(|script| LineSaid::new(line.speaker(), script)));
         let mut places = people.iter().filter(|(id, _)| id.0 == line.speaker());
@@ -111,6 +118,7 @@ pub(super) fn say(
             all_over(line);
             continue;
         };
+        let next = told.step.goes_on.map(|from| (from, told.step.told));
         let letters: usize = told.step.said.iter().map(|text| text.chars().count()).sum();
         #[allow(clippy::cast_precision_loss, reason = "a line has few letters")]
         let left = LASTS + LETTER * letters as f32;
@@ -122,6 +130,7 @@ pub(super) fn say(
         ));
         overheard.said.push(Spoken {
             line,
+            next,
             left,
             passed: 0.0,
         });
@@ -136,15 +145,20 @@ pub(super) fn end(
     mut over: MessageWriter<SceneLineOver>,
 ) {
     let silent: Vec<u32> = spoke.read().map(|Spoke(speaker)| *speaker).collect();
-    overheard.bypass_change_detection().said.retain_mut(|said| {
+    let overheard = overheard.bypass_change_detection();
+    let goes_on = &mut overheard.goes_on;
+    overheard.said.retain_mut(|said| {
         said.passed += time.delta_secs();
         if silent.contains(&said.line.speaker()) {
             said.left = said.left.min(LEAST.max(said.passed));
         }
-        let goes_on = said.passed < said.left;
-        if !goes_on {
-            over.write(said.line.over());
+        if said.passed < said.left {
+            return true;
         }
-        goes_on
+        match said.next.take() {
+            Some(next) => goes_on.push((said.line, next)),
+            None => drop(over.write(said.line.over())),
+        }
+        false
     });
 }

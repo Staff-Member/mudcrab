@@ -456,6 +456,8 @@ impl Planner {
         let mut table = Table::default();
         let mut away = Vec::new();
         let mut taken = HashSet::new();
+        // The list before counts for everybody until this one is done.
+        let mut stands = Vec::new();
         let minutes = days.max(0.0) as u32 * 1_440 + now.minute;
         let mut ordered: HashMap<u32, Vec<&Order>> = HashMap::new();
         for order in &self.orders {
@@ -531,7 +533,8 @@ impl Planner {
                 continue;
             };
             let package = errand.package;
-            if let Some(before) = self.before.insert(resident.id, errand.stand)
+            stands.push((resident.id, errand.stand));
+            if let Some(before) = self.before.get(&resident.id).copied()
                 && before.cell() != errand.stand.cell()
             {
                 let door = (before.space != errand.stand.space)
@@ -550,6 +553,7 @@ impl Planner {
             }
             table.people.insert(resident.id, errand);
         }
+        self.before.extend(stands);
         for (over, ..) in staged.into_values().flatten() {
             table.staged.push(Staged { over, goes: None });
         }

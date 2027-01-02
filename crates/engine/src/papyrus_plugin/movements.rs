@@ -7,6 +7,8 @@ use bevy::prelude::*;
 /// Seconds after which a thing that has no rules is not waited for any more. Its model can still be
 /// on its way until then.
 const PATIENCE: f32 = 5.0;
+/// Seconds in which every script that waits can hear that a movement is over.
+const KEPT: f32 = 1.0;
 
 /// A script wants a thing to move.
 #[derive(Message, Debug, Clone)]
@@ -45,7 +47,14 @@ pub(super) fn answer(
     here: Query<(), With<FormId>>,
 ) {
     let mut world = host.0.world();
+    world
+        .awaited
+        .retain(|_, awaited| !awaited.is_over || awaited.seconds < KEPT);
     for ((reference, word), awaited) in &mut world.awaited {
+        if awaited.is_over {
+            awaited.seconds += time.delta_secs();
+            continue;
+        }
         let thing = entities.0.get(reference).copied();
         let Some(thing) = thing.filter(|thing| here.contains(*thing)) else {
             // What is not loaded does not move.
@@ -58,6 +67,9 @@ pub(super) fn answer(
                 awaited.seconds += time.delta_secs();
                 awaited.is_over |= awaited.seconds > PATIENCE;
             }
+        }
+        if awaited.is_over {
+            awaited.seconds = 0.0;
         }
     }
 }

@@ -234,6 +234,9 @@ pub struct WorldState {
     /// The scenes that play.
     #[serde(skip)]
     scenes: BTreeMap<u32, scenes::Playing>,
+    /// How many scenes began, to tell one run from the next.
+    #[serde(skip)]
+    scene_runs: u32,
     /// How many windows were shown, and the answers that no script has taken yet.
     #[serde(skip)]
     questions: u32,
@@ -1240,7 +1243,10 @@ impl PapyrusHost {
                 self.run_stage(quest, *stage);
             }
         }
-        self.begin_scenes_of(quest);
+        // One of the stages can have stopped it again.
+        if quest_now(&self.world(), &*self.forms, quest).running {
+            self.begin_scenes_of(quest);
+        }
     }
 
     /// Stop a quest: its shut-down stages run.
@@ -1257,11 +1263,11 @@ impl PapyrusHost {
         state.stages_done.extend(&stages);
         self.world().quests.insert(quest, state);
         self.forget_updates(quest);
-        self.end_scenes_of(quest);
         let outer_stop = self.world().shutting_down.insert(quest);
         // The functions of these stages can wait. Until they are through, they read the aliases.
         let owner = self.runtime.get::<Value>("owner").unwrap_or(Value::Nil); // silent-ok: a table field
         self.set_owner(Value::Number(quest.into()));
+        self.end_scenes_of(quest);
         for stage in stages {
             self.run_stage(quest, stage);
         }
@@ -2984,6 +2990,7 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
                 .borrow_mut()
                 .effects
                 .push(Effect::PlayAnimation { reference, event });
+            state.borrow_mut().movement_begins(reference);
             Ok(Value::Boolean(true))
         },
     )?;

@@ -475,7 +475,7 @@ impl Plugin for ConversationPlugin {
                     send_question,
                     receive_replies.in_set(ConversationReplySet),
                     fade_last_words,
-                    overheard::ask.run_if(on_message::<SceneLine>),
+                    overheard::ask,
                     overheard::say,
                     overheard::end,
                     screen::draw.run_if(

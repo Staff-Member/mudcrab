@@ -113,7 +113,7 @@ entry into script code is a coroutine, so a wait suspends one script and nothing
 | ObjectReference | `Lock` | records the lock state; no lock system yet |
 | ObjectReference | `GetLinkedRef` | reads `reference_linked_refs` |
 | ObjectReference | `AddItem`, `RemoveItem`, `GetItemCount` | what the reference has in a new game ([conditions](conditions.md)), plus what scripts added and removed. An unknown start counts as 0 and is logged once. Form lists are not taken apart |
-| ObjectReference | `PlayAnimation` | returns false and logs once: no animation graph yet |
+| ObjectReference | `PlayAnimation` | sends the event to the rules of the thing and returns true. Whether they know it shows only later, so a wrong event is logged and not returned |
 | ObjectReference | `AddToMap` | records the marker; no map yet |
 | Actor | `IsInFaction`, `SetFactionRank`, `RemoveFromFaction` | ranks scripts set, then the factions of the actor record. An unknown membership is false. `RemoveFromFaction` does not clear a crime faction |
 | Actor | `SetRelationshipRank`, `GetRelationshipRank` | the rank that scripts set for the two references, then the one of their actor records |
