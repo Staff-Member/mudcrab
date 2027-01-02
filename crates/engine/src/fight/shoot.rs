@@ -7,7 +7,7 @@ use super::{
     Hands, Standing, Struck, View, WIDTH, cast::SpellHits, dice, sneak::Ambush, strike_other,
 };
 use crate::{
-    actor_behavior::{Behaving, OwnArms},
+    actor_behavior::{Behaving, MovesItem, OwnArms},
     actors::Actor,
     physics::{PlayerBody, render_origin_displacement},
     streaming::{ActiveSpace, RenderOrigin},
@@ -71,7 +71,7 @@ impl Arrow {
 /// The bow part of what the player's hands do. Answers `false` if they hold no bow.
 pub(super) fn use_bow(
     hands: &mut Hands,
-    arms: &mut Behaving,
+    arms: &mut MovesItem<'_, '_>,
     (is_bow, has_arrow): (bool, bool),
     (pressed, holds): (bool, bool),
     seconds: f32,
