@@ -15,7 +15,7 @@ use super::{
 use crate::{
     actors::Actor,
     conditions::Reports,
-    conversation::{Talk, accost},
+    conversation::{Interrupts, accost},
     door_crossing::{DoorCrossing, travel_through},
     doors::{DoorDestination, LoadDoor},
     objectives::ObjectiveNotice,
@@ -310,7 +310,7 @@ pub(super) fn escape(
 pub(super) fn lead(
     mut commands: Commands,
     mut led: ResMut<Led>,
-    mut talk: Talk,
+    mut talk: Interrupts,
     crossing: Option<Res<DoorCrossing>>,
 ) {
     if led.0.is_none() || crossing.is_some_and(|crossing| crossing.is_active()) {
