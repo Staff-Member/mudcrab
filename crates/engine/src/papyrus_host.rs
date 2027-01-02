@@ -2188,7 +2188,7 @@ fn bind_crimes(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<()
             Ok(Value::Nil)
         },
     )?;
-    let state = world.clone();
+    let state = world;
     native(
         lua,
         runtime,
@@ -3220,7 +3220,7 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
             Ok(Value::Boolean(changed))
         },
     )?;
-    let state = world;
+    let state = world.clone();
     let source = forms.clone();
     native(
         lua,
