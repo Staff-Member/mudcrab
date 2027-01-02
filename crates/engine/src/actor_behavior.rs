@@ -923,10 +923,10 @@ fn passed(
     notes.map(|(_, word)| word.clone())
 }
 
-fn place_bones(
-    actors: Query<&Behaving, Or<(With<Lives>, With<Contraption>)>>,
-    mut transforms: Query<&mut Transform>,
-) {
+/// Who was not placed dead, and the things with rules.
+type Ruled = Or<(With<Lives>, With<Contraption>)>;
+
+fn place_bones(actors: Query<&Behaving, Ruled>, mut transforms: Query<&mut Transform>) {
     for behaving in &actors {
         for (bone, placed) in &behaving.placed {
             if let Ok(mut transform) = transforms.get_mut(*bone) {

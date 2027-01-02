@@ -462,8 +462,7 @@ fn apply_effects(
     entities: Res<ReferenceEntities>,
     live: Query<(), With<FormId>>,
     children: Query<&Children>,
-    colliders: Query<(), With<Collider>>,
-    disabled_colliders: Query<(), With<ColliderDisabled>>,
+    (colliders, disabled_colliders): (Query<(), With<Collider>>, Query<(), With<ColliderDisabled>>),
     places: Query<&GlobalTransform>,
     mut commands: Commands,
 ) {
