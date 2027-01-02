@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 use condition_rules::{
-    Choice, FormId, Functions, GameState, LineFlags, Scope, Verdict, choose_line,
+    Choice, Crimes, FormId, Functions, GameState, LineFlags, Scope, Verdict, choose_line,
     evaluate_until_failed,
 };
 
@@ -608,6 +608,12 @@ impl<'a> Dialogue<'a> {
         let mut prompt = own.or_else(|| fields.find(b"FULL").and_then(text));
         if prompt.is_none() && fields.find(b"SNAM") == Some(RUMOR.as_slice()) {
             prompt = self.rumor_words()?;
+        }
+        if let Some(words) = &mut prompt
+            && let Some(gold) = self.facts.crime_gold(self.speaker, None, Crimes::All)
+        {
+            // STAND-IN(#1321): the price of a bribe (`<BribeCost>`) is not worked out yet.
+            *words = words.replace("<CrimeGold>", &gold.to_string());
         }
         if let (Some(words), Some(quest)) = (&mut prompt, fields.link(b"QNAM")) {
             *words = fill_in(&self.facts, quest, words);
@@ -1325,6 +1331,8 @@ mod tests {
         ]);
         pack.line(0x302, 0x301, 0, own);
         pack.line(0x303, 0x301, 1, vec![(*b"DNAM", link(0x302))]);
+        let pays = (*b"RNAM", b"I pay (<CrimeGold> gold)\0".to_vec());
+        pack.line(0x304, 0x301, 2, vec![pays]);
         let line = |id| pack.ask(|dialogue| dialogue.line(id));
         let expected = Line {
             responses: vec!["Hello.".into(), "Übel.".into()],
@@ -1348,6 +1356,8 @@ mod tests {
         };
         assert_eq!(prompt(0x302).as_deref(), Some("Another text"));
         assert_eq!(prompt(0x303).as_deref(), Some("Topic 300"));
+        // Nothing was done here.
+        assert_eq!(prompt(0x304).as_deref(), Some("I pay (0 gold)"));
     }
 
     /// A line that says its own number.
