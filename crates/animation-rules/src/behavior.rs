@@ -543,6 +543,11 @@ impl<'a> Nodes<'a> {
                 generator: self.child(at, 80)?,
                 duration: at.f32(124)?,
             },
+            // STAND-IN(#1321): it also adds a second pose, by which a body looks and aims up or down.
+            "BSOffsetAnimationGenerator" => Part::Modified {
+                modifier: None,
+                generator: self.child(at, 80)?,
+            },
             "hkbModifierList" => Part::Modifiers(self.children(at, 80)?),
             "hkbEventDrivenModifier" => Part::ModifyBetween {
                 modifier: self.child(at, 80)?,

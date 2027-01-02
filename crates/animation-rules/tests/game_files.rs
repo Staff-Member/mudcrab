@@ -178,6 +178,7 @@ fn a_person_stands_walks_and_stops() {
     let event = |name: &str| rules.graph.event(name).expect(name);
     player.set(variable("IsPlayer"), 0.0);
     player.set(variable("IsNPC"), 1.0);
+    player.set(variable("i1stPerson"), 0.0);
     const STEP: f32 = 1.0 / 30.0;
     let mut feet = 0;
     // Two seconds; the answer is the clips at the end of them.
@@ -271,6 +272,7 @@ fn a_person_uses_furniture_and_gets_up() {
     ] {
         let mut player = Player::new(&rules);
         player.set(rules.graph.variable("IsNPC").unwrap(), 1.0);
+        player.set(rules.graph.variable("i1stPerson").unwrap(), 0.0);
         let mut sent = Vec::new();
         let mut run = |player: &mut Player, seconds: u32| {
             let mut clips = Vec::new();
