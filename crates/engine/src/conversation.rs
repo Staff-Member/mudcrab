@@ -237,11 +237,11 @@ pub struct Conversation {
 
 /// The door for whoever leads the player away.
 #[derive(SystemParam)]
-pub struct Talk<'w> {
+pub struct Interrupts<'w> {
     conversation: Option<ResMut<'w, Conversation>>,
 }
 
-impl Talk<'_> {
+impl Interrupts<'_> {
     /// Ends the conversation that holds the player. Answers whether there still was one.
     pub fn breaks_off(&mut self) -> bool {
         let Some(conversation) = &mut self.conversation else {
