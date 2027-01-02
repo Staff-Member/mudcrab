@@ -105,7 +105,7 @@ const ACBS_TEMPLATE_FLAGS: usize = 18;
 const USE_TRAITS: u16 = 0x0001;
 const USE_STATS: u16 = 0x0002;
 /// `IsGuardFaction`, which the game names as its faction of guards (`GFAC` of the default objects).
-const GUARDS: FormId = FormId(0x8_6EEE);
+const GUARD_FACTION: FormId = FormId(0x8_6EEE);
 const USE_FACTIONS: u16 = 0x0004;
 const USE_SPELLS_AND_PERKS: u16 = 0x0008;
 const USE_AI_DATA: u16 = 0x0010;
@@ -2928,7 +2928,7 @@ impl GameState for EngineFacts<'_> {
         if let Some(guard) = self.binding(|c| c.references.get(&reference)?.guard) {
             return Some(guard);
         }
-        let rank = self.faction_rank(reference, GUARDS)?;
+        let rank = self.faction_rank(reference, GUARD_FACTION)?;
         Some(rank.is_some_and(|rank| rank >= 0))
     }
 
@@ -5752,7 +5752,7 @@ mod tests {
     fn whoever_is_in_the_faction_of_guards_is_a_guard() {
         const FIRST: u32 = 0x180;
         let connection = pack();
-        for (at, faction) in [(0, GUARDS.0), (1, NORD)] {
+        for (at, faction) in [(0, GUARD_FACTION.0), (1, NORD)] {
             let traits = (*b"ACBS", acbs(false, 0));
             let member = [&link(faction)[..], &[0; 4]].concat();
             let actor = vec![traits, (*b"SNAM", member)];
