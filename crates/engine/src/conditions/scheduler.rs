@@ -125,8 +125,8 @@ struct Node {
 
 /// When each quest last started from each quest node, in game hours. The hour is `None` without a
 /// clock.
-#[derive(Clone, Default, Debug)]
-pub struct StoryHistory(HashMap<(u32, u32), Option<f64>>);
+#[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
+pub struct StoryHistory(#[serde(with = "crate::saving::pairs")] HashMap<(u32, u32), Option<f64>>);
 
 /// The quests do not start a second time before all of them had their turn.
 const ALL_BEFORE_REPEATING: u32 = 1 << 16;

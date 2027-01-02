@@ -12,6 +12,7 @@ use bevy::{
     light::{CascadeShadowConfig, CascadeShadowConfigBuilder},
     prelude::*,
 };
+use serde::{Deserialize, Serialize};
 
 /// Retail `GameHour` (GLOB record, form id 0x38, editor id `GameHour`): 8.0 in the registered pack
 /// data. It is the default start hour and the replacement for a non-finite hour. The matching
@@ -221,7 +222,27 @@ pub fn is_frozen_run(config: &EngineConfig) -> bool {
         || config.matched_route.is_some()
 }
 
+/// The time in a saved game.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub struct SavedClock {
+    days: f64,
+    hour: f64,
+}
+
 impl GameClock {
+    /// What a saved game keeps.
+    pub fn kept(world: &mut World) -> Option<SavedClock> {
+        let Self { days, hour, .. } = *world.get_resource()?;
+        Some(SavedClock { days, hour })
+    }
+
+    /// Go to the time of a saved game.
+    pub fn give_back(world: &mut World, saved: Option<SavedClock>) {
+        if let (Some(saved), Some(mut clock)) = (saved, world.get_resource_mut::<Self>()) {
+            (clock.days, clock.hour) = (saved.days, saved.hour);
+        }
+    }
+
     /// Start at the requested hour; automated captures must not drift while streaming settles.
     pub fn from_config(config: &EngineConfig) -> Self {
         let frozen = is_frozen_run(config);

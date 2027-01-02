@@ -6445,6 +6445,13 @@ pub enum CursorCapture {
 }
 
 impl LookIntent {
+    /// Look this far up, as in a saved game.
+    pub fn raise(world: &mut World, pitch: f32) {
+        if let Some(mut look) = world.get_resource_mut::<Self>() {
+            look.pitch = pitch;
+        }
+    }
+
     /// The yaw and the pitch in degrees.
     pub fn degrees(&self) -> (f32, f32) {
         (self.yaw.to_degrees(), self.pitch.to_degrees())
@@ -6902,6 +6909,7 @@ fn walk_intent_system(
     mut player: Query<&mut Transform, (With<PlayerBody>, Without<StreamingCamera>)>,
     held: Option<Res<carry::HeldObject>>,
     carry_tuning: Option<Res<carry::CarryTuning>>,
+    overloaded: Option<Res<crate::things::Overloaded>>,
 ) {
     if *mode != MoveMode::Walk || *capture != CursorCapture::Captured {
         return;
@@ -6924,7 +6932,8 @@ fn walk_intent_system(
         .as_deref()
         .and_then(|held| held.held)
         .zip(carry_tuning.as_deref())
-        .is_some_and(|(held, carry)| carry.blocks_running(held.mass));
+        .is_some_and(|(held, carry)| carry.blocks_running(held.mass))
+        || overloaded.is_some_and(|overloaded| overloaded.0);
     intent.target_speed = if moving {
         tuning.target_speed(strafe, slow || heavy, sprint.0)
     } else {

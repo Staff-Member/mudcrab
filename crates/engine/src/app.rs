@@ -1005,7 +1005,9 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 WorldPlayerPlugin,
                 crate::door_crossing::DoorCrossingPlugin,
                 crate::swing_doors::SwingDoorPlugin,
+                crate::things::ThingsPlugin,
                 crate::startup_cover::StartupCoverPlugin,
+                crate::interface::GameInterfacePlugin,
                 crate::hud::HudPlugin,
                 crate::coordinates::CoordinatesPlugin,
             ));
@@ -1021,6 +1023,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 crate::conversation::ConversationPlugin,
                 crate::objectives::ObjectivesPlugin,
             ));
+            app.add_plugins(crate::saving::SavingPlugin);
         }
         if app.world().resource::<EngineConfig>().streaming_fixture {
             app.init_resource::<StreamingFixtureState>()

@@ -639,6 +639,44 @@ mod tests {
         assert!(scrollback(&app).contains("already on the way"));
     }
 
+    /// As a saved game does it.
+    #[test]
+    fn the_place_of_the_player_leads_back_to_where_they_stand() {
+        let directory = database();
+        let mut app = command_app(&directory);
+        for interior in [None, Some(9)] {
+            app.insert_resource(DoorCrossing::default());
+            app.insert_resource(ActiveSpace {
+                worldspace_id: Some(61),
+                interior,
+            });
+            let world = app.world_mut();
+            let mut cameras = world.query_filtered::<&mut Transform, With<StreamingCamera>>();
+            let mut camera = cameras.single_mut(world).unwrap();
+            camera.rotation = Quat::from_rotation_y(0.7);
+            let eye = camera.translation;
+            let place = crate::door_crossing::player_destination(world).unwrap();
+            // The player goes elsewhere before the game is loaded.
+            let elsewhere = ActiveSpace {
+                worldspace_id: Some(60),
+                interior: None,
+            };
+            world.insert_resource(elsewhere);
+            travel_through(world, LoadDoor::unplaced(place, "")).unwrap();
+            let (space, feet, origin) = target(&app).unwrap();
+            assert_eq!((space.worldspace_id, space.interior), (Some(61), interior));
+            let tuning = app.world().resource::<crate::physics::MovementTuning>();
+            let (_, back) = crate::physics::body_and_camera_for_feet(tuning, feet);
+            let now = app.world().resource::<RenderOrigin>().0;
+            let moved = origin.map_or(IVec2::ZERO, |origin| origin - now).as_vec2();
+            let back = back + Vec3::new(moved.x, 0.0, -moved.y) * CELL_SIZE;
+            assert!((back - eye).length() < 0.1, "{interior:?}: {back} {eye}");
+            let crossing = app.world().resource::<DoorCrossing>();
+            let yaw = crossing.target_yaw_for_test().unwrap();
+            assert!((yaw - 0.7).abs() < 1e-3, "{yaw}");
+        }
+    }
+
     /// Also when the cell is loaded and the player could be put there at once.
     #[test]
     fn coe_waits_for_a_crossing_to_end() {

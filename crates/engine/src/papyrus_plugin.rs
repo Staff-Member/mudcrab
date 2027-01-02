@@ -26,9 +26,12 @@ use crate::{
     line_scripts::LineSaid,
     objectives::ObjectiveNotice,
     papyrus_host::{
-        Effect, HostConfig, PLAYER_REFERENCE, PackedForms, PapyrusHost, SLICE_SCRIPTS, WorldState,
+        Effect, HostConfig, PLAYER_REFERENCE, PackedForms, PapyrusHost, SLICE_SCRIPTS,
+        SavedScripts, WorldState,
     },
     physics::{CursorCapture, PlayerBody},
+    saving::AppSavingExt,
+    things::{PlayerMoved, ScriptMoved},
     world::components::{ExpectedModelBounds, FormId, StreamingCamera},
 };
 use bevy::prelude::*;
@@ -53,6 +56,23 @@ pub fn script_state(world: &World) -> Option<std::cell::RefMut<'_, WorldState>> 
     let host = &world.get_non_send::<PapyrusHostResource>()?.0;
     host.note_variables();
     Some(host.world())
+}
+
+/// Whether a script is in the middle of something that no saved game can hold.
+pub fn scripts_have_unfinished_work(world: &World) -> bool {
+    let host = world.get_non_send::<PapyrusHostResource>();
+    host.is_some_and(|host| host.0.has_unfinished_work())
+}
+
+fn take_scripts(world: &mut World) -> Result<SavedScripts, String> {
+    let host = &world.non_send::<PapyrusHostResource>().0;
+    host.saved().map_err(|error| error.to_string())
+}
+
+fn put_scripts(world: &mut World, saved: SavedScripts) {
+    if let Err(error) = world.non_send::<PapyrusHostResource>().0.restore(saved) {
+        error!(target: "papyrus", "not all scripts came back: {error}");
+    }
 }
 
 /// Spawned reference entities by form id, for applying effects. It holds every spawned
@@ -112,17 +132,21 @@ impl Plugin for PapyrusScriptsPlugin {
 /// install exactly the systems the plugin installs.
 pub fn install(app: &mut App, host: PapyrusHost) {
     app.insert_non_send(PapyrusHostResource(host))
+        .try_add_saved("scripts", take_scripts, put_scripts)
         .init_resource::<ReferenceEntities>()
         .add_message::<crate::conditions::StoryDispatch>()
         .add_message::<crate::conditions::StoryEvent>()
         .add_message::<LineSaid>()
         .add_message::<ObjectiveNotice>()
+        .add_message::<ScriptMoved>()
+        .add_message::<PlayerMoved>()
         .add_systems(Update, run_line_scripts.after(begin_script_frame))
         .add_systems(
             Update,
             (
                 note_player,
                 begin_script_frame,
+                note_items,
                 dispatch_story,
                 attach_scripts,
                 activate_scripted_reference,
@@ -142,6 +166,12 @@ fn note_player(world: &mut World) {
     let player = crate::conditions::player_place(world);
     if let Some(host) = world.get_non_send::<PapyrusHostResource>() {
         host.0.observe_player(player);
+    }
+}
+
+fn note_items(host: NonSend<PapyrusHostResource>, mut moved: MessageReader<PlayerMoved>) {
+    for PlayerMoved(moved) in moved.read() {
+        host.0.note_items(*moved);
     }
 }
 
@@ -413,6 +443,9 @@ fn apply_effects(
                     "objective {number} of {quest:08X} is {change:?}, but it has no text"
                 ),
             },
+            Effect::Items(moved) => {
+                commands.write_message(ScriptMoved(moved));
+            }
             Effect::AddToMap { reference } => debug!(
                 target: "papyrus",
                 "map marker {reference:08X} discovered; there is no map to show it on yet"

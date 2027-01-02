@@ -23,7 +23,7 @@ use bevy::{
     prelude::*,
 };
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded, unbounded};
-use game_files::sounds::{Output, SoundFiles};
+use game_files::{files::GameFiles, sounds::Output};
 use std::{
     collections::{HashMap, HashSet},
     hash::{BuildHasher, Hasher, RandomState},
@@ -54,6 +54,17 @@ pub struct Hear {
     pub at: Option<Vec3>,
     /// From 0 to 1, on top of its own loudness.
     pub loudness: f32,
+}
+
+impl Hear {
+    /// A sound of what the player does, in full.
+    pub fn near(sound: u32) -> Self {
+        Self {
+            sound,
+            at: None,
+            loudness: 1.0,
+        }
+    }
 }
 
 /// Plays a sound once by the name of its record, as the models of the game name it.
@@ -139,7 +150,7 @@ impl Files {
         }
     }
 
-    fn start(files: Arc<SoundFiles>) -> std::io::Result<Self> {
+    fn start(files: Arc<GameFiles>) -> std::io::Result<Self> {
         let (ask, asked) = unbounded::<String>();
         let (answer, answers) = unbounded();
         std::thread::Builder::new()
@@ -194,7 +205,7 @@ struct Wanted(Vec<Lasting>);
 
 /// What the game's files say, as soon as they are read.
 #[derive(Resource)]
-struct Reading(Receiver<color_eyre::Result<(Library, SoundFiles)>>);
+struct Reading(Receiver<color_eyre::Result<(Library, GameFiles)>>);
 
 pub struct SoundPlugin;
 

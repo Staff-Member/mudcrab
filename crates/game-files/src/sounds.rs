@@ -3,11 +3,11 @@
 //! The layouts are the public ones of the modding community (UESP, xEdit).
 
 use crate::{
+    files,
     plugin::{Record, fields},
-    textures::{GameTextures, TextureSources, loose_files},
 };
-use color_eyre::eyre::{Result, WrapErr, eyre};
-use std::{collections::HashMap, fs, path::PathBuf};
+use color_eyre::eyre::{Result, eyre};
+use std::collections::HashMap;
 
 /// A sound that the game can play (`SNDR`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -350,59 +350,15 @@ pub(crate) fn text(data: &[u8]) -> String {
 /// The one spelling of a sound's name: lowercase, forward slashes, below `sound/` or `music/`.
 /// `None` for any other file.
 pub fn sound_key(name: &str) -> Option<String> {
-    let name = name.to_lowercase().replace('\\', "/");
-    let name = name.trim_start_matches('/');
-    let name = name.strip_prefix("data/").unwrap_or(name);
-    let known = name.starts_with("sound/") || name.starts_with("music/");
-    let safe = !name
-        .split('/')
-        .any(|part| part == ".." || part.contains(':'));
-    (known && safe).then(|| name.to_owned())
-}
-
-/// The sound files in the game's archives and its `Data` folder, readable from any thread.
-pub struct SoundFiles {
-    archived: GameTextures,
-    /// The files in the `Data` folder, by their keys. Not every system takes lower for upper case.
-    loose: HashMap<String, PathBuf>,
-}
-
-impl SoundFiles {
-    /// Reads the name tables of the archives. No sound is read yet.
-    pub fn open(sources: &TextureSources) -> Result<Self> {
-        let sources = TextureSources {
-            loose: Vec::new(),
-            ..sources.clone()
-        };
-        let loose = match &sources.data {
-            Some(data) => loose_files(data, &["sound", "music"], sound_key)?,
-            None => Vec::new(),
-        };
-        Ok(Self {
-            archived: GameTextures::open_named(&sources, sound_key)?,
-            loose: loose.into_iter().collect(),
-        })
-    }
-
-    /// The file with a name that [`sound_key`] gave. `None` when no archive has it.
-    pub fn read(&self, key: &str) -> Option<Result<Vec<u8>>> {
-        // A loose file replaces an archived one.
-        if let Some(loose) = self.loose.get(key) {
-            return Some(fs::read(loose).wrap_err_with(|| format!("cannot read {key}")));
-        }
-        self.archived.read(key)
-    }
-
-    /// Why each archive that was left out could not be read.
-    pub fn unreadable(&self) -> &[String] {
-        self.archived.unreadable()
-    }
+    files::key(name, &["sound/", "music/"])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{files::GameFiles, textures::TextureSources};
     use dummy_content::{Entry, bsa as fixture};
+    use std::fs;
 
     #[test]
     fn sounds_have_one_spelling() {
@@ -514,12 +470,12 @@ mod tests {
         fs::write(data.path().join("Sound/FX/B.wav"), b"new b").unwrap();
         fs::create_dir_all(data.path().join("Music")).unwrap();
         fs::write(data.path().join("Music/D.wav"), b"new d").unwrap();
-        let files = SoundFiles::open(&TextureSources {
+        let sources = TextureSources {
             archives: vec![archive],
             loose: Vec::new(),
             data: Some(data.path().to_owned()),
-        })
-        .unwrap();
+        };
+        let files = GameFiles::open(&sources, &["sound", "music"], sound_key).unwrap();
         let read = |key: &str| files.read(key).map(|file| file.unwrap());
         // The same for a piece of music that the archive has in the other format.
         let piece = crate::music::file_names("music/d.xwm");

@@ -1810,6 +1810,11 @@ impl EngineConfig {
         self.hidden_window || self.headless
     }
 
+    /// Nobody sees the window, so nobody plays.
+    pub fn runs_unseen(&self) -> bool {
+        self.background_window || self.hidden_window
+    }
+
     /// Whether startup loads converted world data, including the streaming fixture's world.
     pub(crate) fn loads_world(&self) -> bool {
         self.streaming_fixture || (!self.benchmark_only && self.non_streaming_fixture().is_none())

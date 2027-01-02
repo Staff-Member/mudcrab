@@ -19,8 +19,8 @@ use crate::{
 use bevy::{audio::Volume, prelude::*};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use game_files::{
+    files::GameFiles,
     music::{Piece, file_names},
-    sounds::SoundFiles,
 };
 use std::sync::Arc;
 
@@ -63,7 +63,7 @@ pub(super) struct Playing {
 }
 
 impl Player {
-    pub fn start(files: Arc<SoundFiles>) -> std::io::Result<Self> {
+    pub fn start(files: Arc<GameFiles>) -> std::io::Result<Self> {
         let (ask, asked) = unbounded::<String>();
         let (answer, answers) = unbounded();
         std::thread::Builder::new()

@@ -1,0 +1,300 @@
+//! What a container and the player hold, as lists between which things move.
+//!
+//! STAND-IN(#563): things are only taken, put away and read here. Wearing, using and dropping them
+//! come later, and favourites with them.
+
+mod screen;
+mod shelves;
+
+use super::{
+    Holders, PlayerMoved, Things,
+    pages::{Pages, PagesPlugin},
+};
+use crate::{
+    console::ConsoleState,
+    interface::{MoviesAreHere, Pointer},
+    papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
+    physics::PlayerInput,
+    settings_ui::SettingsMenuState,
+    sound::Hear,
+};
+use bevy::{
+    input::{InputSystems, mouse::MouseWheel},
+    prelude::*,
+};
+use inventory_rules::inventory::{GOLD, Inventory, Stack};
+use shelves::{Shelf, View, listed};
+use ui::ShowInterface;
+
+/// The open lists. Without a container they show what the player has.
+#[derive(Resource, Debug, Default)]
+pub struct Bag {
+    shows: Option<Shows>,
+    /// The key that closed it must not do anything else, so the input goes back a frame later.
+    closing: bool,
+}
+
+#[derive(Debug)]
+struct Shows {
+    container: Option<(u32, String, Option<u32>)>,
+    shelf: Shelf,
+    /// Whether the keys move through the shelves, and not through the things.
+    on_shelves: bool,
+    marked: usize,
+}
+
+impl Bag {
+    pub fn open(&mut self, reference: u32, name: String, closes: Option<u32>) {
+        self.shows = Some(Shows {
+            container: Some((reference, name, closes)),
+            shelf: Shelf::all(false),
+            on_shelves: false,
+            marked: 0,
+        });
+    }
+
+    /// Whether Escape is for the lists, and not for the settings.
+    pub fn has_escape(&self) -> bool {
+        self.is_open() || self.closing
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.shows.is_some()
+    }
+}
+
+/// What the player wants to do with the lists.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Wish {
+    Close,
+    TakeAll,
+    /// Take, put away or read the chosen thing. `true` for the whole stack.
+    Use(bool),
+    Move(isize),
+    Open(Shelf),
+    ToShelves,
+    ToThings,
+}
+
+/// The keys of the panel, before those of the menus.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BagInputSet;
+
+pub struct BagPlugin;
+
+impl Plugin for BagPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(PagesPlugin)
+            .init_resource::<Bag>()
+            .add_message::<MouseWheel>()
+            .add_systems(
+                PreUpdate,
+                keys.after(InputSystems)
+                    .in_set(BagInputSet)
+                    .run_if(resource_exists::<Things>),
+            )
+            .add_systems(
+                PostUpdate,
+                screen::draw
+                    .run_if(resource_exists::<Things>)
+                    .run_if(
+                        resource_changed::<Bag>
+                            .or_else(resource_changed::<Holders>)
+                            .or_else(resource_added::<MoviesAreHere>),
+                    )
+                    .before(ShowInterface),
+            );
+    }
+}
+
+impl Shows {
+    fn list<'a>(&self, own: bool, holders: &'a Holders) -> Option<&'a Inventory> {
+        match &self.container {
+            Some((reference, ..)) if !own => holders.containers.get(reference),
+            _ => Some(&holders.player),
+        }
+    }
+
+    /// Moves `count` of a stack to the other side. What the player puts away stays the property of
+    /// whom it was stolen from.
+    fn give(
+        &self,
+        holders: &mut Holders,
+        own: bool,
+        stack: Stack,
+        count: u32,
+    ) -> Option<PlayerMoved> {
+        let (reference, ..) = self.container.as_ref()?;
+        let Holders {
+            player, containers, ..
+        } = holders;
+        let container = containers.get_mut(reference)?;
+        let (from, to) = if own {
+            (player, container)
+        } else {
+            (container, player)
+        };
+        let count = from.take(stack.form, count, stack.owner);
+        to.add(stack.form, count, stack.owner);
+        let (from, to) = if own {
+            (PLAYER_REFERENCE, *reference)
+        } else {
+            (*reference, PLAYER_REFERENCE)
+        };
+        Some(PlayerMoved(ItemsMoved::between(
+            Some(from),
+            Some(to),
+            stack.form,
+            count,
+        )))
+    }
+}
+
+/// What the keys and the mouse ask for.
+fn wish(
+    keys: &ButtonInput<KeyCode>,
+    pointer: &Pointer,
+    turned: isize,
+    shows: &Shows,
+    view: &View,
+) -> Option<(Wish, usize)> {
+    let marked = view.marked;
+    let pressed = |codes: &[KeyCode]| keys.any_just_pressed(codes.iter().copied());
+    let all = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let is_own = shows.container.is_none();
+    if pressed(&[KeyCode::Escape, KeyCode::Tab]) || (is_own && pressed(&[KeyCode::KeyI])) {
+        return Some((Wish::Close, marked));
+    }
+    let movie = screen::movie_of(shows);
+    if let Some(row) = pointer.clicked(movie, &screen::SHELVES) {
+        let line = screen::SHELVES.line(row, view.at, view.shelves.len())?;
+        let shelf = view.shelves.get(line).copied().flatten()?;
+        return Some((Wish::Open(shelf), 0));
+    }
+    if let Some(row) = pointer.clicked(movie, &screen::THINGS) {
+        let line = screen::THINGS.line(row, marked, view.stacks.len())?;
+        return Some((Wish::Use(all), line));
+    }
+    let uses = pressed(&[KeyCode::KeyE, KeyCode::Enter]);
+    let wish = if pressed(&[KeyCode::KeyR]) {
+        Wish::TakeAll
+    } else if view.on_shelves && (uses || pressed(&[KeyCode::ArrowRight, KeyCode::KeyD])) {
+        Wish::ToThings
+    } else if uses {
+        Wish::Use(all)
+    } else if pressed(&[KeyCode::ArrowLeft, KeyCode::KeyA]) {
+        Wish::ToShelves
+    } else if pressed(&[KeyCode::ArrowDown, KeyCode::KeyS]) {
+        Wish::Move(1)
+    } else if pressed(&[KeyCode::ArrowUp, KeyCode::KeyW]) {
+        Wish::Move(-1)
+    } else if turned != 0 {
+        Wish::Move(turned)
+    } else {
+        return None;
+    };
+    Some((wish, marked))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn keys(
+    (keys, mut pointer): (Res<ButtonInput<KeyCode>>, Pointer),
+    time: Res<Time<Virtual>>,
+    mut bag: ResMut<Bag>,
+    mut holders: ResMut<Holders>,
+    mut input: PlayerInput,
+    things: Res<Things>,
+    (console, menu): (Option<Res<ConsoleState>>, Option<Res<SettingsMenuState>>),
+    (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
+    mut pages: ResMut<Pages>,
+) {
+    let turned = pointer.turned();
+    if console.is_some_and(|console| console.has_keys())
+        || menu.is_some_and(|menu| menu.blocks_gameplay())
+    {
+        return;
+    }
+    if bag.closing {
+        bag.closing = false;
+        input.give_back();
+    }
+    if !bag.is_open() {
+        if keys.just_pressed(KeyCode::KeyI) && input.moves_player() && !time.is_paused() {
+            bag.shows = Some(Shows {
+                container: None,
+                shelf: Shelf::all(true),
+                on_shelves: true,
+                marked: 0,
+            });
+            input.take();
+        }
+        return;
+    }
+    // Sorting the lists is only worth it when the player does something.
+    if keys.get_just_pressed().next().is_none() && !pointer.clicks() && turned == 0 {
+        return;
+    }
+    // Reading it must not count as a change, which would draw the lists in every frame.
+    let Some(shows) = &bag.bypass_change_detection().shows else {
+        return;
+    };
+    let view = View::new(shows, &things, &holders);
+    let Some((wish, marked)) = wish(&keys, &pointer, turned, shows, &view) else {
+        return;
+    };
+    let own = view.shelf().own;
+    let mut next = (view.shelf(), view.on_shelves, marked);
+    match wish {
+        Wish::Close => {
+            let closes = shows.container.as_ref().and_then(|(.., sound)| *sound);
+            hear.write_batch(closes.map(Hear::near));
+            bag.shows = None;
+            bag.closing = true;
+            return;
+        }
+        Wish::TakeAll if !own => {
+            let list = shows.list(false, &holders);
+            // silent-ok: a container that has gone is empty.
+            let stacks = list.map(|list| listed(&things, list)).unwrap_or_default();
+            for stack in &stacks {
+                moved.write_batch(shows.give(&mut holders, false, *stack, stack.count));
+            }
+            let first = stacks.first().and_then(|stack| things.item(stack.form));
+            hear.write_batch(first.and_then(|item| item.taken).map(Hear::near));
+        }
+        Wish::TakeAll => return,
+        Wish::Use(all) => {
+            next.1 = false;
+            let Some(stack) = view.stacks.get(marked).copied() else {
+                return;
+            };
+            if shows.container.is_none() {
+                if things.books.contains_key(&stack.form) {
+                    pages.open(&things, &mut holders, stack.form, None);
+                }
+            } else {
+                // Gold never moves piece by piece.
+                let all = all || stack.form == GOLD;
+                let count = if all { stack.count } else { 1 };
+                moved.write_batch(shows.give(&mut holders, own, stack, count));
+                let item = things.item(stack.form);
+                let sound = item.and_then(|item| if own { item.put } else { item.taken });
+                hear.write_batch(sound.map(Hear::near));
+            }
+        }
+        Wish::Move(step) if view.on_shelves => match view.neighbour(step) {
+            Some(shelf) => next = (shelf, true, 0),
+            None => return,
+        },
+        Wish::Move(step) => {
+            let last = view.stacks.len().saturating_sub(1);
+            next.2 = marked.saturating_add_signed(step).min(last);
+        }
+        Wish::Open(shelf) => next = (shelf, false, 0),
+        Wish::ToShelves => next.1 = true,
+        Wish::ToThings => next.1 = false,
+    }
+    if let Some(shows) = &mut bag.shows {
+        (shows.shelf, shows.on_shelves, shows.marked) = next;
+    }
+}
