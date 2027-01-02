@@ -31,7 +31,7 @@ pub use inputs::{
     RuntimeInputs, SpellSlot, Weekday,
 };
 
-pub use providers::{ProviderError, RuntimeConditions};
+pub use providers::{ProviderError, Reports, RuntimeConditions};
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};

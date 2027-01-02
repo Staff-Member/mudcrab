@@ -246,7 +246,7 @@ pub struct WorldState {
 }
 
 /// The gold of a bounty after a script set it or added to it. It is never below zero.
-pub(crate) fn changed(now: u32, gold: i64, adds: bool) -> u32 {
+pub fn changed(now: u32, gold: i64, adds: bool) -> u32 {
     let gold = if adds {
         gold.saturating_add(now.into())
     } else {

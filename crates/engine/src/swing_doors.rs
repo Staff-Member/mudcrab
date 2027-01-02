@@ -75,7 +75,7 @@ struct Leaf {
 
 /// A solid moving part at its fully open pose. Frames and closed doors stay unmarked.
 #[derive(Component)]
-pub(crate) struct OpenLeaf;
+pub struct OpenLeaf;
 
 /// A door that opens in place.
 #[derive(Component, Debug)]

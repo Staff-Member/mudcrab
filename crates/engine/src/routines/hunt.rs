@@ -119,6 +119,11 @@ impl ChaseItem<'_, '_> {
     }
 }
 
+/// Sends somebody after another one, until they are as near as this.
+pub fn go_after(hunter: &mut EntityCommands, whom: Entity, near: f32) {
+    hunter.insert(Hunts::new(whom, near));
+}
+
 impl Hunts {
     pub fn new(whom: Entity, near: f32) -> Self {
         Self {

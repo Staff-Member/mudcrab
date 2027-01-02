@@ -11,17 +11,18 @@ use super::{
 };
 use crate::{
     actors::Actor,
-    conditions::RuntimeConditions,
+    conditions::Reports,
     objectives::ObjectiveNotice,
     papyrus_host::PLAYER_REFERENCE,
     physics::{PlayerBody, WalkState},
     streaming::ActiveSpace,
-    things::{Holders, Offence, Things},
+    things::{Holders, Ledger, Offence, Things},
     vitals::PLAYER_BASE,
 };
 use bevy::prelude::*;
 use condition_rules::{Crimes, FormId};
 use inventory_rules::crime::{Bounty, Crime, Record};
+use std::collections::HashMap;
 
 /// The player attacked them without a reason.
 #[derive(Component)]
@@ -65,11 +66,7 @@ pub(super) fn strike(
         }
         known.push(blow.who);
         commands.entity(blow.who).insert(Wronged);
-        offences.write(Offence {
-            crime: Crime::Assault,
-            against: base,
-            silent: None,
-        });
+        offences.write(Offence::new(Crime::Assault, base));
     }
 }
 
@@ -77,11 +74,11 @@ type Killed = (Added<Falls>, With<Wronged>);
 
 /// Whoever was attacked without a reason and dies was murdered.
 pub(super) fn kill(killed: Query<(Entity, &Actor), Killed>, mut offences: MessageWriter<Offence>) {
-    offences.write_batch(killed.iter().map(|(entity, actor)| Offence {
-        crime: Crime::Murder,
-        against: actor.base_form_id,
-        silent: Some(entity),
-    }));
+    offences.write_batch(
+        killed
+            .iter()
+            .map(|(entity, actor)| Offence::murder(actor.base_form_id, entity)),
+    );
 }
 
 /// Seconds that the player may stay after they broke in, and between two looks afterwards.
@@ -176,7 +173,7 @@ pub(super) fn write_down(
 /// Looks who noticed the crimes of this frame.
 pub(super) fn judge(
     mut offences: MessageReader<Offence>,
-    (things, mut holders): (Res<Things>, ResMut<Holders>),
+    (things, mut ledger): (Res<Things>, Ledger),
     (around, sneaking): (Around, Res<Sneaking>),
     players: Query<(Entity, &GlobalTransform, &WalkState), With<PlayerBody>>,
     others: Query<(Entity, &Actor, &GlobalTransform, Has<Fighter>), Standing>,
@@ -189,7 +186,7 @@ pub(super) fn judge(
         offences.clear();
         return;
     };
-    let shows = what_shows(&around, (&things, &holders), walk, sneaking.is_on);
+    let shows = what_shows(&around, (&things, ledger.holders()), walk, sneaking.is_on);
     let farthest = combat_rules::notice::range(shows.is_outside, things.fight_settings());
     let at = at.translation();
     let near = others
@@ -230,7 +227,7 @@ pub(super) fn judge(
             "{:?} against {:08X}, told to {court:x?}",
             offence.crime, offence.against
         );
-        let words = write_down(&things, &mut holders.crimes, offence.crime, court);
+        let words = write_down(&things, ledger.crimes(), offence.crime, court);
         messages.write_batch(words.map(ObjectiveNotice::words));
     }
 }
@@ -240,7 +237,7 @@ pub(super) fn publish(
     (things, holders): (Res<Things>, Res<Holders>),
     people: Query<(&crate::world::components::FormId, &Actor)>,
     fresh: Query<(), Added<Actor>>,
-    mut conditions: ResMut<RuntimeConditions>,
+    mut reports: Reports,
     mut known: Local<Option<Record>>,
 ) {
     let is_new = known.as_ref() != Some(&holders.crimes);
@@ -248,8 +245,7 @@ pub(super) fn publish(
         return;
     }
     let player = FormId(PLAYER_REFERENCE);
-    let gold = &mut conditions.inputs_mut().activity_mut().crime_gold;
-    gold.clear();
+    let mut gold = HashMap::new();
     let mut note = |who, faction, bounty: Bounty| {
         gold.insert((who, faction, Crimes::All), bounty.sum());
         gold.insert((who, faction, Crimes::Violent), bounty.violent);
@@ -264,6 +260,7 @@ pub(super) fn publish(
             note(FormId(id.0), None, holders.crimes.of(law));
         }
     }
+    reports.owes(gold);
     *known = Some(holders.crimes.clone());
 }
 

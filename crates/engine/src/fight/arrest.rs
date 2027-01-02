@@ -14,16 +14,16 @@ use super::{
 };
 use crate::{
     actors::Actor,
-    conditions::{ReferenceActivity, RuntimeConditions},
-    conversation::Conversation,
+    conditions::Reports,
+    conversation::{Talk, accost},
     door_crossing::{DoorCrossing, travel_through},
     doors::{DoorDestination, LoadDoor},
     objectives::ObjectiveNotice,
     physics::{PlayerBody, PlayerInput, WalkState},
-    routines::Hunts,
+    routines::{Hunts, go_after},
     streaming::ActiveSpace,
     sun::HourPasses,
-    things::{Holders, Justice, PlayerMoved, Things},
+    things::{Holders, Justice, Ledger, PlayerMoved, Things},
     world::components::FormId,
 };
 use bevy::prelude::*;
@@ -97,7 +97,7 @@ pub(super) fn come(
     players: Query<(Entity, &GlobalTransform, &WalkState), With<PlayerBody>>,
     guards: Guards,
     mut input: PlayerInput,
-    mut conditions: ResMut<RuntimeConditions>,
+    mut reports: Reports,
     (mut waits, mut patience): (Local<f32>, Local<f32>),
 ) {
     let crimes = &holders.crimes;
@@ -117,7 +117,7 @@ pub(super) fn come(
         for (entity, _, id, _, comes) in &guards {
             if comes && !talks {
                 commands.entity(entity).remove::<(Arrests, Hunts)>();
-                alarm(&mut conditions, id.0, false);
+                reports.alarm(id.0, false);
             }
         }
         return;
@@ -133,7 +133,7 @@ pub(super) fn come(
         if distance > farthest || !things.is_guard(base) {
             if comes {
                 commands.entity(entity).remove::<(Arrests, Hunts)>();
-                alarm(&mut conditions, id.0, false);
+                reports.alarm(id.0, false);
             }
             continue;
         }
@@ -148,7 +148,7 @@ pub(super) fn come(
             // Their faction has got its gold, and others may still want theirs.
             if comes && !around.somebody_talks() {
                 commands.entity(entity).remove::<(Arrests, Hunts)>();
-                alarm(&mut conditions, id.0, false);
+                reports.alarm(id.0, false);
             }
             continue;
         }
@@ -163,7 +163,7 @@ pub(super) fn come(
             debug!("{:08X} attacks a criminal", id.0);
             let fights = take_up(&things, base, player);
             commands.entity(entity).remove::<Arrests>().insert(fights);
-            alarm(&mut conditions, id.0, false);
+            reports.alarm(id.0, false);
             continue;
         }
         if comes {
@@ -176,8 +176,8 @@ pub(super) fn come(
     let Some((distance, guard, id)) = coming else {
         if let Some((_, guard, id, _)) = nearest.filter(|_| *patience <= 0.0) {
             debug!("{id:08X} comes to arrest the player");
-            let hunts = Hunts::new(player, NEAR);
-            commands.entity(guard).insert((Arrests, hunts));
+            let mut guard = commands.entity(guard);
+            go_after(guard.insert(Arrests), player, NEAR);
         }
         return;
     };
@@ -185,29 +185,19 @@ pub(super) fn come(
         return;
     }
     *patience = ASKS_AGAIN;
-    alarm(&mut conditions, id, true);
+    reports.alarm(id, true);
     // The conversation is read above, so it changes only after this.
     commands.queue(move |world: &mut World| {
-        if let Some(mut conversation) = world.get_resource_mut::<Conversation>() {
-            conversation.accost(guard, id, TOPIC);
-        }
+        accost(world, guard, id, TOPIC);
     });
     input.take();
-}
-
-/// The talk of a guard asks whether they are after somebody.
-fn alarm(conditions: &mut RuntimeConditions, guard: u32, is_on: bool) {
-    let people = &mut conditions.inputs_mut().activity_mut().references;
-    let guard = condition_rules::FormId(guard);
-    let known: &mut ReferenceActivity = people.entry(guard).or_default();
-    known.alarmed = Some(is_on);
 }
 
 /// Does what the scripts of the talk ask for.
 pub(super) fn carry_out(
     mut commands: Commands,
     mut orders: MessageReader<Justice>,
-    (things, mut holders): (Res<Things>, ResMut<Holders>),
+    (things, mut ledger): (Res<Things>, Ledger),
     people: Query<(Entity, &FormId, &Actor)>,
     fighters: Query<Entity, (With<Fighter>, With<Hunts>)>,
     (mut led, mut resisted): (ResMut<Led>, ResMut<Resisted>),
@@ -219,8 +209,8 @@ pub(super) fn carry_out(
         info!("justice: {order:?}");
         match *order {
             Justice::Pay { law, stolen, goes } => {
-                let owes = holders.crimes.clear(law);
-                let paid = holders.player.remove(GOLD, owes);
+                let owes = ledger.crimes().clear(law);
+                let paid = ledger.take_gold(owes);
                 moved.write(PlayerMoved(crate::papyrus_host::ItemsMoved::between(
                     Some(crate::papyrus_host::PLAYER_REFERENCE),
                     None,
@@ -229,7 +219,7 @@ pub(super) fn carry_out(
                 )));
                 let chest = things.law(law).and_then(|law| law.stolen);
                 if let Some(chest) = chest.filter(|_| stolen) {
-                    moved.write_batch(things.take_away(&mut holders, chest, |it| it.is_some()));
+                    moved.write_batch(ledger.take_away(&things, chest, |it| it.is_some()));
                 }
                 if goes {
                     led.0 = things.jail(law).map(|jail| jail.outside.clone());
@@ -241,28 +231,28 @@ pub(super) fn carry_out(
             Justice::Jail { law, all } => {
                 let Some(jail) = things.jail(law) else {
                     warn!("the faction {law:08X} has no jail, so the crimes are forgotten");
-                    holders.crimes.clear(law);
+                    ledger.crimes().clear(law);
                     continue;
                 };
-                holders.crimes.imprison(law);
+                ledger.crimes().imprison(law);
                 let chests = things.law(law).map(|law| (law.stolen, law.belongings));
                 let (stolen, own) = chests.unwrap_or_default(); // silent-ok: it has a jail, so it is there.
                 if let Some(chest) = stolen {
-                    moved.write_batch(things.take_away(&mut holders, chest, |it| it.is_some()));
+                    moved.write_batch(ledger.take_away(&things, chest, |it| it.is_some()));
                 }
                 if let Some(chest) = own.filter(|_| all) {
-                    moved.write_batch(things.take_away(&mut holders, chest, |_| true));
+                    moved.write_batch(ledger.take_away(&things, chest, |_| true));
                 }
                 led.0 = Some(jail.inside.clone());
             }
             Justice::Serve => {
-                let Some(sentence) = holders.crimes.sentence.take() else {
+                let Some(sentence) = ledger.crimes().sentence.take() else {
                     continue;
                 };
                 let law = sentence.law;
-                holders.crimes.clear(law);
+                ledger.crimes().clear(law);
                 if let Some(chest) = things.law(law).and_then(|law| law.belongings) {
-                    moved.write_batch(things.give_back(&mut holders, chest));
+                    moved.write_batch(ledger.give_back(&things, chest));
                 }
                 hours.write_batch((0..sentence.days * 24).map(|_| HourPasses));
                 led.0 = things.jail(law).map(|jail| jail.outside.clone());
@@ -272,7 +262,7 @@ pub(super) fn carry_out(
                 violent,
                 gold,
                 adds,
-            } => holders.crimes.set(law, violent, |now| {
+            } => ledger.crimes().set(law, violent, |now| {
                 crate::papyrus_host::changed(now, gold, adds)
             }),
             Justice::Resist(guard) => {
@@ -292,7 +282,7 @@ pub(super) fn carry_out(
 
 /// Whoever leaves the jail on their own has escaped.
 pub(super) fn escape(
-    (things, mut holders): (Res<Things>, ResMut<Holders>),
+    (things, mut ledger): (Res<Things>, Ledger),
     (space, crossing, led): (
         Option<Res<ActiveSpace>>,
         Option<Res<DoorCrossing>>,
@@ -300,7 +290,7 @@ pub(super) fn escape(
     ),
     mut messages: MessageWriter<ObjectiveNotice>,
 ) {
-    let Some(sentence) = holders.crimes.sentence else {
+    let Some(sentence) = ledger.holders().crimes.sentence else {
         return;
     };
     let moves = led.0.is_some() || crossing.is_some_and(|crossing| crossing.is_active());
@@ -310,9 +300,9 @@ pub(super) fn escape(
     if space.interior == jail.inside.interior_cell_id {
         return;
     }
-    holders.crimes.sentence = None;
+    ledger.crimes().sentence = None;
     let court = Some(sentence.law);
-    let words = write_down(&things, &mut holders.crimes, Crime::Escape, court);
+    let words = write_down(&things, ledger.crimes(), Crime::Escape, court);
     messages.write_batch(words.map(ObjectiveNotice::words));
 }
 
@@ -320,16 +310,13 @@ pub(super) fn escape(
 pub(super) fn lead(
     mut commands: Commands,
     mut led: ResMut<Led>,
-    conversation: Option<ResMut<Conversation>>,
+    mut talk: Talk,
     crossing: Option<Res<DoorCrossing>>,
 ) {
     if led.0.is_none() || crossing.is_some_and(|crossing| crossing.is_active()) {
         return;
     }
-    if let Some(mut conversation) = conversation.filter(|talk| talk.blocks_gameplay()) {
-        if conversation.speaker().is_some() {
-            conversation.break_off();
-        }
+    if talk.breaks_off() {
         return;
     }
     let Some(place) = led.0.take() else {

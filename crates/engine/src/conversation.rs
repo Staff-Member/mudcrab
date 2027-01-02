@@ -7,6 +7,7 @@ mod screen;
 
 use std::path::PathBuf;
 
+use bevy::ecs::system::SystemParam;
 use bevy::input::{InputSystems, mouse::MouseWheel};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
@@ -232,6 +233,35 @@ pub struct Conversation {
     /// The number of the last question. Replies to others are too late.
     asked: u64,
     last_words: Option<LastWords>,
+}
+
+/// The door for whoever leads the player away.
+#[derive(SystemParam)]
+pub struct Talk<'w> {
+    conversation: Option<ResMut<'w, Conversation>>,
+}
+
+impl Talk<'_> {
+    /// Ends the conversation that holds the player. Answers whether there still was one.
+    pub fn breaks_off(&mut self) -> bool {
+        let Some(conversation) = &mut self.conversation else {
+            return false;
+        };
+        if !conversation.blocks_gameplay() {
+            return false;
+        }
+        if conversation.speaker().is_some() {
+            conversation.break_off();
+        }
+        true
+    }
+}
+
+/// Lets somebody speak to the player first. See [`Conversation::accost`].
+pub fn accost(world: &mut World, entity: Entity, speaker: u32, topic: u32) {
+    if let Some(mut conversation) = world.get_resource_mut::<Conversation>() {
+        conversation.accost(entity, speaker, topic);
+    }
 }
 
 impl Conversation {

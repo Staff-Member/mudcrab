@@ -4,13 +4,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
-use bevy::prelude::{Resource, World};
+use bevy::{
+    ecs::system::SystemParam,
+    prelude::{ResMut, Resource, World},
+};
 
 use super::RuntimeInputs;
 use crate::things::{Holders, Learned, Things};
 use crate::vitals::Vitals;
 use combat_rules::pool::Pool;
-use condition_rules::{ConditionFunction, RuntimeQuery, UnknownReason};
+use condition_rules::{ConditionFunction, Crimes, FormId, RuntimeQuery, UnknownReason};
 use inventory_rules::{inventory::Inventory, trade::Shop, worn::Worn};
 
 type Provider = dyn Fn(RuntimeQuery<'_>) -> Result<f32, UnknownReason> + Send + Sync;
@@ -48,6 +51,25 @@ pub enum ProviderError {
     BuiltIn(u16),
     /// Another provider already supplies the number.
     Occupied(u16),
+}
+
+/// The door for the law to what the conditions of the game know.
+#[derive(SystemParam)]
+pub struct Reports<'w> {
+    conditions: ResMut<'w, RuntimeConditions>,
+}
+
+impl Reports<'_> {
+    /// The talk of a guard asks whether they are after somebody.
+    pub fn alarm(&mut self, guard: u32, is_on: bool) {
+        let people = &mut self.conditions.inputs_mut().activity_mut().references;
+        people.entry(FormId(guard)).or_default().alarmed = Some(is_on);
+    }
+
+    /// Says anew what the player owes: who is asked, about which faction and which crimes.
+    pub fn owes(&mut self, gold: HashMap<(FormId, Option<FormId>, Crimes), u32>) {
+        self.conditions.inputs_mut().activity_mut().crime_gold = gold;
+    }
 }
 
 impl RuntimeConditions {

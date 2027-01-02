@@ -20,9 +20,9 @@ mod shop;
 mod skills;
 
 pub use bag::{Bag, BagPlugin};
-pub use law::{Justice, Offence};
+pub use law::{Justice, Ledger, Offence};
 pub use levels::LevelGained;
-pub(crate) use perks::Perks;
+pub use perks::Perks;
 pub use picks::Picks;
 use picks::PicksPlugin;
 pub use pockets::PicksPocket;
@@ -1737,7 +1737,7 @@ fn weigh(
 /// the scripts.
 ///
 /// Each message is taken out, so this can run wherever the things have to be counted right.
-pub(crate) fn follow_scripts(
+pub fn follow_scripts(
     things: Res<Things>,
     mut commands: Commands,
     mut holders: ResMut<Holders>,
