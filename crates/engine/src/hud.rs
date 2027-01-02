@@ -2,10 +2,10 @@
 //! at, and the compass. All of it is drawn from the game's own movie, `hudmenu.swf`, by the names
 //! that its parts have there.
 //!
-//! STAND-IN(#569): only these parts and the messages are filled. The meters and the markers on the
-//! compass wait for what they show. The distance between the key and the words is this
+//! STAND-IN(#569): only these parts and the messages are filled. The distance between the key and the words is this
 //! engine's own, and the compass takes the north of the world inside houses too.
 
+mod marks;
 mod meters;
 mod notices;
 
@@ -17,6 +17,7 @@ use crate::{
     interface::HUD as MOVIE,
     objectives::ObjectiveNotice,
     physics::CursorCapture,
+    places::Near,
     settings::RenderingSettings,
     things::{ThingTarget, Things},
     world::components::StreamingCamera,
@@ -74,6 +75,7 @@ impl Plugin for HudPlugin {
                     open,
                     fill,
                     turn,
+                    marks::show.run_if(resource_exists::<Near>),
                     show_subtitle,
                     meters::show,
                     meters::show_foe.run_if(resource_exists::<Foe>),
@@ -96,6 +98,10 @@ struct Hud {
     /// Where the strip of the compass lies when the player looks north, and how far it moves in a
     /// whole turn.
     compass: Option<[f32; 2]>,
+    /// What is seen of the compass.
+    window: Option<marks::Window>,
+    /// The picture of each mark that was put on it.
+    marks: Vec<usize>,
 }
 
 fn path(part: &str) -> String {
@@ -122,6 +128,8 @@ fn open(mut hud: ResMut<Hud>, mut screen: ResMut<Screen>) {
     player.go_to(&path(CROSSHAIR), "NoTarget", false);
     player.cut(&path(COMPASS), STRIP, "CompassMask_mc");
     hud.compass = compass(layer);
+    hud.window = marks::window(layer);
+    hud.marks.clear();
     if hud.compass.is_none() {
         warn!("the compass does not turn: its strip is not as expected");
     }

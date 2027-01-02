@@ -99,6 +99,18 @@ impl Places {
     }
 }
 
+/// A place around the player.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    pub at: [f32; 3],
+    pub kind: u8,
+    pub is_known: bool,
+}
+
+/// The places around the player, the nearest first. Inside a house there are none.
+#[derive(Resource, Debug, Default, PartialEq)]
+pub struct Near(pub Vec<Mark>);
+
 /// What the player found.
 #[derive(Resource, Default)]
 pub struct Found(pub Atlas);
@@ -125,6 +137,7 @@ impl Plugin for PlacesPlugin {
         }
         app.insert_resource(Reading(reading))
             .init_resource::<Found>()
+            .init_resource::<Near>()
             .add_message::<ObjectiveNotice>()
             .add_saved("places", saved, put)
             .add_systems(
@@ -192,11 +205,33 @@ fn here(world: &World, worldspace: u32) -> Vec<Place> {
     sights.filter(is_on).map(|sight| sight.place).collect()
 }
 
+/// The places that the compass can show from here. It reaches less far than this.
+const REACH: f32 = 15_000.0;
+
+fn near(world: &World, worldspace: u32, player: [f32; 3], places: &[Place]) -> Near {
+    let found = &world.resource::<Found>().0;
+    let sights = world.resource::<Places>().of(worldspace).iter();
+    let kinds: HashMap<u32, u8> = sights.map(|sight| (sight.place.id, sight.kind)).collect();
+    let far = |place: &Place| (place.at[0] - player[0]).hypot(place.at[1] - player[1]);
+    let mut near: Vec<_> = places.iter().map(|place| (far(place), place)).collect();
+    near.retain(|(far, _)| *far < REACH);
+    near.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+    let marks = near.into_iter().filter_map(|(_, place)| {
+        Some(Mark {
+            at: place.at,
+            kind: *kinds.get(&place.id)?,
+            is_known: found.known(place).can_travel,
+        })
+    });
+    Near(marks.collect())
+}
+
 /// Says the name of the place that the player comes to.
 fn look(world: &mut World) {
     let space = world.get_resource::<ActiveSpace>().copied();
     let space = space.unwrap_or_default(); // silent-ok: without doors the player is outside.
     if space.interior_cell().is_some() {
+        world.resource_mut::<Near>().0.clear();
         return;
     }
     let mut players = world.query_filtered::<&GlobalTransform, With<PlayerBody>>();
@@ -210,6 +245,8 @@ fn look(world: &mut World) {
     let worldspace = space.exterior_worldspace(world.resource::<EngineConfig>().worldspace_id);
     let places = here(world, worldspace);
     let comes = world.resource_mut::<Found>().0.look(player, &places);
+    let near = near(world, worldspace, player, &places);
+    world.resource_mut::<Near>().set_if_neq(near);
     for comes in comes {
         let (Comes::Discovers(id) | Comes::Returns(id)) = comes;
         let sights = world.resource::<Places>().of(worldspace);
