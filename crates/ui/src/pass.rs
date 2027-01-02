@@ -226,6 +226,7 @@ struct Next {
     quads: RawBufferVec<Quad>,
     runs: Vec<(CachedRenderPipelineId, u32)>,
     bind: BindGroup,
+    covers: bool,
 }
 
 fn pages(device: &RenderDevice) -> Texture {
@@ -350,17 +351,23 @@ fn send(
         &cache.get_bind_group_layout(&pipelines.lay),
         &BindGroupEntries::sequential((&view, screen.as_entire_binding())),
     );
-    card.has_any = !runs.is_empty();
-    card.next = Some(Next { quads, runs, bind });
+    let covers = work.covers;
+    card.has_any = covers || !runs.is_empty();
+    card.next = Some(Next {
+        quads,
+        runs,
+        bind,
+        covers,
+    });
 }
 
-fn attachment(view: &TextureView) -> RenderPassColorAttachment<'_> {
+fn attachment(view: &TextureView, under: LinearRgba) -> RenderPassColorAttachment<'_> {
     RenderPassColorAttachment {
         view,
         depth_slice: None,
         resolve_target: None,
         ops: Operations {
-            load: LoadOp::Clear(LinearRgba::NONE.into()),
+            load: LoadOp::Clear(under.into()),
             store: StoreOp::Store,
         },
     }
@@ -393,7 +400,11 @@ fn draw(
         return;
     };
     if let Some(next) = card.next.take() {
-        let attachments = [Some(attachment(picture))];
+        let under = match next.covers {
+            true => LinearRgba::BLACK,
+            false => LinearRgba::NONE,
+        };
+        let attachments = [Some(attachment(picture, under))];
         let descriptor = describe("interface_lay", &attachments);
         let mut pass = ctx.command_encoder().begin_render_pass(&descriptor);
         if let Some(quads) = next.quads.buffer() {
@@ -423,7 +434,7 @@ fn draw(
     );
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
-    let attachments = [Some(attachment(frame.destination))];
+    let attachments = [Some(attachment(frame.destination, LinearRgba::NONE))];
     let descriptor = describe("interface_over", &attachments);
     let mut pass = ctx.command_encoder().begin_render_pass(&descriptor);
     let span = diagnostics.pass_span(&mut pass, "interface");

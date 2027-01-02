@@ -23,11 +23,11 @@ use crate::{
     door_crossing::{DoorCrossing, DoorTarget},
     doors::LoadDoor,
     physics::{
-        CursorCapture, LookIntent, MoveMode, PlayerBody, WalkEntryStatus, WalkSpawnHold, WalkState,
-        give_input, take_input, turn_view,
+        CursorCapture, LookIntent, MoveMode, PlayerBody, TeleportPlayer, WalkEntryStatus,
+        WalkSpawnHold, WalkState, give_input, take_input, turn_view,
     },
-    streaming::{ActiveSpace, RenderOrigin, StreamingMetrics},
-    world::components::StreamingCamera,
+    streaming::{ActiveSpace, RenderOrigin, StreamingMetrics, creation_to_bevy},
+    world::components::{FormId, StreamingCamera},
 };
 
 /// How long a key is held without a given time.
@@ -105,6 +105,18 @@ impl Plugin for LiveControlPlugin {
                 "Look <right> <up>",
                 "turn the view by degrees",
                 look,
+            ))
+            .add_console_command(ConsoleCommand::new(
+                "Stand",
+                "Stand <x> <y> <z> <yaw>",
+                "put the player at a place inside, and turn them by degrees",
+                stand,
+            ))
+            .add_console_command(ConsoleCommand::new(
+                "Face",
+                "Face <reference> [distance]",
+                "put the player before somebody or something inside, and turn them to it",
+                face,
             ))
             .add_console_command(ConsoleCommand::new(
                 "PlayerState",
@@ -205,6 +217,46 @@ fn look(world: &mut World, args: &[&str]) -> Result<String, String> {
     let (right, up) = (number(right)?, number(up)?);
     let (yaw, pitch) = turn_view(world, right, up).ok_or("no player to turn in this run")?;
     Ok(format!("looking at yaw {yaw:.1}, pitch {pitch:.1}"))
+}
+
+/// The numbers are those of the records, and of the line at the bottom of the screen.
+fn stand(world: &mut World, args: &[&str]) -> Result<String, String> {
+    let [x, y, z, yaw] = args else {
+        return Err("usage: Stand <x> <y> <z> <yaw>".into());
+    };
+    let (x, y, z, yaw) = (number(x)?, number(y)?, number(z)?, number(yaw)?);
+    let space = world.get_resource::<ActiveSpace>();
+    if space.is_none_or(|space| space.interior_cell().is_none()) {
+        return Err("only inside a building, use coe outside".into());
+    }
+    let feet = creation_to_bevy(Vec3::new(x, y, z));
+    world.write_message(TeleportPlayer::to(feet, yaw.to_radians()));
+    Ok(format!("standing at {x} {y} {z}"))
+}
+
+/// A distance below zero is behind it. Some things have their front there.
+fn face(world: &mut World, args: &[&str]) -> Result<String, String> {
+    const USAGE: &str = "usage: Face <reference> [distance]";
+    let (reference, distance) = match args {
+        [reference] => (reference, 130.0),
+        [reference, distance] => (reference, number(distance)?),
+        _ => return Err(USAGE.into()),
+    };
+    let wanted = u32::from_str_radix(reference, 16).map_err(|_| USAGE)?;
+    let space = world.get_resource::<ActiveSpace>();
+    if space.is_none_or(|space| space.interior_cell().is_none()) {
+        return Err("only inside a building".into());
+    }
+    let mut placed = world.query::<(&FormId, &GlobalTransform)>();
+    let place = placed.iter(world).find(|(id, _)| id.0 == wanted);
+    let place = place
+        .ok_or_else(|| format!("{wanted:08X} is not loaded"))?
+        .1;
+    let way = place.forward().with_y(0.0).normalize_or_zero() * distance;
+    let feet = place.translation() + way;
+    let yaw = way.x.atan2(way.z);
+    world.write_message(TeleportPlayer::to(feet, yaw));
+    Ok(format!("standing before {wanted:08X}"))
 }
 
 fn number(text: &str) -> Result<f32, String> {

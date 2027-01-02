@@ -15,6 +15,9 @@ const CURVE: f32 = 1.95;
 const PER_RISE: f32 = 1.0;
 const LEVEL_BASE: f32 = 75.0;
 const LEVEL_MULT: f32 = 25.0;
+/// The perk `RestedPerk`, and how long its spell lasts.
+const RESTED: f32 = 1.05;
+pub const RESTED_HOURS: f64 = 8.0;
 pub const GAINS: f32 = 10.0;
 pub const CARRIES: f32 = 5.0;
 
@@ -58,6 +61,8 @@ pub struct Growth {
     /// How often health, magicka and stamina were chosen.
     pub chosen: [u16; 3],
     pub perk_points: u16,
+    /// The days since the start until which sleep still helps.
+    pub rested_until: f64,
 }
 
 impl Default for Growth {
@@ -69,11 +74,17 @@ impl Default for Growth {
             experience: 0.0,
             chosen: [0; 3],
             perk_points: 0,
+            rested_until: 0.0,
         }
     }
 }
 
 impl Growth {
+    /// How much a use counts now.
+    pub fn zeal(&self, now: f64) -> f32 {
+        if now < self.rested_until { RESTED } else { 1.0 }
+    }
+
     /// How much a skill has risen.
     pub fn risen(&self, skill: usize) -> f32 {
         self.risen.get(skill).copied().unwrap_or(0.0) // silent-ok: what is no skill never rises.
@@ -177,6 +188,15 @@ mod tests {
         assert_eq!(growth.practise(8, 15.0, &course, 3.0), Some(16.0));
         assert_eq!((growth.risen(8), growth.risen(7)), (1.0, 0.0));
         assert_eq!(growth.practise(8, 15.0, &course, 0.0), None);
+    }
+
+    #[test]
+    fn sleep_helps_for_some_hours() {
+        let growth = Growth {
+            rested_until: 2.0 + RESTED_HOURS / 24.0,
+            ..Growth::default()
+        };
+        assert_eq!((growth.zeal(2.3), growth.zeal(2.4)), (1.05, 1.0));
     }
 
     #[test]

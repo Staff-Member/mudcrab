@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use inventory_rules::{
     inventory::{GOLD, Stack},
     item::Kind,
-    person,
+    perk, person,
     trade::{Place, Prices, Shop},
 };
 use std::{collections::HashMap, sync::Arc};
@@ -55,7 +55,10 @@ impl Deal {
     /// What one thing costs the player, or brings them.
     pub(super) fn price(&self, things: &Things, form: u32, own: bool) -> u32 {
         let value = things.item(form).map_or(0, |item| item.value);
-        let prices = Prices::default();
+        let mut prices = Prices::default();
+        // STAND-IN(#1321): perks that ask who the merchant is do not count.
+        prices.buying = things.with_perks(perk::BUYING, prices.buying, |_| None);
+        prices.selling = things.with_perks(perk::SELLING, prices.selling, |_| None);
         if own {
             prices.to_sell(value, self.speech)
         } else {

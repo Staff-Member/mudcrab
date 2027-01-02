@@ -113,7 +113,7 @@ pub(super) fn loose(
     if !has("arrowRelease") || !std::mem::take(&mut hands.nocked) {
         return;
     }
-    let (Ok(view), Some((_, bow))) = (view.single(), things.held_weapon(&holders)) else {
+    let (Ok(view), Some((held, bow))) = (view.single(), things.held_weapon(&holders)) else {
         return;
     };
     let Some((form, arrow)) = things.arrow_for(&holders, bow.hold) else {
@@ -129,7 +129,7 @@ pub(super) fn loose(
         arrow.damage,
         hands.drew,
         things.fight_settings(),
-    );
+    ) * things.players_blow(Some(held));
     debug!(
         "an arrow flies with {damage:.1} damage, drawn {:.2}",
         hands.drew

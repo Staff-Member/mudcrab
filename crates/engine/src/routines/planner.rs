@@ -2,12 +2,12 @@
 
 use super::doors::{Door, Doors};
 use super::seats::{Folk, Furniture, Reading, Taken, Use, folk};
-use crate::conditions::{FactSources, Moment, load_lists};
+use crate::conditions::{ConditionList, FactSources, Moment, load_lists};
 use ai_rules::{
     choice::{Now, Person, choose, packages_of},
     package::{At, Input, Package, Procedure, What},
     walk_map::{Place as Ground, WalkMap},
-    way::{Maps, Spot, find, nearest},
+    way::{Maps, SearchFailure, Spot, nearest, search},
 };
 use bevy::log::{debug, warn};
 use color_eyre::eyre::{Result, WrapErr, eyre};
@@ -31,6 +31,12 @@ const LOOK_AROUND: f32 = 2_048.0;
 const STAY: u32 = 40;
 /// Nobody is spread out further than this from the middle of a place.
 const SPREAD: f32 = 700.0;
+/// How far a patrol comes in a minute of the game, a little less than people walk.
+const PATROL: f32 = 210.0;
+/// The fewest minutes for one marker: nobody is told a new place more often.
+const AT_MARKER: u32 = 4;
+/// A chain of markers that has more than this is one that never comes back to its start.
+const MOST_MARKERS: usize = 64;
 /// The flag of a reference that is deleted.
 const DELETED: u32 = 0x20;
 /// How far a marker may be from the ground that people walk on.
@@ -107,20 +113,82 @@ struct Resident {
     folk: Folk,
 }
 
+/// Packages come from the immutable pack. Keep only their own condition list,
+/// never an actor's verdict. A failed read can be retried on the next request.
+#[derive(Default)]
+struct PackageConditions(HashMap<u32, Option<ConditionList>>);
+
+impl PackageConditions {
+    fn get(
+        &mut self,
+        id: u32,
+        read: impl FnOnce() -> Result<Vec<ConditionList>, String>,
+    ) -> Result<Option<&ConditionList>, String> {
+        use std::collections::hash_map::Entry;
+        let selected = match self.0.entry(id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let own = read()?.into_iter().find(|list| {
+                    list.after
+                        .as_ref()
+                        .is_some_and(|(tag, _)| matches!(tag.as_str(), "PSDT" | "PKDT"))
+                });
+                entry.insert(own)
+            }
+        };
+        Ok(selected.as_ref())
+    }
+}
+
 pub struct Planner {
     facts: FactSources,
     areas: Areas,
     packages: HashMap<u32, Package>,
+    conditions: PackageConditions,
     /// What each kind of person may do, by the base record.
     choices: HashMap<u32, Vec<u32>>,
     residents: Vec<Resident>,
     ground: WalkMaps,
     furniture: Furniture,
     doors: Doors,
+    /// The markers of each patrol by the first one.
+    patrols: RefCell<HashMap<u32, Arc<Patrol>>>,
     /// Where everybody was in the last list.
     before: HashMap<u32, Stand>,
     /// The placed data of those who were away from their cell before.
     rows: HashMap<u32, ReferenceRow>,
+}
+
+/// Markers that lead from one to the next, and the minute of the round at which somebody sets out
+/// for the one after.
+#[derive(Debug, Default)]
+struct Patrol {
+    markers: Vec<(Stand, u32)>,
+}
+
+impl Patrol {
+    fn new(markers: &[Stand]) -> Self {
+        let mut minute = 0;
+        let before = markers.iter().cycle().skip(markers.len().saturating_sub(1));
+        let markers = before.zip(markers).map(|(from, to)| {
+            let way: f32 = (0..3)
+                .map(|axis| (to.at[axis] - from.at[axis]).powi(2))
+                .sum();
+            minute += AT_MARKER.max((way.sqrt() / PATROL).ceil() as u32);
+            (*to, minute)
+        });
+        Self {
+            markers: markers.collect(),
+        }
+    }
+
+    /// The marker that somebody is on the way to, or stands at.
+    fn at(&self, minute: u32) -> Option<Stand> {
+        let (_, round) = self.markers.last()?;
+        let minute = minute % round;
+        let at = self.markers.partition_point(|(_, until)| *until <= minute);
+        self.markers.get(at).map(|(stand, _)| *stand)
+    }
 }
 
 struct WalkMaps {
@@ -358,11 +426,13 @@ impl Planner {
             facts,
             areas,
             packages,
+            conditions: PackageConditions::default(),
             choices,
             residents,
             ground: WalkMaps::open(maps),
             furniture,
             doors,
+            patrols: RefCell::default(),
             before: HashMap::new(),
             rows: HashMap::new(),
         })
@@ -381,17 +451,16 @@ impl Planner {
                 continue;
             };
             let holds = |id: u32| {
-                let lists = match load_lists(self.facts.records(), id) {
-                    Ok(lists) => lists,
+                let own = match self
+                    .conditions
+                    .get(id, || load_lists(self.facts.records(), id))
+                {
+                    Ok(own) => own,
                     Err(error) => {
                         debug!("{error}");
                         return false;
                     }
                 };
-                let own = |tag: &str| matches!(tag, "PSDT" | "PKDT");
-                let own = lists
-                    .iter()
-                    .find(|list| list.after.as_ref().is_some_and(|(tag, _)| own(tag)));
                 let quest = self.packages[&id].owner_quest;
                 let scope = Scope {
                     quest: (quest != 0).then_some(FormId(quest)),
@@ -474,6 +543,15 @@ impl Planner {
         let (mut stand, radius) = goal.unwrap_or((resident.home, 0.0));
         let runs = package.speed == Some(ai_rules::package::Speed::Run);
         let named = |name: &str| procedures.iter().find(|procedure| procedure.name == name);
+        if let Some(patrol) = named("Patrol")
+            && let Some((first, _)) = self.goal(resident, patrol, input)
+            && let Some(marker) = self
+                .patrol(first)
+                // Two people on one round do not walk in step.
+                .at(minutes.wrapping_add(mix(resident.id) % 1_440))
+        {
+            return Some(self.at_marker(resident, id, marker, runs, taken));
+        }
         // The switches of somebody who passes the time come in the same order everywhere.
         let allows = |number: usize| {
             let sandbox = named("Sandbox");
@@ -528,6 +606,70 @@ impl Planner {
             runs,
             seat: None,
         })
+    }
+
+    /// Whoever comes to furniture on a patrol uses it.
+    fn at_marker(
+        &self,
+        resident: &Resident,
+        package: u32,
+        marker: Stand,
+        runs: bool,
+        taken: &mut HashSet<(u32, u8)>,
+    ) -> Errand {
+        let furniture = self.furniture.find(marker.reference, marker.cell());
+        let seat = furniture.and_then(|it| self.sit(&[it], 0, resident.folk, taken));
+        let (stand, seat) = match seat {
+            Some(seat) => (seat.stand, Some(seat.how)),
+            None => (marker, None),
+        };
+        Errand {
+            package,
+            stand,
+            runs,
+            seat,
+        }
+    }
+
+    /// The round that begins at a marker.
+    ///
+    /// STAND-IN(#1321): who comes to the end of a chain begins again at its start, also where the
+    /// game ends the patrol there. Waiting times of markers and their gestures are left out.
+    fn patrol(&self, first: Stand) -> Arc<Patrol> {
+        // A place without a marker is that of one person only, and there is no chain.
+        if first.reference == 0 {
+            return Arc::new(Patrol::new(&[first]));
+        }
+        if let Some(patrol) = self.patrols.borrow().get(&first.reference) {
+            return patrol.clone();
+        }
+        let mut markers = vec![first];
+        let mut last = first.reference;
+        while markers.len() < MOST_MARKERS {
+            let records = self.facts.records();
+            let next = known(records.link(last, None)).and_then(|link| link.linked);
+            let Some(next) = next.filter(|next| markers.iter().all(|it| it.reference != *next))
+            else {
+                break;
+            };
+            let placed = known(records.placed(next));
+            let Some(stand) = placed.and_then(|placed| stand(&placed)) else {
+                break;
+            };
+            // Nobody patrols through doors.
+            if stand.space != first.space {
+                break;
+            }
+            last = next;
+            markers.push(Stand {
+                reference: next,
+                ..stand
+            });
+        }
+        let patrol = Arc::new(Patrol::new(&markers));
+        let mut patrols = self.patrols.borrow_mut();
+        patrols.insert(first.reference, patrol.clone());
+        patrol
     }
 
     /// Takes the first free seat, beginning at the one with this number.
@@ -613,15 +755,23 @@ impl Planner {
     }
 
     /// The way along the ground, and whether it ends at a door that leads on to another place.
-    /// `None` if there is none.
-    pub fn way(&self, from: &Stand, to: &Stand) -> Option<(Vec<[f32; 3]>, bool)> {
+    pub fn way(&self, from: &Stand, to: &Stand) -> Result<(Vec<[f32; 3]>, bool), SearchFailure> {
         if from.space != to.space {
-            let door = self.doors.first(from, to.space)?;
-            return Some((self.way(from, &door.at)?.0, true));
+            let door = self
+                .doors
+                .first(from, to.space)
+                .ok_or(SearchFailure::Missing)?;
+            return Ok((self.way(from, &door.at)?.0, true));
         }
-        let start = self.ground.spot(from, TO_GROUND)?;
-        let goal = self.ground.spot(to, TO_GROUND)?;
-        Some((find(&self.ground, start, goal, BODY)?, false))
+        let start = self
+            .ground
+            .spot(from, TO_GROUND)
+            .ok_or(SearchFailure::Missing)?;
+        let goal = self
+            .ground
+            .spot(to, TO_GROUND)
+            .ok_or(SearchFailure::Missing)?;
+        Ok((search(&self.ground, start, goal, BODY)?, false))
     }
 }
 
@@ -731,6 +881,56 @@ mod tests {
         assert_eq!(leads(Some(99), Some(0)), Some(Space::Interior(99)));
         assert_eq!(leads(Some(99), Some(60)), Some(Space::World(60)));
         assert_eq!(leads(Some(0), None), None);
+    }
+
+    #[test]
+    fn package_lists_are_decoded_once_but_read_errors_can_recover() {
+        let mut cache = PackageConditions::default();
+        let list = |tag: &str, index| ConditionList {
+            owner_kind: "PACK".into(),
+            index,
+            after: Some((tag.into(), 0)),
+            items: Some(Vec::new()),
+        };
+        assert!(cache.get(1, || Err("read failed".into())).is_err());
+        let own = cache
+            .get(1, || {
+                Ok(vec![list("POBA", 0), list("PSDT", 1), list("PKDT", 2)])
+            })
+            .unwrap();
+        assert_eq!(own.unwrap().index, 1);
+        let cached = cache.get(1, || panic!("already decoded")).unwrap();
+        assert_eq!(cached.unwrap().index, 1);
+        assert!(
+            cache
+                .get(2, || Ok(vec![list("POBA", 0)]))
+                .unwrap()
+                .is_none()
+        );
+        assert!(cache.get(2, || panic!("known absent")).unwrap().is_none());
+        let other = cache.get(3, || Ok(vec![list("PKDT", 3)])).unwrap();
+        assert_eq!(other.unwrap().index, 3);
+    }
+
+    #[test]
+    fn a_patrol_goes_around() {
+        let marker = |reference, x| Stand {
+            space: Space::World(60),
+            at: [x, 0.0, 0.0],
+            heading: None,
+            reference,
+        };
+        // Ten minutes from the first to the second, and as many back.
+        let patrol = Patrol::new(&[marker(1, 0.0), marker(2, 2_100.0)]);
+        let at = |minute| patrol.at(minute).map(|stand| stand.reference);
+        assert_eq!(
+            [at(0), at(9), at(10), at(19), at(20)],
+            [1, 1, 2, 2, 1].map(Some)
+        );
+        assert_eq!(Patrol::new(&[]).at(5), None);
+        // Who has one marker stays there.
+        let post = Patrol::new(&[marker(3, 50.0)]);
+        assert_eq!(post.at(1_000).map(|stand| stand.reference), Some(3));
     }
 
     #[test]

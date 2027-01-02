@@ -875,6 +875,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 crate::clouds::CloudsPlugin,
                 crate::sky_bodies::SkyBodiesPlugin,
                 crate::precipitation::PrecipitationPlugin,
+                crate::particles::ParticlesPlugin,
             ),
             SkyrimCinematicPostPlugin,
             ConsolePlugin,
@@ -1005,6 +1006,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 WorldPlayerPlugin,
                 crate::door_crossing::DoorCrossingPlugin,
                 crate::swing_doors::SwingDoorPlugin,
+                crate::moving::MovingPlugin,
                 (
                     crate::things::ThingsPlugin,
                     crate::vitals::VitalsPlugin,
@@ -1014,6 +1016,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 crate::startup_cover::StartupCoverPlugin,
                 crate::interface::GameInterfacePlugin,
                 crate::hud::HudPlugin,
+                crate::loading::LoadingPlugin,
                 crate::coordinates::CoordinatesPlugin,
             ));
             if app.world().resource::<EngineConfig>().papyrus_scripts {
@@ -1026,6 +1029,9 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
             crate::dialogue::register_dialogue_commands(&mut app);
             app.add_plugins((
                 crate::conversation::ConversationPlugin,
+                crate::journal::JournalPlugin,
+                crate::waiting::WaitingPlugin,
+                crate::main_menu::MainMenuPlugin,
                 crate::objectives::ObjectivesPlugin,
             ));
             app.add_plugins(crate::saving::SavingPlugin);

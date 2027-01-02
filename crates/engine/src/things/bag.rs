@@ -6,7 +6,8 @@ mod screen;
 mod shelves;
 
 use super::{
-    Above, Holders, Learns, PlayerMoved, Things,
+    Above, Holders, Learns, Offence, PlayerMoved, Things,
+    craft::Made,
     pages::{Pages, PagesPlugin},
     shop::{Deal, SPEECH},
 };
@@ -23,6 +24,7 @@ use bevy::{
     prelude::*,
 };
 use inventory_rules::{
+    crime::Crime,
     inventory::{GOLD, Inventory, Stack},
     worn::Places,
 };
@@ -42,6 +44,10 @@ struct Shows {
     container: Option<(u32, String, Option<u32>)>,
     /// The container is a shop.
     deal: Option<Deal>,
+    /// It is a bench with this record, and its things are those that can be made.
+    craft: Option<u32>,
+    /// These are the pockets of somebody with this record.
+    pocket: Option<u32>,
     shelf: Shelf,
     /// Whether the keys move through the shelves, and not through the things.
     on_shelves: bool,
@@ -53,6 +59,8 @@ impl Bag {
         self.shows = Some(Shows {
             container: Some((reference, name, closes)),
             deal: None,
+            craft: None,
+            pocket: None,
             shelf: Shelf::all(false),
             on_shelves: false,
             marked: 0,
@@ -66,9 +74,29 @@ impl Bag {
         }
     }
 
+    pub(super) fn rob(&mut self, (reference, name): (u32, String), base: u32) {
+        self.open(reference, name, None);
+        if let Some(shows) = &mut self.shows {
+            shows.pocket = Some(base);
+        }
+    }
+
+    pub(super) fn craft(&mut self, reference: u32, name: String, base: u32) {
+        self.open(reference, name, None);
+        if let Some(shows) = &mut self.shows {
+            shows.craft = Some(base);
+        }
+    }
+
     /// Whether the keys belong to the lists, also in the moment in which they close.
     pub fn has_keys(&self) -> bool {
         self.is_open() || self.closing
+    }
+
+    /// The container that stands open.
+    pub fn container(&self) -> Option<u32> {
+        let (reference, ..) = self.shows.as_ref()?.container.as_ref()?;
+        Some(*reference)
     }
 
     pub fn is_open(&self) -> bool {
@@ -127,6 +155,16 @@ impl Shows {
             Some((reference, ..)) if !own => holders.containers.get(reference),
             _ => Some(&holders.player),
         }
+    }
+
+    /// Whose container the player robs. Shops and benches are none.
+    fn robs(&self, things: &Things, holders: &Holders) -> Option<u32> {
+        if self.deal.is_some() || self.craft.is_some() {
+            return None;
+        }
+        let (reference, ..) = self.container.as_ref()?;
+        let owner = things.lies(holders, *reference)?.owner;
+        owner.filter(|_| things.is_of_others(owner))
     }
 
     /// Moves `count` of a stack to the other side. What the player puts away stays the property of
@@ -227,7 +265,7 @@ fn keys(
     (console, menu, talks): Above,
     mut vitals: Nourishes,
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
-    mut learns: MessageWriter<Learns>,
+    (mut learns, mut offences): (MessageWriter<Learns>, MessageWriter<Offence>),
     mut notices: MessageWriter<ObjectiveNotice>,
     mut pages: ResMut<Pages>,
 ) {
@@ -253,6 +291,8 @@ fn keys(
             bag.shows = Some(Shows {
                 container: None,
                 deal: None,
+                craft: None,
+                pocket: None,
                 shelf,
                 on_shelves: true,
                 marked: 0,
@@ -279,15 +319,26 @@ fn keys(
         Wish::Close => {
             let closes = shows.container.as_ref().and_then(|(.., sound)| *sound);
             hear.write_batch(closes.map(Hear::near));
+            if let (Some(_), Some((bench, ..))) = (shows.craft, &shows.container) {
+                holders.containers.remove(bench);
+            }
             bag.shows = None;
             bag.closing = true;
             return;
         }
-        Wish::TakeAll if shows.deal.is_some() => return,
+        Wish::TakeAll
+            if shows.deal.is_some() || shows.craft.is_some() || shows.pocket.is_some() =>
+        {
+            return;
+        }
         Wish::TakeAll if !own => {
             let list = shows.list(false, &holders);
             // silent-ok: a container that has gone is empty.
             let stacks = list.map(|list| listed(&things, list)).unwrap_or_default();
+            let owner = shows.robs(&things, &holders);
+            let got: Vec<_> = (stacks.iter().map(|stack| (stack.form, stack.count))).collect();
+            let owner = owner.filter(|_| !got.is_empty());
+            offences.write_batch(owner.map(|owner| things.theft(owner, &got)));
             for stack in &stacks {
                 moved.write_batch(shows.give(&mut holders, false, *stack, stack.count));
             }
@@ -364,6 +415,25 @@ fn keys(
                     let sound = if off { item.put } else { item.taken };
                     hear.write_batch(sound.map(Hear::near));
                 }
+            } else if let (Some(base), Some((bench, ..))) = (shows.craft, &shows.container) {
+                match things.make(&mut holders, base, stack.form) {
+                    Made::Nothing => return,
+                    Made::Lacks => {
+                        let words = things.word("sLackRequiredToCreate").to_owned();
+                        notices.write(ObjectiveNotice::words(words));
+                        return;
+                    }
+                    Made::Thing(words, went, lesson) => {
+                        notices.write(ObjectiveNotice::words(words));
+                        moved.write_batch(went);
+                        learns.write_batch(lesson);
+                        let taken = things.item(stack.form).and_then(|item| item.taken);
+                        hear.write_batch(taken.map(Hear::near));
+                    }
+                }
+                // The materials may have been the last ones.
+                let list = things.makeable(base, &holders.player);
+                holders.containers.insert(*bench, list);
             } else {
                 // Gold never moves piece by piece.
                 let all = all || stack.form == GOLD;
@@ -386,6 +456,30 @@ fn keys(
                     #[allow(clippy::cast_precision_loss, reason = "it is only practice")]
                     learns.write(Learns::Use(SPEECH, price as f32));
                 }
+                if let (Some(base), Some((reference, ..))) = (shows.pocket, &shows.container) {
+                    if own {
+                        let words = things.word("sInvalidPickpocket").to_owned();
+                        notices.write(ObjectiveNotice::words(words));
+                        return;
+                    }
+                    let Some(lesson) = things.slips_out(base, stack, count) else {
+                        holders.wary.insert(*reference);
+                        let words = things.word("sPickpocketFail").to_owned();
+                        notices.write(ObjectiveNotice::words(words));
+                        offences.write(Offence {
+                            crime: Crime::Pickpocketing,
+                            against: base,
+                            silent: None,
+                        });
+                        bag.shows = None;
+                        bag.closing = true;
+                        return;
+                    };
+                    learns.write(lesson);
+                }
+                let owner = shows.robs(&things, &holders).filter(|_| !own);
+                let theft = owner.map(|owner| things.theft(owner, &[(stack.form, count)]));
+                offences.write_batch(theft);
                 moved.write_batch(shows.give(&mut holders, own, stack, count));
                 let item = things.item(stack.form);
                 let sound = item.and_then(|item| if own { item.put } else { item.taken });

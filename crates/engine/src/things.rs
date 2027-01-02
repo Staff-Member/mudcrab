@@ -3,22 +3,29 @@
 //! E takes a thing that the player looks at, and opens a container. What was taken stays away, and
 //! what a container holds stays as it was left, also in a saved game.
 //!
-//! STAND-IN(#563): a taken book cannot be read yet, a lock opens with its key only, and
-//! nobody minds a theft. The dead keep the looks of clothes that were taken from them. A picked
+//! STAND-IN(#563): a taken book cannot be read yet, and a lock opens with its key only. The dead keep the looks of clothes that were taken from them. A picked
 //! plant still looks as before.
 
 mod bag;
+mod commands;
+mod craft;
 mod drops;
+mod law;
 mod levels;
 mod pages;
+mod perks;
 mod picks;
+mod pockets;
 mod shop;
 mod skills;
 
 pub use bag::{Bag, BagPlugin};
+pub use law::{Justice, Ledger, Offence};
 pub use levels::LevelGained;
+pub use perks::Perks;
 pub use picks::Picks;
 use picks::PicksPlugin;
+pub use pockets::PicksPocket;
 pub use shop::WantsTrade;
 pub use skills::{Learned, Learns};
 
@@ -59,12 +66,15 @@ use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use inventory_rules::{
     book::{Book, Teaches},
     container::Container,
+    crime::{Law, Record},
     effect::{Change, Effect, MagicEffect},
     growth::{CARRIES, Course, GAINS, Growth},
     inventory::Inventory,
     item::{Item, Kind, Strength},
+    perk::{self, Node, Perk, tree},
     person::{self, Person},
     plant::Plant,
+    recipe::Recipe,
     spell::{self, Spell},
     trade::Shop,
     worn::Worn,
@@ -86,7 +96,7 @@ pub type KeyTakers<'w> = (
 );
 
 /// What comes before the lists of things.
-type Above<'w> = (
+pub type Above<'w> = (
     Option<Res<'w, ConsoleState>>,
     Option<Res<'w, SettingsMenuState>>,
     Option<Res<'w, Conversation>>,
@@ -123,6 +133,8 @@ struct Lock {
     /// 255 needs a key.
     level: u8,
     key: Option<u32>,
+    /// Whom the door or the container belongs to. That of its cell does not count.
+    owner: Option<u32>,
 }
 
 impl Lock {
@@ -143,9 +155,40 @@ fn level_name(level: u8) -> &'static str {
     }
 }
 
+/// The function of a condition that only asks for luck (`GetRandomPercent`).
+const CHANCE: u16 = 77;
+
+/// The player wants to sleep in the bed that they look at.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct GoesToBed;
+
+/// Whether the marks of a piece of furniture say that somebody lies there, and can choose to.
+fn is_bed(marks: u32) -> bool {
+    const LIES: u32 = 1 << 31;
+    const NOT_USED: u32 = 1 << 25;
+    marks & LIES != 0 && marks & NOT_USED == 0
+}
+
 /// The words of the game that are needed here, by the names of their settings, and what stands in
 /// for them without the setting.
-const WORDS: [(&str, &str); 59] = [
+const WORDS: &[(&str, &str)] = &[
+    ("sActivate", "Activate"),
+    (
+        "sNoSleepHostileActorsNear",
+        "You cannot sleep with enemies nearby.",
+    ),
+    ("sNoSleepInOwnedBed", "You cannot sleep in an owned bed."),
+    ("sFurnitureSleep", "Sleep"),
+    (
+        "sNoWaitHostileActorsNear",
+        "You cannot wait when enemies are nearby.",
+    ),
+    ("sOk", "OK"),
+    ("sCancel", "Cancel"),
+    (
+        "sLackRequiredToCreate",
+        "You lack the required components to create this item",
+    ),
     ("sHealth", "Health"),
     ("sMagicka", "Magicka"),
     ("sStamina", "Stamina"),
@@ -200,11 +243,20 @@ const WORDS: [(&str, &str); 59] = [
     ),
     ("sHarvest", "Harvest"),
     ("sTake", "Take"),
+    ("sCreate", "Create"),
     ("sSteal", "Steal"),
     ("sSearch", "Search"),
     ("sStealFrom", "Steal from"),
     ("sUnlock", "Unlock"),
     ("sAddItemtoInventory", "Added"),
+    ("sAddCrimeGold", " bounty added to "),
+    ("sRemoveCrimeGold", " bounty removed from "),
+    ("sPickpocketFail", "You've been caught pickpocketing."),
+    ("sNoPickPocketAgain", " has already caught you."),
+    (
+        "sInvalidPickpocket",
+        "You cannot place items in a container while pickpocketing.",
+    ),
     ("sRemoveItemfromInventory", "Removed"),
     ("sOpenWithKey", "Unlocked with %s."),
     (
@@ -237,11 +289,27 @@ pub struct Things {
     /// What a race gives to all of its people.
     gifts: HashMap<u32, Vec<u32>>,
     factions: HashMap<u32, Faction>,
+    /// How factions answer crimes, and what they are called.
+    laws: HashMap<u32, (Law, String)>,
+    law_by_person: Arc<HashMap<u32, u32>>,
+    jails: HashMap<u32, law::Jail>,
+    homes: HashMap<u32, law::Home>,
     /// How skills grow, and their names, by their place among the skills.
     courses: HashMap<usize, Course>,
     skill_names: HashMap<usize, String>,
     /// What the player has learned so far.
     growth: Growth,
+    perks: HashMap<u32, perks::Told>,
+    /// The perks of each skill, by its place among the skills.
+    trees: HashMap<usize, Vec<Node>>,
+    /// The perks that the player has.
+    owned: Vec<u32>,
+    recipes: Vec<Recipe>,
+    benches: HashMap<u32, craft::Bench>,
+    /// The beds by their names.
+    beds: HashMap<u32, String>,
+    /// What the loading screens say that can come anywhere.
+    tips: Vec<String>,
     /// The factions of merchants.
     shops: Arc<HashMap<u32, Shop>>,
     /// Those of the things.
@@ -302,6 +370,10 @@ pub struct Holders {
     learned: BTreeSet<u32>,
     /// What the player put down.
     drops: drops::Drops,
+    /// Whoever caught the player with a hand in their pocket.
+    wary: HashSet<u32>,
+    /// The crimes of the player.
+    pub crimes: Record,
 }
 
 /// What the player took or put away, for the scripts.
@@ -358,6 +430,7 @@ impl Plugin for ThingsPlugin {
             warn!("nothing can be taken: {error}");
             return;
         }
+        commands::register(app);
         app.insert_resource(Reading(reading))
             .init_resource::<ThingTarget>()
             .init_resource::<Holders>()
@@ -367,14 +440,22 @@ impl Plugin for ThingsPlugin {
             .add_message::<PlayerMoved>()
             .add_message::<ScriptMoved>()
             .add_message::<WantsTrade>()
+            .add_message::<PicksPocket>()
             .add_message::<Learns>()
+            .add_message::<Offence>()
+            .add_message::<Justice>()
             .init_resource::<Learned>()
             .add_saved(
                 "skills",
                 |world| world.resource::<Learned>().clone(),
                 |world, learned| *world.resource_mut::<Learned>() = learned,
             )
-            .add_plugins((BagPlugin, PicksPlugin, levels::LevelsPlugin))
+            .add_plugins((
+                BagPlugin,
+                PicksPlugin,
+                levels::LevelsPlugin,
+                perks::PerksPlugin,
+            ))
             .add_saved(
                 "things",
                 |world| world.resource::<Holders>().clone(),
@@ -398,7 +479,14 @@ impl Plugin for ThingsPlugin {
                             resource_changed::<Holders>
                                 .or_else(resource_exists_and_changed::<Learned>),
                         ),
-                        (drops::fall, drops::show, shop::trade, skills::learn).chain(),
+                        (
+                            drops::fall,
+                            drops::show,
+                            shop::trade,
+                            pockets::reach,
+                            skills::learn,
+                        )
+                            .chain(),
                         mark,
                         keep_taken_away,
                         look,
@@ -616,6 +704,12 @@ impl Things {
         })?;
         each("FACT", &mut |id, record| {
             things.factions.insert(id, Faction::read(fields(record)));
+            let name = fields(record).find(|(tag, _)| *tag == b"FULL");
+            let name = name.map_or_else(String::new, |(_, name)| {
+                let name = String::from_utf8_lossy(name);
+                name.trim_end_matches('\0').to_owned()
+            });
+            things.laws.insert(id, (Law::read(fields(record)), name));
             let shop = Shop::read(fields(record));
             Arc::make_mut(&mut things.shops).extend(shop.map(|shop| (id, shop)));
         })?;
@@ -635,11 +729,57 @@ impl Things {
             let name = field(b"FULL").map(|(_, data)| data.split(|byte| *byte == 0).next());
             let name = name.flatten().map(String::from_utf8_lossy);
             (things.skill_names).extend(name.map(|name| (skill, name.into_owned())));
+            things.trees.insert(skill, tree(fields(record), |id| id));
+        })?;
+        each("PERK", &mut |id, record| {
+            let text = |tag: &[u8; 4]| {
+                let field = fields(record).find(|(found, _)| found == tag);
+                // silent-ok: a perk that is never shown has no words.
+                let words = field.map_or(&[][..], |(_, data)| data);
+                // silent-ok: a split has at least one piece.
+                let words = words.split(|byte| *byte == 0).next().unwrap_or_default();
+                plain(&String::from_utf8_lossy(words))
+            };
+            let told = perks::Told {
+                name: text(b"FULL"),
+                words: text(b"DESC"),
+                perk: Perk::read(fields(record), |id| id),
+            };
+            things.perks.insert(id, told);
         })?;
         each("FLST", &mut |id, record| {
             let forms = fields(record).filter(|(tag, _)| *tag == b"LNAM");
             let forms = forms.flat_map(|(_, data)| forms_in(data)).collect();
             things.form_lists.insert(id, forms);
+        })?;
+        each("COBJ", &mut |_, record| {
+            things.recipes.extend(Recipe::read(fields(record)));
+        })?;
+        each("FURN", &mut |id, record| {
+            let words = fields(record).filter(|(tag, _)| *tag == b"KWDA");
+            let keywords = words.flat_map(|(_, data)| forms_in(data)).collect();
+            let name = fields(record).find(|(tag, _)| *tag == b"FULL");
+            // Who has no name cannot be used.
+            if let Some((_, name)) = name {
+                let name = String::from_utf8_lossy(name);
+                let name = name.trim_end_matches('\0').to_owned();
+                let marks = fields(record).find(|(tag, _)| *tag == b"MNAM");
+                let marks = marks.and_then(|(_, data)| data.first_chunk().copied());
+                if marks.is_some_and(|marks| is_bed(u32::from_le_bytes(marks))) {
+                    things.beds.insert(id, name.clone());
+                }
+                things.add_bench(id, craft::Bench { name, keywords });
+            }
+        })?;
+        each("LSCR", &mut |_, record| {
+            // STAND-IN(#1321): those that ask for a place or a quest never come.
+            let mut asks = fields(record).filter(|(tag, _)| *tag == b"CTDA");
+            let by_chance = |data: &[u8]| data.get(8..10) == Some(&CHANCE.to_le_bytes()[..]);
+            let text = fields(record).find(|(tag, _)| *tag == b"DESC");
+            if let (true, Some((_, text))) = (asks.all(|(_, data)| by_chance(data)), text) {
+                let text = String::from_utf8_lossy(text);
+                things.tips.push(text.trim_end_matches('\0').to_owned());
+            }
         })?;
         each("CLAS", &mut |id, record| {
             let data = fields(record).find(|(tag, _)| *tag == b"DATA");
@@ -696,6 +836,9 @@ impl Things {
         })?;
         things.speeds = speeds_by_state(tables)?;
         things.read_places(tables)?;
+        things.read_jails(tables)?;
+        things.read_homes(tables)?;
+        things.note_laws();
         Ok(things)
     }
 
@@ -707,9 +850,13 @@ impl Things {
             Ok((row.get::<u32>(0)?, row.get::<Option<&[u8]>>(1)?))
         })? {
             if let Some(data) = data.filter(|data| has_owner(data))
-                && let Some(owner) = number(&decode(data)?, b"XOWN")
+                && let record = decode(data)?
+                && let Some(owner) = number(&record, b"XOWN")
             {
                 owned_cells.insert(id, owner);
+                if !law::is_public(&record) {
+                    self.homes.insert(id, law::Home::of(owner));
+                }
             }
         }
         let details = tables.table("reference_details")?;
@@ -729,6 +876,8 @@ impl Things {
                 self.items.contains_key(base)
                     || self.containers.contains_key(base)
                     || self.plants.contains_key(base)
+                    || self.benches.contains_key(base)
+                    || self.beds.contains_key(base)
                     || (flags & ACTOR_STARTS_DEAD != 0 && self.people.contains_key(base))
             };
             let Some(base) = base.filter(known) else {
@@ -756,6 +905,7 @@ impl Things {
                     // silent-ok: a lock that no number fits needs its key.
                     level: u8::try_from(level).unwrap_or(u8::MAX),
                     key: row.get("lock_key_id")?,
+                    owner: row.get("owner_id")?,
                 };
                 self.locks.insert(row.get("reference_id")?, lock);
             }
@@ -1141,10 +1291,14 @@ impl Things {
     /// What a spell costs somebody with these skills, as their magicka counts it.
     pub fn spell_cost(&self, form: u32, base: u32) -> Option<f32> {
         let rules = spell::Rules::default();
-        let (cost, skill) = self
-            .spells
-            .get(&form)?
-            .cost(|kind| self.magic.get(&kind), &rules);
+        let spell = self.spells.get(&form)?;
+        let (mut cost, skill) = spell.cost(|kind| self.magic.get(&kind), &rules);
+        if base == PLAYER {
+            cost = self.with_perks(perk::SPELL_COST, cost, |question| {
+                let by = question.about == spell.perk;
+                (question.function == perk::SPELL_HAS_PERK).then(|| f32::from(u8::from(by)))
+            });
+        }
         let Some(skill) = skill else {
             return Some(cost);
         };
@@ -1250,7 +1404,8 @@ impl Things {
 
     /// What a weapon in the hands of the player does before anything protects from it. `None` are
     /// the bare hands.
-    pub fn own_damage(&self, weapon: Option<&Weapon>) -> Option<f32> {
+    pub fn own_damage(&self, held: Option<(u32, &Weapon)>) -> Option<f32> {
+        let weapon = held.map(|(_, weapon)| weapon);
         let (skills, unarmed) = self.fight_skills(PLAYER)?;
         let skill = weapon.and_then(|weapon| skills.get(weapon.skill?.checked_sub(6)?));
         let striker = Striker {
@@ -1259,7 +1414,17 @@ impl Things {
             unarmed: unarmed.damage,
             critical: 0.0,
         };
-        Some(combat_rules::hit::damage(weapon, &striker, &self.fight))
+        let damage = combat_rules::hit::damage(weapon, &striker, &self.fight);
+        Some(damage * self.players_blow(held.map(|(form, _)| form)))
+    }
+
+    /// How much harder perks let the player strike with a weapon.
+    pub fn players_blow(&self, weapon: Option<u32>) -> f32 {
+        let keywords = weapon.and_then(|form| self.keywords.get(&form));
+        self.with_perks(perk::DAMAGE, 1.0, |question| {
+            let has = || keywords.is_some_and(|all| all.contains(&question.about));
+            (question.function == perk::HAS_KEYWORD).then(|| f32::from(u8::from(has())))
+        })
     }
 
     /// The armour that a few things give to the player.
@@ -1341,6 +1506,15 @@ impl Things {
         given.or_else(|| Some(stands_in()?.1)).unwrap_or_default()
     }
 
+    pub fn tips(&self) -> &[String] {
+        &self.tips
+    }
+
+    /// The level of the player, and the part of the way to the next one.
+    pub fn level(&self) -> (u16, f32) {
+        (self.growth.level, self.growth.level_progress())
+    }
+
     /// What lies somewhere, from the start or since the player put it there.
     fn lies(&self, holders: &Holders, reference: u32) -> Option<Lies> {
         let placed = self.placed.get(&reference).copied();
@@ -1369,7 +1543,7 @@ impl Things {
                 let name = format!("{}\n{}", container.name, self.word(lock.level_name()));
                 return Some((self.word("sUnlock").to_owned(), name));
             }
-            let action = if lies.owner.is_some() {
+            let action = if self.is_of_others(lies.owner) {
                 "sStealFrom"
             } else {
                 "sSearch"
@@ -1380,13 +1554,19 @@ impl Things {
             let name = person::name(self, lies.base).to_owned();
             return Some((self.word("sSearch").to_owned(), name));
         }
+        if let Some(bench) = self.benches.get(&lies.base) {
+            return Some((self.word("sActivate").to_owned(), bench.name.clone()));
+        }
+        if let Some(name) = self.beds.get(&lies.base) {
+            return Some((self.word("sFurnitureSleep").to_owned(), name.clone()));
+        }
         if let Some(plant) = self.plants.get(&lies.base) {
             let action = plant.action.as_deref().unwrap_or(self.word("sHarvest"));
             let prompt = (action.to_owned(), plant.name.clone());
             return (!holders.picked.contains(&reference)).then_some(prompt);
         }
         let item = self.items.get(&lies.base)?;
-        let action = if lies.owner.is_some() {
+        let action = if self.is_of_others(lies.owner) {
             "sSteal"
         } else {
             "sTake"
@@ -1514,6 +1694,11 @@ fn begin(things: Res<Things>, mut holders: ResMut<Holders>) {
 }
 
 impl Holders {
+    /// Spells added by reading books, separate from the actor and race records.
+    pub(crate) fn learned_spells(&self) -> impl Iterator<Item = u32> + '_ {
+        self.learned.iter().copied()
+    }
+
     /// What a holder has now. A container is filled the first time.
     fn of(&mut self, things: &Things, holder: u32) -> Option<&mut Inventory> {
         if holder == PLAYER_REFERENCE {
@@ -1567,14 +1752,19 @@ fn weigh(
 
 /// STAND-IN(#563): what scripts give to or take from people other than the player is only known to
 /// the scripts.
-fn follow_scripts(
+///
+/// Each message is taken out, so this can run wherever the things have to be counted right.
+pub fn follow_scripts(
     things: Res<Things>,
     mut commands: Commands,
     mut holders: ResMut<Holders>,
-    mut moved: MessageReader<ScriptMoved>,
+    mut moved: ResMut<Messages<ScriptMoved>>,
     references: Query<(Entity, &FormId)>,
 ) {
-    for ScriptMoved(moved) in moved.read() {
+    if moved.is_empty() {
+        return;
+    }
+    for ScriptMoved(moved) in moved.drain() {
         // A script can also name a thing that lies somewhere.
         let lies = things.placed.get(&moved.item);
         let form = lies.map_or(moved.item, |lies| lies.base);
@@ -1708,7 +1898,8 @@ fn use_thing(
     mut locks: Locks,
     (mut bag, mut pages): (ResMut<bag::Bag>, ResMut<pages::Pages>),
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
-    mut learns: MessageWriter<Learns>,
+    (mut learns, mut sleeps): (MessageWriter<Learns>, MessageWriter<GoesToBed>),
+    (mut offences, mut justice): (MessageWriter<Offence>, MessageWriter<Justice>),
 ) {
     let uses = keyboard.just_pressed(KeyCode::KeyE) && input.moves_player();
     let from_page = pages.bypass_change_detection().taken();
@@ -1748,6 +1939,28 @@ fn use_thing(
         hear.write_batch(opens.map(Hear::near));
         return;
     }
+    if things.beds.contains_key(&lies.base) {
+        if holders.crimes.sentence.is_some() {
+            justice.write(Justice::Serve);
+            return;
+        }
+        if lies
+            .owner
+            .is_some_and(|owner| owner != crate::vitals::PLAYER_BASE)
+        {
+            notices.write(say(things.word("sNoSleepInOwnedBed").to_owned()));
+        } else {
+            sleeps.write(GoesToBed);
+        }
+        return;
+    }
+    if things.benches.contains_key(&lies.base) {
+        let list = things.makeable(lies.base, &holders.player);
+        holders.containers.insert(looked.reference, list);
+        bag.craft(looked.reference, looked.name.clone(), lies.base);
+        input.take();
+        return;
+    }
     if from_page.is_none() {
         learns.write_batch(things.lesson(holders, lies.base));
     }
@@ -1774,8 +1987,10 @@ fn use_thing(
         (vec![(lies.base, lies.count)], sound)
     };
     hear.write_batch(sound.map(Hear::near));
+    let owner = lies.owner.filter(|_| things.is_of_others(lies.owner));
+    offences.write_batch(owner.map(|owner| things.theft(owner, &got)));
     for (form, count) in got {
-        holders.player.add(form, count, lies.owner);
+        holders.player.add(form, count, owner);
         if let Some(item) = things.item(form) {
             let number = match count {
                 1 => String::new(),

@@ -21,7 +21,7 @@ drops it. Retail Skyrim SE is the source for every rule and constant.
 | Hold `E` on a movable object for longer than `fZKeyDelay` (0.2 s) | Grab the object. A shorter tap grabs nothing. | `RF-CARRY-001`: one grab attempt when the key has been down longer than `fZKeyDelay` |
 | Release `E` after that hold | Nothing. The object stays in hand. | `RF-CARRY-001`: the press that started the grab is flagged, and its release does nothing |
 | Press and release `E` again | Drop the object. It keeps the velocity the spring gave it. | `RF-CARRY-001`, `RF-CARRY-007`: a release with a grab active drops it; the drop applies no impulse and there is no throw |
-| `T` | Spawn a debug tankard (unchanged). | n/a |
+| `Y` | Spawn a debug tankard (`T` waits). | n/a |
 
 The player grabs the first thing on the line of sight, up to `fActivatePickLength` (180 units). A
 wall, a fixed object or an object heavier than `fGrabMaxWeightWalking` (100 kg, inclusive;

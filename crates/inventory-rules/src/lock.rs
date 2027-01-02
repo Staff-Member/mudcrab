@@ -89,6 +89,14 @@ pub enum Outcome {
 }
 
 impl Picking {
+    /// Makes the right zone wider, as perks do.
+    #[must_use]
+    pub fn widened(mut self, times: f32) -> Self {
+        self.right = (self.right * times.max(1.0)).min(WAY / 2.0);
+        self.hidden = self.hidden.clamp(self.right, WAY - self.right);
+        self
+    }
+
     /// `luck` is from 0 to 1 and places the right angle.
     pub fn new(hardness: Hardness, skill: f32, luck: f32, pick: Pick) -> Self {
         let (right, around, lasts) = hardness.numbers();

@@ -22,8 +22,9 @@ as a person:
 | Command | Effect |
 | :--- | :--- |
 | `Control on` / `Control off` | Gives the game its input without window focus, or ends that. The mouse of the user is not grabbed and does not turn the view. The other commands need it |
-| `Press <key>[+<key>...] [seconds]` | Holds keys, for 0.1 seconds unless a time up to 60 is given. The log says when they are released |
+| `Press <key>[+<key>...] [seconds]` | Holds keys, or `mouseleft` and `mouseright`, for 0.1 seconds unless a time up to 60 is given. The log says when they are released |
 | `Look <right> <up>` | Turns the view by degrees |
+| `Face <reference> [distance]` | Puts the player before a loaded person or thing inside a building, 130 units away, and turns them to it. A distance below zero is behind it |
 | `PlayerState` | One line of JSON: place, view, movement, pause, the door in front and the conversation |
 | `Snap <png-path>` | Saves the next frame at once. `SceneShot` needs a settled scene and reports an error while the scene still loads. A second `Snap` before the first picture is taken is refused |
 
@@ -78,7 +79,7 @@ qualification remains required.
 | Taylor's command autofill recommendation | Merged in #123; retained, including short names and first-token completion. |
 | Taylor's click, highlight, and reference-ID recommendation | Implemented locally here; CPU execution and native visual qualification still pending. |
 | Screenshot and local diagnostic bundle, with path sanitation | Merged in [#243](https://github.com/Mudcrab-Team/mudcrab/pull/243); no duplicate reporting implementation. |
-| Existing debug actions exposed as commands | `ToggleCollision` (`tcl`) and `ToggleCollisionGeometry` (`tcg`) exist. Debug tankard spawn/pickup/drop remain key-only (`T`/`E`), an unfulfilled part of the original issue. |
+| Existing debug actions exposed as commands | `ToggleCollision` (`tcl`) and `ToggleCollisionGeometry` (`tcg`) exist. Debug tankard spawn/pickup/drop remain key-only (`Y`/`E`), an unfulfilled part of the original issue. |
 | Cell travel | `CenterOnExterior` (`coe`) and `CenterOnCell` (`coc`) merged in [#124](https://github.com/Mudcrab-Team/mudcrab/pull/124). Active [#454](https://github.com/Mudcrab-Team/mudcrab/pull/454) owns travel guards; travel into and out of interiors and between worldspaces goes through the door crossing. COC markers and safe walk-mode arrival remain separate qualification/work. |
 | Condition lists | `ConditionCoverage` and `EvaluateConditions` show what the condition evaluator answers; see [conditions](conditions.md). They are not Skyrim commands. |
 | Dialogue | `Topics` lists what an actor can talk about, or its answer to a topic; see [dialogue](dialogue.md). It is not a Skyrim command. |

@@ -229,6 +229,10 @@ pub struct SavedClock {
     hour: f64,
 }
 
+/// The player waited for an hour of the game.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct HourPasses;
+
 impl GameClock {
     /// What a saved game keeps.
     pub fn kept(world: &mut World) -> Option<SavedClock> {
@@ -255,7 +259,12 @@ impl GameClock {
 
     /// Advance smoothly using double precision, including a clean midnight wrap.
     pub fn advance(&mut self, seconds: f64) {
-        let hour = self.hour + seconds * self.timescale / 3600.0;
+        self.pass(seconds * self.timescale / 3600.0);
+    }
+
+    /// Lets hours of the game pass at once.
+    pub fn pass(&mut self, hours: f64) {
+        let hour = self.hour + hours;
         self.days += (hour / 24.0).floor();
         self.hour = hour.rem_euclid(24.0);
     }
@@ -267,6 +276,11 @@ impl GameClock {
     /// Midnights since the start.
     pub fn days(&self) -> f64 {
         self.days
+    }
+
+    /// The days since the start with the part of this one.
+    pub fn now(&self) -> f64 {
+        self.days + self.hour / 24.0
     }
 }
 
@@ -515,6 +529,13 @@ pub fn sun_path_problem(
         window_hours: (set_begin + set_end) * 0.5 - (rise_begin + rise_end) * 0.5
             + f64::from(transition),
     })
+}
+
+/// Lets the hours pass that the player waits.
+pub fn pass_hours(mut hours: MessageReader<HourPasses>, mut clock: ResMut<GameClock>) {
+    for HourPasses in hours.read() {
+        clock.pass(1.0);
+    }
 }
 
 /// Advance before rendering; no allocations or database access occur per frame.

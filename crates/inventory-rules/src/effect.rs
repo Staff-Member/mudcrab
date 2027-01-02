@@ -119,6 +119,10 @@ impl MagicEffect {
             }
         }
         words.push_str(rest);
+        // The end that only the survival mode shows.
+        if let Some(at) = words.find("[SURV") {
+            words.truncate(words[..at].trim_end().len());
+        }
         Some(words)
     }
 

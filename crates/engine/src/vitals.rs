@@ -1,12 +1,14 @@
 //! Health, magicka and stamina of the player and of everybody who has been hurt.
 //!
-//! STAND-IN(#1321): effects, perks and what is worn do not change them yet, and scripts and
-//! conditions still see whole ones.
+//! STAND-IN(#1321): perks and worn gear do not change these pools yet. Script modifiers
+//! are kept separately from combat damage and regeneration.
 
 use crate::{
     console::{AppConsoleExt, ConsoleCommand},
     papyrus_host::PLAYER_REFERENCE,
+    physics::Swimming,
     saving::AppSavingExt,
+    sun::HourPasses,
     things::{LevelGained, Things},
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
@@ -84,6 +86,11 @@ impl Nourishes<'_> {
 }
 
 impl Vitals {
+    /// Snapshot only the values conditions can read, leaving timed effects with the simulation.
+    pub(crate) fn pools(&self) -> HashMap<u32, [Pool; 3]> {
+        self.0.iter().map(|(&id, body)| (id, body.pools)).collect()
+    }
+
     /// What somebody has at most and has left. `None` for who has not been hurt yet.
     pub fn of(&self, reference: u32, vital: Vital) -> Option<&Pool> {
         let body = self.0.get(&reference)?;
@@ -224,11 +231,15 @@ impl Plugin for VitalsPlugin {
                 },
             )
         };
-        app.init_resource::<Vitals>()
+        app.init_resource::<Breath>()
+            .init_resource::<Vitals>()
             .add_saved(
                 "vitals",
                 |world| world.resource::<Vitals>().clone(),
-                |world, vitals: Vitals| world.insert_resource(vitals),
+                |world, vitals: Vitals| {
+                    world.insert_resource(vitals);
+                    world.insert_resource(Breath::default());
+                },
             )
             .add_console_command(change(
                 "DamageActorValue",
@@ -243,9 +254,14 @@ impl Plugin for VitalsPlugin {
                 1.0,
             ))
             .add_message::<LevelGained>()
+            .add_message::<HourPasses>()
             .add_systems(
                 Update,
-                (renew, pass.run_if(resource_exists::<Things>)).chain(),
+                (
+                    renew,
+                    (pass, breathe).chain().run_if(resource_exists::<Things>),
+                )
+                    .chain(),
             );
     }
 }
@@ -265,17 +281,19 @@ fn change_player(world: &mut World, vital: Vital, amount: f32) -> Result<String,
     })
 }
 
-/// A new level gives the player full strength, as it is from now on.
+/// A new level or an hour of rest gives the player full strength, as it is from now on.
 fn renew(
     mut gained: MessageReader<LevelGained>,
+    mut rests: MessageReader<HourPasses>,
     things: Option<Res<Things>>,
     mut vitals: ResMut<Vitals>,
 ) {
-    if gained.read().count() > 0 {
+    let rests = rests.read().count() > 0;
+    if gained.read().count() > 0 || rests {
         // Whoever is not listed has lost nothing.
         let before = vitals.0.remove(&PLAYER_REFERENCE);
-        // What goes on for some time goes on.
-        if let (Some(before), Some(things)) = (before, things)
+        // What goes on for some time goes on, and an hour is longer than all of it.
+        if let (Some(before), Some(things), false) = (before, things, rests)
             && let Some(body) = vitals.body(&things, PLAYER_REFERENCE, PLAYER_BASE)
         {
             body.lasting = before.lasting;
@@ -287,6 +305,37 @@ fn pass(things: Res<Things>, mut vitals: ResMut<Vitals>, time: Res<Time<Virtual>
     // Nobody looks at this for changes: it is different in nearly every frame.
     vitals.body(&things, PLAYER_REFERENCE, PLAYER_BASE);
     vitals.pass(time.delta_secs());
+}
+
+/// Seconds that the player can be under water, from half of 50 and 10 more, and the part of the
+/// whole health that every second after that costs (`fActorSwimBreathDamage`).
+const BREATH: f32 = 35.0;
+const DROWNS: f32 = 0.08;
+
+/// Seconds that the player has been under water.
+#[derive(Resource, Default)]
+struct Breath(f32);
+
+fn breathe(
+    things: Res<Things>,
+    swimming: Option<Res<Swimming>>,
+    time: Res<Time<Virtual>>,
+    mut vitals: ResMut<Vitals>,
+    mut held: ResMut<Breath>,
+) {
+    let held = &mut held.0;
+    if !swimming.is_some_and(|swimming| swimming.is_under()) {
+        *held = 0.0;
+        return;
+    }
+    *held += time.delta_secs();
+    if *held > BREATH {
+        let health = vitals.of(PLAYER_REFERENCE, Vital::Health);
+        let whole = health.map_or(0.0, |pool| pool.most);
+        let player = (PLAYER_REFERENCE, PLAYER_BASE);
+        let amount = whole * DROWNS * time.delta_secs();
+        vitals.take(&things, player, Vital::Health, amount);
+    }
 }
 
 /// What a record says about the strength of somebody: the three values and the skills.

@@ -15,6 +15,7 @@ use crate::{
     clouds::CloudMaterial,
     nif_depth::NifDepthMaterial,
     nif_material::{EffectPaletteDepthMaterial, EffectPaletteMaterial},
+    particles::ParticleMaterial,
     precipitation::PrecipitationMaterial,
     render::{TerrainMaterial, WaterMaterial},
     skin_material::{
@@ -725,6 +726,16 @@ fn sanitize_precipitation_material(
     })
 }
 
+fn sanitize_particle_material(
+    material: &mut ParticleMaterial,
+    images: &Assets<Image>,
+    model: &str,
+) -> usize {
+    material.sanitize_textures(|texture, expected| {
+        check_optional_slot(texture, images, model, "particles.picture", expected)
+    })
+}
+
 /// Helper used by material extensions that keep their texture fields private.
 pub(crate) fn sanitize_slot(
     slot_handle: &mut Option<Handle<Image>>,
@@ -861,6 +872,14 @@ impl Plugin for TextureBindingPlugin {
                 resource_exists::<Assets<Image>>
                     .and_then(resource_exists::<Assets<PrecipitationMaterial>>),
             ),
+        )
+        .add_systems(
+            Last,
+            sanitize_store::<ParticleMaterial, _>("ParticleMaterial", sanitize_particle_material)
+                .run_if(
+                    resource_exists::<Assets<Image>>
+                        .and_then(resource_exists::<Assets<ParticleMaterial>>),
+                ),
         );
     }
 }

@@ -36,6 +36,7 @@ fn things() -> Things {
     database
         .execute_batch(
             "CREATE TABLE records(form_id INTEGER PRIMARY KEY, record_type TEXT, data BLOB);
+             CREATE TABLE door_links(ref_id INTEGER PRIMARY KEY, destination_cell_id INTEGER);
              CREATE TABLE cells(id INTEGER PRIMARY KEY, data BLOB);
              CREATE TABLE \"references\"(id INTEGER PRIMARY KEY, base_form_id INTEGER,
                 cell_id INTEGER, data BLOB, header_flags INTEGER);
@@ -216,6 +217,9 @@ impl Game {
             .add_message::<ObjectiveNotice>()
             .add_message::<ScriptMoved>()
             .add_message::<Learns>()
+            .add_message::<Offence>()
+            .add_message::<Justice>()
+            .add_message::<GoesToBed>()
             .init_resource::<Learned>()
             .add_plugins((BagPlugin, PicksPlugin))
             .add_systems(
@@ -279,6 +283,39 @@ fn a_taken_thing_is_gone_also_when_its_cell_comes_again() {
     game.app.update();
     game.app.update();
     assert_eq!(shows(&game, again), Visibility::Hidden);
+}
+
+/// The offences that were not read yet.
+fn offences(game: &mut Game) -> Vec<Offence> {
+    let messages = game.app.world_mut().resource_mut::<Messages<Offence>>();
+    messages.iter_current_update_messages().copied().collect()
+}
+
+#[test]
+fn only_the_things_of_others_are_stolen() {
+    let things = things();
+    assert!(things.is_of_others(Some(OWNER)));
+    assert!(!things.is_of_others(Some(PLAYER)) && !things.is_of_others(None));
+    let theft = things.theft(OWNER, &[(SWORD, 2)]);
+    assert_eq!(theft.crime, inventory_rules::crime::Crime::Theft(10));
+    assert_eq!(theft.against, OWNER);
+
+    let (mut game, _) = Game::before(1);
+    game.app
+        .world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyE);
+    game.app.update();
+    assert_eq!(offences(&mut game), [theft]);
+
+    let (mut game, _) = Game::before(8);
+    game.app
+        .world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyE);
+    game.app.update();
+    assert_eq!(game.holders().player.count(SWORD), 1);
+    assert_eq!(offences(&mut game), [], "a wild plant belongs to nobody");
 }
 
 #[test]
@@ -384,6 +421,20 @@ fn a_chest_keeps_what_is_left_and_what_is_put_in() {
 }
 
 #[test]
+fn a_gift_of_a_script_counts_once_wherever_it_is_taken_over() {
+    let mut world = World::new();
+    world.insert_resource(things());
+    world.init_resource::<Holders>();
+    world.init_resource::<Messages<ScriptMoved>>();
+    let gift = ItemsMoved::between(None, Some(PLAYER_REFERENCE), SWORD, 1);
+    world.write_message(ScriptMoved(gift));
+    for _ in 0..2 {
+        world.run_system_cached(follow_scripts).unwrap();
+        assert_eq!(world.resource::<Holders>().player.count(SWORD), 1);
+    }
+}
+
+#[test]
 fn scripts_and_the_player_move_the_same_things() {
     let (mut game, _) = Game::before(2);
     let give = |game: &mut Game, from, to, item, count| {
@@ -461,6 +512,46 @@ fn a_lockpick_lets_the_player_try_the_lock() {
     game.app.update();
     assert!(!picks(&game) && game.moves());
     assert!(game.holders().unlocked.is_empty());
+}
+
+#[test]
+fn only_the_lock_of_somebody_else_is_broken_into() {
+    let mut things = things();
+    let mut holders = Holders::default();
+    assert_eq!(things.breaks_in(&holders, 3), None, "nobody owns the chest");
+    if let Some(lock) = things.locks.get_mut(&3) {
+        lock.owner = Some(OWNER);
+    }
+    let offence = things.breaks_in(&holders, 3).unwrap();
+    assert_eq!(offence.against, OWNER);
+    assert_eq!(offence.crime, inventory_rules::crime::Crime::Trespass);
+    holders.crimes.imprison(OWNER);
+    assert_eq!(things.breaks_in(&holders, 3), None, "not in jail");
+}
+
+#[test]
+fn only_what_is_not_worn_can_be_picked_from_a_pocket() {
+    const UNLUCKY: u32 = 0x80;
+    let things = things();
+    let pockets = things.pockets(UNLUCKY);
+    let owners = pockets.stacks().iter().map(|stack| stack.owner);
+    assert!(owners.eq(pockets.stacks().iter().map(|_| Some(UNLUCKY))));
+    assert_eq!((pockets.count(0xF), pockets.count(SWORD)), (3, 1));
+    assert!(things.is_loose(0xF) && !things.is_loose(SWORD));
+}
+
+#[test]
+fn whoever_picks_the_door_of_a_home_is_no_guest() {
+    const HOME: u32 = 77;
+    let mut things = things();
+    let mut holders = Holders::default();
+    things.homes.insert(HOME, law::Home::behind(OWNER, 3));
+    assert_eq!(things.intrudes(&holders, HOME), None, "it was open");
+    holders.unlocked.insert(3);
+    assert_eq!(things.intrudes(&holders, HOME).unwrap().against, OWNER);
+    assert_eq!(things.intrudes(&holders, HOME + 1), None);
+    holders.player.add(0x60, 1, None);
+    assert_eq!(things.intrudes(&holders, HOME), None, "with the key");
 }
 
 #[test]

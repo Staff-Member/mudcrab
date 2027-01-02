@@ -24,8 +24,10 @@ use crate::papyrus_runtime::{
     ExecutionBudget,
 };
 use crate::quests::{Fill, QuestStart};
+use crate::things::Justice;
 use crate::world::enable_state::INITIALLY_DISABLED;
 use condition_rules::{FormId, GameState, Scope, Verdict};
+use inventory_rules::crime::{Bounty, Record};
 use mlua::{Function, IntoLua, Lua, MultiValue, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
@@ -33,6 +35,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use world_data::records::{
     Placed, Property, PropertyValue as ValueRow, Records, Table as RecordTable,
 };
@@ -110,6 +113,8 @@ pub enum Effect {
     Items(ItemsMoved),
     /// This merchant shows what they sell.
     Trade(u32),
+    /// What becomes of the crimes of the player.
+    Justice(Justice),
 }
 
 /// Things that go from one holder to another. `None` is out of the world.
@@ -226,9 +231,30 @@ pub struct WorldState {
     pub live: LiveFacts,
     #[serde(skip)]
     pub effects: Vec<Effect>,
+    /// The crimes of the player, and who hears of crimes against whom, by the base records. The
+    /// things of the game keep them.
+    #[serde(skip)]
+    pub crimes: Record,
+    #[serde(skip)]
+    pub law_by_person: Arc<HashMap<u32, u32>>,
+    /// Gold for bounties that the player still has, but that is already spent.
+    #[serde(skip)]
+    pub owed_gold: i64,
     /// The numbers that scripts stored on a keyword of a location.
     #[serde(with = "crate::saving::pairs")]
     keyword_data: HashMap<(u32, u32), f32>,
+}
+
+/// The gold of a bounty after a script set it or added to it. It is never below zero.
+pub fn changed(now: u32, gold: i64, adds: bool) -> u32 {
+    let gold = if adds {
+        gold.saturating_add(now.into())
+    } else {
+        gold
+    };
+    // silent-ok: nobody can owe more than that.
+    // STAND-IN(#1321): the highest number that fits is the limit here.
+    u32::try_from(gold.max(0)).unwrap_or(u32::MAX)
 }
 
 /// What scripts did to one actor value (Creation Kit wiki, Actor Value, revision 23158).
@@ -250,6 +276,40 @@ pub struct Objective {
 }
 
 impl WorldState {
+    /// The next lines of a script see the change at once. The game itself follows in this frame.
+    fn judge(&mut self, justice: Justice) {
+        match justice {
+            Justice::Pay { law, .. } => {
+                self.owed_gold += i64::from(self.crimes.of(law).sum());
+                self.crimes.clear(law);
+            }
+            Justice::Gold {
+                law,
+                violent,
+                gold,
+                adds,
+            } => self
+                .crimes
+                .set(law, violent, |now| changed(now, gold, adds)),
+            Justice::Jail { .. } | Justice::Resist(_) | Justice::Calm | Justice::Serve => {}
+        }
+        self.effects.push(Effect::Justice(justice));
+    }
+
+    /// The objectives that the player was told of, by quest and number.
+    pub fn shown_objectives(&self) -> impl Iterator<Item = ((u32, i64), Objective)> + '_ {
+        let all = self
+            .objectives
+            .iter()
+            .map(|(of, objective)| (*of, *objective));
+        all.filter(|(_, objective)| objective.displayed)
+    }
+
+    /// How far a quest is. `None` for one that never ran.
+    pub fn quest(&self, quest: u32) -> Option<&QuestState> {
+        self.quests.get(&quest)
+    }
+
     /// The base of an actor value that a script set.
     pub fn actor_base(&self, reference: u32, value: i32) -> Option<f32> {
         self.actor_values.get(&(reference, value))?.base
@@ -1999,6 +2059,150 @@ fn native(
     runtime::register_native(runtime, class, function, callback)
 }
 
+/// The bounties of the player, paying them and jail.
+fn bind_crimes(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<()> {
+    let (world, forms) = (parts.world.clone(), parts.forms.clone());
+    type Ask = fn(Bounty) -> u32;
+    let questions: [(&str, Ask); 3] = [
+        ("GetCrimeGold", Bounty::sum),
+        ("GetCrimeGoldViolent", |bounty| bounty.violent),
+        ("GetCrimeGoldNonViolent", |bounty| bounty.nonviolent),
+    ];
+    for (name, ask) in questions {
+        let state = world.clone();
+        native(lua, runtime, "Faction", name, move |_, target, _| {
+            let bounty = state.borrow().crimes.of(form_of(target)?);
+            // silent-ok: a script cannot count further than that.
+            // STAND-IN(#1321): the highest number that fits is the limit here.
+            let gold = i32::try_from(ask(bounty)).unwrap_or(i32::MAX);
+            Ok(Value::Integer(gold))
+        })?;
+    }
+    let state = world.clone();
+    let source = forms.clone();
+    native(
+        lua,
+        runtime,
+        "Faction",
+        "CanPayCrimeGold",
+        move |_, target, _| {
+            const GOLD: u32 = 0xF;
+            let world = state.borrow();
+            let owes = i64::from(world.crimes.of(form_of(target)?).sum());
+            let added = world.items.get(&(PLAYER_REFERENCE, GOLD)).copied();
+            let start = source.start_items(PLAYER_REFERENCE, GOLD).map(i64::from);
+            // Without a known start only what changed since counts.
+            let has: i64 = [start, added].into_iter().flatten().sum();
+            let has = has - world.owed_gold;
+            Ok(Value::Boolean(has >= owes))
+        },
+    )?;
+    // Creation Kit wiki: SetCrimeGold (28068) is about the crimes that are not violent.
+    for (name, violent) in [("SetCrimeGold", false), ("SetCrimeGoldViolent", true)] {
+        let state = world.clone();
+        native(lua, runtime, "Faction", name, move |_, target, args| {
+            let Some(gold) = int_arg(args.first()) else {
+                return Err(mlua::Error::runtime(format!("{name} needs a number")));
+            };
+            let (law, adds) = (form_of(target)?, false);
+            state.borrow_mut().judge(Justice::Gold {
+                law,
+                violent,
+                gold,
+                adds,
+            });
+            Ok(Value::Nil)
+        })?;
+    }
+    let state = world.clone();
+    native(
+        lua,
+        runtime,
+        "Faction",
+        "ModCrimeGold",
+        move |_, target, args| {
+            let Some(gold) = int_arg(args.first()) else {
+                return Err(mlua::Error::runtime("ModCrimeGold needs a number"));
+            };
+            let (law, violent, adds) = (form_of(target)?, bool_arg(args.get(1), false), true);
+            state.borrow_mut().judge(Justice::Gold {
+                law,
+                violent,
+                gold,
+                adds,
+            });
+            Ok(Value::Nil)
+        },
+    )?;
+    let state = world.clone();
+    native(
+        lua,
+        runtime,
+        "Faction",
+        "PlayerPayCrimeGold",
+        move |_, target, args| {
+            let (stolen, goes) = (bool_arg(args.first(), true), bool_arg(args.get(1), true));
+            let law = form_of(target)?;
+            state.borrow_mut().judge(Justice::Pay { law, stolen, goes });
+            Ok(Value::Nil)
+        },
+    )?;
+    let state = world.clone();
+    native(
+        lua,
+        runtime,
+        "Faction",
+        "SendPlayerToJail",
+        move |_, target, args| {
+            // STAND-IN(#1321): a jail that is not real is unknown, and no script of the game asks for it.
+            let (law, all) = (form_of(target)?, bool_arg(args.first(), true));
+            state.borrow_mut().judge(Justice::Jail { law, all });
+            Ok(Value::Nil)
+        },
+    )?;
+    let state = world.clone();
+    let source = forms.clone();
+    native(
+        lua,
+        runtime,
+        "Actor",
+        "GetCrimeFaction",
+        move |lua, target, _| {
+            let base = source.base_form(form_of(target)?);
+            let law = base.and_then(|base| state.borrow().law_by_person.get(&base).copied());
+            match law {
+                Some(law) => proxy(lua, &runtime_of(target)?, law, "Faction"),
+                None => Ok(Value::Nil),
+            }
+        },
+    )?;
+    let state = world.clone();
+    native(
+        lua,
+        runtime,
+        "Actor",
+        "SetPlayerResistingArrest",
+        move |_, target, _| {
+            let guard = form_of(target)?;
+            state.borrow_mut().judge(Justice::Resist(guard));
+            Ok(Value::Nil)
+        },
+    )?;
+    let state = world;
+    native(
+        lua,
+        runtime,
+        "Actor",
+        "StopCombatAlarm",
+        move |_, target, _| {
+            if form_of(target)? == PLAYER_REFERENCE {
+                state.borrow_mut().judge(Justice::Calm);
+            }
+            Ok(Value::Nil)
+        },
+    )
+}
+
 /// Commands that ask for one thing about a form: keywords, base records, factions, locations of
 /// aliases, random numbers.
 fn bind_plain_values(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<()> {
@@ -2910,6 +3114,7 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
     )?;
 
     bind_plain_values(lua, runtime, parts)?;
+    bind_crimes(lua, runtime, parts)?;
     bind_actor_values(lua, runtime, parts)?;
     bind_objectives(lua, runtime, parts)?;
     bind_keyword_data(lua, runtime, parts)?;

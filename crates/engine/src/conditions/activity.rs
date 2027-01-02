@@ -112,6 +112,8 @@ pub struct ReferenceActivity {
     pub talked: Option<bool>,
     /// Currently offering services.
     pub services: Option<bool>,
+    /// Goes after a criminal.
+    pub alarmed: Option<bool>,
     /// Player teammate status.
     pub teammate: Option<bool>,
     /// Whether another actor commands this actor.

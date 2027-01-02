@@ -278,10 +278,12 @@
     "doors": {
       "layer": 2,
       "owner": "doors",
-      "modules": ["doors", "door_crossing", "startup_cover", "swing_doors"],
+      "modules": ["doors", "door_crossing", "loading", "moving", "startup_cover", "swing_doors"],
       "paths": [
         "crates/engine/src/doors.rs",
         "crates/engine/src/door_crossing.rs",
+        "crates/engine/src/loading.rs",
+        "crates/engine/src/moving.rs",
         "crates/engine/src/startup_cover.rs"
       ],
       "api": [],
@@ -358,7 +360,7 @@
     "quests": {
       "layer": 2,
       "owner": "quests",
-      "modules": ["objectives", "quests"],
+      "modules": ["journal", "main_menu", "objectives", "quests", "waiting"],
       "paths": ["crates/engine/src/objectives.rs", "crates/engine/src/quests.rs"],
       "api": [],
       "enforce_api": false,
@@ -397,6 +399,7 @@
         "weather::choice",
         "sky_bodies",
         "precipitation",
+        "particles",
         "clouds",
         "lights",
         "light_dynamics",
@@ -435,6 +438,7 @@
         "crates/engine/src/weather/choice.rs",
         "crates/engine/src/sky_bodies.rs",
         "crates/engine/src/precipitation.rs",
+        "crates/engine/src/particles.rs",
         "crates/engine/src/lights.rs",
         "crates/engine/src/light_dynamics.rs",
         "crates/engine/src/light_dynamics",

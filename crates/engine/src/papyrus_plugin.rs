@@ -31,7 +31,7 @@ use crate::{
     },
     physics::{CursorCapture, PlayerBody},
     saving::AppSavingExt,
-    things::{PlayerMoved, ScriptMoved, WantsTrade},
+    things::{Holders, Justice, PlayerMoved, ScriptMoved, Things, WantsTrade, follow_scripts},
     world::components::{ExpectedModelBounds, FormId, StreamingCamera},
 };
 use bevy::prelude::*;
@@ -140,19 +140,30 @@ pub fn install(app: &mut App, host: PapyrusHost) {
         .add_message::<ObjectiveNotice>()
         .add_message::<ScriptMoved>()
         .add_message::<WantsTrade>()
+        .add_message::<Justice>()
         .add_message::<PlayerMoved>()
-        .add_systems(Update, run_line_scripts.after(begin_script_frame))
+        .add_systems(
+            Update,
+            run_line_scripts
+                .after(begin_script_frame)
+                .before(apply_effects),
+        )
         .add_systems(
             Update,
             (
                 note_player,
-                begin_script_frame,
                 note_items,
+                // What scripts change after this is newer.
+                note_crimes,
+                begin_script_frame,
                 dispatch_story,
                 attach_scripts,
                 activate_scripted_reference,
                 tick_scripts,
                 apply_effects,
+                // The next question of a conversation counts what its last line gave.
+                follow_scripts
+                    .run_if(resource_exists::<Things>.and_then(resource_exists::<Holders>)),
                 keep_disabled_references_off,
             )
                 .chain()
@@ -171,8 +182,28 @@ fn note_player(world: &mut World) {
 }
 
 fn note_items(host: NonSend<PapyrusHostResource>, mut moved: MessageReader<PlayerMoved>) {
+    // What was promised before has been paid by now.
+    host.0.world().owed_gold = 0;
     for PlayerMoved(moved) in moved.read() {
         host.0.note_items(*moved);
+    }
+}
+
+/// Tells the scripts what the player owes, and to whom.
+fn note_crimes(
+    host: NonSend<PapyrusHostResource>,
+    (things, holders): (Option<Res<Things>>, Option<Res<Holders>>),
+) {
+    let (Some(things), Some(holders)) = (things, holders) else {
+        return;
+    };
+    // A loaded game does not have them.
+    let laws = things.law_by_person();
+    if !Arc::ptr_eq(&host.0.world().law_by_person, &laws) {
+        host.0.world().law_by_person = laws;
+    }
+    if holders.is_changed() {
+        host.0.world().crimes.clone_from(&holders.crimes);
     }
 }
 
@@ -449,6 +480,9 @@ fn apply_effects(
             }
             Effect::Trade(merchant) => {
                 commands.write_message(WantsTrade(merchant));
+            }
+            Effect::Justice(justice) => {
+                commands.write_message(justice);
             }
             Effect::AddToMap { reference } => debug!(
                 target: "papyrus",

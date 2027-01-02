@@ -7,7 +7,7 @@ use crate::{
     actor_behavior::{Behaving, OwnArms},
     actors::Actor,
     objectives::ObjectiveNotice,
-    physics::{CursorCapture, MoveMode, PlayerBody, Speeds, SprintLatch, WalkState},
+    physics::{CursorCapture, MoveMode, PlayerBody, Speeds, SprintLatch, Swimming, WalkState},
     things::{Holders, Things},
     vitals::PLAYER_BASE,
 };
@@ -215,12 +215,16 @@ fn state_of(state: Option<&str>, sneaks: bool) -> Option<&str> {
 /// drawing a bow.
 pub(super) fn pace(
     arms: Query<&Behaving, With<OwnArms>>,
-    (things, sneaking): (Res<Things>, Res<Sneaking>),
+    (things, sneaking, swimming): (Res<Things>, Res<Sneaking>, Option<Res<Swimming>>),
     mut posture: ResMut<PlayerPosture>,
 ) {
     // silent-ok: until the animations are read the player goes as usual.
     let state = arms.single().ok().and_then(|arms| arms.state());
-    let state = state_of(state, sneaking.is_on);
+    let swims = swimming.is_some_and(|swimming| swimming.is_on());
+    let state = match swims {
+        true => Some("NPCSwimming"),
+        false => state_of(state, sneaking.is_on),
+    };
     let speeds = state.and_then(|state| things.speeds_of(state));
     if posture.speeds != speeds {
         debug!("the player moves as in {state:?}");

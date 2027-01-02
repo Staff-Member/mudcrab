@@ -73,6 +73,10 @@ struct Leaf {
     shapes: Option<Entity>,
 }
 
+/// A solid moving part at its fully open pose. Frames and closed doors stay unmarked.
+#[derive(Component)]
+pub struct OpenLeaf;
+
 /// A door that opens in place.
 #[derive(Component, Debug)]
 pub struct SwingDoor {
@@ -537,10 +541,16 @@ fn swing(
                 body.set_if_neq(Transform::from_matrix(along));
             }
             for shape in children.get(shapes).into_iter().flatten() {
+                let mut collider = commands.entity(*shape);
                 if rests {
-                    commands.entity(*shape).remove::<ColliderDisabled>();
+                    collider.remove::<ColliderDisabled>();
+                    if door.open {
+                        collider.insert(OpenLeaf);
+                    } else {
+                        collider.remove::<OpenLeaf>();
+                    }
                 } else {
-                    commands.entity(*shape).insert(ColliderDisabled);
+                    collider.remove::<OpenLeaf>().insert(ColliderDisabled);
                 }
             }
         }

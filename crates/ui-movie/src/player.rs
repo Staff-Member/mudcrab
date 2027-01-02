@@ -368,6 +368,11 @@ impl Player {
         })
     }
 
+    /// Lets a clip stand in its last frame.
+    pub fn go_to_end(&mut self, path: &str) -> bool {
+        self.jump_to(path, false, |timeline| timeline.frames.len().checked_sub(1))
+    }
+
     /// Lets a clip stand between two labels, at `part` of the way from the first to the second.
     /// `false` if it stands there already or has no such labels.
     pub fn go_between(&mut self, path: &str, [from, to]: [&str; 2], part: f32) -> bool {

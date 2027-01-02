@@ -3,9 +3,11 @@
 //! The lock, the blade and the pick are the game's own models, held before the camera as the
 //! player's arms are. `lockpickingmenu.swf` shows the words.
 //!
-//! STAND-IN(#362): nobody minds. The scene behind is the world as it is.
+//! STAND-IN(#362): the scene behind is the world as it is.
 
-use super::{Holders, LOCKPICK, Learns, PlayerMoved, SKELETON_KEY, Things, bag::BagInputSet};
+use super::{
+    Holders, LOCKPICK, Learns, Offence, PlayerMoved, SKELETON_KEY, Things, bag::BagInputSet,
+};
 use crate::{
     console::ConsoleState,
     held::scene,
@@ -26,7 +28,10 @@ use bevy::{
     prelude::*,
     world_serialization::{WorldAssetRoot, WorldInstanceReady},
 };
-use inventory_rules::lock::{Hardness, Outcome, Pick, Picking};
+use inventory_rules::{
+    lock::{Hardness, Outcome, Pick, Picking},
+    perk,
+};
 use std::{
     f32::consts::FRAC_PI_2,
     hash::{BuildHasher, Hasher, RandomState},
@@ -92,6 +97,8 @@ struct Open {
     level: u8,
     picking: Picking,
     last: Outcome,
+    /// Whoever saw the player turn the lock knows it already.
+    is_told: bool,
     /// Degrees since the pick was heard last.
     moved: f32,
 }
@@ -178,7 +185,7 @@ fn work(
     (things, mut holders): (Res<Things>, ResMut<Holders>),
     mut input: PlayerInput,
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
-    mut learns: MessageWriter<Learns>,
+    (mut learns, mut offences): (MessageWriter<Learns>, MessageWriter<Offence>),
     mut notices: MessageWriter<ObjectiveNotice>,
 ) {
     if picks.entered {
@@ -210,13 +217,17 @@ fn work(
         let skill = skill.map_or(0.0, |(skills, _)| skills[LOCKPICKING_SKILL]);
         let luck = RandomState::new().build_hasher().finish() >> 48;
         let luck = f32::from(u16::try_from(luck).unwrap_or(0)) / f32::from(u16::MAX);
-        let mut picking = Picking::new(hardness, skill, luck, picks.pick);
+        let wider = things.with_perks(perk::LOCK_ZONE, 1.0, |question| {
+            (question.function == perk::LOCK_LEVEL).then_some(f32::from(level))
+        });
+        let mut picking = Picking::new(hardness, skill, luck, picks.pick).widened(wider);
         picking.lasts_forever = holders.player.count(SKELETON_KEY) > 0;
         picks.open = Some(Open {
             reference,
             level,
             picking,
             last: Outcome::Rests,
+            is_told: false,
             moved: 0.0,
         });
         input.take();
@@ -246,6 +257,9 @@ fn work(
     let turns = keys.any_pressed([KeyCode::KeyA, KeyCode::KeyD]);
     let outcome = open.picking.pass(time.delta_secs(), turns);
     picks.pick = open.picking.pick;
+    if outcome != Outcome::Rests && !std::mem::replace(&mut open.is_told, true) {
+        offences.write_batch(things.breaks_in(&holders, open.reference));
+    }
     if outcome != open.last {
         let sound = match outcome {
             Outcome::Rests => None,

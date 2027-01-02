@@ -118,6 +118,11 @@ pub(super) fn draw(
     }
     mark_worn(layer, &things, &holders, &view);
     let chosen = view.stack().filter(|_| !view.on_shelves);
+    if let Some((base, stack)) = shows.craft.zip(chosen)
+        && let Some(recipe) = things.recipe(base, stack.form, &holders.player)
+    {
+        layer.say(TITLE, &things.materials(recipe, &holders.player));
+    }
     fill_card(layer, &things, chosen);
     if let Some((deal, stack)) = shows.deal.as_ref().zip(chosen) {
         let price = deal.price(&things, stack.form, view.shelf().own);
@@ -125,7 +130,16 @@ pub(super) fn draw(
     }
     fill_state(layer, &things, &holders, &view);
     fill_health(layer, vitals.as_deref());
-    fill_bar(layer, &library, &things, &holders, &view);
+    let keys = match shows.craft {
+        Some(_) => {
+            let create = ["E", things.word("sCreate")];
+            [create, ["Tab", "$Exit"]]
+                .map(|key| key.map(str::to_owned))
+                .to_vec()
+        }
+        None => keys_of(&things, &view, view.shelves.contains(&None)),
+    };
+    fill_bar(layer, &library, &things, &holders, keys);
 }
 
 fn prepare(layer: &mut Layer) {
@@ -219,7 +233,7 @@ fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
     layer.change().go_to(CARD, label, false);
     // Both are what they are for the player, with the skills.
     let own = match item.kind {
-        Kind::Weapon => things.own_damage(things.weapon(stack.form)),
+        Kind::Weapon => things.own_damage(things.weapon(stack.form).map(|it| (stack.form, it))),
         Kind::Armor => things.players_armor(std::iter::once(stack.form)),
         _ => None,
     };
@@ -289,7 +303,12 @@ fn fill_spell(layer: &mut Layer, things: &Things, form: u32, spell: &Spell) {
     for (field, words) in texts {
         layer.say(&format!("{CARD}.{field}"), &words);
     }
-    for part in ["SkillLevelLabel", "SkillLevelText", "ButtonRect"] {
+    for part in [
+        "SkillLevelLabel",
+        "SkillLevelText",
+        "StolenTextInstance",
+        "ButtonRect",
+    ] {
         layer.set_visible(&format!("{CARD}.{part}"), false);
     }
 }
@@ -331,8 +350,9 @@ fn fill_state(layer: &mut Layer, things: &Things, holders: &Holders, view: &View
     let kind = stack.and_then(|stack| Some(things.item(stack.form)?.kind));
     let (label, state) = match kind {
         Some(Kind::Weapon | Kind::Ammo) => {
-            let weapon = things.held_weapon(holders).map(|(_, weapon)| weapon);
-            let damage = things.own_damage(weapon.as_ref());
+            let weapon = things.held_weapon(holders);
+            let weapon = weapon.as_ref().map(|(form, weapon)| (*form, weapon));
+            let damage = things.own_damage(weapon);
             ("Weapon", Some(("DamageValue", damage)))
         }
         Some(Kind::Armor) => {
@@ -359,7 +379,14 @@ fn fill_health(layer: &mut Layer, vitals: Option<&Vitals>) {
     layer.set_part(&format!("{meter}.Meter_mc"), ["Empty", "Full"], part);
 }
 
-fn fill_bar(layer: &mut Layer, library: &Library, things: &Things, holders: &Holders, view: &View) {
+/// `keys` are what the keys do at the moment.
+fn fill_bar(
+    layer: &mut Layer,
+    library: &Library,
+    things: &Things,
+    holders: &Holders,
+    keys: Vec<[String; 2]>,
+) {
     let card = format!("{BAR}.PlayerInfoCard_mc");
     let gold = holders.player.count(GOLD);
     let held = holders.player.weight(|form| things.weight(form));
@@ -370,7 +397,6 @@ fn fill_bar(layer: &mut Layer, library: &Library, things: &Things, holders: &Hol
         &format!("{card}.CarryWeightValue"),
         &format!("{held:.0}{limit}"),
     );
-    let keys = keys_of(things, view, view.shelves.contains(&None));
     let mut x = None;
     for at in 0..BUTTONS {
         let button = format!("{BAR}.Button{at}");

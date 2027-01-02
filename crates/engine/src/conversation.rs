@@ -7,6 +7,7 @@ mod screen;
 
 use std::path::PathBuf;
 
+use bevy::ecs::system::SystemParam;
 use bevy::input::{InputSystems, mouse::MouseWheel};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
@@ -21,13 +22,14 @@ use crate::dialogue_memory::DialogueMemory;
 use crate::door_crossing::{
     DOOR_BLOCKER_SLACK, DOOR_REACH, DoorCrossing, no_door_crossing, ray_hits_door,
 };
+use crate::fight::sneak::Sneaking;
 use crate::interface::MoviesAreHere;
 use crate::line_scripts::LineSaid;
 use crate::physics::{PlayerBody, PlayerInput};
 use crate::saving::AppSavingExt;
 use crate::settings_ui::SettingsMenuState;
 use crate::sound::Says;
-use crate::things::Bag;
+use crate::things::{Bag, PicksPocket};
 use crate::world::components::{ExpectedModelBounds, FormId, StreamingCamera};
 
 /// The box around an actor that the player aims at, in game units from its feet. A person is about
@@ -233,6 +235,35 @@ pub struct Conversation {
     last_words: Option<LastWords>,
 }
 
+/// The door for whoever leads the player away.
+#[derive(SystemParam)]
+pub struct Interrupts<'w> {
+    conversation: Option<ResMut<'w, Conversation>>,
+}
+
+impl Interrupts<'_> {
+    /// Ends the conversation that holds the player. Answers whether there still was one.
+    pub fn breaks_off(&mut self) -> bool {
+        let Some(conversation) = &mut self.conversation else {
+            return false;
+        };
+        if !conversation.blocks_gameplay() {
+            return false;
+        }
+        if conversation.speaker().is_some() {
+            conversation.break_off();
+        }
+        true
+    }
+}
+
+/// Lets somebody speak to the player first. See [`Conversation::accost`].
+pub fn accost(world: &mut World, entity: Entity, speaker: u32, topic: u32) {
+    if let Some(mut conversation) = world.get_resource_mut::<Conversation>() {
+        conversation.accost(entity, speaker, topic);
+    }
+}
+
 impl Conversation {
     /// The reference of the actor that speaks with the player.
     pub fn speaker(&self) -> Option<u32> {
@@ -258,6 +289,20 @@ impl Conversation {
     /// Whether the conversation takes the input of the player.
     pub fn blocks_gameplay(&self) -> bool {
         self.talk.is_some() || self.closing
+    }
+
+    /// Somebody speaks to the player first, with a topic of their own. Whoever calls this takes the
+    /// input of the player.
+    pub fn accost(&mut self, entity: Entity, speaker: u32, topic: u32) {
+        self.start(entity, speaker);
+        self.question = Some((speaker, Ask::Say(topic)));
+    }
+
+    /// Ends a conversation because the player is led away. The last words stay for a moment.
+    pub fn break_off(&mut self) {
+        if let Some(talk) = self.close() {
+            self.last_words = LastWords::new(talk.said);
+        }
     }
 
     fn start(&mut self, entity: Entity, speaker: u32) {
@@ -398,6 +443,7 @@ impl Plugin for ConversationPlugin {
             .add_message::<MouseWheel>()
             .add_message::<screen::RowClicked>()
             .add_message::<LineSaid>()
+            .add_message::<PicksPocket>()
             .add_message::<Says>()
             .add_systems(
                 PreUpdate,
@@ -476,11 +522,13 @@ type ActorFields = (
 );
 
 /// E at a person: the same camera ray as for doors, and nothing solid in between.
+#[allow(clippy::too_many_arguments)]
 fn start_conversation(
     (keys, time): (Res<ButtonInput<KeyCode>>, Res<Time<Virtual>>),
     mut input: PlayerInput,
     mut conversation: ResMut<Conversation>,
     crossing: Option<Res<DoorCrossing>>,
+    (sneaking, mut pockets): (Option<Res<Sneaking>>, MessageWriter<PicksPocket>),
     camera: Query<&Transform, With<StreamingCamera>>,
     actors: Query<ActorFields, With<Actor>>,
     (physics, player): (ReadRapierContext, Query<Entity, With<PlayerBody>>),
@@ -520,6 +568,10 @@ fn start_conversation(
         if solid.is_some_and(|(_, solid)| solid < distance - DOOR_BLOCKER_SLACK) {
             return;
         }
+    }
+    if sneaking.is_some_and(|sneaking| sneaking.is_on) {
+        pockets.write(PicksPocket(entity));
+        return;
     }
     conversation.start(entity, speaker);
     input.take();

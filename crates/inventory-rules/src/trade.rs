@@ -112,6 +112,9 @@ pub struct Prices {
     pub buys: f32,
     /// `fBarterSellMax`, above which the player sells nothing.
     pub sells: f32,
+    /// What perks make of both.
+    pub buying: f32,
+    pub selling: f32,
 }
 
 impl Default for Prices {
@@ -121,6 +124,8 @@ impl Default for Prices {
             best: 2.0,
             buys: 1.05,
             sells: 0.95,
+            buying: 1.0,
+            selling: 1.0,
         }
     }
 }
@@ -135,12 +140,12 @@ impl Prices {
     ///
     /// STAND-IN(#563): how the game rounds both prices is unverified.
     pub fn to_buy(&self, value: u32, speech: f32) -> u32 {
-        whole(value, self.factor(speech).max(self.buys)).max(1)
+        whole(value, (self.factor(speech) * self.buying).max(self.buys)).max(1)
     }
 
     /// What the player gets for it.
     pub fn to_sell(&self, value: u32, speech: f32) -> u32 {
-        whole(value, (1.0 / self.factor(speech)).min(self.sells))
+        whole(value, (self.selling / self.factor(speech)).min(self.sells))
     }
 }
 

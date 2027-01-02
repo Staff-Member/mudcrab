@@ -6,8 +6,10 @@
 //! STAND-IN(#1321): whoever fights does it until one of both is dead or far away. Nobody flees, and
 //! only the player shoots, blocks and strikes with power.
 
+mod arrest;
 mod cast;
 mod chase;
+mod crime;
 mod shoot;
 pub mod sneak;
 mod watch;
@@ -16,12 +18,14 @@ use crate::{
     actor_behavior::{Behaving, Lives, Moves, OwnArms},
     actor_drive::Steps,
     actors::Actor,
+    conditions::RuntimeConditions,
     door_crossing::DoorCrossing,
     papyrus_host::PLAYER_REFERENCE,
     physics::{PlayerBody, PlayerInput, WalkState},
     routines::{Chase, Hunts, RoutineSet},
     streaming::PendingAssetProfile,
-    things::{Ground, Holders, Things},
+    sun::HourPasses,
+    things::{Ground, Holders, Justice, Offence, PlayerMoved, Things},
     vitals::{PLAYER_BASE, Vital, Vitals},
     world::components::{FormId, StreamingCamera},
 };
@@ -110,6 +114,11 @@ pub struct Foe {
 }
 
 impl Foe {
+    /// Whether the player fights somebody.
+    pub fn is_there(&self) -> bool {
+        self.who.is_some()
+    }
+
     /// The name and the part of the health that is left.
     pub fn shown(&self, vitals: &Vitals) -> Option<(&str, f32)> {
         // Whoever is whole again is no longer among the hurt.
@@ -192,6 +201,13 @@ impl Plugin for FightPlugin {
             .init_resource::<sneak::PlayerPosture>()
             .add_message::<Struck>()
             .add_message::<cast::SpellHits>()
+            .add_message::<Offence>()
+            .init_resource::<RuntimeConditions>()
+            .init_resource::<arrest::Led>()
+            .init_resource::<arrest::Resisted>()
+            .add_message::<Justice>()
+            .add_message::<HourPasses>()
+            .add_message::<PlayerMoved>()
             .add_systems(
                 Update,
                 (
@@ -210,6 +226,18 @@ impl Plugin for FightPlugin {
                     (watch::watch, sneak::look_out).chain(),
                     name_foe,
                     hold_off,
+                    (
+                        (crime::forget, crime::strike).chain(),
+                        crime::kill,
+                        crime::intrude,
+                        crime::judge,
+                        arrest::carry_out,
+                        arrest::escape,
+                        arrest::come,
+                        arrest::lead,
+                        crime::publish,
+                    )
+                        .chain(),
                     (stand_firm, suffer, chase::chase, fight).chain(),
                     fall_down,
                     lie,
@@ -447,7 +475,10 @@ fn player_strikes(
         return;
     };
     let settings = things.fight_settings();
-    let weapon = things.held_weapon(&holders).map(|(_, weapon)| weapon);
+    let weapon = things.held_weapon(&holders).map(|(form, weapon)| Weapon {
+        damage: weapon.damage * things.players_blow(Some(form)),
+        ..weapon
+    });
     let Some((_, unarmed)) = things.fight_skills(PLAYER_BASE) else {
         debug!("the player cannot strike: the strength is not known");
         return;

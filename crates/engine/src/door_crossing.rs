@@ -228,6 +228,8 @@ pub struct DoorCrossing {
     /// touches when a crossing ends (a failed landing puts the player back at the source door).
     /// A door leaves the set the first frame it exists and is not touched.
     suppressed: HashSet<u32>,
+    /// Whether something else hides the world now instead of the black.
+    is_lifted: bool,
 }
 
 impl DoorCrossing {
@@ -242,6 +244,11 @@ impl DoorCrossing {
             active.door.ref_id,
             active.door.destination.destination_ref_id,
         ))
+    }
+
+    /// Takes the black away, or puts it back, while something else hides the world.
+    pub(crate) fn lift(&mut self, is_lifted: bool) {
+        self.is_lifted = is_lifted;
     }
 
     /// Whether the crossing currently holds a full-black screen waiting on the destination.
@@ -456,6 +463,7 @@ impl DoorCrossing {
         let target = landing_for(&door, &space, 0);
         Self {
             suppressed: HashSet::new(),
+            is_lifted: false,
             active: Some(Crossing {
                 door,
                 target,
@@ -1110,6 +1118,7 @@ fn drive_door_crossing(
     } else {
         time.delta_secs()
     };
+    let is_lifted = crossing.is_lifted;
     let Some(active) = crossing.active.as_mut() else {
         if time.is_paused() {
             return;
@@ -1192,7 +1201,7 @@ fn drive_door_crossing(
             restoring,
             ready_frames,
         } => {
-            set_alpha(&mut overlay, 1.0);
+            set_alpha(&mut overlay, if is_lifted { 0.0 } else { 1.0 });
             let waited = waited + delta;
             let landing = if restoring {
                 active.restore.landing()

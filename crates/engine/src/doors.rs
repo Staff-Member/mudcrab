@@ -56,6 +56,22 @@ pub struct DoorDestination {
 }
 
 impl DoorDestination {
+    /// What the record of a load door says. Exactly one of `cell` and `world` is known.
+    pub fn of_record(
+        door: u32,
+        (cell, world): (Option<u32>, Option<u32>),
+        position: [f32; 3],
+        rotation: [f32; 3],
+    ) -> Self {
+        Self {
+            destination_ref_id: door,
+            interior_cell_id: cell,
+            worldspace_id: world,
+            arrival_position: position,
+            arrival_rotation: rotation,
+        }
+    }
+
     /// A point in an interior, as the load door that leads there gives it.
     pub fn interior(
         cell_id: u32,

@@ -53,6 +53,8 @@ pub struct Spell {
     pub effects: Vec<Effect>,
     /// A cost of its own. `None` if the effects decide.
     pub cost: Option<f32>,
+    /// The perk that makes it cheaper, or 0.
+    pub perk: u32,
 }
 
 impl Spell {
@@ -86,6 +88,8 @@ impl Spell {
                     #[allow(clippy::cast_precision_loss, reason = "a cost is a small number")]
                     let cost = long(field, 0).map(|cost| cost as f32);
                     spell.cost = cost.filter(|_| own);
+                    // silent-ok: one that is cut short has no perk.
+                    spell.perk = long(field, 32).unwrap_or(0);
                     spell.kind = match long(field, 8) {
                         Some(0) => Kind::Spell,
                         Some(2) => Kind::Power(true),

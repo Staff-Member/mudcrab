@@ -31,7 +31,7 @@ pub use inputs::{
     RuntimeInputs, SpellSlot, Weekday,
 };
 
-pub use providers::{ProviderError, RuntimeConditions};
+pub use providers::{ProviderError, Reports, RuntimeConditions};
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1472,8 +1472,9 @@ impl<'a> EngineFacts<'a> {
         let owed = self
             .crime_gold(subject, faction, Crimes::All)
             .ok_or(UnknownReason::Fact("the crime gold"))?;
+        // It is always the player who pays, also when a guard is asked.
         let gold = self
-            .item_count(subject, FormId(0xF))
+            .item_count(FormId(PLAYER_REFERENCE), FormId(0xF))
             .ok_or(UnknownReason::Fact("the gold"))?;
         Ok(f32::from(u8::from(gold.carried >= owed)))
     }
@@ -2595,6 +2596,12 @@ impl GameState for EngineFacts<'_> {
         {
             return Some(value);
         }
+        if reference.0 == PLAYER_REFERENCE
+            && let Some((held, worn)) = self.providers.and_then(|live| live.player_items.as_ref())
+            && WEARABLE.contains(&self.record_type(item.0)?.as_str())
+        {
+            return Some(worn.has(item.0) && held.count(item.0) > 0);
+        }
         if self.is_actor(reference)? && self.record_type(item.0)? == "ARMO" {
             let count = self.item_count(reference, item)?;
             return (count == ItemCount::default()).then_some(false);
@@ -3045,6 +3052,33 @@ impl GameState for EngineFacts<'_> {
         {
             return Some(value);
         }
+        if reference.0 == PLAYER_REFERENCE
+            && let Some((held, worn)) = self.providers.and_then(|live| live.player_items.as_ref())
+        {
+            // The live stacks already include script transfers. Counting the
+            // script deltas again here would duplicate them.
+            let kind = self.record_type(item.0)?;
+            let total = held.count(item.0);
+            if OTHER_ITEMS.contains(&kind.as_str()) {
+                return Some(ItemCount {
+                    carried: total,
+                    worn: 0,
+                });
+            }
+            if !WEARABLE.contains(&kind.as_str()) {
+                return None;
+            }
+            let equipped = total > 0 && worn.has(item.0);
+            // The worn set does not say how many arrows are equipped.
+            if equipped && kind == "AMMO" {
+                return None;
+            }
+            let worn = u32::from(equipped);
+            return Some(ItemCount {
+                carried: total - worn,
+                worn,
+            });
+        }
         let start = i64::from(self.start_items(reference, item)?);
         let key = (reference.0, item.0);
         let added = self
@@ -3063,7 +3097,15 @@ impl GameState for EngineFacts<'_> {
         if let Some(value) = self.binding(|c| c.perk_matches.get(&(reference, perk)).copied()) {
             return Some(value);
         }
-        // No script can add or remove a perk yet, so the authored list is the current one.
+        // The player's purchased ranks supplement the authored list. A specific
+        // scenario or provider answer above can still override either source.
+        if reference.0 == PLAYER_REFERENCE
+            && self
+                .providers
+                .is_some_and(|live| live.player_perks.contains(perk.0))
+        {
+            return Some(true);
+        }
         let actor = self.actor_part(self.authored_base(reference)?, USE_SPELLS_AND_PERKS)?;
         for entry in actor.all(b"PRKR") {
             // The perk, its rank and three unused bytes.
@@ -3079,6 +3121,9 @@ impl GameState for EngineFacts<'_> {
     fn is_dead(&self, reference: FormId) -> Option<bool> {
         if let Some(&dead) = self.scenario.as_ref().and_then(|s| s.dead.get(&reference)) {
             return Some(dead);
+        }
+        if let Some(health) = self.providers.and_then(|live| live.pool(reference.0, 24)) {
+            return Some(health.is_empty());
         }
         if reference.0 == PLAYER_REFERENCE {
             return Some(false);
@@ -3159,6 +3204,7 @@ impl GameState for EngineFacts<'_> {
                 Activity::PlayerTeammate => actor.teammate,
                 Activity::OffersServices => actor.services,
                 Activity::TalkedToPlayer => actor.talked,
+                Activity::Alarmed => actor.alarmed,
                 _ => None,
             }
         }) {
@@ -3420,7 +3466,23 @@ impl GameState for EngineFacts<'_> {
         let set = self
             .scripts
             .and_then(|scripts| scripts.actor_base(reference.0, value));
-        set.or_else(|| self.authored_actor_value(reference, value))
+        set.or_else(|| {
+            self.providers?
+                .pool(reference.0, value)
+                .map(|pool| pool.most)
+        })
+        .or_else(|| {
+            let start = self.authored_actor_value(reference, value)?;
+            if reference.0 == PLAYER_REFERENCE
+                && (6..=23).contains(&value)
+                && let Some(growth) = self.providers.and_then(|live| live.growth.as_ref())
+            {
+                // silent-ok: the number is one of a skill, as checked above.
+                let skill = usize::try_from(value - 6).ok()?;
+                return Some(start + growth.risen(skill));
+            }
+            Some(start)
+        })
     }
 
     // Without an observation the fallback excludes worn and consumed modifiers.
@@ -3432,6 +3494,28 @@ impl GameState for EngineFacts<'_> {
         {
             return value.is_finite().then_some(value);
         }
+        if let Some(pool) = self
+            .providers
+            .and_then(|live| live.pool(reference.0, value))
+        {
+            // GetActorValue(Health) has no verified result. The separate percentage
+            // condition reads the pool directly. Explicit observations above still win.
+            if value == 24 {
+                return None;
+            }
+            // A separate script base or delta is not reflected in the simulation pool.
+            if self.base_actor_value(reference, value)? != pool.most
+                || self
+                    .scripts
+                    .is_some_and(|scripts| scripts.actor_modifier(reference.0, value) != 0.0)
+            {
+                return None;
+            }
+            // The pool does not know what abilities change.
+            let changed =
+                self.has_effect(reference, None, |effect| self.changes_value(effect, value))?;
+            return (!changed).then_some(pool.left());
+        }
         let base = self.base_actor_value(reference, value)?;
         let changed =
             self.has_effect(reference, None, |effect| self.changes_value(effect, value))?;
@@ -3442,12 +3526,30 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn actor_value_part(&self, reference: FormId, value: i32) -> Option<f32> {
-        // Health, magicka and stamina. Nothing damages a living actor yet.
         if self
             .scripts
             .is_some_and(|scripts| scripts.actor_modifier(reference.0, value) != 0.0)
         {
             return None;
+        }
+        if let Some(pool) = self
+            .providers
+            .and_then(|live| live.pool(reference.0, value))
+        {
+            let base = self.base_actor_value(reference, value)?;
+            if base <= 0.0 || !base.is_finite() {
+                return None;
+            }
+            if let Some(current) = self
+                .scenario
+                .as_ref()
+                .and_then(|s| s.current_values.get(&(reference, value)))
+            {
+                return current
+                    .is_finite()
+                    .then(|| (current / base).clamp(0.0, 1.0));
+            }
+            return (base == pool.most).then(|| pool.part());
         }
         let is_whole = matches!(value, 24..=26) && !self.is_dead(reference)?;
         is_whole.then_some(1.0)
@@ -3672,6 +3774,11 @@ impl GameState for EngineFacts<'_> {
         if let Some(level) = self.binding(|c| c.references.get(&reference)?.level) {
             return Some(level);
         }
+        if reference.0 == PLAYER_REFERENCE
+            && let Some(growth) = self.providers.and_then(|live| live.growth.as_ref())
+        {
+            return Some(growth.level);
+        }
         let actor = self.actor_part(self.authored_base(reference)?, USE_STATS)?;
         let data = actor.find(b"ACBS")?;
         // How the game rounds a multiple of the player's level is not known.
@@ -3682,7 +3789,7 @@ impl GameState for EngineFacts<'_> {
         Some(u16::from_le_bytes(*level))
     }
 
-    // Nothing in the engine kills an actor yet. It is open whether a corpse counts.
+    // It is open whether a corpse counts.
     fn dead_count(&self, base: FormId) -> Option<u32> {
         if self.record_type(base.0)? != "NPC_" {
             return None;
@@ -3784,6 +3891,13 @@ impl GameState for EngineFacts<'_> {
     }
 
     fn has_spell(&self, reference: FormId, spell: FormId) -> Option<bool> {
+        if reference.0 == PLAYER_REFERENCE
+            && self
+                .providers
+                .is_some_and(|live| live.learned_spells.contains(&spell.0))
+        {
+            return Some(true);
+        }
         let known = self.known_spells(reference)?;
         if known.contains(&spell.0) {
             return Some(true);
@@ -4781,6 +4895,185 @@ mod tests {
                 worn: 0
             })
         );
+    }
+
+    #[test]
+    fn level_skill_increases_and_spell_books_belong_to_the_loaded_player() {
+        use crate::things::{Holders, Learned};
+        let connection = pack_with_items();
+        let fields = vec![(*b"ACBS", acbs(false, 0)), (*b"DNAM", vec![15; 18])];
+        insert(&connection, PLAYER_BASE, "NPC_", fields);
+        let mut world = World::new();
+        let mut learned = Learned::default();
+        learned.0.level = 8;
+        assert!(learned.0.rise_once(0, 15.0).is_some());
+        world.insert_resource(learned);
+        let held: Holders = serde_json::from_value(serde_json::json!({"learned":[1234]})).unwrap();
+        world.insert_resource(held);
+        let trained = RuntimeConditions::capture(&mut world, None);
+        world.insert_resource(Learned::default());
+        world.insert_resource(Holders::default());
+        let new_game = RuntimeConditions::capture(&mut world, None);
+        let player = FormId(PLAYER_REFERENCE);
+        let facts = EngineFacts::new(&connection, None, None).with_providers(&trained);
+        assert_eq!(facts.level(player), Some(8));
+        assert_eq!(facts.base_actor_value(player, 6), Some(16.0));
+        assert_eq!(facts.base_actor_value(player, 7), Some(15.0));
+        assert_eq!(facts.has_spell(player, FormId(1234)), Some(true));
+        assert_ne!(facts.has_spell(FormId(ALIVE), FormId(1234)), Some(true));
+        let facts = EngineFacts::new(&connection, None, None).with_providers(&new_game);
+        assert_eq!(facts.level(player), Some(1));
+        assert_eq!(facts.base_actor_value(player, 6), Some(15.0));
+        assert_ne!(facts.has_spell(player, FormId(1234)), Some(true));
+    }
+
+    #[test]
+    fn damage_and_death_are_read_from_the_same_moment_as_the_other_facts() {
+        use crate::{
+            things::Things,
+            vitals::{Vital, Vitals},
+        };
+        let connection = pack_with_items();
+        let plain = || vec![(*b"ACBS", acbs(false, 0)), (*b"RNAM", link(NORD))];
+        let replace = |fields| {
+            let delete = "DELETE FROM records WHERE form_id = ?1";
+            connection.execute(delete, [MERCHANT]).unwrap();
+            insert(&connection, MERCHANT, "NPC_", fields);
+        };
+        replace(plain());
+        let things = Things::two_people(MERCHANT, 0);
+        let mut vitals = Vitals::default();
+        let actor = FormId(ALIVE);
+        let who = (ALIVE, MERCHANT);
+        let left = vitals.take(&things, who, Vital::Health, 10.0).unwrap();
+        let most = vitals.of(ALIVE, Vital::Health).unwrap().most;
+        let stamina = vitals.take(&things, who, Vital::Stamina, 4.0).unwrap();
+        assert!(left > 0.0 && left < most);
+        let mut world = World::new();
+        world.insert_resource(vitals);
+        let hurt = RuntimeConditions::capture(&mut world, None);
+        world
+            .resource_mut::<Vitals>()
+            .take(&things, who, Vital::Health, most)
+            .unwrap();
+        let killed = RuntimeConditions::capture(&mut world, None);
+        for (moment, health) in [(&hurt, left), (&killed, 0.0)] {
+            let facts = EngineFacts::new(&connection, None, None).with_providers(moment);
+            assert_eq!(facts.base_actor_value(actor, 24), Some(most));
+            assert_eq!(facts.actor_value(actor, 24), None);
+            assert_eq!(facts.actor_value_part(actor, 24), Some(health / most));
+            assert_eq!(facts.is_dead(actor), Some(health == 0.0));
+            assert_eq!(facts.is_dead(FormId(PLAYER_REFERENCE)), Some(false));
+            assert_eq!(facts.actor_value_part(actor, 23), None);
+            assert_eq!(facts.actor_value(actor, 26), Some(stamina));
+        }
+        // An ability changes the stamina, and the pool does not know it.
+        const VIGOR: u32 = 0x1F0;
+        const STRENGTH: u32 = 0x1F1;
+        let mut effect = vec![0; 152];
+        effect[0x44..0x48].copy_from_slice(&26_i32.to_le_bytes());
+        effect[0x58..0x5C].copy_from_slice(&(-1_i32).to_le_bytes());
+        insert(&connection, VIGOR, "MGEF", vec![(*b"DATA", effect)]);
+        let mut ability = vec![0; 36];
+        ability[SPELL_TYPE] = 4;
+        let ability = vec![(*b"SPIT", ability), (*b"EFID", link(VIGOR))];
+        insert(&connection, STRENGTH, "SPEL", ability);
+        let mut strong = plain();
+        strong.push((*b"SPLO", link(STRENGTH)));
+        replace(strong);
+        let facts = EngineFacts::new(&connection, None, None).with_providers(&hurt);
+        assert_eq!(facts.actor_value(actor, 26), None);
+    }
+
+    #[test]
+    fn player_stacks_and_equipment_are_captured_without_changing_other_actors() {
+        use crate::things::{Holders, Things};
+        use inventory_rules::worn::Places;
+        let connection = pack_with_items();
+        let player = FormId(PLAYER_REFERENCE);
+        let mut world = World::new();
+        world.insert_resource(Holders::default());
+        assert!(
+            RuntimeConditions::capture(&mut world, None)
+                .player_items
+                .is_none()
+        );
+        world.insert_resource(Things::default());
+        let empty = RuntimeConditions::capture(&mut world, None);
+        {
+            let mut held = world.resource_mut::<Holders>();
+            held.player.add(KEY, 2, None);
+            held.player.add(KEY, 1, Some(99));
+            held.player.add(RING, 2, None);
+            assert!(held.worn.put_on(RING, Places::of_body(0x40)));
+        }
+        let owned = RuntimeConditions::capture(&mut world, None);
+        world.insert_resource(Holders::default());
+        let restored = RuntimeConditions::capture(&mut world, None);
+        for moment in [&empty, &restored] {
+            let facts = EngineFacts::new(&connection, None, None).with_providers(moment);
+            assert_eq!(
+                facts.item_count(player, FormId(KEY)),
+                Some(ItemCount::default())
+            );
+            assert_eq!(facts.is_equipped(player, FormId(RING)), Some(false));
+        }
+        let facts = EngineFacts::new(&connection, None, None).with_providers(&owned);
+        assert_eq!(
+            facts.item_count(player, FormId(KEY)),
+            Some(ItemCount {
+                carried: 3,
+                worn: 0
+            })
+        );
+        assert_eq!(
+            facts.item_count(player, FormId(RING)),
+            Some(ItemCount {
+                carried: 1,
+                worn: 1
+            })
+        );
+        assert_eq!(facts.is_equipped(player, FormId(RING)), Some(true));
+        assert_eq!(
+            facts.item_count(FormId(ALIVE), FormId(KEY)),
+            Some(ItemCount {
+                carried: 1,
+                worn: 0
+            })
+        );
+    }
+
+    #[test]
+    fn purchased_perks_belong_only_to_the_player_and_the_captured_moment() {
+        use crate::things::Perks;
+        let connection = pack_with_items();
+        let fields = vec![
+            (*b"ACBS", acbs(false, 0)),
+            (*b"PRKR", [link(PERK), link(1)].concat()),
+        ];
+        insert(&connection, PLAYER_BASE, "NPC_", fields);
+        let player = FormId(PLAYER_REFERENCE);
+        let learned = FormId(PERK + 1);
+        let mut world = World::new();
+        let before = RuntimeConditions::capture(&mut world, None);
+        let saved: Perks = serde_json::from_value(serde_json::json!([learned.0])).unwrap();
+        world.insert_resource(saved);
+        let mut owned = RuntimeConditions::capture(&mut world, None);
+        world.insert_resource(Perks::default());
+        let restored = RuntimeConditions::capture(&mut world, None);
+        for (moment, expected) in [(&before, false), (&owned, true), (&restored, false)] {
+            let facts = EngineFacts::new(&connection, None, None).with_providers(moment);
+            assert_eq!(facts.has_perk(player, learned), Some(expected));
+            assert_eq!(facts.has_perk(player, FormId(PERK)), Some(true));
+            assert_eq!(facts.has_perk(FormId(ALIVE), learned), Some(false));
+        }
+        owned
+            .inputs_mut()
+            .activity_mut()
+            .perk_matches
+            .insert((player, learned), false);
+        let facts = EngineFacts::new(&connection, None, None).with_providers(&owned);
+        assert_eq!(facts.has_perk(player, learned), Some(false));
     }
 
     #[test]

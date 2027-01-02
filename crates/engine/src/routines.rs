@@ -4,9 +4,10 @@
 //! be at this hour. A cell that loads gets its people from that list, so a trader stands at the
 //! market although she was placed in her home. Whoever is loaded when the hour comes walks there.
 //!
-//! Not done yet: tools in the hands, patrols, routines that a quest gives to somebody, and plugins that
+//! Not done yet: tools in the hands, routines that a quest gives to somebody, and plugins that
 //! a mod manager keeps elsewhere.
 
+mod bypass;
 mod doors;
 mod hunt;
 mod planner;
@@ -25,11 +26,13 @@ use crate::{
     sun::{GameClock, is_frozen_run},
     world::components::{CELL_SIZE, ExteriorCellGrid, FormId, StreamedCellRoot, StreamingCamera},
 };
+use ai_rules::way::SearchFailure;
 use bevy::prelude::*;
+use bevy_rapier3d::prelude::ReadRapierContext;
 use color_eyre::eyre::{Result, eyre};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use game_files::detection;
-pub use hunt::{Chase, Hunts};
+pub use hunt::{Chase, Hunts, go_after};
 pub use planner::Stand;
 use planner::{Errand, Planner, Space, Table, put};
 use seats::Use;
@@ -60,6 +63,7 @@ enum Ask {
     },
     Way {
         actor: Entity,
+        ticket: Option<u64>,
         from: Stand,
         to: Stand,
     },
@@ -69,9 +73,10 @@ enum Tell {
     Table(Table),
     Way {
         actor: Entity,
+        ticket: Option<u64>,
         to: Stand,
         /// The points, and whether the last one is a door to another place.
-        way: Option<(Vec<[f32; 3]>, bool)>,
+        way: Result<(Vec<[f32; 3]>, bool), SearchFailure>,
     },
 }
 
@@ -103,6 +108,7 @@ struct Doing(Errand);
 struct Walking {
     way: Vec<Vec3>,
     next: usize,
+    bypass: bypass::Bypass,
     /// Where the actor ends up: in the seat, if there is one.
     end: Transform,
     turns: bool,
@@ -218,8 +224,14 @@ fn plan(
     for ask in asks {
         let tell = match ask {
             Ask::Table { moment, hour, days } => Tell::Table(planner.table(&moment, hour, days)),
-            Ask::Way { actor, from, to } => Tell::Way {
+            Ask::Way {
                 actor,
+                ticket,
+                from,
+                to,
+            } => Tell::Way {
+                actor,
+                ticket,
                 to,
                 way: planner.way(&from, &to),
             },
@@ -361,7 +373,7 @@ type Told<'w, 's> = Query<
         &'static mut ActorDrive,
         Option<&'static Seated>,
         Option<&'static Doing>,
-        Option<&'static Hunts>,
+        Option<&'static mut Hunts>,
     ),
     With<Lives>,
 >;
@@ -384,20 +396,29 @@ fn hear(
                 routines.waits = false;
                 routines.next_look = LOOK;
             }
-            Ok(Tell::Way { actor, to, way }) => {
+            Ok(Tell::Way {
+                actor,
+                ticket,
+                to,
+                way,
+            }) => {
                 let Ok((place, parent, mut drive, seated, doing, hunts)) = people.get_mut(actor)
                 else {
                     continue;
                 };
-                // They have been told something else since.
-                let is_daily = doing.is_some_and(|doing| doing.0.stand == to);
-                if hunts.map_or(!is_daily, |hunts| is_daily || !hunts.wants(&to)) {
-                    continue;
+                // A reply may belong to an earlier hunt, or to the interrupted routine.
+                match (hunts, ticket) {
+                    (Some(mut hunt), Some(ticket)) => {
+                        if !hunt.answered(ticket, way.as_ref().err().copied()) {
+                            continue;
+                        }
+                    }
+                    (None, None) if doing.is_some_and(|doing| doing.0.stand == to) => {}
+                    _ => continue,
                 }
-                let hunts = hunts.is_some();
                 drive.speed = 0.0;
-                let (Some((way, leaves)), Ok(root)) = (way, roots.get(parent.parent())) else {
-                    if !hunts {
+                let (Ok((way, leaves)), Ok(root)) = (way, roots.get(parent.parent())) else {
+                    if ticket.is_none() {
                         commands.entity(actor).insert(Vanishes);
                     }
                     continue;
@@ -429,6 +450,7 @@ fn hear(
                 actor.insert(Walking {
                     way,
                     next: 1,
+                    bypass: default(),
                     end,
                     turns,
                     leaves,
@@ -582,6 +604,7 @@ fn set_out(
             let to = errand.stand;
             let way = Ask::Way {
                 actor: entity,
+                ticket: None,
                 from,
                 to,
             };
@@ -599,6 +622,7 @@ type Walkers<'w, 's> = Query<
         Entity,
         &'static mut Walking,
         &'static mut Transform,
+        &'static GlobalTransform,
         &'static mut ActorDrive,
         Option<&'static ActorMovementSpeeds>,
         Option<&'static Doing>,
@@ -659,7 +683,14 @@ type Seats<'w, 's> = Query<
 >;
 
 /// Turns everybody towards the next corner of their way. [`crate::actor_drive`] moves them on.
-fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers, seats: Seats) {
+fn walk(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut walkers: Walkers,
+    seats: Seats,
+    physics: ReadRapierContext,
+    leaves: Query<(), With<crate::swing_doors::OpenLeaf>>,
+) {
     let seconds = time.delta_secs();
     let turn = TURN * seconds;
     let taken = |(sits, slides): (Option<&Seated>, Option<&Sliding>)| {
@@ -667,10 +698,19 @@ fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers, seats: Se
         [sits, slides.and_then(|sliding| sliding.leaves)]
     };
     let mut taken: HashSet<_> = seats.iter().flat_map(taken).flatten().collect();
-    for (entity, mut walking, mut place, mut drive, speeds, doing) in &mut walkers {
+    let solid = (!leaves.is_empty())
+        // silent-ok: unloaded physics and worlds without open leaves use the planned way.
+        .then(|| physics.single().ok())
+        .flatten();
+    for (entity, mut walking, mut place, global, mut drive, speeds, doing) in &mut walkers {
         let flat = |to: Vec3| (to - place.translation).with_y(0.0);
         while walking.next < walking.way.len()
-            && flat(walking.way[walking.next]).length() < AT_CORNER
+            && flat(walking.way[walking.next]).length()
+                < if walking.next <= walking.bypass.until {
+                    1.0
+                } else {
+                    AT_CORNER
+                }
         {
             walking.next += 1;
         }
@@ -702,11 +742,24 @@ fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers, seats: Se
             }
             continue;
         };
+        if let Some(context) = &solid {
+            let start = global.translation();
+            let offset = corner - place.translation;
+            if bypass::wait(context, &leaves, &mut walking, start, offset, seconds) {
+                drive.speed = 0.0;
+                continue;
+            }
+        }
         let to = flat(corner);
         let wanted = Transform::IDENTITY.looking_to(to, Vec3::Y).rotation;
         place.rotation = place.rotation.rotate_towards(wanted, turn);
         // Whoever looks the other way turns round first.
-        let ahead = place.rotation.angle_between(wanted) < 1.0;
+        let angle = place.rotation.angle_between(wanted);
+        let ahead = if walking.next <= walking.bypass.until {
+            angle < 0.01
+        } else {
+            angle < 1.0
+        };
         // silent-ok: a race without speeds cannot walk, and stays.
         let speed = speeds.map_or(0.0, |speeds| {
             // Whoever is about nothing goes after somebody.
@@ -896,13 +949,25 @@ mod tests {
         assert!(asked.try_recv().is_err(), "whoever is there stays");
         list(&tell, errand(HERE, 300.0, Some(chair())));
         app.update();
-        let Ok(Ask::Way { actor, from, to }) = asked.try_recv() else {
+        let Ok(Ask::Way {
+            actor,
+            ticket,
+            from,
+            to,
+        }) = asked.try_recv()
+        else {
             panic!("nobody asked for a way");
         };
         assert_eq!((from.at[0], to.at[0]), (0.0, 300.0));
         let way = vec![[0.0; 3], [150.0, 0.0, 10.0], [270.0, 0.0, 0.0]];
-        let way = Some((way, false));
-        tell.send(Tell::Way { actor, to, way }).unwrap();
+        let way = Ok((way, false));
+        tell.send(Tell::Way {
+            actor,
+            ticket,
+            to,
+            way,
+        })
+        .unwrap();
         pass(&mut app, person, 2.0);
         let x = |app: &App| app.world().get::<Transform>(person).unwrap().translation.x;
         assert!((60.0..180.0).contains(&x(&app)), "on the way: {}", x(&app));
@@ -912,16 +977,87 @@ mod tests {
         // The next errand leads back.
         list(&tell, errand(HERE, 0.0, None));
         app.update();
-        let Ok(Ask::Way { actor, to, .. }) = asked.try_recv() else {
+        let Ok(Ask::Way {
+            actor, ticket, to, ..
+        }) = asked.try_recv()
+        else {
             panic!("nobody asked for the way back");
         };
-        let way = Some((vec![[270.0, 0.0, 0.0], [0.0; 3]], false));
-        tell.send(Tell::Way { actor, to, way }).unwrap();
+        let way = Ok((vec![[270.0, 0.0, 0.0], [0.0; 3]], false));
+        tell.send(Tell::Way {
+            actor,
+            ticket,
+            to,
+            way,
+        })
+        .unwrap();
         pass(&mut app, person, 1.0);
         assert!(x(&app) > 265.0, "still getting up: {}", x(&app));
         pass(&mut app, person, 7.0);
         assert!(x(&app).abs() < AT_CORNER + 3.0, "back again: {}", x(&app));
         assert!(app.world().get::<Seated>(person).is_none());
+    }
+
+    #[test]
+    fn pending_and_expensive_hunts_wait_but_new_goals_and_missing_data_retry() {
+        let (mut app, person, asked, tell) = room();
+        let prey = app
+            .world_mut()
+            .spawn(Transform::from_xyz(400.0, 0.0, 0.0))
+            .id();
+        app.update();
+        app.world_mut()
+            .entity_mut(person)
+            .insert(Hunts::new(prey, 100.0));
+        pass(&mut app, person, 1.5);
+        let Ask::Way {
+            actor, ticket, to, ..
+        } = asked.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert!(ticket.is_some());
+        assert!(asked.is_empty(), "only one job while the worker is busy");
+        tell.send(Tell::Way {
+            actor,
+            ticket,
+            to,
+            way: Err(SearchFailure::Limit),
+        })
+        .unwrap();
+        pass(&mut app, person, 1.5);
+        assert!(asked.is_empty(), "do not repeat an expensive failure");
+        app.world_mut()
+            .get_mut::<Transform>(prey)
+            .unwrap()
+            .translation
+            .x += 200.0;
+        pass(&mut app, person, 0.2);
+        let Ask::Way {
+            ticket: next,
+            to: goal,
+            ..
+        } = asked.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_ne!(ticket, next);
+        tell.send(Tell::Way {
+            actor,
+            ticket,
+            to,
+            way: Err(SearchFailure::Limit),
+        })
+        .unwrap();
+        tell.send(Tell::Way {
+            actor,
+            ticket: next,
+            to: goal,
+            way: Err(SearchFailure::Missing),
+        })
+        .unwrap();
+        pass(&mut app, person, 1.0);
+        assert!(matches!(asked.try_recv(), Ok(Ask::Way { .. })));
     }
 
     #[test]
@@ -936,12 +1072,21 @@ mod tests {
             .entity_mut(person)
             .insert(Hunts::new(prey, 100.0));
         app.update();
-        let Ok(Ask::Way { actor, to, .. }) = asked.try_recv() else {
+        let Ok(Ask::Way {
+            actor, ticket, to, ..
+        }) = asked.try_recv()
+        else {
             panic!("nobody asked for a way to the prey");
         };
         assert_eq!(to.at[0], 400.0);
-        let way = Some((vec![[0.0; 3], [400.0, 0.0, 0.0]], false));
-        tell.send(Tell::Way { actor, to, way }).unwrap();
+        let way = Ok((vec![[0.0; 3], [400.0, 0.0, 0.0]], false));
+        tell.send(Tell::Way {
+            actor,
+            ticket,
+            to,
+            way,
+        })
+        .unwrap();
         pass(&mut app, person, 4.0);
         let x = |app: &App| app.world().get::<Transform>(person).unwrap().translation.x;
         // At the speed of a run it takes a step or two to stop.
@@ -964,11 +1109,20 @@ mod tests {
         app.update();
         list(&tell, errand(Space::World(60), 9_000.0, None));
         app.update();
-        let Ok(Ask::Way { actor, to, .. }) = asked.try_recv() else {
+        let Ok(Ask::Way {
+            actor, ticket, to, ..
+        }) = asked.try_recv()
+        else {
             panic!("nobody asked for the door");
         };
-        let way = Some((vec![[0.0; 3], [100.0, 0.0, 0.0]], true));
-        tell.send(Tell::Way { actor, to, way }).unwrap();
+        let way = Ok((vec![[0.0; 3], [100.0, 0.0, 0.0]], true));
+        tell.send(Tell::Way {
+            actor,
+            ticket,
+            to,
+            way,
+        })
+        .unwrap();
         pass(&mut app, person, 0.5);
         assert!(app.world().get_entity(person).is_ok());
         pass(&mut app, person, 2.0);
@@ -982,13 +1136,17 @@ mod tests {
         app.update();
         list(&tell, errand(Space::World(60), 9_000.0, None));
         app.update();
-        let Ok(Ask::Way { actor, to, .. }) = asked.try_recv() else {
+        let Ok(Ask::Way {
+            actor, ticket, to, ..
+        }) = asked.try_recv()
+        else {
             panic!("nobody asked for the door");
         };
         tell.send(Tell::Way {
             actor,
+            ticket,
             to,
-            way: None,
+            way: Err(SearchFailure::Missing),
         })
         .unwrap();
         pass(&mut app, person, 1.0);
@@ -1021,6 +1179,7 @@ mod tests {
         let walking = Walking {
             way,
             next: 1,
+            bypass: default(),
             end,
             turns: false,
             leaves: false,
@@ -1236,6 +1395,7 @@ mod tests {
         let walking = Walking {
             way: vec![Vec3::ZERO, Vec3::X * 900.0],
             next: 1,
+            bypass: default(),
             end: Transform::IDENTITY,
             turns: false,
             leaves: false,
@@ -1247,14 +1407,23 @@ mod tests {
         list(&tell, near.clone());
         app.update();
         assert!(!app.world().entity(person).contains::<Walking>());
-        let Ok(Ask::Way { actor, to, .. }) = asked.try_recv() else {
+        let Ok(Ask::Way {
+            actor, ticket, to, ..
+        }) = asked.try_recv()
+        else {
             panic!("nobody asked for a way");
         };
         assert_eq!(to, near.stand);
         // An answer to an older question is not followed.
         for (to, follows) in [(errand(HERE, 9.0, None).stand, false), (to, true)] {
-            let way = Some((vec![[0.0; 3], [5.0, 0.0, 0.0]], false));
-            tell.send(Tell::Way { actor, to, way }).unwrap();
+            let way = Ok((vec![[0.0; 3], [5.0, 0.0, 0.0]], false));
+            tell.send(Tell::Way {
+                actor,
+                ticket,
+                to,
+                way,
+            })
+            .unwrap();
             app.update();
             assert_eq!(app.world().get::<Seated>(person).is_none(), follows);
         }

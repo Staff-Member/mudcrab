@@ -661,6 +661,8 @@ pub struct EngineConfig {
     pub headless: bool,
     /// Keep a renderable window hidden for automated screenshot capture.
     pub hidden_window: bool,
+    /// Begin with the main menu. Automated runs begin in the world.
+    pub main_menu: Option<bool>,
     /// Open the window below other windows and leave focus where it was.
     pub background_window: bool,
     /// Open the window minimised to the taskbar, without covering or taking focus from anything.
@@ -990,6 +992,7 @@ impl Default for EngineConfig {
             grass_settings_error: None,
             headless: false,
             hidden_window: false,
+            main_menu: None,
             background_window: false,
             start_minimized: false,
             visual_profile: VisualProfile::Skyrim,
@@ -1103,6 +1106,8 @@ Assets and start position:
   --allow-incomplete-assets             run despite a failed manifest or integration-report gate
   --headless                            run without opening a window
   --hidden-window                       render screenshots without showing a window
+  --main-menu                           begin with the main menu (the default of a window in front)
+  --no-main-menu                        begin in the world
   --background-window                   open the window behind other windows without taking focus
   --start-minimized                     open the window minimised, without taking focus; it draws nothing until restored
   --lights                              place a point light for each streamed LIGH reference (the default)
@@ -1740,6 +1745,12 @@ impl EngineConfig {
         (&self.assets_dir, self.data_dir.as_deref())
     }
 
+    /// Whether the game begins with its main menu: if asked for, or if somebody sits before it.
+    pub fn begins_with_menu(&self) -> bool {
+        let by_hand = !self.hidden_window && !self.background_window;
+        self.main_menu.unwrap_or(by_hand)
+    }
+
     /// Interactive exterior play owns the mouse/controller; automated camera paths keep their
     /// existing movement and framing. A `--benchmark-jump` run is one of those even without a frame
     /// limit: the jump moves only the camera, and in WALK the camera follow would put it straight
@@ -2020,6 +2031,8 @@ impl EngineConfig {
                 }
                 "--headless" => config.headless = true,
                 "--hidden-window" => config.hidden_window = true,
+                "--main-menu" => config.main_menu = Some(true),
+                "--no-main-menu" => config.main_menu = Some(false),
                 "--grass" => grass_options.requested = Some(true),
                 "--no-grass" => grass_options.requested = Some(false),
                 "--grass-tuning" => {

@@ -28,6 +28,7 @@ use std::{
     io::ErrorKind,
     mem,
     path::{Path, PathBuf},
+    sync::Arc,
     thread::JoinHandle,
 };
 
@@ -88,7 +89,7 @@ pub mod pairs {
 
 type Put = Box<dyn FnOnce(&mut World)>;
 type Take = Box<dyn Fn(&mut World) -> Result<Value, String> + Send + Sync>;
-type Read = Box<dyn Fn(Option<Value>) -> Result<Put, String> + Send + Sync>;
+type Read = Arc<dyn Fn(Option<Value>) -> Result<Put, String> + Send + Sync>;
 
 /// What one system keeps in a saved game.
 struct Part {
@@ -167,7 +168,7 @@ impl AppSavingExt for App {
                 drop(read(Some(value.clone()))?);
                 Ok(value)
             }),
-            read: Box::new(read),
+            read: Arc::new(read),
         };
         let mut parts = self.world_mut().get_resource_or_init::<Parts>();
         parts.known.push(part);
@@ -248,8 +249,14 @@ impl Folder {
     fn newest(&self) -> Option<PathBuf> {
         // silent-ok: without the folder nothing has been saved.
         let files = fs::read_dir(&self.path).ok()?.filter_map(Result::ok);
+        let quick = self.of(&Slot::Quick);
+        let backup = quick.with_extension("bak");
         let saves = files.filter_map(|file| {
-            let path = file.path();
+            let mut path = file.path();
+            // A missing primary can still be loaded through the quick slot.
+            if path == backup && !quick.exists() {
+                path.clone_from(&quick);
+            }
             let is_save = path.extension().is_some_and(|ending| ending == EXTENSION);
             // silent-ok: a file without a time cannot be the newest.
             let time = file.metadata().and_then(|data| data.modified()).ok()?;
@@ -354,6 +361,12 @@ fn save_after_travel(
     if mem::replace(&mut *before, now) && !now && !mem::take(&mut wishes.arriving) {
         wishes.save.get_or_insert(Slot::Automatic);
     }
+}
+
+/// Whether there is a game that can be loaded.
+pub fn has_any(world: &World) -> bool {
+    let folder = world.get_resource::<Folder>();
+    folder.is_some_and(|folder| folder.newest().is_some())
 }
 
 /// Loads the game that was saved last. Answers `false` if there is none.
@@ -499,9 +512,10 @@ fn save(world: &mut World, slot: &Slot) -> Result<(), String> {
     folder.finish()?;
     let file = folder.of(slot);
     info!("saving the game as {}", file.display());
-    let write = move || write(&file, &game);
+    let checks = matches!(slot, Slot::Quick).then(|| readers(world));
+    let write = move || write(&file, &game, checks.as_deref());
     let thread = std::thread::Builder::new().name("save".into()).spawn(write);
-    folder.writing = Some(thread.map_err(|error| error.to_string())?);
+    world.resource_mut::<Folder>().writing = Some(thread.map_err(|error| error.to_string())?);
     Ok(())
 }
 
@@ -520,57 +534,154 @@ fn collect(world: &mut World) -> Result<BTreeMap<String, Value>, String> {
     Ok(all)
 }
 
-/// Writes beside the old file and then puts the new one in its place, so that one of them is always
-/// whole.
-fn write(file: &Path, game: &SavedGame) -> Result<(), String> {
+/// Share just the deserializers with the writer. No world state crosses threads.
+fn readers(world: &World) -> Vec<(&'static str, Read)> {
+    world
+        .resource::<Parts>()
+        .known
+        .iter()
+        .map(|part| (part.name, Arc::clone(&part.read)))
+        .collect()
+}
+
+fn compatible(game: &SavedGame, plugins: &[String]) -> Result<(), String> {
+    if game.format != FORMAT {
+        return Err(format!("its format is {} and not {FORMAT}", game.format));
+    }
+    if !plugins.starts_with(&game.plugins) {
+        return Err(format!(
+            "it was made with other plugins: {}",
+            game.plugins.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn stage(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut target = fs::File::create(path)?;
+    std::io::Write::write_all(&mut target, bytes)?;
+    target.sync_all()
+}
+
+/// Keep one readable quicksave. A damaged primary must never displace a good backup.
+fn preserve(file: &Path, plugins: &[String], checks: &[(&str, Read)]) -> std::io::Result<()> {
+    let bytes = match fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let valid = || -> Result<(), String> {
+        let mut old: SavedGame =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        compatible(&old, plugins)?;
+        for (name, read) in checks {
+            drop(read(old.parts.remove(*name)).map_err(|error| format!("{name}: {error}"))?);
+        }
+        Ok(())
+    };
+    if let Err(error) = valid() {
+        warn!("leaving the quicksave backup untouched: {error}");
+        return Ok(());
+    }
+    let staged = file.with_extension("bak.new");
+    stage(&staged, &bytes)?;
+    // The copy is as old as the game in it, or it would pass for the newest one.
+    let saved = fs::metadata(file)?.modified()?;
+    fs::File::options()
+        .write(true)
+        .open(&staged)?
+        .set_modified(saved)?;
+    fs::rename(staged, file.with_extension("bak"))?;
+    keep_names(file)
+}
+
+/// Makes the new names in the folder of a file last through a power cut.
+#[cfg(unix)]
+fn keep_names(file: &Path) -> std::io::Result<()> {
+    match file.parent() {
+        Some(folder) => fs::File::open(folder)?.sync_all(),
+        None => Ok(()),
+    }
+}
+
+/// Windows cannot sync a folder.
+#[cfg(not(unix))]
+fn keep_names(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Both replacements happen beside their destinations, backup first.
+fn write(file: &Path, game: &SavedGame, checks: Option<&[(&str, Read)]>) -> Result<(), String> {
     let write = || -> std::io::Result<()> {
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
         }
         let new = file.with_extension("new");
-        let text = serde_json::to_vec(game)?;
-        let mut target = fs::File::create(&new)?;
-        std::io::Write::write_all(&mut target, &text)?;
-        target.sync_all()?;
-        drop(target);
+        stage(&new, &serde_json::to_vec(game)?)?;
+        if let Some(checks) = checks {
+            preserve(file, &game.plugins, checks)?;
+        }
         fs::rename(&new, file)
     };
     write().map_err(|error| format!("{}: {error}", file.display()))
 }
 
+const CORRUPT: &str = "sSaveGameIsCorrupt";
+const MISSING: &str = "sSaveNotAvailable";
+
+/// Recover only from missing or malformed data. A different format or load order
+/// requires the player's attention and must never silently select another game.
+fn restore(
+    world: &mut World,
+    file: &Path,
+    plugins: &[String],
+    quick: bool,
+) -> Result<(), (&'static str, String)> {
+    let mut attempt = |path: &Path| {
+        let bytes = fs::read(path).map_err(|error| {
+            let missing = error.kind() == ErrorKind::NotFound;
+            (
+                if missing { MISSING } else { CORRUPT },
+                error.to_string(),
+                missing,
+            )
+        })?;
+        let game: SavedGame =
+            serde_json::from_slice(&bytes).map_err(|error| (CORRUPT, error.to_string(), true))?;
+        compatible(&game, plugins).map_err(|error| (CORRUPT, error, false))?;
+        give_back(world, game.parts).map_err(|error| (CORRUPT, error, true))
+    };
+    match attempt(file) {
+        Ok(()) => info!("loaded the game {}", file.display()),
+        Err((notice, error, recoverable)) => {
+            let problem = format!("{}: {error}", file.display());
+            if !quick || !recoverable {
+                return Err((notice, problem));
+            }
+            let backup = file.with_extension("bak");
+            match attempt(&backup) {
+                Ok(()) => warn!(
+                    "{problem}. Recovered the previous quicksave from {}",
+                    backup.display()
+                ),
+                Err((MISSING, _, _)) => return Err((notice, problem)),
+                Err((_, why, _)) => return Err((CORRUPT, format!("{problem}. Backup: {why}"))),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Loads a game. An error comes with the name of the words for the player.
 fn load(world: &mut World, slot: &Slot) -> Result<(), (&'static str, String)> {
-    const CORRUPT: &str = "sSaveGameIsCorrupt";
     let mut folder = world.resource_mut::<Folder>();
     if let Err(error) = folder.finish() {
         warn!("the game before is not saved: {error}");
     }
     let file = folder.of(slot);
-    let bytes = fs::read(&file).map_err(|error| {
-        let missing = error.kind() == ErrorKind::NotFound;
-        let notice = if missing {
-            "sSaveNotAvailable"
-        } else {
-            CORRUPT
-        };
-        (notice, format!("{}: {error}", file.display()))
-    })?;
-    let game: SavedGame =
-        serde_json::from_slice(&bytes).map_err(|error| (CORRUPT, error.to_string()))?;
-    if game.format != FORMAT {
-        let error = format!("its format is {} and not {FORMAT}", game.format);
-        return Err((CORRUPT, error));
-    }
+    let quick = file == folder.of(&Slot::Quick);
     let plugins = plugins(world).map_err(|error| (CORRUPT, error))?;
-    if !plugins.starts_with(&game.plugins) {
-        let error = format!(
-            "it was made with other plugins: {}",
-            game.plugins.join(", ")
-        );
-        return Err((CORRUPT, error));
-    }
-    info!("loading the game {}", file.display());
-    give_back(world, game.parts).map_err(|error| (CORRUPT, error))?;
+    restore(world, &file, &plugins, quick)?;
     world.resource_mut::<Wishes>().arriving = true;
     Ok(())
 }

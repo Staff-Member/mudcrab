@@ -26,6 +26,7 @@ pub mod carry;
 mod feel_measure;
 #[cfg(test)]
 mod stair_tests;
+pub mod swim;
 mod vertical;
 #[cfg(test)]
 mod view_interpolation_tests;
@@ -33,6 +34,7 @@ mod walk_support;
 #[cfg(test)]
 mod walk_support_tests;
 
+pub use swim::Swimming;
 use vertical::VerticalMotion;
 pub use vertical::{JumpHeight, ResolvedWalk};
 #[cfg(test)]
@@ -1261,6 +1263,7 @@ impl Plugin for PlayerControlsPlugin {
         app.add_plugins((PhysicsCorePlugin, crate::focus_pause::FocusPausePlugin))
             .init_resource::<MoveMode>()
             .init_resource::<WalkIntent>()
+            .init_resource::<Swimming>()
             .init_resource::<SprintLatch>()
             .init_resource::<WalkViewPose>()
             .init_resource::<LookIntent>()
@@ -1305,6 +1308,7 @@ impl Plugin for PlayerControlsPlugin {
                 neutralize_blocked_walk_input,
                 release_walk_spawn_hold,
                 sync_player_capsule_to_tuning,
+                (swim::rise, swim::find_water),
                 walk_movement_system,
             )
                 .chain()
@@ -3479,6 +3483,8 @@ pub struct WalkState {
     /// True for the one tick in which support returned after the air state (retail flag 0x80,
     /// RF-CC-015).
     pub landed: bool,
+    /// Up or down in the water.
+    sinks: f32,
 }
 
 impl WalkState {
@@ -3654,6 +3660,7 @@ fn neutralize_blocked_walk_input(
 }
 
 /// Fixed-step walk integration + controller feed (V10, V11, V18).
+#[allow(clippy::too_many_arguments)]
 pub fn walk_movement_system(
     fixed_time: Res<Time<Fixed>>,
     mode: Res<MoveMode>,
@@ -3661,6 +3668,7 @@ pub fn walk_movement_system(
     mut intent: ResMut<WalkIntent>,
     tuning: Res<MovementTuning>,
     context: ReadRapierContext,
+    (swimming, look): (Option<Res<Swimming>>, Option<Res<LookIntent>>),
     mut player: WalkBodyQuery,
 ) {
     if *mode != MoveMode::Walk {
@@ -3680,6 +3688,13 @@ pub fn walk_movement_system(
         return;
     }
     let dt = fixed_time.delta_secs();
+    if let Some((swimming, look)) = swimming.zip(look).filter(|(it, _)| it.is_on()) {
+        let at = body.translation.y;
+        let way = swim::swim(&swimming, &mut state, (&intent, *look), &tuning, at, dt);
+        intent.jump_pressed = false;
+        controller.translation = Some(way);
+        return;
+    }
     // Rapier's grounded flag stands in for retail's kSupport.
     let supported = output.map(|o| o.grounded).unwrap_or(false);
     let rapier = context.single().ok();
@@ -4759,6 +4774,17 @@ pub struct TeleportPlayer {
     pub sampled_ground_y: Option<f32>,
     /// Heading in radians about +Y, as `Quat::from_euler(EulerRot::YXZ, yaw, ..)`.
     pub yaw: f32,
+}
+
+impl TeleportPlayer {
+    /// To a place whose ground nobody has looked at.
+    pub fn to(feet: Vec3, yaw: f32) -> Self {
+        Self {
+            position: feet,
+            sampled_ground_y: None,
+            yaw,
+        }
+    }
 }
 
 /// How far the body's origin (the capsule centre) sits above the feet.
@@ -6779,7 +6805,7 @@ fn tankard_spawn_input(
     context: ReadRapierContext,
     mut commands: Commands,
 ) {
-    if *capture != CursorCapture::Captured || !keyboard.just_pressed(KeyCode::KeyT) {
+    if *capture != CursorCapture::Captured || !keyboard.just_pressed(KeyCode::KeyY) {
         return;
     }
     let (Ok(camera), Ok(context)) = (camera.single(), context.single()) else {
@@ -7103,7 +7129,7 @@ fn toggle_move_mode_effect(
 
 // ---------------------------------------------------------------------------
 // Console commands for the debug keys, under Skyrim's names. Each runs the same
-// effect as its key. The `T` (tankard) and `E` (grab) keys have no console
+// effect as its key. The `Y` (tankard) and `E` (grab) keys have no console
 // command: Skyrim has neither.
 // ---------------------------------------------------------------------------
 
@@ -7764,7 +7790,7 @@ mod gate_tests {
         };
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyT);
+            .press(KeyCode::KeyY);
         let ground_hit = app
             .world_mut()
             .run_system_once(
