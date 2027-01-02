@@ -12,8 +12,8 @@
 use super::{Carries, Fetches, bones, hand, rest, scene};
 use crate::{
     actor_animation::ActorClips,
-    actor_behavior::{ActorsMove, Behaving, OwnArms, let_live},
-    actor_drive::ActorDrive,
+    actor_behavior::{ActorsMove, Behaving, Moves, OwnArms, let_live},
+    actor_drive::{ActorDrive, Steps},
     actors::ActorOutfit,
     fight::{Hands, sneak::Sneaking},
     physics::{
@@ -129,19 +129,19 @@ fn dress(
 /// draws what is drawn and crouches if the player does.
 fn follow(
     (hands, sneaking): (Option<Res<Hands>>, Option<Res<Sneaking>>),
-    mut arms: Query<&mut Behaving, (With<OwnArms>, Without<OwnBody>)>,
-    mut bodies: Query<&mut Behaving, With<OwnBody>>,
+    mut arms: Query<Moves, (With<OwnArms>, Without<OwnBody>)>,
+    mut bodies: Query<Moves, With<OwnBody>>,
 ) {
     let Ok(mut arms) = arms.single_mut() else {
         return;
     };
-    let Some(told) = arms.bypass_change_detection().told() else {
+    let Some(told) = arms.told() else {
         return;
     };
     // Also without a body, or they would pile up.
     let orders = std::mem::take(&mut told.orders);
     for mut body in &mut bodies {
-        if !body.is_added() {
+        if !body.is_new() {
             orders.iter().for_each(|order| body.obey(order));
             continue;
         }
@@ -204,9 +204,9 @@ fn carry(
 fn stand(
     behind: Res<Behind>,
     players: Query<(&Transform, &WalkState), (With<PlayerBody>, Without<OwnBody>)>,
-    mut bodies: Query<(&mut Transform, &mut Visibility, &mut ActorDrive), With<OwnBody>>,
+    mut bodies: Query<(&mut Transform, &mut Visibility, Steps), With<OwnBody>>,
 ) {
-    let (Ok((player, walk)), Ok((mut place, mut seen, mut drive))) =
+    let (Ok((player, walk)), Ok((mut place, mut seen, mut steps))) =
         (players.single(), bodies.single_mut())
     else {
         return;
@@ -222,5 +222,5 @@ fn stand(
     };
     let (yaw, ..) = player.rotation.to_euler(EulerRot::YXZ);
     *place = Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(yaw));
-    drive.speed = walk.speed();
+    steps.walk(walk.speed());
 }

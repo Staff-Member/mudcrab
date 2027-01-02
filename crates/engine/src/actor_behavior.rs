@@ -565,6 +565,21 @@ impl MovesItem<'_, '_> {
         self.behaving.has(word)
     }
 
+    /// What these rules were told, for a body that follows them.
+    pub(crate) fn told(&mut self) -> Option<&mut Told> {
+        self.behaving.bypass_change_detection().told()
+    }
+
+    /// Does what others were told.
+    pub(crate) fn obey(&mut self, order: &Order) {
+        self.behaving.obey(order);
+    }
+
+    /// Whether the rules are new in this frame.
+    pub fn is_new(&self) -> bool {
+        self.behaving.is_added()
+    }
+
     /// The bones that the rules move, each with the one above it.
     pub fn bones_of_rules(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
         self.behaving.bones_of_rules()
