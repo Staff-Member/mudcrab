@@ -31,6 +31,8 @@ pub use skills::{Learned, Learns};
 
 use crate::{
     config::EngineConfig,
+    console::ConsoleState,
+    conversation::Conversation,
     conversation::ConversationStartSet,
     door_crossing::{DoorTarget, no_door_crossing, ray_hits_door},
     objectives::ObjectiveNotice,
@@ -38,6 +40,7 @@ use crate::{
     papyrus_plugin::ScriptDisabled,
     physics::{GROUP_WORLD, PlayerInput, Speeds, behind::Eyes, speeds_by_state},
     saving::AppSavingExt,
+    settings_ui::SettingsMenuState,
     sound::Hear,
     swing_doors::SwingTarget,
     vitals::strength,
@@ -84,6 +87,20 @@ use std::{
     sync::Arc,
 };
 use world_data::tables::WorldTables;
+
+/// What can have the keys instead of the player: a conversation, the lists and a lock.
+pub type KeyTakers<'w> = (
+    Option<Res<'w, Conversation>>,
+    Option<Res<'w, Bag>>,
+    Option<Res<'w, Picks>>,
+);
+
+/// What comes before the lists of things.
+type Above<'w> = (
+    Option<Res<'w, ConsoleState>>,
+    Option<Res<'w, SettingsMenuState>>,
+    Option<Res<'w, Conversation>>,
+);
 
 /// How far the player reaches.
 const REACH: f32 = 180.0;

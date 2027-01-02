@@ -263,11 +263,7 @@ fn menu_keyboard(
     focus_pause: Option<Res<crate::focus_pause::FocusPause>>,
     mut options: Query<&mut CursorOptions, With<PrimaryWindow>>,
     mut focus: ResMut<InputFocus>,
-    others: (
-        Option<Res<crate::conversation::Conversation>>,
-        Option<Res<crate::things::Bag>>,
-        Option<Res<crate::things::Picks>>,
-    ),
+    others: crate::things::KeyTakers,
 ) {
     if menu.closing {
         menu.closing = false;
