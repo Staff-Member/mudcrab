@@ -1162,7 +1162,7 @@ Grass (enabled by default with a valid cache):
   --distant-object-scale <times>       draw distant objects and trees this many times as far out as
                                        the game's settings say (default: 2, maximum: 4); 1 is
                                        Skyrim's own distance
-  --fair-weather-haze <share>          thickness of the haze in fair weather (default: 0.5); 1 is
+  --fair-weather-haze <share>          thickness of the haze in fair weather (default: 0.1); 1 is
                                        Skyrim's own
   --grass                              force authored grass on for this session
   --no-grass                           force grass off for this session (last switch wins)

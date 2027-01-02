@@ -95,7 +95,7 @@ fixed Mudcrab choice; retail picks the weather from the climate and region lists
   and max. One day weight mixes all four (sky.md#fog). The fog formula is a power ramp capped by max
   (verified); how Mudcrab's per-pixel world distance differs from retail's projected distance is
   unverified.
-- **Thinner haze in fair weather (Mudcrab-only).** Under `skyrim`, `--fair-weather-haze` (0.5) scales
+- **Thinner haze in fair weather (Mudcrab-only).** Under `skyrim`, `--fair-weather-haze` (0.1) scales
   the fog density of weather whose fog ends past 50,000 units. Weather that hides the land on purpose
   (fog, rain, snowfall: an end at 25,000 units or less) keeps Skyrim's density, and the scale blends in
   between. 1 is Skyrim's own haze everywhere.

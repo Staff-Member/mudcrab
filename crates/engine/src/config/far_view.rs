@@ -93,7 +93,7 @@ impl Default for FarView {
             sun_shadow_radius: 8,
             real_cities: true,
             distant_object_scale: 2.0,
-            fair_weather_haze: 0.5,
+            fair_weather_haze: 0.1,
         }
     }
 }
@@ -190,7 +190,7 @@ mod tests {
             sun_shadow_radius: 12,
             real_cities: false,
             distant_object_scale: 3.0,
-            fair_weather_haze: 0.1,
+            fair_weather_haze: 0.3,
         };
         let mut all = FarView::default();
         for flag in FAR_VIEW_FLAGS {
