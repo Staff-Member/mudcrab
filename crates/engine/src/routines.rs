@@ -29,7 +29,7 @@ use bevy::prelude::*;
 use color_eyre::eyre::{Result, eyre};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use game_files::detection;
-pub use hunt::Hunts;
+pub use hunt::{Chase, Hunts};
 pub use planner::Stand;
 use planner::{Errand, Planner, Space, Table, put};
 use seats::Use;

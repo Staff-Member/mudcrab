@@ -15,6 +15,7 @@ use inventory_rules::{
     person,
     trade::{Place, Prices, Shop},
 };
+use std::{collections::HashMap, sync::Arc};
 
 /// The place of this among the skills.
 pub(super) const SPEECH: usize = 11;
@@ -131,6 +132,11 @@ pub(super) fn trade(
 }
 
 impl Things {
+    /// The shops by their factions.
+    pub fn shops(&self) -> Arc<HashMap<u32, Shop>> {
+        self.shops.clone()
+    }
+
     /// The shop where somebody works now, and its chest. One in this cell comes before others.
     fn shop_of(&self, base: u32, hour: Option<f32>, cell: Option<u32>) -> Option<(u32, u32)> {
         let shops = person::factions(self, base).iter();
@@ -167,9 +173,7 @@ mod tests {
             .extend(Item::read(b"MISC", fields).map(|item| (SWORD, item)));
         let sells = 0x4000u32.to_le_bytes();
         let fields: [(&[u8], &[u8]); 1] = [(b"DATA", &sells)];
-        things
-            .shops
-            .extend(Shop::read(fields).map(|shop| (SHOP, shop)));
+        Arc::make_mut(&mut things.shops).extend(Shop::read(fields).map(|shop| (SHOP, shop)));
         let mut holders = Holders::default();
         holders.player.add(GOLD, own, None);
         let mut chest = Inventory::default();

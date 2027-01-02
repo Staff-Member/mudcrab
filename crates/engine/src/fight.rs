@@ -13,15 +13,15 @@ pub mod sneak;
 mod watch;
 
 use crate::{
-    actor_behavior::{Behaving, Lives, OwnArms},
-    actor_drive::ActorDrive,
+    actor_behavior::{Behaving, Lives, Moves, OwnArms},
+    actor_drive::Steps,
     actors::Actor,
     door_crossing::DoorCrossing,
     papyrus_host::PLAYER_REFERENCE,
     physics::{PlayerBody, PlayerInput, WalkState},
-    routines::{Hunts, RoutineSet},
+    routines::{Chase, Hunts, RoutineSet},
     streaming::PendingAssetProfile,
-    things::{Holders, Things},
+    things::{Ground, Holders, Things},
     vitals::{PLAYER_BASE, Vital, Vitals},
     world::components::{FormId, StreamingCamera},
 };
@@ -178,7 +178,7 @@ struct Reels(f32);
 const REELS: f32 = 3.0;
 
 /// The rules that move the player's own arms.
-type ArmRules<'w, 's> = Query<'w, 's, &'static mut Behaving, With<OwnArms>>;
+type ArmRules<'w, 's> = Query<'w, 's, Moves, With<OwnArms>>;
 
 type View<'w, 's> = Query<'w, 's, &'static GlobalTransform, With<StreamingCamera>>;
 
@@ -689,7 +689,7 @@ type Sufferers<'w, 's> = Query<
     (
         &'static Actor,
         &'static FormId,
-        Option<&'static mut Behaving>,
+        Option<Moves>,
         Option<&'static mut Fighter>,
         Has<Reels>,
     ),
@@ -842,8 +842,8 @@ type Fighting<'w, 's> = Query<
         &'static Actor,
         &'static FormId,
         &'static mut Fighter,
-        &'static mut Hunts,
-        &'static mut Behaving,
+        Chase,
+        Moves,
         &'static GlobalTransform,
     ),
     Standing,
@@ -870,14 +870,11 @@ fn fight(
             commands.entity(entity).remove::<(Fighter, Hunts)>();
             continue;
         }
-        if hunts.goes != fighter.goes {
-            hunts.goes = fighter.goes;
-            hunts.stays &= fighter.goes.is_none();
-        }
+        hunts.go_to(fighter.goes);
         fighter.since += seconds;
         let guarded = fighter.guards > 0.0;
         fighter.guards -= seconds;
-        if fighter.flees || hunts.goes.is_some() {
+        if fighter.flees || hunts.goes_elsewhere() {
             fighter.guards = 0.0;
         }
         if guarded && fighter.guards <= 0.0 {
@@ -898,25 +895,25 @@ fn fight(
         // Whoever reels does not end the blow, and stands as in peace afterwards. Drawing in the
         // frame of the hit has no effect either.
         if behaving.has("staggerStop") {
-            hunts.stays = false;
+            hunts.stay(false);
             behaving.send("WeapEquip");
             fighter.waits = fighter.waits.max(AFTER_REELING);
         }
-        if hunts.stays && (behaving.has("attackStop") || fighter.since > STRIKES) {
-            hunts.stays = false;
+        if hunts.stays() && (behaving.has("attackStop") || fighter.since > STRIKES) {
+            hunts.stay(false);
             fighter.waits = TURN;
         }
         fighter.waits = (fighter.waits - seconds).max(0.0);
         // Nobody strikes at a place where somebody was.
-        if hunts.goes.is_some() {
+        if hunts.goes_elsewhere() {
             continue;
         }
         let Ok((foe, is_player)) = places.get(fighter.foe) else {
             continue;
         };
         let to = foe.translation() - at.translation();
-        let is_near = reaches(to, at.forward().as_vec3(), hunts.near, USUAL_WIDTH);
-        if fighter.waits > 0.0 || hunts.stays || !is_near {
+        let is_near = reaches(to, at.forward().as_vec3(), hunts.near(), USUAL_WIDTH);
+        if fighter.waits > 0.0 || hunts.stays() || !is_near {
             continue;
         }
         fighter.waits = TURN;
@@ -982,7 +979,7 @@ fn fight(
             vitals.take(&things, who, Vital::Stamina, cost);
         }
         (fighter.attack, fighter.since, fighter.strikes) = (attack, 0.0, false);
-        hunts.stays = true;
+        hunts.stay(true);
     }
 }
 
@@ -990,20 +987,17 @@ fn fight(
 fn fall_down(
     mut commands: Commands,
     time: Res<Time>,
-    mut falling: Query<(Entity, &Actor, &FormId, &mut Falls, Option<&mut ActorDrive>)>,
-    mut things: ResMut<Things>,
+    mut falling: Query<(Entity, &Actor, &FormId, &mut Falls, Option<Steps>)>,
+    mut ground: Ground,
 ) {
-    for (entity, actor, id, mut falls, drive) in &mut falling {
-        if let Some(mut drive) = drive
-            && drive.speed != 0.0
-        {
-            drive.speed = 0.0;
+    for (entity, actor, id, mut falls, steps) in &mut falling {
+        if let Some(mut steps) = steps {
+            steps.halt();
         }
         falls.0 -= time.delta_secs();
         if falls.0 <= 0.0 {
             let who = (id.0, actor.base_form_id);
-            let things = things.bypass_change_detection();
-            things.lay_down(&mut commands, entity, who);
+            ground.lay_down(&mut commands, entity, who);
             commands
                 .entity(entity)
                 .remove::<(Falls, Lives)>()
@@ -1017,7 +1011,7 @@ type Fresh = (Added<Behaving>, With<Lives>, Without<Falls>);
 /// Somebody who was killed before lies dead again when their cell comes back.
 fn lie(
     mut commands: Commands,
-    mut fresh: Query<(Entity, &FormId, &mut Behaving), Fresh>,
+    mut fresh: Query<(Entity, &FormId, Moves), Fresh>,
     vitals: Res<Vitals>,
 ) {
     for (entity, id, mut behaving) in &mut fresh {

@@ -9,7 +9,7 @@ use crate::{
     saving::AppSavingExt,
     things::{LevelGained, Things},
 };
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use combat_rules::{
     actor::{self, SKILLS, Three},
     pool::Pool,
@@ -60,6 +60,28 @@ struct Lasting {
 /// By the references of those who are not whole. The player is always among them.
 #[derive(Resource, Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Vitals(HashMap<u32, Body>);
+
+/// The door for what is eaten and drunk to the strength of the player.
+#[derive(SystemParam)]
+pub struct Nourishes<'w> {
+    vitals: Option<ResMut<'w, Vitals>>,
+}
+
+impl Nourishes<'_> {
+    /// Answers whether there is a strength that can change.
+    pub fn is_ready(&self) -> bool {
+        self.vitals.is_some()
+    }
+
+    pub fn nourish(&mut self, things: &Things, changes: &[Change]) {
+        let player = (PLAYER_REFERENCE, PLAYER_BASE);
+        if let Some(vitals) = &mut self.vitals {
+            for change in changes {
+                vitals.change(things, player, change);
+            }
+        }
+    }
+}
 
 impl Vitals {
     /// What somebody has at most and has left. `None` for who has not been hurt yet.

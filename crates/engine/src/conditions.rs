@@ -45,6 +45,7 @@ use condition_rules::{
     GameState, ItemCount, LifeState, Operator, Parameter, RunOn, RuntimeQuery, Scope, Sex,
     UnknownReason, Verdict, WeatherKind, evaluate, evaluate_until_failed,
 };
+use inventory_rules::trade::{Place, Shop};
 use shared::coordinates::runtime_to_creation_vector;
 use shared::initial_enable::{EnableDecisionInput, EnableStateResolver, InitialEnableInputs};
 use world_data::records::{Condition, ConditionParameter, Details, List, Placed, Records, Table};
@@ -679,6 +680,35 @@ impl<'a> EngineFacts<'a> {
         };
         let [x, y, z] = placed.position;
         Some((space?, [x?, y?, z?]))
+    }
+
+    /// Whether somebody is where the shop of one of their factions is, while it is open (Creation
+    /// Kit wiki, Faction, Vendor Tab).
+    fn keeps_open_shop(&self, reference: FormId) -> bool {
+        let keeps = || {
+            let shops = &self.providers?.shops;
+            let hour = self.hour()?;
+            let actor = self.actor_part(self.authored_base(reference)?, USE_FACTIONS)?;
+            let is_there = |shop: &Shop| match shop.place? {
+                Place::Everywhere => Some(true),
+                Place::Cell(cell) => Some(self.cell(reference)?.0 == cell),
+                Place::Near(marker) => {
+                    let away = self.offset(reference, FormId(marker))?;
+                    Some(Vec3::from(away).length() <= f32::from(shop.radius))
+                }
+            };
+            Some(actor.all(b"SNAM").any(|entry| {
+                // The faction, its rank and three unused bytes.
+                let Some([a, b, c, d, rank, ..]) = entry.first_chunk::<8>() else {
+                    return false;
+                };
+                let shop = shops.get(&u32::from_le_bytes([*a, *b, *c, *d]));
+                shop.filter(|shop| rank.cast_signed() >= 0 && shop.is_open(hour))
+                    .and_then(is_there)
+                    .is_some_and(|is_there| is_there)
+            }))
+        };
+        keeps().is_some_and(|keeps| keeps)
     }
 
     /// From one reference to another in the same space.
@@ -3135,6 +3165,9 @@ impl GameState for EngineFacts<'_> {
             return Some(f32::from(u8::from(flag)));
         }
         if activity == Activity::OffersServices {
+            if self.keeps_open_shop(reference) {
+                return Some(1.0);
+            }
             let serves = self.providers?.duties.serves(reference.0)?;
             return Some(f32::from(u8::from(serves)));
         }

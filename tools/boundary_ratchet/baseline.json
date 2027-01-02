@@ -296,14 +296,6 @@
     "doors|world|non_pub_reach|world::environment::interior::InteriorEnvironmentPlugin": 1,
     "doors|world|non_pub_reach|world::environment::interior::SceneEnvironment": 1,
     "doors|world|non_pub_reach|world::environment::interior::WorldSun": 1,
-    "fighting|actors|foreign_write|ActorDrive": 1,
-    "fighting|actors|foreign_write|Behaving": 5,
-    "fighting|actors|foreign_write|Hunts": 1,
-    "fighting|actors|non_pub_reach|actor_head::AttachmentLoad": 2,
-    "fighting|actors|non_pub_reach|actor_head::RehostedSkins": 1,
-    "fighting|actors|non_pub_reach|actor_head::attachment_load": 2,
-    "fighting|actors|non_pub_reach|actor_head::rehost_scene_skins": 1,
-    "fighting|things|foreign_write|Things": 1,
     "grass|config|foreign_field_reach|EngineConfig.grass": 1,
     "grass|config|foreign_field_reach|EngineConfig.grass_cache_mib": 2,
     "grass|config|foreign_field_reach|EngineConfig.grass_density_multiplier": 1,
@@ -892,7 +884,6 @@
     "streaming|world|non_pub_reach|world::actor_scale::effective_base_record_type": 1,
     "streaming|world|non_pub_reach|world::actor_scale::guarded_placed_scale": 1,
     "streaming|world|non_pub_reach|world::actor_scale::reference_form_type": 1,
-    "things|fighting|foreign_write|Vitals": 1,
     "world|actors|foreign_field_reach|Actor.race_id": 1,
     "world|actors|foreign_field_reach|Actor.sex": 1,
     "world|actors|foreign_field_reach|ActorSpawnDiagnostic.base_form_id": 2,
@@ -921,5 +912,5 @@
     "world|streaming|non_pub_reach|converted_model_path": 1,
     "world|streaming|non_pub_reach|streaming::lod::verify_payload_hash": 2
   },
-  "revision": 22
+  "revision": 23
 }

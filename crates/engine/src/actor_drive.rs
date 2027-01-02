@@ -21,6 +21,7 @@ use bevy::{
         AnimationPlayer,
         prelude::{AnimationNodeIndex, AnimationTransitions},
     },
+    ecs::query::QueryData,
     prelude::*,
 };
 use std::{collections::HashSet, time::Duration};
@@ -77,6 +78,21 @@ impl Default for MovementTuning {
 pub struct ActorDrive {
     /// Creation units per second along the actor's facing; zero holds the actor still.
     pub speed: f32,
+}
+
+/// The door for other systems that only have to stop an actor.
+#[derive(QueryData)]
+#[query_data(mutable)]
+pub struct Steps {
+    drive: &'static mut ActorDrive,
+}
+
+impl StepsItem<'_, '_> {
+    pub fn halt(&mut self) {
+        if self.drive.speed != 0.0 {
+            self.drive.speed = 0.0;
+        }
+    }
 }
 
 impl ActorDrive {

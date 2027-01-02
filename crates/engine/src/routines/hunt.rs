@@ -11,7 +11,7 @@ use crate::{
     streaming::{ActiveSpace, PendingAssetProfile, RenderOrigin},
     world::components::FormId,
 };
-use bevy::prelude::*;
+use bevy::{ecs::query::QueryData, prelude::*};
 
 /// Whoever is hunted may move this far before a new way is looked for.
 const MOVED: f32 = 96.0;
@@ -35,6 +35,42 @@ pub struct Hunts {
     waits: f32,
     /// Where they were to go before. An answer about the way there comes too late.
     before: Option<Stand>,
+}
+
+/// The door for a fight to the hunt of somebody.
+#[derive(QueryData)]
+#[query_data(mutable)]
+pub struct Chase {
+    hunts: &'static mut Hunts,
+}
+
+impl ChaseItem<'_, '_> {
+    /// Close enough, in units.
+    pub fn near(&self) -> f32 {
+        self.hunts.near
+    }
+
+    pub fn stays(&self) -> bool {
+        self.hunts.stays
+    }
+
+    /// Stands still for a while, as in a blow, or goes on.
+    pub fn stay(&mut self, stays: bool) {
+        self.hunts.stays = stays;
+    }
+
+    /// Whether they go to a place instead of to the other one.
+    pub fn goes_elsewhere(&self) -> bool {
+        self.hunts.goes.is_some()
+    }
+
+    /// Goes to this place instead of to the other one, in the coordinates of the game.
+    pub fn go_to(&mut self, place: Option<[f32; 3]>) {
+        if self.hunts.goes != place {
+            self.hunts.goes = place;
+            self.hunts.stays &= place.is_none();
+        }
+    }
 }
 
 impl Hunts {

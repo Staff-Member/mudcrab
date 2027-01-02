@@ -28,6 +28,7 @@ use animation_rules::{
 };
 use bevy::{
     animation::prelude::{AnimationGraphHandle, AnimationTransitions},
+    ecs::query::QueryData,
     prelude::*,
     tasks::AsyncComputeTaskPool,
 };
@@ -520,6 +521,41 @@ fn animate_actors(time: Res<Time>, mut actors: Query<(Option<&ActorDrive>, &mut 
         let speed = drive.and_then(ActorDrive::animation_speed);
         behaving.step(speed.unwrap_or(0.0), seconds);
     });
+}
+
+/// The door for other systems to the rules of an actor. They can send events and set values, and
+/// change nothing else.
+#[derive(QueryData)]
+#[query_data(mutable)]
+pub struct Moves {
+    behaving: &'static mut Behaving,
+}
+
+impl MovesItem<'_, '_> {
+    /// Sends an event of the game's data. Rules that do not know it do nothing.
+    pub fn send(&mut self, event: &str) {
+        self.behaving.send(event);
+    }
+
+    /// Sets a value of the game's data. Rules that do not have it do nothing.
+    pub fn set(&mut self, variable: &str, value: f32) {
+        self.behaving.set(variable, value);
+    }
+
+    /// Whether the rules or a clip said this in this frame.
+    pub fn has(&self, word: &str) -> bool {
+        self.behaving.has(word)
+    }
+
+    /// The bones that the rules move, each with the one above it.
+    pub fn bones_of_rules(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.behaving.bones_of_rules()
+    }
+
+    /// Binds the rules to the bones of a body.
+    pub fn take_bones(&mut self, known: &HashMap<String, Entity>) {
+        self.behaving.take_bones(known);
+    }
 }
 
 impl Behaving {
