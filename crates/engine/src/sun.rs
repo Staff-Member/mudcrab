@@ -531,6 +531,13 @@ pub fn sun_path_problem(
     })
 }
 
+/// Lets a part of an hour pass, which nobody notices as rest.
+pub fn pass_time(world: &mut World, hours: f64) {
+    if let Some(mut clock) = world.get_resource_mut::<GameClock>() {
+        clock.pass(hours);
+    }
+}
+
 /// Lets the hours pass that the player waits.
 pub fn pass_hours(mut hours: MessageReader<HourPasses>, mut clock: ResMut<GameClock>) {
     for HourPasses in hours.read() {

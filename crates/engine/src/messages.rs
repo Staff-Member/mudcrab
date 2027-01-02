@@ -6,6 +6,7 @@ use crate::{
     physics::PlayerInput,
     settings_ui::SettingsMenuState,
     things::{Bag, Things},
+    world_map::WorldMap,
 };
 use bevy::{input::InputSystems, prelude::*};
 use std::collections::VecDeque;
@@ -66,6 +67,11 @@ pub struct Windows {
 }
 
 impl Windows {
+    /// Whether a window waits for an answer.
+    pub fn are_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
     fn mark(&mut self, change: isize) {
         let last = self.open.front().map_or(0, |it| it.buttons.len());
         let last = last.saturating_sub(1);
@@ -86,6 +92,10 @@ impl Windows {
 
 pub struct MessagesPlugin;
 
+/// When a window takes its keys. Whatever it lies over comes before.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MessageKeys;
+
 impl Plugin for MessagesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Windows>()
@@ -93,7 +103,8 @@ impl Plugin for MessagesPlugin {
             .add_message::<Answer>()
             .add_systems(
                 PreUpdate,
-                keys.after(InputSystems)
+                keys.in_set(MessageKeys)
+                    .after(InputSystems)
                     .before(crate::conversation::ConversationInputSet),
             )
             .add_systems(
@@ -109,6 +120,7 @@ type OtherWindows<'w> = (
     Option<Res<'w, SettingsMenuState>>,
     Option<Res<'w, Conversation>>,
     Option<Res<'w, Bag>>,
+    Option<Res<'w, WorldMap>>,
 );
 
 fn keys(
@@ -117,9 +129,11 @@ fn keys(
     mut wanted: MessageReader<Question>,
     mut windows: ResMut<Windows>,
     mut input: PlayerInput,
-    (menu, talks, bag): OtherWindows,
+    (menu, talks, bag, map): OtherWindows,
     mut answers: MessageWriter<Answer>,
 ) {
+    // The map has the input already, and keeps it after the answer.
+    let over_map = map.is_some_and(|map| map.is_open());
     if !wanted.is_empty() {
         windows.open.extend(wanted.read().cloned());
     }
@@ -134,7 +148,7 @@ fn keys(
         // Other windows come first.
         if talks.is_some_and(|talks| talks.blocks_gameplay())
             || bag.is_some_and(|bag| bag.has_keys())
-            || !input.moves_player()
+            || !(over_map || input.moves_player())
         {
             return;
         }
@@ -152,7 +166,7 @@ fn keys(
         windows.marked = 0;
         if windows.open.is_empty() {
             windows.has_input = false;
-            windows.closing = true;
+            windows.closing = !over_map;
         }
         return;
     }
@@ -182,7 +196,7 @@ fn keys(
         answers.write_batch(windows.choose());
         if windows.open.is_empty() {
             windows.has_input = false;
-            windows.closing = true;
+            windows.closing = !over_map;
         }
         keys.clear_just_pressed(KeyCode::KeyE);
     } else if pressed(&[

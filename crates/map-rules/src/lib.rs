@@ -1,5 +1,8 @@
 //! The places on the world map: when the player finds one, and when it can be travelled to.
 
+mod chart;
+
+pub use chart::{Chart, journey, picture, uses_parents_map};
 use std::collections::BTreeMap;
 
 const VISIBLE: u8 = 0x1;

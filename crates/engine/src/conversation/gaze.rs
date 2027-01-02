@@ -3,7 +3,7 @@
 use super::Conversation;
 use crate::{
     actor_head::HEAD_BONE,
-    physics::{LookIntent, PlayerBody},
+    physics::View,
     world::components::StreamingCamera,
 };
 use bevy::prelude::*;
@@ -32,9 +32,8 @@ fn turned(from: (f32, f32), to: (f32, f32), seconds: f32) -> (f32, f32) {
 pub(super) fn follow(
     time: Res<Time>,
     conversation: Res<Conversation>,
-    look: Option<ResMut<LookIntent>>,
+    mut view: View,
     cameras: Query<&GlobalTransform, With<StreamingCamera>>,
-    mut bodies: Query<&mut Transform, With<PlayerBody>>,
     places: Query<&GlobalTransform>,
     (children, names): (Query<&Children>, Query<&Name>),
     mut known: Local<Option<(Entity, Entity)>>,
@@ -43,7 +42,7 @@ pub(super) fn follow(
         *known = None;
         return;
     };
-    let (Some(mut look), Ok(camera)) = (look, cameras.single()) else {
+    let (Some(now), Ok(camera)) = (view.angles(), cameras.single()) else {
         return;
     };
     // The bones can be made anew while somebody speaks.
@@ -56,6 +55,7 @@ pub(super) fn follow(
         });
         *known = head.map(|head| (speaker, head));
     }
+    // silent-ok: without a head the feet say where the face is.
     let head = known.and_then(|(_, head)| places.get(head).ok());
     let face = match (head, places.get(speaker)) {
         (Some(head), _) => head.translation(),
@@ -65,11 +65,7 @@ pub(super) fn follow(
     let Some(aim) = angles(face - camera.translation()) else {
         return;
     };
-    (look.yaw, look.pitch) = turned((look.yaw, look.pitch), aim, time.delta_secs());
-    // The keys turn the body, and they are not the player's while somebody speaks.
-    for mut body in &mut bodies {
-        body.rotation = Quat::from_rotation_y(look.yaw);
-    }
+    view.turn_to(turned(now, aim, time.delta_secs()));
 }
 
 #[cfg(test)]

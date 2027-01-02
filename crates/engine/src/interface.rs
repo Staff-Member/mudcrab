@@ -9,7 +9,7 @@ use std::sync::Arc;
 use ui::{InterfacePlugin, Layer, Library, Rows, Screen, ShowsInterface, movie::raster::view};
 
 /// The movies that the engine opens so far. What they need themselves comes with them.
-const MOVIES: [&str; 13] = [
+const MOVIES: [&str; 14] = [
     HUD,
     CONVERSATION,
     INVENTORY,
@@ -19,6 +19,7 @@ const MOVIES: [&str; 13] = [
     LEVEL_UP,
     SKILLS_MENU,
     JOURNAL,
+    MAP,
     WAIT,
     MESSAGE,
     LOADING,
@@ -33,6 +34,7 @@ pub const MAGIC: &str = "magicmenu.swf";
 pub const LEVEL_UP: &str = "levelupmenu.swf";
 pub const SKILLS_MENU: &str = "statsmenu.swf";
 pub const JOURNAL: &str = "quest_journal.swf";
+pub const MAP: &str = "map.swf";
 pub const WAIT: &str = "sleepwaitmenu.swf";
 pub const MESSAGE: &str = "messagebox.swf";
 pub const LOADING: &str = "loadingmenu.swf";
@@ -78,12 +80,18 @@ impl Pointer<'_, '_> {
         if !self.clicks() {
             return None;
         }
+        let at = self.place(movie)?;
+        find(self.screen.as_deref()?.layer(movie)?, at)
+    }
+
+    /// Where the mouse is on the stage of a movie. `None` outside the window.
+    pub fn place(&self, movie: &str) -> Option<[f32; 2]> {
         let layer = self.screen.as_deref()?.layer(movie)?;
         let window = self.windows.iter().next()?;
         let cursor = window.physical_cursor_position()?;
         let size = window.physical_size().to_array().map(|side| side as usize);
         let stage = view(layer.player().movie().stage, size).back()?;
-        find(layer, stage.apply(cursor.to_array()))
+        Some(stage.apply(cursor.to_array()))
     }
 }
 

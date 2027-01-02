@@ -185,6 +185,45 @@ const WORDS: &[(&str, &str)] = &[
     ),
     ("sOk", "OK"),
     ("sDiscoveredText", "discovered"),
+    ("sYes", "Yes"),
+    ("sNo", "No"),
+    ("sFastTravelConfirm", "Fast travel to %s?"),
+    (
+        "sNoFastTravelUndiscovered",
+        "You have not discovered this location yet.",
+    ),
+    (
+        "sNoFastTravelHostileActorsNear",
+        "You cannot fast travel when enemies are nearby.",
+    ),
+    (
+        "sNoFastTravelAlarm",
+        "You cannot fast travel while guards are pursuing you.",
+    ),
+    (
+        "sNoFastTravelOverencumbered",
+        "You cannot fast travel while overencumbered.",
+    ),
+    (
+        "sFastTravelNoTravelHealthDamage",
+        "You can't fast travel while taking health damage.",
+    ),
+    (
+        "sNoFastTravelScriptBlock",
+        "Fast travel is currently unavailable from this location.",
+    ),
+    (
+        "sNoFastTravelInAir",
+        "You cannot fast travel while jumping or falling.",
+    ),
+    (
+        "sNoFastTravelDefault",
+        "You cannot fast travel at this time.",
+    ),
+    (
+        "sNoFastTravelCell",
+        "You cannot fast travel from this location.",
+    ),
     ("sCancel", "Cancel"),
     (
         "sLackRequiredToCreate",

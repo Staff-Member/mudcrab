@@ -155,6 +155,7 @@ mod water_depth;
 pub mod weather;
 pub mod weather_sky;
 pub mod world;
+pub mod world_map;
 
 pub use app::run;
 

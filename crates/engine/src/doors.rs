@@ -56,6 +56,22 @@ pub struct DoorDestination {
 }
 
 impl DoorDestination {
+    /// A place in the open of a world, with no door at it.
+    pub fn outside(worldspace: u32, position: [f32; 3], rotation: [f32; 3]) -> Self {
+        Self {
+            destination_ref_id: 0,
+            interior_cell_id: None,
+            worldspace_id: Some(worldspace),
+            arrival_position: position,
+            arrival_rotation: rotation,
+        }
+    }
+
+    /// Where somebody stands who has gone through.
+    pub fn place(&self) -> [f32; 3] {
+        self.arrival_position
+    }
+
     /// What the record of a load door says. Exactly one of `cell` and `world` is known.
     pub fn of_record(
         door: u32,

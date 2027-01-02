@@ -47,7 +47,7 @@ enum Blocker {
 
 /// The state of the black screen at the start.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
-pub(crate) enum StartupCover {
+pub enum StartupCover {
     /// Black, waiting for the nearest cells.
     Holding {
         waited: f32,
@@ -136,7 +136,7 @@ impl StartupCover {
 }
 
 /// Run condition: the player cannot move while the start is black.
-pub(crate) fn startup_uncovered(cover: Option<Res<StartupCover>>) -> bool {
+pub fn startup_uncovered(cover: Option<Res<StartupCover>>) -> bool {
     cover.is_none_or(|cover| !cover.is_black())
 }
 

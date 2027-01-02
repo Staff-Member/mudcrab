@@ -143,6 +143,15 @@ impl Vitals {
         body.pools[at].pay(cost, body.heals[at], waits);
     }
 
+    /// Whether something that goes on takes health from the player.
+    pub fn player_is_hurt(&self) -> bool {
+        let lasting = self.0.get(&PLAYER_REFERENCE).map(|body| &body.lasting);
+        lasting.is_some_and(|lasting| {
+            let mut lasting = lasting.iter();
+            lasting.any(|it| it.pool == Vital::Health as usize && it.per_second < 0.0)
+        })
+    }
+
     pub fn player_is_dead(&self) -> bool {
         let health = self.of(PLAYER_REFERENCE, Vital::Health);
         health.is_some_and(Pool::is_empty)

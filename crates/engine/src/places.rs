@@ -3,12 +3,13 @@
 //! STAND-IN(#1321): the words come in the corner and not as the large title of the game, without a
 //! sound and without experience. What else switches a marker on or off together with it is not asked.
 
+mod journey;
+
 use crate::{
     config::EngineConfig,
     console::{AppConsoleExt, ConsoleCommand},
     coordinates::skyrim_place,
-    door_crossing::travel_through,
-    doors::{DoorDestination, LoadDoor},
+    doors::DoorDestination,
     objectives::ObjectiveNotice,
     papyrus_plugin::switched,
     physics::PlayerBody,
@@ -16,17 +17,19 @@ use crate::{
     startup_cover::startup_uncovered,
     streaming::{ActiveSpace, RenderOrigin},
     things::{Things, decode},
+    world_map::land::Piece,
 };
 use bevy::{prelude::*, time::common_conditions::on_timer};
 use color_eyre::Result;
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
-use map_rules::{Atlas, Comes, Known, Marker, Place};
+pub use journey::{refused, travel};
+use map_rules::{Atlas, Chart, Comes, Known, Marker, Place, uses_parents_map};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     time::Duration,
 };
-use world_data::tables::Table;
+use world_data::tables::{Table, WorldTables};
 
 /// How often the player is looked for among the places.
 const LOOK: Duration = Duration::from_millis(250);
@@ -45,9 +48,29 @@ pub struct Sight {
     starts_off: bool,
 }
 
+/// The flag of a world that nobody can travel away from.
+const NO_TRAVEL: u32 = 0x2;
+/// The flag of a house that the player can travel away from.
+const LETS_TRAVEL: u32 = 0x4;
+
+/// A world that has a map of its own.
+#[derive(Debug)]
+pub struct Charted {
+    pub chart: Chart,
+    pub land: Vec<Piece>,
+}
+
 /// All places with a marker, by the worldspace that they are in. Cities with walls have their own.
 #[derive(Resource, Default)]
-pub struct Places(HashMap<u32, Vec<Sight>>);
+pub struct Places {
+    sights: HashMap<u32, Vec<Sight>>,
+    charts: HashMap<u32, Charted>,
+    /// The world whose map is shown in a world, where it is another one.
+    shown_in: HashMap<u32, u32>,
+    /// The worlds that nobody can travel away from, and the houses where it is possible.
+    closed: HashSet<u32>,
+    open_houses: HashSet<u32>,
+}
 
 impl Places {
     /// Only what has a marker is decoded, so this takes a moment and no more.
@@ -85,7 +108,7 @@ impl Places {
             };
             let name = String::from_utf8_lossy(&marker.name);
             let flags = placed.get::<Option<u32>>("header_flags")?;
-            places.0.entry(world).or_default().push(Sight {
+            places.sights.entry(world).or_default().push(Sight {
                 place: Place {
                     id,
                     at: [
@@ -105,12 +128,84 @@ impl Places {
                 starts_off: flags.is_some_and(|flags| flags & STARTS_OFF != 0),
             });
         }
+        places.read_worlds(&tables)?;
         Ok(places)
     }
 
     /// The places of a worldspace.
     pub fn of(&self, world: u32) -> &[Sight] {
-        self.0.get(&world).map_or(&[], Vec::as_slice)
+        self.sights.get(&world).map_or(&[], Vec::as_slice)
+    }
+
+    fn sight(&self, place: u32) -> Option<&Sight> {
+        let mut sights = self.sights.values().flatten();
+        sights.find(|sight| sight.place.id == place)
+    }
+
+    fn read_worlds(&mut self, tables: &WorldTables) -> Result<()> {
+        let records = tables.table("records")?;
+        for row in tables.table("worldspaces")?.rows() {
+            let id = row.get::<u32>("id")?;
+            if row.get::<u32>("flags")? & NO_TRAVEL != 0 {
+                self.closed.insert(id);
+            }
+            let Some(record) = records.first("form_id", id)? else {
+                continue;
+            };
+            let record = decode(record.get::<&[u8]>("data")?)?;
+            let field = |tag: &[u8; 4]| {
+                let mut fields = record.subrecords.iter();
+                let field = fields.find(|field| field.tag == *tag);
+                field.map(|field| field.data.as_slice())
+            };
+            let parent = row.get::<Option<u32>>("parent_world")?;
+            if let (Some(parent), true) = (parent, field(b"PNAM").is_some_and(uses_parents_map)) {
+                self.shown_in.insert(id, parent);
+            } else if let Some(chart) = field(b"MNAM").and_then(Chart::read) {
+                let land = Piece::read(tables, id, &chart)?;
+                self.charts.insert(id, Charted { chart, land });
+            }
+        }
+        for row in tables.table("cells")?.rows() {
+            let is_house = row.get::<Option<u32>>("worldspace_id")?.is_none();
+            let flags = row.get::<Option<u32>>("flags")?;
+            if is_house && flags.is_some_and(|flags| flags & LETS_TRAVEL != 0) {
+                self.open_houses.insert(row.get("id")?);
+            }
+        }
+        Ok(())
+    }
+
+    /// The world whose map is shown in this one.
+    pub fn root(&self, world: u32) -> u32 {
+        let mut root = world;
+        // A ring of worlds would never end.
+        for _ in 0..8 {
+            match self.shown_in.get(&root) {
+                Some(parent) => root = *parent,
+                None => break,
+            }
+        }
+        root
+    }
+
+    pub fn charted(&self, root: u32) -> Option<&Charted> {
+        self.charts.get(&root)
+    }
+
+    /// The worlds with places on the map of this one.
+    fn worlds_on(&self, root: u32) -> Vec<u32> {
+        let worlds = self.sights.keys().copied();
+        worlds.filter(|world| self.root(*world) == root).collect()
+    }
+
+    fn forbids_travel(&self, space: &ActiveSpace) -> bool {
+        match space.interior_cell() {
+            Some(cell) => !self.open_houses.contains(&cell),
+            None => space
+                .worldspace_id
+                .is_some_and(|world| self.closed.contains(&world)),
+        }
     }
 }
 
@@ -126,29 +221,9 @@ fn arrival(references: &Table, id: u32) -> Result<Option<DoorDestination>> {
         let [x, y, z] = names;
         Ok([placed.get(x)?, placed.get(y)?, placed.get(z)?])
     };
-    Ok(Some(DoorDestination {
-        destination_ref_id: 0,
-        interior_cell_id: None,
-        worldspace_id: Some(world),
-        arrival_position: three(["pos_x", "pos_y", "pos_z"])?,
-        arrival_rotation: three(["rot_x", "rot_y", "rot_z"])?,
-    }))
-}
-
-/// Brings the player to a place with the fade and the loading of a door.
-///
-/// STAND-IN(#1321): no time passes on the way, and nothing forbids the journey yet.
-pub fn travel(world: &mut World, place: u32) -> Result<String, String> {
-    let places = world.get_resource::<Places>();
-    let places = places.ok_or("the places are not read yet")?;
-    let mut sights = places.0.values().flatten();
-    let sight = sights.find(|sight| sight.place.id == place);
-    let sight = sight.ok_or_else(|| format!("{place:08X} is no place of the map"))?;
-    let name = sight.name.clone();
-    let arrival = sight.arrival.clone();
-    let arrival = arrival.ok_or_else(|| format!("nobody can travel to {name}"))?;
-    travel_through(world, LoadDoor::unplaced(arrival, &name))?;
-    Ok(format!("travelling to {name}"))
+    let position = three(["pos_x", "pos_y", "pos_z"])?;
+    let rotation = three(["rot_x", "rot_y", "rot_z"])?;
+    Ok(Some(DoorDestination::outside(world, position, rotation)))
 }
 
 fn travel_command(world: &mut World, args: &[&str]) -> Result<String, String> {
@@ -175,6 +250,63 @@ pub struct Near(pub Vec<Mark>);
 #[derive(Resource, Default)]
 pub struct Found(pub Atlas);
 
+/// The world and the place where the player was outside for the last time.
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct Outside(pub Option<(u32, [f32; 3])>);
+
+/// A place that the player sees on the map.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    pub id: u32,
+    pub at: [f32; 3],
+    pub name: String,
+    pub kind: u8,
+    pub can_travel: bool,
+}
+
+/// What the player sees on the map of a world.
+pub fn shown(world: &World, root: u32) -> Vec<Shown> {
+    let places = world.resource::<Places>();
+    let found = &world.resource::<Found>().0;
+    let mut shown = Vec::new();
+    for worldspace in places.worlds_on(root) {
+        let sights = places.of(worldspace).iter();
+        let sights: HashMap<u32, &Sight> = sights.map(|it| (it.place.id, it)).collect();
+        shown.extend(here(world, worldspace).iter().filter_map(|place| {
+            let (known, sight) = (found.known(place), sights.get(&place.id)?);
+            (known.is_visible || known.can_travel).then(|| Shown {
+                id: place.id,
+                at: place.at,
+                name: sight.name.clone(),
+                kind: sight.kind,
+                can_travel: known.can_travel,
+            })
+        }));
+    }
+    // Each time in the same order, so that the same ones lie above others.
+    shown.sort_by_key(|place| place.id);
+    shown
+}
+
+/// Shows all places on the map, as `tmm` does in the game.
+fn show_all(world: &mut World, args: &[&str]) -> Result<String, String> {
+    let known = match args {
+        ["0"] => Known::default(),
+        ["1"] => Known {
+            is_visible: true,
+            can_travel: true,
+        },
+        _ => return Err("usage: tmm <0|1>".into()),
+    };
+    let places = world.get_resource::<Places>();
+    let places = places.ok_or("the places are not read yet")?;
+    let ids = places.sights.values().flatten().map(|sight| sight.place.id);
+    let changed: BTreeMap<u32, Known> = ids.map(|id| (id, known)).collect();
+    let count = changed.len();
+    world.resource_mut::<Found>().0 = Atlas::with(changed);
+    Ok(format!("{count} places changed"))
+}
+
 #[derive(Resource)]
 struct Reading(Receiver<Result<Places>>);
 
@@ -198,8 +330,23 @@ impl Plugin for PlacesPlugin {
         app.insert_resource(Reading(reading))
             .init_resource::<Found>()
             .init_resource::<Near>()
+            .init_resource::<Outside>()
             .add_message::<ObjectiveNotice>()
+            .add_message::<crate::sun::HourPasses>()
             .add_saved("places", saved, put)
+            .add_saved(
+                "outside",
+                |world| world.resource::<Outside>().0,
+                |world, outside: Option<(u32, [f32; 3])>| {
+                    world.insert_resource(Outside(outside));
+                },
+            )
+            .add_console_command(ConsoleCommand::new(
+                "tmm",
+                "tmm <0|1>",
+                "forget all places of the map, or know them all",
+                show_all,
+            ))
             .add_console_command(ConsoleCommand::new(
                 "Travel",
                 "Travel <map marker ID in hexadecimal>",
@@ -245,7 +392,7 @@ fn put(world: &mut World, saved: Saved) {
 fn receive(mut commands: Commands, reading: Res<Reading>) {
     match reading.0.try_recv() {
         Ok(Ok(places)) => {
-            let count: usize = places.0.values().map(Vec::len).sum();
+            let count: usize = places.sights.values().map(Vec::len).sum();
             info!("{count} places have a marker");
             commands.insert_resource(places);
         }
@@ -314,6 +461,7 @@ fn look(world: &mut World) {
     let origin = origin.map_or(IVec2::ZERO, |origin| origin.0);
     let player = skyrim_place(player, origin, None).map(|along| along as f32);
     let worldspace = space.exterior_worldspace(world.resource::<EngineConfig>().worldspace_id);
+    world.resource_mut::<Outside>().0 = Some((worldspace, player));
     let places = here(world, worldspace);
     let comes = world.resource_mut::<Found>().0.look(player, &places);
     let near = near(world, worldspace, player, &places);
@@ -360,7 +508,7 @@ mod tests {
             [0, 1]
         );
         // Who travels arrives beside the marker and not on it.
-        let sights = places.0.values().flatten();
+        let sights = places.sights.values().flatten();
         let arrivals = sights.filter(|sight| sight.arrival.is_some()).count();
         assert!(arrivals > 380, "{arrivals}");
         let mut sights = places.of(0x1_A26F).iter();
@@ -368,5 +516,28 @@ mod tests {
         let arrival = city.arrival.as_ref().unwrap();
         assert_eq!(arrival.worldspace_id, Some(0x1_A26F));
         assert!((arrival.arrival_position[0] - 19_573.0).abs() < 1.0);
+        // The cities are on the map of Skyrim, and Solstheim has its own.
+        assert_eq!([places.root(0x1_A26F), places.root(0x3C)], [0x3C; 2]);
+        let skyrim = places.charted(0x3C).unwrap();
+        assert_eq!(skyrim.chart.heights, [50_000.0, 80_000.0]);
+        assert!(places.charted(0x400_0800).is_some());
+        for (root, charted) in &places.charts {
+            println!(
+                "map of {root:08X}: {:?}, {} pieces",
+                charted.chart,
+                charted.land.len()
+            );
+        }
+        println!("on another map: {:X?}", places.shown_in);
+        println!(
+            "closed: {:X?}, open houses: {}",
+            places.closed,
+            places.open_houses.len()
+        );
+        for sight in places.sights.values().flatten() {
+            let picture = map_rules::picture(sight.kind);
+            assert!(sight.kind == 0 || picture.is_some(), "{sight:?}");
+        }
+        assert_eq!(map_rules::picture(city.kind), Some("WhiterunCapitolMarker"));
     }
 }
