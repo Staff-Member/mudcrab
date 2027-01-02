@@ -13,8 +13,10 @@ use crate::{
     objectives::ObjectiveNotice,
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     physics::PlayerInput,
+    retail_lighting::LightUnits,
     settings_ui::SettingsMenuState,
     sound::Hear,
+    visual_profile::VisualProfile,
     vitals::PLAYER_BASE,
     world::components::StreamingCamera,
 };
@@ -303,7 +305,10 @@ fn hold(
     time: Res<Time<Real>>,
     server: Option<Res<AssetServer>>,
     picks: Res<Picks>,
-    cameras: Query<Entity, (With<StreamingCamera>, With<Camera3d>)>,
+    (cameras, profile): (
+        Query<Entity, (With<StreamingCamera>, With<Camera3d>)>,
+        Option<Res<VisualProfile>>,
+    ),
     shown: Query<Entity, With<Shown>>,
     mut needles: Query<&mut Transform, (With<Needle>, Without<Tumbler>)>,
     mut tumblers: Query<(&Tumbler, &mut Transform), Without<Needle>>,
@@ -318,6 +323,7 @@ fn hold(
         let (Some(server), Ok(camera)) = (server, cameras.single()) else {
             return;
         };
+        let units = profile.map_or(LightUnits::Mudcrab, |profile| LightUnits::of(*profile));
         let model = |model| {
             let to_middle = (-KEYHOLE * SIZE).extend(0.0);
             (
@@ -342,7 +348,7 @@ fn hold(
                 // Most locks are in the dark.
                 (
                     PointLight {
-                        intensity: crate::lights::retail_intensity(1.0),
+                        intensity: units.point_intensity(1.0),
                         range: 4.0 * AWAY,
                         ..default()
                     },
