@@ -5,11 +5,9 @@
 //! menu are there. Of what perks change, the damage of weapons, the cost of spells, prices and locks
 //! count, and the spells that some of them give do nothing yet.
 
-use super::{Learned, Things, bag::BagInputSet};
+use super::{Above, Learned, Things, bag::BagInputSet};
 use crate::{
-    console::ConsoleState, conversation::Conversation, interface::SKILLS_MENU,
-    physics::PlayerInput, saving::AppSavingExt, settings_ui::SettingsMenuState,
-    vitals::PLAYER_BASE,
+    interface::SKILLS_MENU, physics::PlayerInput, saving::AppSavingExt, vitals::PLAYER_BASE,
 };
 use bevy::{input::InputSystems, prelude::*};
 use inventory_rules::{
@@ -156,11 +154,7 @@ impl Things {
 fn choose(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     time: Res<Time<Virtual>>,
-    (console, menu, talks): (
-        Option<Res<ConsoleState>>,
-        Option<Res<SettingsMenuState>>,
-        Option<Res<Conversation>>,
-    ),
+    (console, menu, talks): Above,
     mut skills: ResMut<SkillsMenu>,
     (mut learned, mut perks): (ResMut<Learned>, ResMut<Perks>),
     mut things: ResMut<Things>,

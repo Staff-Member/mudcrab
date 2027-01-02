@@ -96,7 +96,7 @@ pub type KeyTakers<'w> = (
 );
 
 /// What comes before the lists of things.
-type Above<'w> = (
+pub type Above<'w> = (
     Option<Res<'w, ConsoleState>>,
     Option<Res<'w, SettingsMenuState>>,
     Option<Res<'w, Conversation>>,

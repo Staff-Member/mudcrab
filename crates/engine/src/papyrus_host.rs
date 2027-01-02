@@ -3220,7 +3220,7 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
             Ok(Value::Boolean(changed))
         },
     )?;
-    let state = world.clone();
+    let state = world;
     let source = forms.clone();
     native(
         lua,

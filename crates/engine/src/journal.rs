@@ -5,15 +5,12 @@
 
 use crate::{
     conditions::{EngineFacts, with_facts},
-    console::ConsoleState,
-    conversation::Conversation,
     interface::JOURNAL,
     objectives::{fill_in, objective_text},
     papyrus_host::WorldState,
     physics::PlayerInput,
-    settings_ui::SettingsMenuState,
     sun::GameClock,
-    things::{Bag, Things},
+    things::{Above, Bag, Things},
     waiting::date_of,
 };
 use bevy::{input::InputSystems, prelude::*};
@@ -102,12 +99,7 @@ impl Plugin for JournalPlugin {
 fn use_keys(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     time: Res<Time<Virtual>>,
-    (console, menu, talks, bag): (
-        Option<Res<ConsoleState>>,
-        Option<Res<SettingsMenuState>>,
-        Option<Res<Conversation>>,
-        Option<Res<Bag>>,
-    ),
+    ((console, menu, talks), bag): (Above, Option<Res<Bag>>),
     mut journal: ResMut<Journal>,
     mut input: PlayerInput,
 ) {

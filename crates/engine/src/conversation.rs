@@ -522,6 +522,7 @@ type ActorFields = (
 );
 
 /// E at a person: the same camera ray as for doors, and nothing solid in between.
+#[allow(clippy::too_many_arguments)]
 fn start_conversation(
     (keys, time): (Res<ButtonInput<KeyCode>>, Res<Time<Virtual>>),
     mut input: PlayerInput,
