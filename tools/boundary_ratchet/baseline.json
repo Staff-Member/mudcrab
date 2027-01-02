@@ -257,7 +257,6 @@
     "console|materials_terrain|non_pub_reach|terrain_upload::TerrainMeshUploadReadiness": 2,
     "console|physics|foreign_write|CursorCapture": 1,
     "console|physics|non_pub_reach|MotionReset": 1,
-    "console|physics|non_pub_reach|SprintLatch": 1,
     "console|render_passes|foreign_field_reach|SceneToneMapSource.mode": 1,
     "console|room_culling|non_pub_reach|RoomGraphReadiness": 1,
     "console|shots|foreign_field_reach|CaptureFrame.work": 3,
@@ -677,7 +676,6 @@
     "settings|grass|foreign_write|GrassFade": 1,
     "settings|physics|foreign_write|CursorCapture": 2,
     "settings|physics|non_pub_reach|MotionReset": 1,
-    "settings|physics|non_pub_reach|SprintLatch": 1,
     "settings|render_passes|foreign_field_reach|SceneGradeOverrides.brightness": 1,
     "settings|render_passes|foreign_field_reach|SceneGradeOverrides.contrast": 1,
     "settings|render_passes|foreign_field_reach|SceneGradeOverrides.pivot": 1,
@@ -914,5 +912,5 @@
     "world|streaming|non_pub_reach|converted_model_path": 1,
     "world|streaming|non_pub_reach|streaming::lod::verify_payload_hash": 2
   },
-  "revision": 20
+  "revision": 23
 }

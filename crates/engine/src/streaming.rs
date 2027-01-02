@@ -3826,9 +3826,48 @@ pub(crate) struct PendingUnder<'w, 's> {
             With<PendingWaterProfile>,
         )>,
     >,
+    models: Query<
+        'w,
+        's,
+        (
+            Option<&'static PendingModel>,
+            Option<&'static PendingAssetProfile>,
+            Option<&'static WorldAssetRoot>,
+        ),
+    >,
+    server: Option<Res<'w, AssetServer>>,
 }
 
 impl PendingUnder<'_, '_> {
+    /// What the unfinished models under `root` still miss, for the log.
+    pub(crate) fn describe(&self, root: Entity) -> String {
+        let models = std::iter::once(root)
+            .chain(self.children.iter_descendants(root))
+            .filter(|entity| self.pending.contains(*entity))
+            .take(8)
+            .map(|entity| {
+                let Ok((waiting, Some(profile), scene)) = self.models.get(entity) else {
+                    return "ground or water".to_owned();
+                };
+                let handle = scene
+                    .map(|scene| scene.0.id())
+                    .or_else(|| waiting.map(|waiting| waiting.handle.id()));
+                let states = self
+                    .server
+                    .as_ref()
+                    .zip(handle)
+                    .and_then(|(server, handle)| server.get_load_states(handle));
+                format!(
+                    "{:08X} {}: queued {}, spawned {}, files {states:?}",
+                    profile.form_id,
+                    profile.path,
+                    waiting.is_some(),
+                    profile.scene_spawned
+                )
+            });
+        models.collect::<Vec<_>>().join("; ")
+    }
+
     /// How many entities at or under `root` still carry an unfinished-work marker.
     pub(crate) fn count(&self, root: Entity) -> usize {
         std::iter::once(root)

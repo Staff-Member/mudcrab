@@ -1646,8 +1646,8 @@ fn shared_factions_use_effective_membership_and_preserve_uncertainty() {
         })
     };
     assert_eq!(ask(42, &["member.200.131=0"]), Ok(1.0));
-    // A negative rank cannot prove membership or nonmembership.
-    assert!(ask(42, &["member.201.130=0"]).is_err());
+    // A negative rank is no membership.
+    assert_eq!(ask(42, &["member.201.130=0"]), Ok(0.0));
     assert_eq!(ask(42, &["member.201.130=0", "member.200.131=0"]), Ok(0.0));
     assert_eq!(ask(133, &["member.14.777=1", "member.200.777=1"]), Ok(1.0));
 }
@@ -4669,4 +4669,32 @@ mod motion_snapshots {
         world.spawn((PlacedId(INSIDE), CombatFocus(None)));
         assert!(resolve(&Moment::now(&mut world), INSIDE).is_err());
     }
+}
+
+#[test]
+fn an_open_shop_offers_services_only_to_its_hours_and_at_its_place() {
+    use inventory_rules::trade::Shop;
+    let sources = sources();
+    let (here, elsewhere) = (0x540u32, 0x541u32);
+    let offers = |faction, place: u32, hour| {
+        let sells = 0x4000u32.to_le_bytes();
+        let hours = [8, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let place = [1, place, 0].map(u32::to_le_bytes).concat();
+        let fields: [(&[u8], &[u8]); 3] = [(b"DATA", &sells), (b"VENV", &hours), (b"PLVD", &place)];
+        let shop = Shop::read(fields).unwrap();
+        let mut live = RuntimeConditions {
+            shops: Arc::new([(faction, shop)].into()),
+            ..RuntimeConditions::default()
+        };
+        let people = &mut live.inputs_mut().activity_mut().references;
+        people.entry(FormId(OUTSIDE)).or_default().interior_cell = Some(FormId(here));
+        EngineFacts::new(&sources.connection, None, Some(hour))
+            .with_providers(&live)
+            .activity(FormId(OUTSIDE), Activity::OffersServices)
+    };
+    assert_eq!(offers(GUARDS, here, 12.0), Some(1.0));
+    assert_ne!(offers(GUARDS, here, 21.0), Some(1.0));
+    assert_ne!(offers(GUARDS, elsewhere, 12.0), Some(1.0));
+    // A rank below zero is no membership.
+    assert_ne!(offers(TRADERS, here, 12.0), Some(1.0));
 }

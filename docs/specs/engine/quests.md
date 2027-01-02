@@ -128,7 +128,8 @@ A reference fills an alias only when it is certain that it may. These cases are 
 
 The reference in an alias counts as a member of its factions (`ALFC`), has its keywords (`KWDA`) and
 gets its items (`CNTO`) (Quest Alias Tab, 26283). `ALCO` can create an object in the inventory of
-another alias. The engine does not add these things. It leaves the answer unknown for the references
+another alias. Whoever is certainly in the alias of a quest that certainly runs is a member of its
+factions; with which rank is not known. Apart from that the engine leaves the answer unknown for the references
 that can be in the alias, when the quest starts with the game or a script started it. When the fill
 of the alias is unknown, that can be every reference.
 

@@ -37,6 +37,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let source = ArchiveSource::from_file(File::open(data.join("Skyrim - Interface.bsa"))?)?;
     let entries = bsa::read_entries(&source)?;
     let read = |wanted: &str| -> Result<Vec<u8>, String> {
+        // Movies name the folder of their shared parts too.
+        let wanted = wanted.rsplit(['/', '\\']).next().unwrap_or(wanted);
         let entry = entries.iter().find(|entry| {
             let name = entry.name.rsplit(['/', '\\']).next();
             name.is_some_and(|name| name.eq_ignore_ascii_case(wanted))

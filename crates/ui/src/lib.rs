@@ -93,6 +93,13 @@ impl Layer {
         })
     }
 
+    /// How much a part covers what is behind it, from 0 to 1.
+    pub fn set_opacity(&mut self, path: &str, opacity: f32) -> bool {
+        self.set(path, |node| {
+            std::mem::replace(&mut node.take().tint.times[3], opacity) != opacity
+        })
+    }
+
     /// Moves something to the side, in pixels of the stage.
     pub fn set_x(&mut self, path: &str, x: f32) -> bool {
         self.set(path, |node| {
@@ -105,6 +112,18 @@ impl Layer {
         self.set(path, |node| {
             std::mem::replace(&mut node.take().matrix.0[5], y) != y
         })
+    }
+
+    /// Moves something down from its own place.
+    pub fn move_down(&mut self, path: &str, by: f32) -> bool {
+        self.set(path, |node| node.move_down(by))
+    }
+
+    /// Lets a clip stand between two labels, as a meter between empty and full.
+    pub fn set_part(&mut self, path: &str, labels: [&str; 2], part: f32) -> bool {
+        let is_new = self.player.go_between(path, labels, part);
+        self.has_changed |= is_new;
+        is_new
     }
 
     /// Puts a part that the movie knows by name into a clip, over all that is there.

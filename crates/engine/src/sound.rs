@@ -7,13 +7,14 @@
 //! The files are read from the game's archives on a thread of their own. A sound that is nowhere
 //! near is never started, so a world full of them costs nothing.
 //!
-//! STAND-IN(#891): echoes of rooms, voices and the turns of a sound's output over several
+//! STAND-IN(#891): echoes of rooms and the turns of a sound's output over several
 //! speakers are not done.
 
 mod ambience;
 mod ground;
 mod music;
 mod steps;
+mod voices;
 mod xwma;
 
 use crate::{config::EngineConfig, sun::is_frozen_run, world::components::StreamingCamera};
@@ -29,6 +30,7 @@ use std::{
     hash::{BuildHasher, Hasher, RandomState},
     sync::Arc,
 };
+pub use voices::{Says, Sentence};
 
 /// Sounds at once, and the same sound at once.
 const MOST: usize = 64;
@@ -157,7 +159,11 @@ impl Files {
             .name("sound files".into())
             .spawn(move || {
                 while let Ok(key) = asked.recv() {
-                    let bytes = match files.read(&key) {
+                    let read = match files.read(&key) {
+                        Some(Ok(bytes)) if key.ends_with(".fuz") => Some(voices::unpack(&bytes)),
+                        read => read,
+                    };
+                    let bytes = match read {
                         Some(Ok(bytes)) => Some(Arc::from(bytes)),
                         Some(Err(error)) => {
                             warn!("a sound is not heard: {error:#}");
@@ -211,7 +217,9 @@ pub struct SoundPlugin;
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<Hear>().add_message::<HearNamed>();
+        app.add_message::<Hear>()
+            .add_message::<HearNamed>()
+            .add_message::<Says>();
         let config = app.world().resource::<EngineConfig>();
         // Pictures, measurements and runs that nobody sees are silent.
         let wanted = std::env::var_os("MUDCRAB_SOUND").is_some();
@@ -230,6 +238,7 @@ impl Plugin for SoundPlugin {
         app.insert_resource(Reading(reading))
             .init_resource::<Waiting>()
             .init_resource::<Wanted>()
+            .init_resource::<voices::Speech>()
             .init_resource::<Ambience>()
             .add_systems(Update, receive.run_if(resource_exists::<Reading>))
             .add_systems(
@@ -244,6 +253,7 @@ impl Plugin for SoundPlugin {
                         steps::listen_to_player,
                     ),
                     start,
+                    voices::talk,
                     last,
                     mix,
                     music::play.run_if(resource_exists::<music::Player>),

@@ -8,6 +8,7 @@
 //! a mod manager keeps elsewhere.
 
 mod doors;
+mod hunt;
 mod planner;
 mod seats;
 
@@ -28,6 +29,7 @@ use bevy::prelude::*;
 use color_eyre::eyre::{Result, eyre};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use game_files::detection;
+pub use hunt::{Chase, Hunts};
 pub use planner::Stand;
 use planner::{Errand, Planner, Space, Table, put};
 use seats::Use;
@@ -140,6 +142,10 @@ struct Seated(Use);
 #[derive(Component)]
 struct Tells(Arc<str>);
 
+/// Where everybody finds out where to go next.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RoutineSet;
+
 pub struct RoutinesPlugin;
 
 impl Plugin for RoutinesPlugin {
@@ -179,7 +185,9 @@ impl Plugin for RoutinesPlugin {
             Update,
             (
                 look_at_the_clock,
+                hunt::begin,
                 hear,
+                hunt::hunt,
                 set_out,
                 (change_cells, walk, slide, vanish)
                     .chain()
@@ -187,6 +195,7 @@ impl Plugin for RoutinesPlugin {
                 tell,
             )
                 .chain()
+                .in_set(RoutineSet)
                 // A cell that loads asks who is alive, so whoever leaves has to be gone by then.
                 .before(CellsArrive),
         );
@@ -351,7 +360,8 @@ type Told<'w, 's> = Query<
         &'static ChildOf,
         &'static mut ActorDrive,
         Option<&'static Seated>,
-        &'static Doing,
+        Option<&'static Doing>,
+        Option<&'static Hunts>,
     ),
     With<Lives>,
 >;
@@ -375,16 +385,21 @@ fn hear(
                 routines.next_look = LOOK;
             }
             Ok(Tell::Way { actor, to, way }) => {
-                let Ok((place, parent, mut drive, seated, doing)) = people.get_mut(actor) else {
+                let Ok((place, parent, mut drive, seated, doing, hunts)) = people.get_mut(actor)
+                else {
                     continue;
                 };
                 // They have been told something else since.
-                if doing.0.stand != to {
+                let is_daily = doing.is_some_and(|doing| doing.0.stand == to);
+                if hunts.map_or(!is_daily, |hunts| is_daily || !hunts.wants(&to)) {
                     continue;
                 }
+                let hunts = hunts.is_some();
                 drive.speed = 0.0;
                 let (Some((way, leaves)), Ok(root)) = (way, roots.get(parent.parent())) else {
-                    commands.entity(actor).insert(Vanishes);
+                    if !hunts {
+                        commands.entity(actor).insert(Vanishes);
+                    }
                     continue;
                 };
                 let local =
@@ -452,7 +467,7 @@ impl Sliding {
 }
 
 /// A point of the game in the space that is drawn. Interiors do not move with the player.
-fn to_render(at: [f32; 3], inside: bool, origin: &RenderOrigin) -> Vec3 {
+pub fn to_render(at: [f32; 3], inside: bool, origin: &RenderOrigin) -> Vec3 {
     let grid = if inside { IVec2::ZERO } else { origin.0 };
     let moved = Vec3::new(grid.x as f32 * CELL_SIZE, 0.0, -(grid.y as f32 * CELL_SIZE));
     creation_to_bevy(Vec3::from_array(at)) - moved
@@ -465,7 +480,8 @@ impl Stand {
     }
 }
 
-fn to_game(at: Vec3, inside: bool, origin: &RenderOrigin) -> [f32; 3] {
+/// A place in the world of the game, from one that is drawn.
+pub fn to_game(at: Vec3, inside: bool, origin: &RenderOrigin) -> [f32; 3] {
     let grid = if inside { IVec2::ZERO } else { origin.0 };
     let moved = Vec3::new(grid.x as f32 * CELL_SIZE, 0.0, -(grid.y as f32 * CELL_SIZE));
     shared::coordinates::runtime_to_creation_vector((at + moved).to_array())
@@ -487,10 +503,18 @@ type People<'w, 's> = Query<
     // Nothing may move a body whose model is still being checked.
     (
         With<Lives>,
+        Without<Hunts>,
         Without<PendingAssetProfile>,
         Without<StreamedCellRoot>,
     ),
 >;
+
+fn place_of(space: &ActiveSpace, config: &EngineConfig) -> Space {
+    match space.interior_cell() {
+        Some(cell) => Space::Interior(cell),
+        None => Space::World(space.exterior_worldspace(config.worldspace_id())),
+    }
+}
 
 /// Sends off everybody whose place has changed.
 #[allow(clippy::too_many_arguments)]
@@ -507,10 +531,7 @@ fn set_out(
         return;
     };
     let is_new = std::mem::take(&mut routines.bypass_change_detection().is_new);
-    let here = match space.interior_cell() {
-        Some(cell) => Space::Interior(cell),
-        None => Space::World(space.exterior_worldspace(config.worldspace_id())),
-    };
+    let here = place_of(&space, &config);
     let inside = matches!(here, Space::Interior(_));
     routines.bypass_change_detection().inside = inside;
     for (entity, id, mut place, global, doing, drive, sits, parent) in &mut people {
@@ -580,7 +601,7 @@ type Walkers<'w, 's> = Query<
         &'static mut Transform,
         &'static mut ActorDrive,
         Option<&'static ActorMovementSpeeds>,
-        &'static Doing,
+        Option<&'static Doing>,
     ),
     (With<Lives>, Without<Sliding>, Without<PendingAssetProfile>),
 >;
@@ -660,7 +681,7 @@ fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers, seats: Se
                 actor.try_despawn();
                 continue;
             }
-            if let Some(how) = &doing.0.seat {
+            if let Some(how) = doing.and_then(|doing| doing.0.seat.as_ref()) {
                 // Whoever still sits there gets up first.
                 if !taken.insert(how.place) {
                     continue;
@@ -688,7 +709,8 @@ fn walk(mut commands: Commands, time: Res<Time>, mut walkers: Walkers, seats: Se
         let ahead = place.rotation.angle_between(wanted) < 1.0;
         // silent-ok: a race without speeds cannot walk, and stays.
         let speed = speeds.map_or(0.0, |speeds| {
-            if doing.0.runs {
+            // Whoever is about nothing goes after somebody.
+            if doing.is_none_or(|doing| doing.0.runs) {
                 speeds.run
             } else {
                 speeds.walk
@@ -818,7 +840,10 @@ mod tests {
         })
         .insert_resource(EngineConfig::default())
         .add_plugins(TransformPlugin)
-        .add_systems(Update, (hear, set_out, walk, slide, vanish).chain());
+        .add_systems(
+            Update,
+            (hunt::begin, hear, hunt::hunt, set_out, walk, slide, vanish).chain(),
+        );
         let root = (StreamedCellRoot, Transform::IDENTITY);
         let root = app.world_mut().spawn(root).id();
         let neutral = crate::movement_speeds::SpeedMultiplier::NEUTRAL;
@@ -897,6 +922,39 @@ mod tests {
         pass(&mut app, person, 7.0);
         assert!(x(&app).abs() < AT_CORNER + 3.0, "back again: {}", x(&app));
         assert!(app.world().get::<Seated>(person).is_none());
+    }
+
+    #[test]
+    fn a_hunter_comes_near_and_goes_back_to_the_day_afterwards() {
+        let (mut app, person, asked, tell) = room();
+        list(&tell, errand(HERE, 0.0, None));
+        app.update();
+        let prey = Transform::from_xyz(400.0, 0.0, 0.0);
+        let prey = app.world_mut().spawn(prey).id();
+        app.update();
+        app.world_mut()
+            .entity_mut(person)
+            .insert(Hunts::new(prey, 100.0));
+        app.update();
+        let Ok(Ask::Way { actor, to, .. }) = asked.try_recv() else {
+            panic!("nobody asked for a way to the prey");
+        };
+        assert_eq!(to.at[0], 400.0);
+        let way = Some((vec![[0.0; 3], [400.0, 0.0, 0.0]], false));
+        tell.send(Tell::Way { actor, to, way }).unwrap();
+        pass(&mut app, person, 4.0);
+        let x = |app: &App| app.world().get::<Transform>(person).unwrap().translation.x;
+        // At the speed of a run it takes a step or two to stop.
+        assert!((280.0..=330.0).contains(&x(&app)), "near: {}", x(&app));
+        assert!(app.world().get::<Walking>(person).is_none());
+        while asked.try_recv().is_ok() {}
+        app.world_mut().entity_mut(person).remove::<Hunts>();
+        list(&tell, errand(HERE, 0.0, None));
+        app.update();
+        let Ok(Ask::Way { to, .. }) = asked.try_recv() else {
+            panic!("nobody asked for the way back");
+        };
+        assert_eq!(to.at[0], 0.0);
     }
 
     #[test]

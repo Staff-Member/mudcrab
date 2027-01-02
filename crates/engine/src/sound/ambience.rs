@@ -94,6 +94,8 @@ pub(super) struct Library {
     /// The values that the globals start with.
     globals: HashMap<u32, f32>,
     pub sounds: Sounds,
+    /// The plugins in their order.
+    pub plugins: Vec<String>,
     /// The sounds of a weather with their kinds.
     weathers: HashMap<u32, Vec<(u32, u32)>>,
     regions: HashMap<u32, Region>,
@@ -137,8 +139,12 @@ impl Library {
             warn!("sounds are missing: {problem}");
         }
         let database = config.assets_dir().join("skyrim_world.db");
-        let plugins = Plugins::open(&data, &crate::routines::load_order(&database)?)?;
-        let mut library = Self::default();
+        let order = crate::routines::load_order(&database)?;
+        let plugins = Plugins::open(&data, &order)?;
+        let mut library = Self {
+            plugins: order,
+            ..Self::default()
+        };
         let mut kinds = Sounds::KINDS.to_vec();
         kinds.extend([*b"WTHR", *b"REGN", *b"ASPC", *b"DOOR", *b"GLOB"]);
         kinds.extend(Steps::KINDS);

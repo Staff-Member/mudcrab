@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    papyrus_host::PLAYER_REFERENCE,
+    vitals::{Vital, Vitals},
+};
 use rusqlite::{Connection, params};
 use shared::records::ArchivedSubRecord;
 
@@ -6,6 +10,7 @@ const SWORD: u32 = 0x10;
 const CHEST: u32 = 0x20;
 const LIST: u32 = 0x30;
 const OWNER: u32 = 0x40;
+const SOUP: u32 = 0xB0;
 
 fn blob(fields: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
     let fields = fields.iter().map(|(tag, data)| ArchivedSubRecord {
@@ -42,8 +47,10 @@ fn things() -> Things {
     let name = |name: &str| (b"FULL", format!("{name}\0").into_bytes());
     let weight = 2.0_f32.to_bits();
     // Whoever plays can carry two swords.
-    let mut race = vec![0; 48];
-    race.extend(5.0_f32.to_le_bytes());
+    let mut race = vec![0; 104];
+    for (at, number) in [(36, 50.0_f32), (48, 5.0)] {
+        race[at..at + 4].copy_from_slice(&number.to_le_bytes());
+    }
     let records = [
         (
             SWORD,
@@ -81,7 +88,14 @@ fn things() -> Things {
             "FLOR",
             blob(&[name("Nest"), (b"PFIG", bytes(&[SWORD]))]),
         ),
-        (7, "NPC_", blob(&[(b"RNAM", bytes(&[0xA0]))])),
+        (
+            7,
+            "NPC_",
+            blob(&[
+                (b"ACBS", bytes(&[0, 0, 1, 0, 0, 0])),
+                (b"RNAM", bytes(&[0xA0])),
+            ]),
+        ),
         (0xA0, "RACE", blob(&[(b"DATA", race)])),
         (
             0x91,
@@ -93,6 +107,24 @@ fn things() -> Things {
             ]),
         ),
         (0x60, "KEYM", blob(&[name("Small Key")])),
+        (
+            SOUP,
+            "ALCH",
+            blob(&[
+                name("Soup"),
+                (b"ENIT", bytes(&[3, 0x2, 0, 0, 0x99])),
+                (b"EFID", bytes(&[0xB1])),
+                (b"EFIT", bytes(&[20.0_f32.to_bits(), 0, 0])),
+            ]),
+        ),
+        (
+            0xB1,
+            "MGEF",
+            blob(&[
+                (b"DATA", bytes(&[&[0; 17][..], &[24]].concat())),
+                (b"DNAM", b"Restore <mag> points.\0".to_vec()),
+            ]),
+        ),
         (
             0x70,
             "GMST",
@@ -178,11 +210,14 @@ impl Game {
             .init_resource::<ThingTarget>()
             .init_resource::<Holders>()
             .init_resource::<Overloaded>()
+            .init_resource::<Vitals>()
             .add_message::<Hear>()
             .add_message::<PlayerMoved>()
             .add_message::<ObjectiveNotice>()
             .add_message::<ScriptMoved>()
-            .add_plugins(BagPlugin)
+            .add_message::<Learns>()
+            .init_resource::<Learned>()
+            .add_plugins((BagPlugin, PicksPlugin))
             .add_systems(
                 Update,
                 (
@@ -298,6 +333,35 @@ fn a_book_is_read_and_then_taken() {
 }
 
 #[test]
+fn a_soup_heals_and_a_sword_goes_into_the_hand() {
+    let (mut game, _) = Game::before(2);
+    let things = things();
+    let world = game.app.world_mut();
+    let mut vitals = world.resource_mut::<Vitals>();
+    vitals.take(&things, (PLAYER_REFERENCE, PLAYER), Vital::Health, 30.0);
+    let before = vitals.of(PLAYER_REFERENCE, Vital::Health).unwrap().left();
+    let mut holders = world.resource_mut::<Holders>();
+    holders.player.add(SOUP, 2, None);
+    holders.player.add(SWORD, 1, None);
+    let soup = things.item(SOUP).unwrap();
+    assert!(soup.is_food && soup.used == Some(0x99));
+    assert_eq!(things.describe(&soup.effects), "Restore 20 points.");
+    game.press(KeyCode::KeyI);
+    // The sword comes before the soup.
+    game.press(KeyCode::KeyD);
+    game.press(KeyCode::KeyE);
+    assert!(game.holders().worn.has(SWORD));
+    game.press(KeyCode::KeyE);
+    assert!(!game.holders().worn.has(SWORD));
+    game.press(KeyCode::KeyS);
+    game.press(KeyCode::KeyE);
+    assert_eq!(game.holders().player.count(SOUP), 1);
+    let vitals = game.app.world().resource::<Vitals>();
+    let health = vitals.of(PLAYER_REFERENCE, Vital::Health).unwrap();
+    assert_eq!(health.left(), before + 20.0);
+}
+
+#[test]
 fn a_chest_keeps_what_is_left_and_what_is_put_in() {
     let (mut game, _) = Game::before(2);
     game.press(KeyCode::KeyE);
@@ -382,4 +446,198 @@ fn a_locked_chest_needs_its_key() {
     holders.player.remove(0x60, 1);
     game.press(KeyCode::KeyE);
     assert!(!game.moves(), "it stays unlocked");
+}
+
+#[test]
+fn a_lockpick_lets_the_player_try_the_lock() {
+    let (mut game, _) = Game::before(3);
+    let picks = |game: &Game| game.app.world().resource::<Picks>().is_open();
+    let mut holders = game.app.world_mut().resource_mut::<Holders>();
+    holders.player.add(LOCKPICK, 1, None);
+    game.press(KeyCode::KeyE);
+    game.app.update();
+    assert!(picks(&game) && !game.moves());
+    game.press(KeyCode::Tab);
+    game.app.update();
+    assert!(!picks(&game) && game.moves());
+    assert!(game.holders().unlocked.is_empty());
+}
+
+#[test]
+fn what_the_player_drops_can_be_taken_again() {
+    let (mut game, _) = Game::before(1);
+    let systems = (drops::fall, drops::show).chain().before(look);
+    game.app.add_systems(Update, systems);
+    let mut holders = game.app.world_mut().resource_mut::<Holders>();
+    holders.player.add(SWORD, 2, None);
+    game.press(KeyCode::KeyI);
+    game.press(KeyCode::KeyD);
+    game.press(KeyCode::KeyR);
+    game.press(KeyCode::Tab);
+    game.app.update();
+    assert_eq!(game.holders().player.count(SWORD), 1);
+    let world = game.app.world_mut();
+    let mut lying = world.query_filtered::<&FormId, With<drops::Lying>>();
+    let references: Vec<_> = lying.iter(world).map(|id| id.0).collect();
+    assert_eq!(references.len(), 1);
+    let things = game.app.world().resource::<Things>();
+    let (action, _) = things.prompt(game.holders(), references[0]).unwrap();
+    assert_eq!(action, things.word("sTake"));
+    let mut holders = game.app.world_mut().resource_mut::<Holders>();
+    assert!(holders.drops.pick_up(references[0]));
+    game.app.update();
+    let world = game.app.world_mut();
+    assert_eq!(lying.iter(world).count(), 0, "it is no longer drawn");
+}
+
+#[test]
+fn a_picked_chest_opens_by_itself() {
+    let (mut game, _) = Game::before(3);
+    let mut holders = game.app.world_mut().resource_mut::<Holders>();
+    holders.player.add(SKELETON_KEY, 1, None);
+    game.press(KeyCode::KeyE);
+    game.app.update();
+    let world = game.app.world_mut();
+    world.resource_mut::<Picks>().solve();
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyD);
+    for _ in 0..4 {
+        game.app.update();
+    }
+    assert_eq!(game.holders().unlocked.len(), 1);
+    assert!(game.app.world().resource::<bag::Bag>().is_open());
+}
+
+#[test]
+fn a_book_teaches_its_spell_once() {
+    const TOME: u32 = 0x70;
+    const FIRE: u32 = 0x71;
+    let mut things = Things::two_people(0x80, 0);
+    let data = [4u32, FIRE].map(u32::to_le_bytes).concat();
+    let book: [(&[u8], &[u8]); 1] = [(b"DATA", &data)];
+    things.books.insert(TOME, Book::read(book));
+    let spell = Spell {
+        name: "Firebolt".into(),
+        ..Spell::default()
+    };
+    things.spells.insert(FIRE, spell);
+    let mut holders = Holders::default();
+    let castable = |holders: &Holders| things.castable(PLAYER, holders.learned.iter().copied());
+    assert!(castable(&holders).is_empty());
+    assert_eq!(things.learn(&mut holders, TOME), Some("Firebolt"));
+    assert_eq!(castable(&holders), [FIRE]);
+    assert_eq!(things.learn(&mut holders, TOME), None);
+    assert_eq!(things.spell_cost(FIRE, PLAYER), Some(0.0));
+}
+
+#[test]
+fn an_ability_of_the_race_protects() {
+    const FROST: u32 = 43;
+    const SPELL: u32 = 0x71;
+    const ABILITY: u32 = 0x72;
+    let mut things = Things::two_people(0x80, 0);
+    let mut add = |form: u32, kind, flags: u32, resisted_by: u32, value: u32| {
+        let mut data = vec![0; 0x98];
+        for (at, number) in [(0, flags), (16, resisted_by), (0x44, value)] {
+            data[at..at + 4].copy_from_slice(&number.to_le_bytes());
+        }
+        let fields: [(&[u8], &[u8]); 1] = [(b"DATA", &data)];
+        things.magic.insert(form, MagicEffect::read(fields));
+        let effect = inventory_rules::effect::Effect {
+            kind: form,
+            magnitude: 50.0,
+            area: 0,
+            seconds: 0,
+        };
+        let spell = Spell {
+            kind,
+            effects: vec![effect],
+            ..Spell::default()
+        };
+        things.spells.insert(form, spell);
+    };
+    add(SPELL, spell::Kind::Spell, 0x4, FROST, 24);
+    add(ABILITY, spell::Kind::Trait, 0x2, u32::MAX, FROST);
+    let harm = |things: &Things| things.spell_changes(SPELL, 0x80)[0].amount;
+    assert_eq!(harm(&things), -50.0);
+    things.gifts.insert(0xA0, vec![ABILITY]);
+    assert_eq!(harm(&things), -25.0);
+}
+
+#[test]
+fn a_record_names_its_converted_model() {
+    let named = |path: &str| {
+        let data = blob(&[(b"MODL", format!("{path}\0").into_bytes())]);
+        model(&decode(&data).unwrap())
+    };
+    let sword = Some("meshes/weapons/iron/longsword.glb".to_owned());
+    assert_eq!(named("Weapons\\Iron\\LongSword.nif"), sword);
+    assert_eq!(named("meshes/weapons/iron/longsword.NIF"), sword);
+    assert_eq!(named("nothing"), None);
+}
+
+#[test]
+fn a_shot_arrow_is_gone_even_if_it_was_stolen() {
+    let mut app = App::new();
+    app.init_resource::<Holders>()
+        .add_message::<ArrowShot>()
+        .add_message::<PlayerMoved>()
+        .add_systems(Update, spend_arrows);
+    let mut holders = app.world_mut().resource_mut::<Holders>();
+    holders.player.add(SWORD, 2, Some(7));
+    assert!(
+        holders
+            .worn
+            .put_on(SWORD, inventory_rules::worn::Places::of_body(1))
+    );
+    for left in [1, 0] {
+        app.world_mut().write_message(ArrowShot(SWORD));
+        app.update();
+        let holders = app.world().resource::<Holders>();
+        assert_eq!(holders.player.count(SWORD), left);
+        assert_eq!(holders.worn.has(SWORD), left > 0);
+    }
+    // One for each arrow.
+    assert_eq!(app.world().resource::<Messages<PlayerMoved>>().len(), 2);
+}
+
+#[test]
+fn a_blow_fits_the_hand_and_the_ground() {
+    let mut things = Things::default();
+    let events = [
+        "attackStart_MC_1HMRight",
+        "AttackStartH2HRight",
+        "attackStartLeftHand",
+        "attackStart",
+        "attackPowerStartForward",
+        "attackStartGSChop",
+    ];
+    let attacks = events.map(|event| {
+        let mut data = [0; 44];
+        // The damage and the chance.
+        data[..4].copy_from_slice(&1.0f32.to_le_bytes());
+        data[4..8].copy_from_slice(&1.0f32.to_le_bytes());
+        // The left hand, and power.
+        data[12] = match event {
+            "attackStartLeftHand" => 8,
+            "attackPowerStartForward" => 4,
+            _ => 0,
+        };
+        Attack::read(&data, event.as_bytes()).unwrap()
+    });
+    things.attacks.insert(1, attacks.into());
+    let blow = |hold, power: f32, dice: f32| {
+        let weight = |attack: &Attack| if attack.is_power { power } else { 1.0 };
+        let attack = things.attack(1, hold, weight, dice);
+        attack.map(|attack| attack.event.as_str())
+    };
+    let (sword, big) = (Some(Hold::Sword), Some(Hold::GreatSword));
+    for dice in [0.0, 0.3, 0.6, 1.0] {
+        assert_eq!(blow(sword, 0.0, dice), Some("attackstart"));
+        assert_eq!(blow(None, 1.0, dice), Some("attackstarth2hright"));
+    }
+    assert_eq!(blow(sword, 1.0, 0.2), Some("attackstart"));
+    assert_eq!(blow(sword, 1.0, 0.8), Some("attackpowerstartforward"));
+    assert_eq!(blow(big, 0.0, 0.8), Some("attackstartgschop"));
 }

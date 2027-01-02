@@ -22,7 +22,7 @@ use crate::{
     },
 };
 use bevy::prelude::*;
-use choice::{Chance, Region, goes_on, pick, region_at};
+use choice::{Chance, Here, Region, follows, pick, region_at};
 use color_eyre::eyre::{Result, eyre};
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use game_files::{
@@ -37,10 +37,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The shortest and the longest change of weather, in hours of the game.
-/// STAND-IN(#891): the values are those of a game with the same engine; Skyrim's are unverified.
+/// The shortest and the longest change of weather, in hours of the game (`fWeatherTransMin`,
+/// `fWeatherTransMax`).
 const CHANGE: (f64, f64) = (0.01, 0.25);
-/// Hours of the game between two questions whether the weather goes on.
+/// Hours of the game between two looks whether the time of the weather is over.
 const ASK: f64 = 0.25;
 /// Seconds that lightning lights the sky (`fWeatherFlashDuration`).
 const FLASH: f32 = 0.25;
@@ -341,6 +341,12 @@ fn choose(
     if before == Some(place) && now < sky.next_look {
         return;
     }
+    // While one weather turns into another, no third one comes, and a border crossed then counts as
+    // crossed.
+    let same_world = before.is_some_and(|before| before.world == world);
+    if same_world && sky.turn.is_some() {
+        return;
+    }
     sky.next_look = now + ASK;
     if mem::take(&mut sky.kept) {
         return;
@@ -364,22 +370,25 @@ fn choose(
     // silent-ok: without the byte the climate is as calm as can be.
     let volatility = climate.and_then(|climate| sky.lists.volatility.get(&climate).copied());
     let global = |id: u32| sky.lists.globals.get(&id).copied();
-    let listed = list
-        .iter()
-        .any(|entry| entry.weather == shown && entry.now(global) > 0.0);
+    let next = match before {
+        Some(before) => {
+            let here = Here {
+                weather: shown,
+                age: now - sky.began,
+                volatility: volatility.unwrap_or(0),
+            };
+            follows(&list, here, before != place, global, [roll(), roll()])
+        }
+        None => pick(&list, global, roll()),
+    };
     // Whoever comes from another world finds the weather there as it is.
     let at_once = before.is_none_or(|before| before.world != world);
-    if before.is_some() && listed && goes_on(now - sky.began, volatility.unwrap_or(0), roll()) {
-        if at_once {
-            // The same weather has other times of sunrise and sunset there.
-            sky.wish = Some((shown, true));
-        }
-        return;
-    }
-    let next = pick(&list, global, roll());
     if let Some(next) = next {
         sky.began = now;
         sky.wish = Some((next, at_once));
+    } else if at_once {
+        // The same weather has other times of sunrise and sunset there.
+        sky.wish = Some((shown, true));
     }
 }
 

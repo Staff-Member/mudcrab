@@ -2604,6 +2604,8 @@ fn not_in_empty_alias(
 }
 
 /// Whether a reference is a member of a faction.
+/// A negative rank is no membership. `Skyrim.esm` shows it: all 40 possible companions are in
+/// `CurrentFollowerFaction` with -1, and the lines for somebody who follows ask for membership there.
 fn is_member(
     game: &(impl GameState + ?Sized),
     reference: FormId,
@@ -2612,12 +2614,8 @@ fn is_member(
     if let Some(member) = game.observed_membership(reference, faction) {
         return Ok(truth(member));
     }
-    match fact(game.faction_rank(reference, faction), "the faction rank")? {
-        Some(rank) if rank < 0 => Err(UnknownReason::Unsettled(
-            "whether a negative rank is membership",
-        )),
-        rank => Ok(truth(rank.is_some())),
-    }
+    let rank = fact(game.faction_rank(reference, faction), "the faction rank")?;
+    Ok(truth(rank.is_some_and(|rank| rank >= 0)))
 }
 
 enum LocationSource {

@@ -2,19 +2,25 @@
 //! `containermenu.swf`. Both have the same parts: the shelves, the things on the open one, a card
 //! for the chosen thing, and a bar with the keys, the weight and the gold.
 //!
-//! STAND-IN(#569): the chosen thing is not shown in space, effects are not named, damage and armour
-//! are those without skills, and shelves without things are left out. The places of the keys in the
+//! STAND-IN(#569): the chosen thing is not shown in space, the bar does not
+//! tell what a change of weapon or armour would do, and shelves without things are left out. The places of the keys in the
 //! bar are this engine's own.
 
 use super::{
     Bag, Holders, Shows, Things,
     shelves::{Shelf, View},
 };
-use crate::interface::{CONTAINER, INVENTORY};
+use crate::{
+    interface::{CONTAINER, INVENTORY, MAGIC},
+    papyrus_host::PLAYER_REFERENCE,
+    vitals::{PLAYER_BASE, Vital, Vitals},
+};
 use bevy::prelude::*;
 use inventory_rules::{
     inventory::{GOLD, Stack},
     item::{Kind, Strength},
+    spell::{self, Casting, Spell},
+    worn::Places,
 };
 use ui::{Layer, Library, Rows, Screen};
 
@@ -54,6 +60,7 @@ pub(super) struct Open {
 pub(super) fn movie_of(shows: &Shows) -> &'static str {
     match shows.container {
         Some(_) => CONTAINER,
+        None if shows.shelf.magic => MAGIC,
         None => INVENTORY,
     }
 }
@@ -63,6 +70,7 @@ pub(super) fn draw(
     bag: Res<Bag>,
     holders: Res<Holders>,
     things: Res<Things>,
+    vitals: Option<Res<Vitals>>,
     screen: Option<ResMut<Screen>>,
     mut open: Local<Option<Open>>,
 ) {
@@ -101,7 +109,22 @@ pub(super) fn draw(
         *open = Some(now);
     }
     fill(layer, &things, shows, &view);
-    fill_card(layer, &things, view.stack().filter(|_| !view.on_shelves));
+    if let (Some(_), Some((chest, name, _))) = (&shows.deal, &shows.container) {
+        let till = holders
+            .containers
+            .get(chest)
+            .map_or(0, |till| till.count(GOLD));
+        layer.say(TITLE, &format!("{name} ({till} {})", things.word("sGold")));
+    }
+    mark_worn(layer, &things, &holders, &view);
+    let chosen = view.stack().filter(|_| !view.on_shelves);
+    fill_card(layer, &things, chosen);
+    if let Some((deal, stack)) = shows.deal.as_ref().zip(chosen) {
+        let price = deal.price(&things, stack.form, view.shelf().own);
+        layer.say(&format!("{CARD}.ItemValueText"), &price.to_string());
+    }
+    fill_state(layer, &things, &holders, &view);
+    fill_health(layer, vitals.as_deref());
     fill_bar(layer, &library, &things, &holders, &view);
 }
 
@@ -110,11 +133,9 @@ fn prepare(layer: &mut Layer) {
         layer.set_visible(part, false);
     }
     for row in 0..THINGS.count {
-        layer.set_visible(&format!("{}.EquipIcon", THINGS.path(row)), false);
+        let icon = format!("{}.EquipIcon", THINGS.path(row));
+        layer.set_visible(&format!("{icon}.FavoriteIconInstance"), false);
     }
-    layer
-        .change()
-        .go_to(&format!("{BAR}.PlayerInfoCard_mc"), "Default", false);
     for at in 0..BUTTONS {
         layer.set_visible(&format!("{BAR}.Button{at}.border"), false);
     }
@@ -136,9 +157,35 @@ fn fill(layer: &mut Layer, things: &Things, shows: &Shows, view: &View) {
     THINGS.fill(layer, view.marked, &names);
 }
 
+/// Shows what the player wears, and in which hand a weapon is.
+fn mark_worn(layer: &mut Layer, things: &Things, holders: &Holders, view: &View) {
+    for row in 0..THINGS.count {
+        let line = THINGS.line(row, view.marked, view.stacks.len());
+        let stack = line.and_then(|line| view.stacks.get(line));
+        let worn = stack.filter(|stack| view.shelf().own && holders.worn.has(stack.form));
+        let places = worn
+            .and_then(|stack| things.item(stack.form))
+            .map(|item| item.places)
+            .or(worn.filter(|_| view.shelf().magic).map(|_| Places::SPELL));
+        let label = match places {
+            None => "None",
+            Some(Places { body: 1.., .. }) => "Equipped",
+            Some(Places { left: true, .. }) => "LeftAndRightEquip",
+            Some(_) => "RightEquip",
+        };
+        let icon = format!("{}.EquipIcon", THINGS.path(row));
+        layer.set_visible(&icon, worn.is_some());
+        layer.change().go_to(&icon, label, false);
+    }
+}
+
 fn called(things: &Things, stack: &Stack) -> String {
-    // silent-ok: only things with a name are in the lists.
-    let name = things.item(stack.form).map_or("", |item| &item.name);
+    let spell = || things.spell(stack.form).map(|spell| &spell.name);
+    let name = things
+        .item(stack.form)
+        .map(|item| &item.name)
+        .or_else(spell);
+    let name = name.map_or("", |name| name); // silent-ok: only things with a name are in the lists.
     match stack.count {
         1 => name.to_owned(),
         count => format!("{name} ({count})"),
@@ -152,6 +199,10 @@ fn number(value: f32) -> String {
 }
 
 fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
+    if let Some((form, spell)) = stack.and_then(|it| Some((it.form, things.spell(it.form)?))) {
+        fill_spell(layer, things, form, spell);
+        return;
+    }
     let item = stack.and_then(|stack| Some((stack, things.item(stack.form)?)));
     layer.set_visible(CARD_HOLDER, item.is_some());
     let Some((stack, item)) = item else {
@@ -166,9 +217,20 @@ fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
         Kind::Key | Kind::SoulGem | Kind::Light | Kind::Misc => "Misc_reg",
     };
     layer.change().go_to(CARD, label, false);
+    // Both are what they are for the player, with the skills.
+    let own = match item.kind {
+        Kind::Weapon => things.own_damage(things.weapon(stack.form)),
+        Kind::Armor => things.players_armor(std::iter::once(stack.form)),
+        _ => None,
+    };
     let strength = match (item.strength, item.kind) {
-        (Some(Strength::Damage(damage)), _) => Some(("WeaponDamageValue", Some(damage))),
-        (Some(Strength::Armor(armor)), _) => Some(("ApparelArmorValue", Some(armor))),
+        // silent-ok: without the skills the plain number is the best one.
+        (Some(Strength::Damage(plain)), _) => {
+            Some(("WeaponDamageValue", Some(own.unwrap_or(plain))))
+        }
+        (Some(Strength::Armor(plain)), _) => {
+            Some(("ApparelArmorValue", Some(own.unwrap_or(plain))))
+        }
         // The card still has the number of the one before.
         (None, Kind::Weapon | Kind::Ammo) => Some(("WeaponDamageValue", None)),
         (None, Kind::Armor) => Some(("ApparelArmorValue", None)),
@@ -186,10 +248,12 @@ fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
     for (field, words) in texts.into_iter().chain(strength) {
         layer.say(&format!("{CARD}.{field}"), &words);
     }
+    let effects = things.describe(&item.effects);
+    layer.say(&format!("{CARD}.PotionsLabel"), &effects);
+    layer.set_visible(&format!("{CARD}.PotionsLabel"), !effects.is_empty());
     let is_stolen = stack.owner.is_some();
     layer.set_visible(&format!("{CARD}.StolenTextInstance"), is_stolen);
     let unknown = [
-        "PotionsLabel",
         "SkillTextInstance",
         "EffectLabel0",
         "EffectLabel1",
@@ -203,6 +267,33 @@ fn fill_card(layer: &mut Layer, things: &Things, stack: Option<Stack>) {
     }
 }
 
+/// The card of a spell: what it does, and what it costs the player.
+///
+/// STAND-IN(#569): how much practice it asks for is not shown yet.
+fn fill_spell(layer: &mut Layer, things: &Things, form: u32, spell: &Spell) {
+    layer.set_visible(CARD_HOLDER, true);
+    let lasts = spell.casting == Casting::Lasting;
+    let (label, cost_field) = match (spell.kind, lasts) {
+        (spell::Kind::Spell, false) => ("Magic_reg", "MagicCostValue"),
+        (spell::Kind::Spell, true) => ("Magic_time_label", "MagicCostTimeValue"),
+        _ => ("Power_reg", "MagicCostValue"),
+    };
+    layer.change().go_to(CARD, label, false);
+    // silent-ok: a spell whose cost nobody knows is free, as in casting it.
+    let cost = things.spell_cost(form, PLAYER_BASE).unwrap_or(0.0);
+    let texts = [
+        ("ItemText.ItemTextField", spell.name.clone()),
+        ("MagicEffectsLabel", things.describe(&spell.effects)),
+        (cost_field, number(cost.round())),
+    ];
+    for (field, words) in texts {
+        layer.say(&format!("{CARD}.{field}"), &words);
+    }
+    for part in ["SkillLevelLabel", "SkillLevelText", "ButtonRect"] {
+        layer.set_visible(&format!("{CARD}.{part}"), false);
+    }
+}
+
 /// What the keys do at the moment, by the names that the movies give to their pictures.
 fn keys_of(things: &Things, view: &View, is_container: bool) -> Vec<[String; 2]> {
     let mut keys = Vec::new();
@@ -211,9 +302,20 @@ fn keys_of(things: &Things, view: &View, is_container: bool) -> Vec<[String; 2]>
         match (is_container, view.shelf().own) {
             (true, true) => add("E", things.word("sPlace")),
             (true, false) => add("E", things.word("sTake")),
+            (false, _) if view.shelf().magic => add("E", "$Equip"),
             (false, _) if things.books.contains_key(&stack.form) => add("E", things.word("sRead")),
-            (false, _) => {}
+            (false, _) => {
+                let item = things.item(stack.form);
+                if item.is_some_and(|item| item.places != Places::default()) {
+                    add("E", "$Equip");
+                } else if let Some(item) = item.filter(|item| things.changes(item).is_some()) {
+                    add("E", if item.is_food { "$Eat" } else { "$Use" });
+                }
+            }
         }
+    }
+    if !is_container && !view.shelf().magic && !view.on_shelves && view.stack().is_some() {
+        add("R", "$Drop");
     }
     if is_container && !view.shelf().own && !view.stacks.is_empty() {
         add("R", things.word("sTakeAll"));
@@ -222,11 +324,46 @@ fn keys_of(things: &Things, view: &View, is_container: bool) -> Vec<[String; 2]>
     keys
 }
 
+/// Shows what of the player the chosen thing is about: the armour, the damage or neither.
+fn fill_state(layer: &mut Layer, things: &Things, holders: &Holders, view: &View) {
+    let card = format!("{BAR}.PlayerInfoCard_mc");
+    let stack = view.stack().filter(|_| !view.on_shelves);
+    let kind = stack.and_then(|stack| Some(things.item(stack.form)?.kind));
+    let (label, state) = match kind {
+        Some(Kind::Weapon | Kind::Ammo) => {
+            let weapon = things.held_weapon(holders).map(|(_, weapon)| weapon);
+            let damage = things.own_damage(weapon.as_ref());
+            ("Weapon", Some(("DamageValue", damage)))
+        }
+        Some(Kind::Armor) => {
+            let armor = things.players_armor(holders.worn.forms());
+            ("Armor", Some(("ArmorRatingValue", armor)))
+        }
+        _ => ("Default", None),
+    };
+    layer.change().go_to(&card, label, false);
+    if let Some((field, Some(value))) = state {
+        layer.say(&format!("{card}.{field}"), &number(value.round()));
+    }
+    // Only a game with hunger and cold has them.
+    for part in ["WarmthRatingLabel", "WarmthRatingValue"] {
+        layer.set_visible(&format!("{card}.{part}"), false);
+    }
+}
+
+fn fill_health(layer: &mut Layer, vitals: Option<&Vitals>) {
+    let health = vitals.and_then(|vitals| vitals.of(PLAYER_REFERENCE, Vital::Health));
+    let part = health.map_or(1.0, |pool| pool.part());
+    let meter = format!("{BAR}.PlayerInfoCard_mc.HealthRect.MeterInstance");
+    layer.change().go_to_frame(&meter, 0, false);
+    layer.set_part(&format!("{meter}.Meter_mc"), ["Empty", "Full"], part);
+}
+
 fn fill_bar(layer: &mut Layer, library: &Library, things: &Things, holders: &Holders, view: &View) {
     let card = format!("{BAR}.PlayerInfoCard_mc");
     let gold = holders.player.count(GOLD);
     let held = holders.player.weight(|form| things.weight(form));
-    let limit = things.limit.map(|limit| format!("/{limit:.0}"));
+    let limit = things.carries().map(|limit| format!("/{limit:.0}"));
     let limit = limit.unwrap_or_default(); // silent-ok: nobody knows how much the player can carry.
     layer.say(&format!("{card}.PlayerGoldValue"), &gold.to_string());
     layer.say(

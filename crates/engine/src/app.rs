@@ -998,7 +998,12 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 WorldPlayerPlugin,
                 crate::door_crossing::DoorCrossingPlugin,
                 crate::swing_doors::SwingDoorPlugin,
-                crate::things::ThingsPlugin,
+                (
+                    crate::things::ThingsPlugin,
+                    crate::vitals::VitalsPlugin,
+                    crate::fight::FightPlugin,
+                    crate::held::HeldPlugin,
+                ),
                 crate::startup_cover::StartupCoverPlugin,
                 crate::interface::GameInterfacePlugin,
                 crate::hud::HudPlugin,

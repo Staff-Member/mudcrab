@@ -108,6 +108,8 @@ pub enum Effect {
     },
     /// A script gave or took things.
     Items(ItemsMoved),
+    /// This merchant shows what they sell.
+    Trade(u32),
 }
 
 /// Things that go from one holder to another. `None` is out of the world.
@@ -2292,6 +2294,15 @@ fn has_objective(forms: &dyn FormSource, quest: u32, number: i64) -> bool {
     }
 }
 
+/// Whether a quest is completed. Its objectives cannot change any more then, and a stage completes the
+/// quest before its functions run (Creation Kit wiki, the note of `SetObjectiveFailed`).
+fn is_over(world: &WorldState, forms: &dyn FormSource, quest: u32) -> bool {
+    world.quests.get(&quest).is_some_and(|state| {
+        let by_stage = |start: Rc<QuestStart>| start.completed_by(&state.stages_done) == Some(true);
+        state.completed || forms.quest_stages(quest).is_some_and(by_stage)
+    })
+}
+
 /// The numbers on the keywords of a location (Creation Kit wiki, SetKeywordData - Location, revision
 /// 25906, and `GetKeywordDataForLocation`, revision 23375: 0 when none was stored).
 fn bind_keyword_data(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<()> {
@@ -2369,8 +2380,22 @@ fn bind_objectives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Resul
                 return Ok(Value::Nil);
             }
             let mut world = state.borrow_mut();
+            if is_over(&world, &*source, quest) {
+                return Ok(Value::Nil);
+            }
             let objective = world.objectives.entry((quest, number)).or_default();
-            let before = std::mem::replace(part(objective), bool_arg(args.get(1), true));
+            let wanted = bool_arg(args.get(1), true);
+            // An objective that is completed or failed stays so until that is taken back, and then it
+            // is hidden and open again.
+            let is_done = objective.completed || objective.failed;
+            if is_done && (wanted || change == Shown) {
+                return Ok(Value::Nil);
+            }
+            if is_done && *part(objective) {
+                *objective = Objective::default();
+                return Ok(Value::Nil);
+            }
+            let before = std::mem::replace(part(objective), wanted);
             let is_new = *part(objective) && (!before || bool_arg(args.get(2), false));
             if is_new && objective.displayed {
                 world.effects.push(Effect::Objective {
@@ -2399,14 +2424,20 @@ fn bind_objectives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Resul
         move |_, target, _| {
             let quest = form_of(target)?;
             let mut world = state.borrow_mut();
+            if is_over(&world, &*source, quest) {
+                return Ok(Value::Nil);
+            }
             for number in source
                 .quest_stages(quest)
                 .iter()
                 .flat_map(|start| start.objectives())
             {
                 let objective = world.objectives.entry((quest, *number)).or_default();
-                let before = std::mem::replace(&mut objective.completed, true);
-                if objective.displayed && !before {
+                if objective.completed || objective.failed {
+                    continue;
+                }
+                objective.completed = true;
+                if objective.displayed {
                     world.effects.push(Effect::Objective {
                         quest,
                         number: *number,
@@ -2577,6 +2608,18 @@ fn bind_natives(lua: &Lua, runtime: &Table, parts: &HostParts) -> mlua::Result<(
                 .effects
                 .push(Effect::PlayAnimation { reference, event });
             Ok(Value::Boolean(false))
+        },
+    )?;
+    let state = world.clone();
+    native(
+        lua,
+        runtime,
+        "Actor",
+        "ShowBarterMenu",
+        move |_, target, _| {
+            let merchant = form_of(target)?;
+            state.borrow_mut().effects.push(Effect::Trade(merchant));
+            Ok(Value::Nil)
         },
     )?;
     let state = world.clone();
@@ -5856,6 +5899,7 @@ return Script
             ("SetObjectiveCompleted", 2),
             ("IsObjectiveDisplayed", 1),
             ("IsObjectiveCompleted", 1),
+            ("SetObjectiveFailed", 2),
             ("IsObjectiveFailed", 1),
             ("CompleteAllObjectives", 0),
         ];
@@ -5898,6 +5942,9 @@ return Script
         let effects = host.drain_effects();
         let expected = [ObjectiveChange::Shown, ObjectiveChange::Completed];
         assert_eq!(effects, expected.map(|change| told(10, change)));
+        // Taken back, it was hidden, and comes to the screen anew.
+        ask("SetObjectiveDisplayed", &[ten()]);
+        assert_eq!(host.drain_effects(), [told(10, ObjectiveChange::Shown)]);
         ask("SetObjectiveDisplayed", &[ten()]);
         assert_eq!(host.drain_effects(), []);
         let forced = [ten(), Value::Boolean(true), Value::Boolean(true)];
@@ -5905,6 +5952,18 @@ return Script
         assert_eq!(host.drain_effects(), [told(10, ObjectiveChange::Shown)]);
         ask("SetObjectiveDisplayed", &[Value::Number(30.0)]);
         assert_eq!(host.drain_effects(), []);
+        // What has failed cannot be completed, and nothing changes in a quest that is over.
+        ask("SetObjectiveFailed", &[ten()]);
+        ask("SetObjectiveCompleted", &[ten()]);
+        assert_eq!(ask("IsObjectiveFailed", &[ten()]), Value::Boolean(true));
+        assert_eq!(ask("IsObjectiveCompleted", &[ten()]), Value::Boolean(false));
+        let over = QuestState {
+            completed: true,
+            ..QuestState::default()
+        };
+        host.world().quests.insert(QUEST, over);
+        ask("SetObjectiveFailed", &[ten(), Value::Boolean(false)]);
+        assert_eq!(ask("IsObjectiveFailed", &[ten()]), Value::Boolean(true));
         assert_eq!(errors(&host), Vec::<String>::new());
     }
 

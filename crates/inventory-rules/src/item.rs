@@ -1,5 +1,10 @@
 //! What can be carried.
 
+use crate::{
+    effect::{self, Effect},
+    worn::Places,
+};
+
 /// The kinds of things that a container can hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -54,6 +59,18 @@ pub struct Item {
     pub strength: Option<Strength>,
     /// Whether it is eaten or drunk as a meal, and no potion.
     pub is_food: bool,
+    /// Whether it is for a blade and not for drinking.
+    pub is_poison: bool,
+    /// What it does to whoever eats, drinks or reads it.
+    pub effects: Vec<Effect>,
+    /// The sound of eating or drinking it.
+    pub used: Option<u32>,
+    /// What it takes when it is worn or held.
+    ///
+    /// STAND-IN(#563): a weapon for one hand is always in the right one.
+    pub places: Places,
+    /// Whether armour is heavy or light. Clothes are neither.
+    pub is_heavy: Option<bool>,
     /// Sounds of taking it and of putting it down.
     pub taken: Option<u32>,
     pub put: Option<u32>,
@@ -63,12 +80,16 @@ impl Item {
     /// Reads a thing from its record. `None` for what nobody can carry, as a lamp on a wall.
     pub fn read<'a>(
         record_type: &[u8],
-        fields: impl IntoIterator<Item = (&'a [u8], &'a [u8])>,
+        fields: impl IntoIterator<Item = (&'a [u8], &'a [u8])> + Clone,
     ) -> Option<Self> {
         let kind = Kind::of(record_type)?;
+        let effects = match kind {
+            Kind::Potion | Kind::Scroll | Kind::Ingredient => effect::effects(fields.clone()),
+            _ => Vec::new(),
+        };
         let (mut name, mut data, mut potion) = (None, None, None);
         let (mut taken, mut put) = (None, None);
-        let mut armor = None;
+        let (mut armor, mut body, mut looks) = (None, None, None);
         for (tag, field) in fields {
             match tag {
                 b"FULL" => name = name.or(Some(text(field))),
@@ -76,6 +97,11 @@ impl Item {
                 b"YNAM" => taken = long(field, 0).filter(|sound| *sound != 0),
                 b"ZNAM" => put = long(field, 0).filter(|sound| *sound != 0),
                 b"DNAM" if kind == Kind::Armor => armor = long(field, 0),
+                // The older field has flags before the kind.
+                b"BOD2" => body = long(field, 0).map(|places| (places, long(field, 4))),
+                // Its oldest form does not say how heavy it is.
+                b"BODT" => body = long(field, 0).map(|places| (places, long(field, 8))),
+                b"DNAM" if kind == Kind::Weapon => looks = field.first().copied(),
                 b"ENIT" => potion = potion.or(Some(field)),
                 _ => {}
             }
@@ -97,8 +123,11 @@ impl Item {
             _ => (long(data, 0), float(data, 4)),
         };
         const FOOD: u32 = 0x2;
+        const POISON: u32 = 0x2_0000;
         let potion = potion.filter(|_| kind == Kind::Potion);
-        let is_food = potion.and_then(|potion| long(potion, 4));
+        let used = potion.and_then(|potion| long(potion, 16));
+        // silent-ok: a potion without the field has no marks.
+        let marks = potion.and_then(|potion| long(potion, 4)).unwrap_or(0);
         let strength = match kind {
             Kind::Weapon => short(data, 8).map(|damage| Strength::Damage(damage.into())),
             Kind::Ammo => float(data, 8).map(Strength::Damage),
@@ -106,13 +135,32 @@ impl Item {
             Kind::Armor => armor.map(|armor| Strength::Armor(armor as f32 / 100.0)),
             _ => None,
         };
+        let places = match kind {
+            // Great swords, great axes, bows and crossbows.
+            Kind::Weapon if matches!(looks, Some(5..=7 | 9)) => Places::BOTH,
+            Kind::Weapon => Places::RIGHT,
+            Kind::Ammo => Places::QUIVER,
+            // silent-ok: armour without places cannot be worn.
+            Kind::Armor => Places::of_body(body.map_or(0, |(places, _)| places)),
+            _ => Places::default(),
+        };
+        let is_heavy = body.and_then(|(_, kind)| match kind? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        });
         Some(Self {
             kind,
             name: name.unwrap_or_default(),
             value: value.unwrap_or(0),
             weight: weight.filter(|weight| weight.is_finite()).unwrap_or(0.0),
             strength,
-            is_food: is_food.is_some_and(|flags| flags & FOOD != 0),
+            places,
+            is_heavy: is_heavy.filter(|_| kind == Kind::Armor),
+            is_food: marks & FOOD != 0,
+            is_poison: marks & POISON != 0,
+            effects,
+            used: used.filter(|sound| *sound != 0),
             taken,
             put,
         })
@@ -129,7 +177,7 @@ pub(crate) fn long(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(*bytes))
 }
 
-fn float(data: &[u8], at: usize) -> Option<f32> {
+pub(crate) fn float(data: &[u8], at: usize) -> Option<f32> {
     long(data, at).map(f32::from_bits)
 }
 
@@ -191,7 +239,15 @@ mod tests {
                 value: 7,
                 weight: 0.5,
                 strength: (kind == Kind::Ammo).then_some(Strength::Damage(f32::from_bits(3))),
+                places: match kind {
+                    Kind::Ammo => Places::QUIVER,
+                    _ => Places::default(),
+                },
+                is_heavy: None,
                 is_food: false,
+                is_poison: false,
+                effects: Vec::new(),
+                used: None,
                 taken: Some(9),
                 put: None,
             };
@@ -204,8 +260,17 @@ mod tests {
         let sword = [bytes(&[25, 9.0f32.to_bits()]), vec![7, 0]].concat();
         let sword = read(b"WEAP", &[(b"DATA", sword)]).unwrap();
         assert_eq!(sword.strength, Some(Strength::Damage(7.0)));
-        let armor = read(b"ARMO", &[(b"DNAM", bytes(&[2050]))]).unwrap();
+        assert_eq!((sword.places, sword.is_heavy), (Places::RIGHT, None));
+        let fields = [(b"DNAM", bytes(&[2050])), (b"BOD2", bytes(&[0x4, 1]))];
+        let armor = read(b"ARMO", &fields).unwrap();
         assert_eq!(armor.strength, Some(Strength::Armor(20.5)));
+        assert_eq!(armor.places, Places::of_body(0x4));
+        assert_eq!(armor.is_heavy, Some(true));
+        let clothes = read(b"ARMO", &[(b"BODT", bytes(&[0x2, 0, 2]))]).unwrap();
+        assert_eq!(clothes.places, Places::of_body(0x2));
+        assert_eq!(clothes.is_heavy, None);
+        let old = read(b"ARMO", &[(b"BODT", bytes(&[0x2, 0]))]).unwrap();
+        assert_eq!((old.places, old.is_heavy), (Places::of_body(0x2), None));
     }
 
     #[test]

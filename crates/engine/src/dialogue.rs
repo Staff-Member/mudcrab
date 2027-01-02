@@ -3,7 +3,7 @@
 //! [`Dialogue`] finds the topics that an actor offers to the player, the lines that can answer a
 //! topic and the topics that follow a line. [`Dialogue::start`], [`Dialogue::say`] and
 //! [`Dialogue::leave`] are the steps of a conversation, which [`crate::conversation`] shows in the
-//! game. The console command `Topics` lists the answers. There is no voice. See
+//! game. The console command `Topics` lists the answers. See
 //! `docs/specs/engine/dialogue.md`.
 
 use std::cell::RefCell;
@@ -19,6 +19,8 @@ use crate::conditions::{EngineFacts, Fields, load_lists, with_facts};
 use crate::console::{AppConsoleExt, ConsoleCommand};
 use crate::dialogue_memory::DialogueMemory;
 use crate::line_scripts::{LineScript, line_script};
+use crate::objectives::fill_in;
+use crate::sound::Sentence;
 
 const PLAYER: FormId = FormId(0x14);
 /// Flags in `DLBR/DNAM`. A branch without them is only reached from other lines.
@@ -30,6 +32,10 @@ const QUEST_PRIORITY: usize = 2;
 /// The kinds of topic in `DIAL/SNAM` that an actor says without being asked.
 const HELLO: [u8; 4] = *b"HELO";
 const FAREWELL: [u8; 4] = *b"GBYE";
+/// The kind of topic for rumors.
+const RUMOR: [u8; 4] = *b"RUMO";
+/// The setting with the words for rumors whose topic has none.
+const RUMOR_WORDS: &str = "sTopicSubtypeTextPlayerDialogueRumors";
 /// Flags in `INFO/ENAM`.
 const GOODBYE: u16 = 0x1;
 const RANDOM: u16 = 0x2;
@@ -107,6 +113,8 @@ pub struct Line {
 pub struct Step {
     /// The sentences in their order.
     pub said: Vec<String>,
+    /// The same sentences, as their sound files are named after them.
+    pub spoken: Vec<Sentence>,
     /// The topics with their texts.
     pub choices: Vec<(u32, String)>,
     /// The topic that the actor answers when the player leaves instead of choosing.
@@ -195,6 +203,7 @@ impl<'a> Dialogue<'a> {
             by_priority.then_with(|| name.cmp(other_name))
         });
         menu.topics = named.into_iter().map(|(_, topic)| topic).collect();
+        self.join_rumors(&mut menu.topics)?;
         // The quest with the highest priority wins, and the first one of several that are equal.
         blocking.sort_by_key(|(priority, _)| std::cmp::Reverse(*priority));
         let winner = blocking.into_iter().next();
@@ -206,6 +215,51 @@ impl<'a> Dialogue<'a> {
             .collect();
         menu.blocking = winner.map(|(_, topic)| topic);
         Ok(menu)
+    }
+
+    /// Keep only the rumor that comes next, where the first one stands. All rumors share one entry of
+    /// the list (Creation Kit wiki, Topic, October 2026).
+    /// STAND-IN(#569): they come in the order of their quests, as greetings do. Skyrim picks one of
+    /// them at random when their lines are marked so.
+    fn join_rumors(&self, topics: &mut Vec<Topic>) -> Result<(), String> {
+        let mut next: Option<(usize, u8)> = None;
+        let mut others = Vec::new();
+        for (at, topic) in topics.iter().enumerate() {
+            if self.record(topic.id, "DIAL")?.find(b"SNAM") != Some(RUMOR.as_slice()) {
+                continue;
+            }
+            let priority = self.quest_priority(topic.id)?;
+            match next {
+                Some((_, best)) if best >= priority => others.push(at),
+                _ => others.extend(next.replace((at, priority)).map(|(at, _)| at)),
+            }
+        }
+        if let (Some((next, _)), Some(first)) = (next, others.iter().min().copied())
+            && first < next
+        {
+            topics.swap(first, next);
+            others.retain(|at| *at != first);
+            others.push(next);
+        }
+        others.sort_unstable();
+        for at in others.into_iter().rev() {
+            topics.remove(at);
+        }
+        Ok(())
+    }
+
+    /// The words for a rumor whose topic has none.
+    fn rumor_words(&self) -> Result<Option<String>, String> {
+        // The search in the data only leaves out most of the other settings.
+        let found = self.facts.records().of_type_with(*b"GMST", *b"Rumo");
+        for setting in found.map_err(unreadable)? {
+            let setting = self.record(setting, "GMST")?;
+            let name = setting.find(b"EDID").and_then(text);
+            if name.is_some_and(|name| name.eq_ignore_ascii_case(RUMOR_WORDS)) {
+                return Ok(setting.find(b"DATA").and_then(text));
+            }
+        }
+        Ok(None)
     }
 
     /// What the actor says when the player starts the conversation with this menu.
@@ -479,6 +533,7 @@ impl<'a> Dialogue<'a> {
             let line = self.line(id)?;
             self.remember(id)?;
             step.said.extend(line.responses);
+            step.spoken.extend(self.spoken(id)?);
             let mut has_script = false;
             if self.facts.has_scripts()
                 && let Some(data) = self.record(id, "INFO")?.find(b"VMAD")
@@ -529,6 +584,13 @@ impl<'a> Dialogue<'a> {
             .map(|line| self.record(*line, "INFO"))
             .transpose()?
             .and_then(|line| line.find(b"RNAM").and_then(text));
+        let mut prompt = own.or_else(|| fields.find(b"FULL").and_then(text));
+        if prompt.is_none() && fields.find(b"SNAM") == Some(RUMOR.as_slice()) {
+            prompt = self.rumor_words()?;
+        }
+        if let (Some(words), Some(quest)) = (&mut prompt, fields.link(b"QNAM")) {
+            *words = fill_in(&self.facts, quest, words);
+        }
         // silent-ok: a missing number is an error below.
         let priority = fields.find(b"PNAM").and_then(|data| data.try_into().ok());
         Ok(Topic {
@@ -536,9 +598,38 @@ impl<'a> Dialogue<'a> {
             priority: priority
                 .map(f32::from_le_bytes)
                 .ok_or_else(|| damaged(id))?,
-            prompt: own.or_else(|| fields.find(b"FULL").and_then(text)),
+            prompt,
             lines,
         })
+    }
+
+    /// What names the sound files of a line. Nothing when a name is missing, as for a beast.
+    fn spoken(&self, id: u32) -> Result<Vec<Sentence>, String> {
+        let fields = self.record(id, "INFO")?;
+        // The line that it takes its sentences from has the files.
+        let (line, fields) = match fields.link(b"DNAM") {
+            Some(shared) => (shared, self.record(shared, "INFO")?),
+            None => (id, fields),
+        };
+        let name = |id: u32, kind: &str| {
+            let fields = self.facts.fields(id, kind)?;
+            fields.find(b"EDID").and_then(text)
+        };
+        let voice = self.facts.voice_type(self.speaker).flatten();
+        let topic = self.facts.records().line_topic(line).map_err(unreadable)?;
+        let (Some(voice), Some(topic)) = (voice.and_then(|id| name(id.0, "VTYP")), topic) else {
+            return Ok(Vec::new());
+        };
+        let quest = self.record(topic, "DIAL")?.link(b"QNAM");
+        // Many topics have no name, and their files show that.
+        // silent-ok: so it is here, too.
+        let quest = quest.and_then(|id| name(id, "QUST")).unwrap_or_default();
+        // silent-ok: as above.
+        let topic = name(topic, "DIAL").unwrap_or_default();
+        let numbers = fields.all(b"TRDT").filter_map(|data| data.get(12));
+        let names = [voice.as_str(), &quest, &topic];
+        let sentences = numbers.map(|number| Sentence::new(names, line, *number));
+        Ok(sentences.collect())
     }
 
     /// What an actor says in a line, and what can follow.
@@ -1061,6 +1152,44 @@ mod tests {
         pack.branch(0x330, TOP_LEVEL, RUNNING, 60.0);
         pack.line(0x332, 0x331, 0, vec![]);
         assert_eq!(pack.topics(), [0x331, 0x321, 0x301, 0x311]);
+    }
+
+    #[test]
+    fn rumors_share_one_entry() {
+        let pack = Pack::new();
+        let words = "Any news for <Global=Price> gold?\0";
+        let price = vec![
+            (*b"EDID", b"Price\0".to_vec()),
+            (*b"FNAM", b"s".to_vec()),
+            (*b"FLTV", 10.0f32.to_le_bytes().to_vec()),
+        ];
+        pack.record(0x500, "GLOB", price);
+        pack.quest(0x501, 1, 90, vec![(*b"QTGL", link(0x500))]);
+        let setting = vec![
+            (*b"EDID", format!("{RUMOR_WORDS}\0").into_bytes()),
+            (*b"DATA", words.as_bytes().to_vec()),
+        ];
+        pack.record(0x502, "GMST", setting);
+        for (branch, quest) in [(0x300, RUNNING), (0x310, 0x501), (0x320, RUNNING)] {
+            pack.branch(branch, TOP_LEVEL, quest, 50.0);
+            let remove = "DELETE FROM records WHERE form_id = ?1";
+            pack.0.execute(remove, [branch + 1]).unwrap();
+            let topic = vec![
+                (*b"EDID", format!("Topic{branch:X}\0").into_bytes()),
+                (*b"PNAM", 50.0f32.to_le_bytes().to_vec()),
+                (*b"QNAM", link(quest)),
+                (*b"SNAM", RUMOR.to_vec()),
+            ];
+            pack.record(branch + 1, "DIAL", topic);
+            pack.line(branch + 2, branch + 1, 0, vec![]);
+        }
+        pack.branch(0x330, TOP_LEVEL, RUNNING, 40.0);
+        pack.line(0x332, 0x331, 0, vec![]);
+        // The one of the most important quest comes next.
+        assert_eq!(pack.topics(), [0x311, 0x331]);
+        let menu = pack.ask(|dialogue| dialogue.menu());
+        let prompt = menu.topics[0].prompt.as_deref();
+        assert_eq!(prompt, Some("Any news for 10 gold?"));
     }
 
     #[test]
