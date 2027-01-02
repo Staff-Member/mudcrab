@@ -621,27 +621,33 @@ mod tests {
         assert!(covers(&castle, &at(1000.0, 90.0)));
     }
 
-    #[test]
-    fn squares_under_one_stand_in_change_together() {
+    /// The groups when the stand-in of the test city has this model and reaches over two squares.
+    fn groups_under(model: &str) -> Vec<Vec<CellKey>> {
         let folder = tempfile::tempdir().unwrap();
         let path = database(folder.path());
         rusqlite::Connection::open(&path)
             .unwrap()
-            .execute_batch(
-                "UPDATE statics SET bounds_min_x=-2000, bounds_max_x=6000, bounds_min_y=-2000,
-                    bounds_max_y=2000 WHERE id=1;
+            .execute_batch(&format!(
+                "UPDATE statics SET model_path='Architecture\\Whiterun\\{model}',
+                    bounds_min_x=-2000, bounds_max_x=6000, bounds_min_y=-2000, bounds_max_y=2000
+                    WHERE id=1;
                  INSERT INTO cells VALUES (14, 61, 3, -3);
                  INSERT INTO \"references\" VALUES (25,14,2,12500,-12200,50,0,0,0,1);
                  INSERT INTO exterior_spatial VALUES
                     (25,12500,12500,-12200,-12200,50,50,14,61);
-                 INSERT INTO large_references VALUES (61,3,-3,25);",
-            )
+                 INSERT INTO large_references VALUES (61,3,-3,25);"
+            ))
             .unwrap();
         let mut reader = Cells::open(&path, Default::default()).unwrap();
         let tables = world_data::tables::open(&path).unwrap();
         let cities = read_or_none(Ok(&tables));
         let shown = all_large_references(&cities, &tables, &mut reader);
-        let groups = squares_that_change_together(&shown, &cities, &mut reader);
+        squares_that_change_together(&shown, &cities, &mut reader)
+    }
+
+    #[test]
+    fn squares_under_one_stand_in_change_together() {
+        let groups = groups_under("WRBuildings\\CastleLOD.nif");
         assert_eq!(groups.len(), 1);
         let mut squares: Vec<_> = groups[0]
             .iter()
@@ -652,17 +658,7 @@ mod tests {
             .collect();
         squares.sort_unstable();
         assert_eq!(squares, [(2, -3), (3, -3)]);
-
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .execute_batch(
-                "UPDATE statics SET model_path='Architecture\\Whiterun\\WRTerrain\\TerraceLOD.nif'
-                 WHERE id=1;",
-            )
-            .unwrap();
-        let mut reader = Cells::open(&path, Default::default()).unwrap();
-        let shown = all_large_references(&cities, &tables, &mut reader);
-        assert!(squares_that_change_together(&shown, &cities, &mut reader).is_empty());
+        assert!(groups_under("WRTerrain\\TerraceLOD.nif").is_empty());
     }
 
     #[test]
