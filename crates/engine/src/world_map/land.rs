@@ -6,7 +6,6 @@
 
 use crate::streaming::requests::load_model_scene;
 use bevy::{
-    asset::embedded_asset,
     camera::visibility::{NoFrustumCulling, RenderLayers},
     light::{NotShadowCaster, NotShadowReceiver},
     mesh::MeshVertexBufferLayoutRef,
@@ -312,7 +311,6 @@ pub(super) struct LandPlugin;
 
 impl Plugin for LandPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "../shaders/world_map.wgsl");
         app.init_resource::<Land>()
             .add_plugins(MaterialPlugin::<MapMaterial>::default())
             .add_systems(

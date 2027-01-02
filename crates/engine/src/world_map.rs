@@ -21,6 +21,7 @@ use crate::{
     world::components::StreamingCamera,
 };
 use bevy::{
+    asset::embedded_asset,
     camera::visibility::RenderLayers,
     core_pipeline::tonemapping::Tonemapping,
     input::{InputSystems, mouse::AccumulatedMouseMotion},
@@ -43,8 +44,9 @@ const PACE: f32 = 0.9;
 const STEP: f32 = 0.08;
 /// So near a mark has to be to be chosen, in pixels of the stage.
 const REACH: f32 = 26.0;
-/// The size of the pictures, as the movie has it in its own marks.
-const SIZE: f32 = 0.4;
+/// The size of the pictures. The movie has 0.4 for its own marks, and the game's window makes them
+/// larger again.
+const SIZE: f32 = 1.0;
 /// Below this line of the stage are the keys.
 const BAR: f32 = 660.0;
 /// The bar at the bottom, and its parts that have nothing to say yet.
@@ -60,6 +62,8 @@ const HINTS: [(&str, &str); 3] = [
     ("RightButton", "Tab  Exit"),
 ];
 const LABEL: &str = "Label";
+/// The frame in which the movie has the words of a chosen mark fully shown.
+const CHOSEN: usize = 19;
 const PLAYER: &str = "Player";
 
 /// What the map shows while it is open.
@@ -116,6 +120,7 @@ pub struct WorldMapPlugin;
 
 impl Plugin for WorldMapPlugin {
     fn build(&self, app: &mut App) {
+        embedded_asset!(app, "shaders/world_map.wgsl");
         app.init_resource::<WorldMap>()
             .add_plugins(LandPlugin)
             .add_message::<Answer>()
@@ -502,6 +507,7 @@ fn label(layer: &mut Layer, chosen: Option<(&Shown, [f32; 2])>) {
         if !layer.attach("", "MarkerButton", LABEL) {
             return;
         }
+        layer.change().go_to_frame(LABEL, CHOSEN, false);
         // Only its words are used: the picture is there already.
         for part in ["ButtonArt", "Icon", "HitAreaClip"] {
             layer.set_visible(&format!("{LABEL}.{part}"), false);

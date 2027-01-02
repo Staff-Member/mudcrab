@@ -6588,11 +6588,7 @@ fn update_render_origin(
         else {
             continue;
         };
-        transform.translation = Vec3::new(
-            (grid.0 - i64::from(origin.0.x)) as f32 * CELL_SIZE,
-            0.0,
-            -((grid.1 - i64::from(origin.0.y)) as f32) * CELL_SIZE,
-        );
+        transform.translation = place_of_grid(grid, origin.0);
     }
     profiler.increment("streaming/origin_rebases", 1);
     metrics.origin_rebases = metrics.origin_rebases.saturating_add(1);
@@ -6602,6 +6598,25 @@ fn update_render_origin(
         None,
     );
     profiler.record_elapsed("streaming/render_origin_rebase", started);
+}
+
+/// Where the corner of a square of the world lies in the render space of an origin.
+fn place_of_grid(grid: (i64, i64), origin: IVec2) -> Vec3 {
+    Vec3::new(
+        (grid.0 - i64::from(origin.x)) as f32 * CELL_SIZE,
+        0.0,
+        -((grid.1 - i64::from(origin.y)) as f32) * CELL_SIZE,
+    )
+}
+
+/// Goes to another origin at once, as after a journey. The cells are gone by then, but the distant
+/// land of the same world stays, and would hang in the sky where the old origin had it.
+pub(crate) fn set_render_origin(world: &mut World, grid: IVec2) {
+    world.resource_mut::<RenderOrigin>().0 = grid;
+    let mut roots = world.query::<(&lod::LodChunkGridOrigin, &mut Transform)>();
+    for (at, mut transform) in roots.iter_mut(world) {
+        transform.translation = place_of_grid((at.grid_x, at.grid_y), grid);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

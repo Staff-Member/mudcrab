@@ -1631,6 +1631,21 @@ mod tests {
     }
 
     #[test]
+    fn distant_land_keeps_its_place_in_the_world_after_a_journey() {
+        let mut world = World::new();
+        world.insert_resource(RenderOrigin(IVec2::new(6, 0)));
+        let at = super::super::lod::LodChunkGridOrigin {
+            grid_x: 8,
+            grid_y: -4,
+        };
+        let old = Transform::from_xyz(2.0 * CELL_SIZE, 0.0, 4.0 * CELL_SIZE);
+        let root = world.spawn((at, old)).id();
+        super::super::set_render_origin(&mut world, IVec2::new(4, -2));
+        let now = world.get::<Transform>(root).unwrap().translation;
+        assert_eq!(now, Vec3::new(4.0 * CELL_SIZE, 0.0, 2.0 * CELL_SIZE));
+    }
+
+    #[test]
     fn object_chunk_roots_move_with_the_terrain_when_the_render_origin_shifts() {
         use crate::{
             profiling::ProfilingState,
