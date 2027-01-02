@@ -9,7 +9,7 @@ use super::{
     shoot::{Arrow, Load},
 };
 use crate::{
-    actor_behavior::{Behaving, OwnArms},
+    actor_behavior::{Behaving, MovesItem, OwnArms},
     actors::Actor,
     papyrus_host::PLAYER_REFERENCE,
     physics::PlayerBody,
@@ -52,7 +52,7 @@ pub(super) struct Cast {
 /// The spell part of what the player's hands do. Answers `false` if they hold no spell.
 pub(super) fn use_spell(
     hands: &mut Hands,
-    arms: &mut Behaving,
+    arms: &mut MovesItem<'_, '_>,
     things: &Things,
     (holders, vitals): (&Holders, &Vitals),
     (pressed, holds): (bool, bool),
