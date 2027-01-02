@@ -755,7 +755,7 @@ fn the_guards_of_whiterun_arrest_whom_they_see() {
         }
     }
     println!("{:?}", things.law(WHITERUN));
-    assert!(!guards.is_empty() && things.law(WHITERUN).unwrap().arrests);
+    assert!(guards.len() > 10 && things.law(WHITERUN).unwrap().arrests);
     // Somebody who stands still in the hall of Dragonsreach.
     let stands = combat_rules::notice::Sought {
         distance: 500.0,
