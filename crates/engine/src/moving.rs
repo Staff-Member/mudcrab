@@ -19,6 +19,7 @@ use crate::{
 };
 use bevy::{
     math::Affine2,
+    pbr::{ExtendedMaterial, MaterialExtension},
     platform::collections::{HashMap, HashSet},
     prelude::*,
     world_serialization::{WorldAssetRoot, WorldInstanceReady},
@@ -460,32 +461,30 @@ fn lift(
     }
 }
 
-/// A material with a texture that can be moved.
+/// A material with a texture that can be moved. One made on top of another moves that one, so no
+/// kind can be forgotten (as upstream's pull request 484 has it).
 trait Flowing: Material {
-    fn base(&mut self) -> &mut StandardMaterial;
+    fn base(&self) -> &StandardMaterial;
+    fn base_mut(&mut self) -> &mut StandardMaterial;
 }
 
 impl Flowing for StandardMaterial {
-    fn base(&mut self) -> &mut StandardMaterial {
+    fn base(&self) -> &StandardMaterial {
+        self
+    }
+
+    fn base_mut(&mut self) -> &mut StandardMaterial {
         self
     }
 }
 
-impl Flowing for EffectPaletteMaterial {
-    fn base(&mut self) -> &mut StandardMaterial {
-        &mut self.base
+impl<B: Flowing, E: MaterialExtension> Flowing for ExtendedMaterial<B, E> {
+    fn base(&self) -> &StandardMaterial {
+        self.base.base()
     }
-}
 
-impl Flowing for NifDepthMaterial {
-    fn base(&mut self) -> &mut StandardMaterial {
-        &mut self.base
-    }
-}
-
-impl Flowing for EffectPaletteDepthMaterial {
-    fn base(&mut self) -> &mut StandardMaterial {
-        &mut self.base.base
+    fn base_mut(&mut self) -> &mut StandardMaterial {
+        self.base.base_mut()
     }
 }
 
@@ -505,14 +504,20 @@ fn flow<M: Flowing>(
         if !seen.get() || !done.insert(look.id()) {
             continue;
         }
-        let Some(mut look) = looks.get_mut(look.id()) else {
+        let Some(rest) = looks.get(look.id()).map(|look| look.base().uv_transform) else {
             continue;
         };
-        let look = look.base();
+        let mut place = rest;
         for flow in flows.flows.iter().filter_map(|at| flows.own.flows.get(*at)) {
             if let Some(value) = flow.at(now) {
-                shift(&mut look.uv_transform, flow.shift, value);
+                shift(&mut place, flow.shift, value);
             }
+        }
+        // A look that is taken to be changed is sent to the graphics card again.
+        if place != rest
+            && let Some(mut look) = looks.get_mut(look.id())
+        {
+            look.base_mut().uv_transform = place;
         }
     }
 }
@@ -527,6 +532,18 @@ fn shift(now: &mut Affine2, what: Shift, value: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_looks_of_flames_have_a_texture_that_moves() {
+        // Flames are drawn with the last two, which were forgotten once.
+        fn is_moved<M: Flowing>() {}
+        is_moved::<EffectPaletteMaterial>();
+        is_moved::<NifDepthMaterial>();
+        is_moved::<EffectPaletteDepthMaterial>();
+        let mut look = StandardMaterial::default();
+        shift(&mut look.base_mut().uv_transform, Shift::Place(1), 0.5);
+        assert_eq!(look.base().uv_transform.translation, Vec2::new(0.0, 0.5));
+    }
 
     #[test]
     fn a_shift_moves_only_its_own_side() {
