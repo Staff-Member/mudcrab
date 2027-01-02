@@ -16,6 +16,8 @@ pub struct Marker {
     pub can_travel: bool,
     /// The player finds the place nearer than this.
     pub radius: f32,
+    /// The reference where somebody who travels here arrives.
+    pub arrival: Option<u32>,
 }
 
 impl Marker {
@@ -36,6 +38,17 @@ impl Marker {
                 b"XRDS" => {
                     let radius = value.first_chunk().map(|bytes| f32::from_le_bytes(*bytes));
                     marker.radius = radius.unwrap_or(0.0); // silent-ok: a place without a radius is not found by walking.
+                }
+                // A keyword and a reference. The place to arrive at has no keyword.
+                b"XLKR" => {
+                    let (keyword, linked) = match value.as_chunks().0 {
+                        [linked] => (0, *linked),
+                        [keyword, linked, ..] => (u32::from_le_bytes(*keyword), *linked),
+                        [] => continue,
+                    };
+                    if keyword == 0 {
+                        marker.arrival = Some(u32::from_le_bytes(linked));
+                    }
                 }
                 _ => {}
             }
@@ -154,16 +167,19 @@ mod tests {
     #[test]
     fn a_marker_is_read_from_its_reference() {
         let radius = 2_000.0_f32.to_le_bytes();
-        let fields: [([u8; 4], &[u8]); 5] = [
+        let fields: [([u8; 4], &[u8]); 7] = [
             (*b"XRDS", &radius),
             (*b"XMRK", &[]),
             (*b"FNAM", &[1]),
             (*b"FULL", b"Whiterun\0"),
             (*b"TNAM", &[3, 0]),
+            (*b"XLKR", &[0, 0, 0, 0, 7, 1, 0, 0]),
+            (*b"XLKR", &[9, 0, 0, 0, 8, 0, 0, 0]),
         ];
         let marker = Marker::read(fields).unwrap();
         assert!(marker.is_visible && !marker.can_travel);
         assert_eq!((marker.kind, marker.radius), (3, 2_000.0));
+        assert_eq!(marker.arrival, Some(0x107));
         assert_eq!(Marker::read(fields[2..].to_vec()), None);
     }
 

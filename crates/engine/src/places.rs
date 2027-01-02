@@ -5,7 +5,10 @@
 
 use crate::{
     config::EngineConfig,
+    console::{AppConsoleExt, ConsoleCommand},
     coordinates::skyrim_place,
+    door_crossing::travel_through,
+    doors::{DoorDestination, LoadDoor},
     objectives::ObjectiveNotice,
     papyrus_plugin::switched,
     physics::PlayerBody,
@@ -23,6 +26,7 @@ use std::{
     path::Path,
     time::Duration,
 };
+use world_data::tables::Table;
 
 /// How often the player is looked for among the places.
 const LOOK: Duration = Duration::from_millis(250);
@@ -36,6 +40,8 @@ pub struct Sight {
     pub name: String,
     /// Which picture it has.
     pub kind: u8,
+    /// Where somebody who travels here arrives.
+    arrival: Option<DoorDestination>,
     starts_off: bool,
 }
 
@@ -70,6 +76,13 @@ impl Places {
             let fields = data.subrecords.iter();
             let marker = Marker::read(fields.map(|field| (field.tag, field.data.as_slice())));
             let Some(marker) = marker else { continue };
+            let arrival = |id| match arrival(&references, id) {
+                Ok(arrival) => arrival,
+                Err(error) => {
+                    warn!("nobody can arrive at {id:08X}: {error:#}");
+                    None
+                }
+            };
             let name = String::from_utf8_lossy(&marker.name);
             let flags = placed.get::<Option<u32>>("header_flags")?;
             places.0.entry(world).or_default().push(Sight {
@@ -88,6 +101,7 @@ impl Places {
                 },
                 name: name.trim_end_matches('\0').to_owned(),
                 kind: marker.kind,
+                arrival: marker.arrival.and_then(arrival),
                 starts_off: flags.is_some_and(|flags| flags & STARTS_OFF != 0),
             });
         }
@@ -98,6 +112,51 @@ impl Places {
     pub fn of(&self, world: u32) -> &[Sight] {
         self.0.get(&world).map_or(&[], Vec::as_slice)
     }
+}
+
+/// The point of a reference that stands outside.
+fn arrival(references: &Table, id: u32) -> Result<Option<DoorDestination>> {
+    let Some(placed) = references.first("id", id)? else {
+        return Ok(None);
+    };
+    let Some(world) = placed.get::<Option<u32>>("worldspace_id")? else {
+        return Ok(None);
+    };
+    let three = |names: [&str; 3]| -> Result<[f32; 3]> {
+        let [x, y, z] = names;
+        Ok([placed.get(x)?, placed.get(y)?, placed.get(z)?])
+    };
+    Ok(Some(DoorDestination {
+        destination_ref_id: 0,
+        interior_cell_id: None,
+        worldspace_id: Some(world),
+        arrival_position: three(["pos_x", "pos_y", "pos_z"])?,
+        arrival_rotation: three(["rot_x", "rot_y", "rot_z"])?,
+    }))
+}
+
+/// Brings the player to a place with the fade and the loading of a door.
+///
+/// STAND-IN(#1321): no time passes on the way, and nothing forbids the journey yet.
+pub fn travel(world: &mut World, place: u32) -> Result<String, String> {
+    let places = world.get_resource::<Places>();
+    let places = places.ok_or("the places are not read yet")?;
+    let mut sights = places.0.values().flatten();
+    let sight = sights.find(|sight| sight.place.id == place);
+    let sight = sight.ok_or_else(|| format!("{place:08X} is no place of the map"))?;
+    let name = sight.name.clone();
+    let arrival = sight.arrival.clone();
+    let arrival = arrival.ok_or_else(|| format!("nobody can travel to {name}"))?;
+    travel_through(world, LoadDoor::unplaced(arrival, &name))?;
+    Ok(format!("travelling to {name}"))
+}
+
+fn travel_command(world: &mut World, args: &[&str]) -> Result<String, String> {
+    let [place] = args else {
+        return Err("usage: Travel <map marker ID>".into());
+    };
+    let place = u32::from_str_radix(place, 16).map_err(|error| format!("{place}: {error}"))?;
+    travel(world, place)
 }
 
 /// A place around the player.
@@ -141,6 +200,12 @@ impl Plugin for PlacesPlugin {
             .init_resource::<Near>()
             .add_message::<ObjectiveNotice>()
             .add_saved("places", saved, put)
+            .add_console_command(ConsoleCommand::new(
+                "Travel",
+                "Travel <map marker ID in hexadecimal>",
+                "bring the player to a place of the map",
+                travel_command,
+            ))
             .add_systems(
                 Update,
                 (
@@ -294,5 +359,14 @@ mod tests {
             [named(0x3C, "Whiterun"), named(0x1_A26F, "Whiterun")],
             [0, 1]
         );
+        // Who travels arrives beside the marker and not on it.
+        let sights = places.0.values().flatten();
+        let arrivals = sights.filter(|sight| sight.arrival.is_some()).count();
+        assert!(arrivals > 380, "{arrivals}");
+        let mut sights = places.of(0x1_A26F).iter();
+        let city = sights.find(|sight| sight.place.id == 0x1_62CE).unwrap();
+        let arrival = city.arrival.as_ref().unwrap();
+        assert_eq!(arrival.worldspace_id, Some(0x1_A26F));
+        assert!((arrival.arrival_position[0] - 19_573.0).abs() < 1.0);
     }
 }
