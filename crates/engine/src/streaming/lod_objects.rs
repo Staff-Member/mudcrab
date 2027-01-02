@@ -39,6 +39,7 @@ use super::{
 };
 use crate::{
     config::{EngineConfig, TerrainLodDistances},
+    fade_in::{Arriving, FadesIn, Leaving},
     world::{
         components::{CELL_SIZE, StreamingCamera},
         database::{
@@ -133,6 +134,8 @@ struct ObjectRoot {
 struct RetiringRoot {
     root: ObjectRoot,
     since: Instant,
+    /// Every replacement is ready, and they blend in over it. It stays solid until they are.
+    replaced: bool,
 }
 
 /// An engineering limit for a scene that never attaches or a stalled commit budget.
@@ -446,6 +449,7 @@ impl LodObjects {
                     RetiringRoot {
                         root: *root,
                         since: now,
+                        replaced: false,
                     },
                 );
             } else {
@@ -463,27 +467,40 @@ impl LodObjects {
         self.wanted = wanted;
     }
 
-    /// Remove outgoing roots and show their replacements in the same visibility pass. A wanted
-    /// chunk that has no root yet (for example, it is waiting for budget) still blocks retirement.
+    /// Show the replacements of an outgoing root together, over the root, and let the root blend
+    /// out once all of them are solid: no moment shows neither. A wanted chunk that has no root yet
+    /// (for example, it is waiting for budget) still blocks the change.
     fn switch_ready_blocks(
         &mut self,
         commands: &mut Commands,
         ready: &HashSet<ChunkKey>,
+        arriving: impl Fn(Entity) -> bool,
         now: Instant,
     ) {
         self.retiring.retain(|&outgoing, retiring| {
-            let waiting = self.wanted.iter().any(|&incoming| {
-                overlaps(outgoing, incoming)
-                    && !ready.contains(&incoming)
-                    && !self.roots.get(&incoming).is_some_and(|root| root.visible)
-            });
+            let mut missing = false;
+            let mut blending = false;
+            for &incoming in &self.wanted {
+                if !overlaps(outgoing, incoming) {
+                    continue;
+                }
+                match self.roots.get(&incoming) {
+                    Some(root) if root.visible => blending |= arriving(root.entity),
+                    _ if ready.contains(&incoming) => blending = true,
+                    _ => missing = true,
+                }
+            }
+            retiring.replaced = !missing;
+            let waiting = missing || blending;
             if waiting && now.duration_since(retiring.since) < HANDOVER_TIMEOUT {
                 return true;
             }
             if waiting {
                 warn!(?outgoing, "object LOD hand-over timed out");
             }
-            commands.entity(retiring.root.entity).try_despawn();
+            commands
+                .entity(retiring.root.entity)
+                .try_insert(Leaving::default());
             false
         });
         for (&incoming, root) in &mut self.roots {
@@ -491,10 +508,12 @@ impl LodObjects {
                 && ready.contains(&incoming)
                 && !self
                     .retiring
-                    .keys()
-                    .any(|&outgoing| overlaps(outgoing, incoming))
+                    .iter()
+                    .any(|(&outgoing, retiring)| !retiring.replaced && overlaps(outgoing, incoming))
             {
-                commands.entity(root.entity).insert(Visibility::Inherited);
+                commands
+                    .entity(root.entity)
+                    .insert((Visibility::Inherited, Arriving));
                 root.visible = true;
             }
         }
@@ -697,6 +716,7 @@ fn object_root_bundle(
     LodChunkGridOrigin,
     Transform,
     Visibility,
+    FadesIn,
 ) {
     let (grid_x, grid_y) = chunk_min_grid(chunk.key, chunk.origin);
     (
@@ -712,6 +732,7 @@ fn object_root_bundle(
             -((grid_y - i64::from(render_origin.y)) as f32) * CELL_SIZE,
         ),
         Visibility::Hidden,
+        FadesIn,
     )
 }
 
@@ -837,7 +858,7 @@ pub(super) fn update_lod_objects(
                 atlas,
                 &config.assets_dir,
                 Some(camera),
-                &config.terrain_lod,
+                &config.distant_object_distances(),
                 nama,
                 large_ref_grid_size,
                 max_check_workers,
@@ -861,11 +882,12 @@ pub(super) fn update_lod_objects(
         objects.atlas_handle = Some(asset_server.load(atlas.payload_path.clone()));
     }
     let now = Instant::now();
-    if objects.selection_changed(camera, &config.terrain_lod, nama, large_ref_grid_size) {
+    let distances = config.distant_object_distances();
+    if objects.selection_changed(camera, &distances, nama, large_ref_grid_size) {
         let wanted = wanted_object_chunks(
             &objects.chunks,
             camera,
-            &config.terrain_lod,
+            &distances,
             nama,
             large_ref_grid_size,
         )
@@ -915,6 +937,7 @@ pub(super) fn update_object_visibility(
     mut commands: Commands,
     assets: Res<AssetServer>,
     scenes: Query<(&WorldAssetRoot, Has<ObjectSceneReady>)>,
+    arriving: Query<(), With<Arriving>>,
     mut objects: ResMut<LodObjects>,
 ) {
     let now = Instant::now();
@@ -952,7 +975,7 @@ pub(super) fn update_object_visibility(
         objects.roots.remove(&key);
         objects.failed_scenes.insert(key);
     }
-    objects.switch_ready_blocks(&mut commands, &ready, now);
+    objects.switch_ready_blocks(&mut commands, &ready, |root| arriving.contains(root), now);
 }
 
 /// A number in a node name, or `None` for a name that is not an object cell piece.
@@ -1144,6 +1167,7 @@ pub(super) fn hide_loaded_object_cells(
     children: Query<&Children>,
     parents: Query<&ChildOf>,
     pending: Query<(), Or<(With<PendingModel>, With<PendingAssetProfile>)>>,
+    arriving: Query<(), With<Arriving>>,
     added_or_reparented_pending: Query<
         Entity,
         (
@@ -1191,6 +1215,7 @@ pub(super) fn hide_loaded_object_cells(
         &children,
         &parents,
         &pending,
+        &arriving,
         &added_or_reparented_pending,
         removed_pending_model,
         removed_pending_profile,
@@ -1220,6 +1245,7 @@ fn reconcile_loaded_object_cells(
     children: &Query<&Children>,
     parents: &Query<&ChildOf>,
     pending: &Query<(), Or<(With<PendingModel>, With<PendingAssetProfile>)>>,
+    arriving: &Query<(), With<Arriving>>,
     added_or_reparented_pending: &Query<
         Entity,
         (
@@ -1341,7 +1367,15 @@ fn reconcile_loaded_object_cells(
             .hide_deadlines
             .iter()
             .filter_map(|(&key, &deadline)| {
-                (bypass_delay || now.is_some_and(|now| deadline < now)).then_some(key)
+                // A model that is still blending in needs its distant version behind it.
+                let solid = || {
+                    !state.cell_roots.get(&key).is_some_and(|root| {
+                        children
+                            .get(*root)
+                            .is_ok_and(|models| models.iter().any(|model| arriving.contains(model)))
+                    })
+                };
+                (bypass_delay || (now.is_some_and(|now| deadline < now) && solid())).then_some(key)
             })
             .collect();
         for key in expired {
@@ -1818,6 +1852,7 @@ mod tests {
             children: Query<&Children>,
             parents: Query<&ChildOf>,
             pending: Query<(), Or<(With<PendingModel>, With<PendingAssetProfile>)>>,
+            arriving: Query<(), With<Arriving>>,
             added_or_reparented_pending: Query<
                 Entity,
                 (
@@ -1854,6 +1889,7 @@ mod tests {
                 &children,
                 &parents,
                 &pending,
+                &arriving,
                 &added_or_reparented_pending,
                 removed_pending_model,
                 removed_pending_profile,
@@ -2283,6 +2319,7 @@ mod tests {
         .init_asset::<WorldAsset>()
         .init_asset::<Image>()
         .insert_resource(EngineConfig {
+            far_view: crate::config::FarView::SKYRIM,
             assets_dir: assets.path().into(),
             worldspace_id: 60,
             headless: true,
@@ -2688,7 +2725,7 @@ mod tests {
         let first = transition_root(&mut world, now, false);
         objects.roots.insert(children[0], first);
         let mut ready = HashSet::from([children[0]]);
-        objects.switch_ready_blocks(&mut world.commands(), &ready, now);
+        objects.switch_ready_blocks(&mut world.commands(), &ready, |_| false, now);
         world.flush();
         assert_eq!(world.get(first.entity), Some(&Visibility::Hidden));
         assert_eq!(world.get(old.entity), Some(&Visibility::Inherited));
@@ -2696,15 +2733,24 @@ mod tests {
         let second = transition_root(&mut world, now, false);
         objects.roots.insert(children[1], second);
         ready.insert(children[1]);
-        objects.switch_ready_blocks(&mut world.commands(), &ready, now);
+        objects.switch_ready_blocks(&mut world.commands(), &ready, |_| false, now);
         world.flush();
-        assert!(world.get_entity(old.entity).is_err());
         assert_eq!(world.get(first.entity), Some(&Visibility::Inherited));
         assert_eq!(world.get(second.entity), Some(&Visibility::Inherited));
+        assert!(world.get::<Arriving>(second.entity).is_some());
+        // The parent stays solid while one child still blends in over it.
+        let blending = |root| root == second.entity;
+        objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), blending, now);
+        world.flush();
+        assert!(world.get::<Leaving>(old.entity).is_none());
+        objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), |_| false, now);
+        world.flush();
+        assert!(world.get::<Leaving>(old.entity).is_some());
+        assert_eq!(objects.retiring(), 0);
     }
 
     #[test]
-    fn merge_reveals_the_parent_in_the_same_pass_that_removes_the_children() {
+    fn merge_reveals_the_parent_before_the_children_leave() {
         let mut world = World::new();
         let mut objects = LodObjects::default();
         let now = Instant::now();
@@ -2721,16 +2767,25 @@ mod tests {
         objects.select(&mut world.commands(), HashSet::from([parent]), now);
         let replacement = transition_root(&mut world, now, false);
         objects.roots.insert(parent, replacement);
-        objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), now);
+        objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), |_| false, now);
         world.flush();
         assert_eq!(world.get(replacement.entity), Some(&Visibility::Hidden));
         for old in outgoing {
             assert_eq!(world.get(old), Some(&Visibility::Inherited));
         }
-        objects.switch_ready_blocks(&mut world.commands(), &HashSet::from([parent]), now);
+        objects.switch_ready_blocks(
+            &mut world.commands(),
+            &HashSet::from([parent]),
+            |_| false,
+            now,
+        );
         world.flush();
         assert_eq!(world.get(replacement.entity), Some(&Visibility::Inherited));
-        assert!(outgoing.iter().all(|&old| world.get_entity(old).is_err()));
+        let leaving = |world: &World, old| world.get::<Leaving>(old).is_some();
+        assert!(outgoing.iter().all(|&old| !leaving(&world, old)));
+        objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), |_| false, now);
+        world.flush();
+        assert!(outgoing.iter().all(|&old| leaving(&world, old)));
     }
 
     #[test]
@@ -2744,24 +2799,25 @@ mod tests {
             let old = transition_root(&mut world, now, true);
             objects.roots.insert(parent, old);
             objects.select(&mut world.commands(), HashSet::from([replacement]), now);
-            objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), now);
+            objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), |_| false, now);
             world.flush();
-            assert!(world.get_entity(old.entity).is_ok());
+            assert!(world.get::<Leaving>(old.entity).is_none());
 
             if failed {
                 objects.failed_scenes.insert(replacement);
             }
-            objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), now);
+            objects.switch_ready_blocks(&mut world.commands(), &HashSet::new(), |_| false, now);
             world.flush();
-            assert!(world.get_entity(old.entity).is_ok());
+            assert!(world.get::<Leaving>(old.entity).is_none());
 
             objects.switch_ready_blocks(
                 &mut world.commands(),
                 &HashSet::new(),
+                |_| false,
                 now + HANDOVER_TIMEOUT,
             );
             world.flush();
-            assert!(world.get_entity(old.entity).is_err());
+            assert!(world.get::<Leaving>(old.entity).is_some());
         }
     }
 
@@ -2935,6 +2991,7 @@ mod tests {
     fn hide_loaded_object_cells_hides_parent_lod_when_child_world_cell_loads() {
         let mut app = App::new();
         app.insert_resource(EngineConfig {
+            far_view: crate::config::FarView::SKYRIM,
             worldspace_id: 107119,
             ..default()
         })
@@ -3161,6 +3218,7 @@ mod tests {
             stream_radius: 2,
             large_ref_grid_size: 11,
             terrain_lod: low_split,
+            far_view: crate::config::FarView::SKYRIM,
             ..Default::default()
         };
         let active = wanted_object_chunks(
@@ -3190,6 +3248,7 @@ mod tests {
             stream_radius: 2,
             large_ref_grid_size: 5,
             terrain_lod: low_preset,
+            far_view: crate::config::FarView::SKYRIM,
             ..Default::default()
         };
         let low_tier4 = chunk_of(LodTier::Tier4, 26, 26);
@@ -3211,6 +3270,7 @@ mod tests {
             stream_radius: 2,
             large_ref_grid_size: 0,
             terrain_lod: low_preset,
+            far_view: crate::config::FarView::SKYRIM,
             ..Default::default()
         };
         let disabled = wanted_object_chunks(

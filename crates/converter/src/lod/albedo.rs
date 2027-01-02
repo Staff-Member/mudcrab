@@ -393,7 +393,7 @@ fn byte_to_normalized(byte: u8) -> f32 {
     f32::from(byte) / 255.0
 }
 
-fn srgb_to_linear(byte: u8) -> f32 {
+pub(super) fn srgb_to_linear(byte: u8) -> f32 {
     static COLORS: OnceLock<[f32; 256]> = OnceLock::new();
     COLORS.get_or_init(|| {
         std::array::from_fn(|byte| {
@@ -407,7 +407,7 @@ fn srgb_to_linear(byte: u8) -> f32 {
     })[usize::from(byte)]
 }
 
-fn linear_to_srgb(color: f32) -> u8 {
+pub(super) fn linear_to_srgb(color: f32) -> u8 {
     let color = color.clamp(0.0, 1.0);
     let srgb = if color <= 0.0031308 {
         color * 12.92

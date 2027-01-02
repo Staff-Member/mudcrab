@@ -129,6 +129,11 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
 
 const PBR_FUNCTIONS: &str = "
 #define_import_path bevy_pbr::pbr_functions
+fn visibility_range_dither(frag_coord: vec4<f32>, dither: i32) {
+    if dither >= 16 {
+        discard;
+    }
+}
 #import bevy_pbr::pbr_types::{PbrInput, StandardMaterial}
 fn alpha_discard(material: StandardMaterial, output_color: vec4<f32>) -> vec4<f32> {
     return output_color;

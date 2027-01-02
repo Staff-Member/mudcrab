@@ -124,6 +124,10 @@ individual proxy or handoff route exists.
   UVs without a preserving conversion (MAT-04).
 - Strip collision and scene-graph extras from static output; animation
   and effect assets take the proxy path instead (GEOM-07).
+  Retail level-4 object blocks need this: their mountains repeat
+  `mountainslab02.dds`, and everything else uses the object atlas. Each texture
+  other than the atlas gets its own repeating material that names the game
+  texture, as full models do, and its normal map in the material's extras.
 - Destructive optimizations (dedup, hidden-face removal) are individually
   disablable; hidden-face removal uses a tolerance and conservative test
   (GEOM-08/09). Terrain may hide triangles only with the same
@@ -222,7 +226,7 @@ terrain chunk of the same key (`lod/<world>/<tier>/objects_<x>_<y>.glb`).
   `lod/<world>/objects_atlas.opensky-srgb.ktx2`. Every chunk of the worldspace references it with the image URI
   `../objects_atlas.opensky-srgb.ktx2` (relative to the chunk file, so it is the same file for every tier). The
   file has a row in the additive table `lod_object_atlases` (path and SHA-256) and an entry in the
-  `object_atlases` field of `lod-manifest.json`. `OBJECT_COMPILER_VERSION` is 6. A chunk that embeds
+  `object_atlases` field of `lod-manifest.json`. `OBJECT_COMPILER_VERSION` is 8. A chunk that embeds
   the atlas (format 2, from an earlier derive) is still valid and still loads.
 - **Normal atlas.** The importer preserves the packed BTO basis and writes the optional normal atlas
   as linear KTX2 with authored mips at `lod/<world>/objects_normal_atlas.opensky-linear.ktx2`.

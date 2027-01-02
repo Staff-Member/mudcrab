@@ -6,6 +6,7 @@ use crate::areas::{
     LargeReferenceRows, LightRow, NoExteriorCell, ReferenceLightRow, ReferenceRow,
     WorldDatabaseFeatures, large_reference_in_bucket,
 };
+pub use crate::areas::{CellXclcWarning, decode_cell_land_hide_flags};
 use color_eyre::{Result, eyre::WrapErr};
 use rusqlite::{Connection, OptionalExtension, params};
 use shared::initial_enable::{EnableStateError, EnableStateResolver, InitialEnableInputs};
@@ -285,111 +286,6 @@ pub fn has_emittance(connection: &Connection) -> Result<bool> {
     Ok(count > 0)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CellXclcWarning {
-    MissingDataColumn,
-    NullData,
-    CorruptRecord,
-    MissingXclc,
-    TruncatedXclc,
-    LegacyEightByteXclc,
-    UnexpectedXclcLength,
-    UpperNibbleBits,
-}
-
-pub fn decode_cell_land_hide_flags(
-    cell_id: u32,
-    record: Option<&[u8]>,
-    warnings: &mut HashSet<CellXclcWarning>,
-) -> u8 {
-    let Some(bytes) = record else {
-        if warnings.insert(CellXclcWarning::NullData) {
-            tracing::warn!(
-                cell = format_args!("{cell_id:08X}"),
-                "exterior CELL has NULL data; hiding no terrain quadrants"
-            );
-        }
-        return 0;
-    };
-    let mut aligned = rkyv::util::AlignedVec::<16>::with_capacity(bytes.len());
-    aligned.extend_from_slice(bytes);
-    let Ok(record) =
-        rkyv::from_bytes::<shared::records::ArchivedRecordData, rkyv::rancor::Error>(&aligned)
-    else {
-        if warnings.insert(CellXclcWarning::CorruptRecord) {
-            tracing::warn!(
-                cell = format_args!("{cell_id:08X}"),
-                "failed to decode exterior CELL record data; hiding no terrain quadrants"
-            );
-        }
-        return 0;
-    };
-    let Some(xclc) = record
-        .subrecords
-        .iter()
-        .find(|subrecord| &subrecord.tag == b"XCLC")
-        .map(|subrecord| subrecord.data.as_slice())
-    else {
-        if warnings.insert(CellXclcWarning::MissingXclc) {
-            tracing::warn!(
-                cell = format_args!("{cell_id:08X}"),
-                "exterior CELL has no XCLC subrecord; hiding no terrain quadrants"
-            );
-        }
-        return 0;
-    };
-    let parsed = shared::xclc_land_hide_flags(xclc);
-    match parsed.issue {
-        Some(shared::XclcIssue::Truncated(len))
-            if warnings.insert(CellXclcWarning::TruncatedXclc) =>
-        {
-            tracing::warn!(
-                cell = format_args!("{cell_id:08X}"),
-                len,
-                "exterior CELL XCLC is shorter than 8 bytes; hiding no terrain quadrants"
-            );
-        }
-        Some(shared::XclcIssue::LegacyNoFlags)
-            if warnings.insert(CellXclcWarning::LegacyEightByteXclc) =>
-        {
-            tracing::info!(
-                cell = format_args!("{cell_id:08X}"),
-                "exterior CELL has 8-byte XCLC without land-hide flags; hiding no terrain quadrants"
-            );
-        }
-        Some(shared::XclcIssue::UnexpectedLength(len))
-            if warnings.insert(CellXclcWarning::UnexpectedXclcLength) =>
-        {
-            tracing::warn!(
-                cell = format_args!("{cell_id:08X}"),
-                len,
-                "exterior CELL XCLC has unexpected length"
-            );
-        }
-        Some(shared::XclcIssue::UpperNibbleBits(bits))
-            if warnings.insert(CellXclcWarning::UpperNibbleBits) =>
-        {
-            tracing::warn!(
-                cell = format_args!("{cell_id:08X}"),
-                bits = format_args!("{bits:#04x}"),
-                "exterior CELL XCLC has non-zero upper land-flag bits; ignoring them"
-            );
-        }
-        None | Some(_) => {}
-    }
-    if parsed.upper_nibble_bits != 0
-        && !matches!(parsed.issue, Some(shared::XclcIssue::UpperNibbleBits(_)))
-        && warnings.insert(CellXclcWarning::UpperNibbleBits)
-    {
-        tracing::warn!(
-            cell = format_args!("{cell_id:08X}"),
-            bits = format_args!("{:#04x}", parsed.upper_nibble_bits),
-            "exterior CELL XCLC has non-zero upper land-flag bits; ignoring them"
-        );
-    }
-    parsed.flags
-}
-
 /// The reference query's column list and joins for one database: optional `records`, `lights`,
 /// `door_links`, and `emittance` data read as `NULL` when absent, keeping [`map_reference`]'s
 /// column indices stable across database versions. Enable-state metadata is optional for legacy
@@ -651,6 +547,34 @@ pub fn load_large_references(
     })
 }
 
+/// The exterior placements of a worldspace whose base record's model lies in `folder`.
+pub fn load_placed_models(
+    connection: &Connection,
+    query: &mut ReferenceQuery,
+    worldspace_id: u32,
+    folder: &str,
+) -> Result<Vec<ReferenceRow>> {
+    // The cross join fixes the order: few references pass the folder, so few look up their world.
+    let sql = format!(
+        "SELECT {} FROM \"references\" r CROSS JOIN exterior_spatial x ON x.id=r.id{} \
+         WHERE x.worldspace_id=?1 AND r.base_form_id IN (SELECT id FROM statics \
+         WHERE instr(lower(replace(model_path,'/','\\')),?2)=1)",
+        query.columns, query.joins,
+    );
+    let rows = connection
+        .prepare(&sql)?
+        .query_map(params![worldspace_id, folder], map_reference)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut references = Vec::with_capacity(rows.len());
+    for (mut reference, inputs) in rows {
+        let enabled = resolve_reference_enable(connection, query, reference.form_id, inputs)?;
+        reference.initially_enabled = enabled == Some(true);
+        reference.enable_state_unresolved = enabled.is_none();
+        references.push(reference);
+    }
+    Ok(references)
+}
+
 pub fn load_cell(
     connection: &Connection,
     query: &mut ReferenceQuery,
@@ -755,6 +679,7 @@ pub fn load_cell(
         references,
         land_hide_flags,
         authors_land,
+        for_looks: Default::default(),
     })
 }
 

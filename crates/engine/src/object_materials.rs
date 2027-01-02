@@ -292,6 +292,13 @@ pub enum ObjectTextureSwapState {
 #[derive(Component)]
 struct PendingTextureSwap;
 
+impl ReferenceTextureSwaps {
+    /// The swaps with their state, which says `Pending` until they are applied or refused.
+    pub(crate) fn with_state(self) -> impl Bundle {
+        (self, ObjectTextureSwapState::Pending)
+    }
+}
+
 /// Hold every asynchronous request for the reference's lifetime, including while pending.
 #[derive(Component, Default)]
 struct RequestedImages(HashMap<String, Handle<Image>>);

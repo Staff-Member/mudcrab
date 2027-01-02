@@ -7,13 +7,16 @@
 #import bevy_pbr::{
     pbr_bindings,
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
+    pbr_functions::{alpha_discard, main_pass_post_lighting_processing, visibility_range_dither},
     forward_io::{VertexOutput, FragmentOutput},
 }
 #import engine::effect_palette::{effect_color, source_texel}
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+#ifdef VISIBILITY_RANGE_DITHER
+    visibility_range_dither(in.position, in.visibility_range_dither);
+#endif
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
     var texel = vec4<f32>(1.0);

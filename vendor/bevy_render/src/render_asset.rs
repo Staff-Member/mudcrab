@@ -483,7 +483,9 @@ pub fn prepare_assets<A: RenderAsset>(
         let previous_asset = render_assets.remove(id);
 
         let write_bytes = if let Some(size) = A::byte_len(&extracted_asset) {
-            if bpf.exhausted() {
+            // mudcrab: changed. Bevy put a changed asset off as well, and its old version is gone
+            // by now, so whatever used it was not drawn until a frame had room for the new one.
+            if bpf.exhausted() && previous_asset.is_none() {
                 prepare_next_frame.assets.push((id, extracted_asset));
                 continue;
             }

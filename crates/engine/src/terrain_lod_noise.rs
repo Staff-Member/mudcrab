@@ -11,7 +11,11 @@ use bevy::{
     shader::{ShaderRef, load_shader_library},
 };
 
-use crate::{config::EngineConfig, visual_profile::VisualProfile};
+use crate::{
+    config::EngineConfig,
+    grass::{GrassTintBuffer, create_tint_buffer},
+    visual_profile::VisualProfile,
+};
 
 pub(crate) type NoisyTerrainLodMaterial = ExtendedMaterial<StandardMaterial, LandNoise>;
 
@@ -35,12 +39,18 @@ pub(crate) struct LodOverlap {
     /// The cells inside the rectangle that must not be lowered: bit `column` of row `row / 4`,
     /// `row % 4`, counted from the south-west corner.
     pub holes: [UVec4; 8],
+    /// The bounds of the cells whose real ground blends in, in the form of `rect`.
+    pub arriving_rect: Vec4,
+    /// The cells of `arriving_rect` whose real ground blends in, in the form of `holes`.
+    pub arriving: [UVec4; 8],
 }
 
 impl LodOverlap {
     pub const EMPTY: Self = Self {
         rect: LodOverlapBuffer::EMPTY_RECT,
         holes: [UVec4::ZERO; 8],
+        arriving_rect: LodOverlapBuffer::EMPTY_RECT,
+        arriving: [UVec4::ZERO; 8],
     };
 }
 
@@ -91,6 +101,9 @@ pub(crate) struct LandNoise {
     /// [`LodOverlapBuffer`].
     #[storage(103, read_only)]
     pub overlap: Handle<ShaderBuffer>,
+    /// [`GrassTintBuffer`].
+    #[storage(104, read_only)]
+    pub grass_tint: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for LandNoise {
@@ -127,6 +140,7 @@ impl LandNoiseImage {
 pub(crate) struct LandNoiseMaterials<'w> {
     image: Option<Res<'w, LandNoiseImage>>,
     pub overlap: Option<Res<'w, LodOverlapBuffer>>,
+    pub grass_tint: Option<Res<'w, GrassTintBuffer>>,
     pub materials: Option<ResMut<'w, Assets<NoisyTerrainLodMaterial>>>,
 }
 
@@ -161,7 +175,10 @@ impl Plugin for TerrainLodNoisePlugin {
         embedded_asset!(app, "shaders/terrain_lod_noise.wgsl");
         embedded_asset!(app, "shaders/terrain_lod_prepass.wgsl");
         app.add_plugins(MaterialPlugin::<NoisyTerrainLodMaterial>::default())
-            .add_systems(Startup, (load_land_noise, create_overlap_buffer))
+            .add_systems(
+                Startup,
+                (load_land_noise, create_overlap_buffer, create_tint_buffer),
+            )
             .add_systems(Update, report_land_noise_load_failure);
     }
 }

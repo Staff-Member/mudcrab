@@ -3157,6 +3157,7 @@ mod tests {
             rotation_columns: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             scale: 16.0,
             shader_property: u32::MAX,
+            own_texture: None,
             vertices: vec![
                 vertex([0.0, 0.0, 0.0]),
                 vertex([10.0, 0.0, 0.0]),

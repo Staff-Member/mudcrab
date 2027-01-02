@@ -860,8 +860,10 @@ pub(crate) fn build_object_lod(
             origin: LodOrigin::new(origin_x, origin_y),
         };
         let atlas_sha256 = hash_bytes(&retail.atlas_dds);
+        let atlas_dds = super::objects::object_atlas_with_smaller_sizes(&retail.atlas_dds)
+            .wrap_err_with(|| format!("the object atlas of {editor_id} could not be read"))?;
         let atlas = crate::texture::TextureConverter::convert_with_options(
-            &retail.atlas_dds,
+            &atlas_dds,
             crate::texture::TextureEncoding::ColorSrgb,
             config.texture_fallback_quality,
             config.texture_uastc_level,

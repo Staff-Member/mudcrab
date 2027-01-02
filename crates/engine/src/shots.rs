@@ -1040,7 +1040,7 @@ impl ShotsRun {
 /// Frustum counts refer to projected roots, not occlusion-tested pixels or primitive draws.
 fn grass_capture_counts(
     run: &ShotsRun,
-    batches: &Query<&crate::grass::GrassBatch>,
+    batches: &Query<&crate::grass::GrassBatch, Without<crate::grass::GrassClumps>>,
     config: &crate::config::EngineConfig,
     phase: &str,
 ) -> Result<(), String> {
@@ -1049,7 +1049,7 @@ fn grass_capture_counts(
     let (sp, cp) = shot.pitch.to_radians().sin_cos();
     let tx = (shot.hfov.to_radians() * 0.5).tan();
     let ty = tx / run.file.aspect();
-    let (start, end) = config.effective_grass_fade();
+    let fade = crate::grass::GrassFade::of(config);
     let mut species = std::collections::BTreeMap::<u32, [u64; 5]>::new();
     for batch in batches {
         let counts = species.entry(batch.grass_id).or_default();
@@ -1064,9 +1064,8 @@ fn grass_capture_counts(
                 &batch.instances,
                 batch.slot_count,
                 local_eye,
-                start,
-                end,
-                config.grass_enable_fade,
+                4096.0,
+                &fade,
             ) as u64;
         }
         for instance in batch.instances.iter() {
@@ -1088,12 +1087,7 @@ fn grass_capture_counts(
                 counts[3] += 1;
             }
             let distance = dx.hypot(dy);
-            let fraction = if config.grass_enable_fade {
-                ((end - distance) / (end - start).max(1.0)).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            if batch.draws_at(instance, fraction) {
+            if batch.draws_at(instance, fade.share(distance)) {
                 counts[2] += 1;
             }
         }
@@ -1120,7 +1114,7 @@ type GrassShotReadiness<'w, 's> = (
     Res<'w, crate::config::EngineConfig>,
     Option<Res<'w, crate::grass::GrassMetrics>>,
     Option<Res<'w, crate::grass_render::GrassRenderMetrics>>,
-    Query<'w, 's, &'static crate::grass::GrassBatch>,
+    Query<'w, 's, &'static crate::grass::GrassBatch, Without<crate::grass::GrassClumps>>,
     Option<Res<'w, crate::grass_render::GrassCaptureControls>>,
     Option<Res<'w, crate::streaming::lod_trees::LodTrees>>,
     Option<Res<'w, crate::clouds::CloudReadiness>>,

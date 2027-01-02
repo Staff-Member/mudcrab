@@ -4,7 +4,8 @@ use color_eyre::{Result, eyre::ensure};
 use std::{path::PathBuf, time::Instant};
 use world_data::{
     areas::{CellKey, WorldDatabaseFeatures},
-    database::{ReferenceQuery, load_cell, load_large_references},
+    cells::placed_from,
+    database::{ReferenceQuery, load_cell, load_large_references, load_placed_models},
     packed,
 };
 
@@ -82,5 +83,22 @@ fn main() -> Result<()> {
         from_database * 1e6 / f64::from(squares.max(1)),
         from_file * 1e6 / f64::from(squares.max(1))
     );
+
+    let tables = world_data::tables::open(&database)?;
+    for folder in ["landscape\\roads\\", "landscape\\mountains\\"] {
+        let started = Instant::now();
+        let mut wanted = load_placed_models(&connection, &mut query, 60, folder)?;
+        let from_database = started.elapsed();
+        let started = Instant::now();
+        let mut found = areas.exterior_references(features, 60, placed_from(&tables, folder)?)?;
+        let from_file = started.elapsed();
+        wanted.sort_by_key(|row| row.form_id);
+        found.sort_by_key(|row| row.form_id);
+        ensure!(found == wanted, "the placements of {folder} differ");
+        println!(
+            "{} placements of {folder} are equal: {from_database:?} and {from_file:?}",
+            found.len()
+        );
+    }
     Ok(())
 }

@@ -1,4 +1,6 @@
-use bevy::prelude::Resource;
+mod city;
+
+use bevy::prelude::{IVec2, Resource};
 use color_eyre::{Result, eyre::WrapErr};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
 use shared::lod::{
@@ -16,9 +18,10 @@ use std::{
 };
 use world_data::{
     cells::Cells,
-    tables::{Row, WorldTables},
+    tables::{Result as TableResult, Row, WorldTables},
 };
 
+use world_data::areas::decode_cell_land_hide_flags;
 pub(crate) use world_data::areas::{NoExteriorCell, large_reference_in_bucket};
 pub use world_data::{
     areas::{
@@ -40,6 +43,12 @@ pub enum DatabaseRequest {
         omissions: usize,
         cancelled: Arc<AtomicBool>,
         reply: Sender<std::result::Result<LargeReferenceRows, String>>,
+    },
+    /// The plants of an outside cell, or its [details](is_detail), without the rest of it.
+    LoadFlora {
+        key: CellKey,
+        details: bool,
+        reply: Sender<std::result::Result<Vec<ReferenceRow>, String>>,
     },
     LoadLodChunks {
         generation: u64,
@@ -212,6 +221,8 @@ pub struct WorldDatabase {
     lod_worker: Option<thread::JoinHandle<()>>,
     lod_worker_stopped: Arc<AtomicBool>,
     lod_tree_disconnect_warned: AtomicBool,
+    source: (std::path::PathBuf, WorldDatabaseFeatures),
+    real_cities: Arc<AtomicBool>,
 }
 
 /// A water's above-water fog, read from its WATR `DNAM` in the record bytes (`waters.data`), so it
@@ -464,6 +475,8 @@ pub struct AssetCatalog {
     /// The cells whose pack holds a per-cell flow map (RF-WATER-036), read from the pack's
     /// `textures/water/<plugin>/` folder when the catalog opens.
     water_flow_maps: std::collections::HashSet<(i32, i32)>,
+    /// The cells at each grid square of each world, sorted.
+    exterior_cells: Vec<((u32, i32, i32), u32)>,
     /// The game's own flow maps count as well as those of the pack.
     game_textures: Option<crate::game_textures::GameTextureNames>,
     startup_diagnostics: super::startup_diagnostics::StartupDiagnostics,
@@ -488,6 +501,45 @@ fn read_flow_map_cells(pack: &Path) -> std::collections::HashSet<(i32, i32)> {
         .filter_map(std::result::Result::ok)
         .filter_map(|entry| flow_map_cell(&entry.file_name().to_string_lossy()))
         .collect()
+}
+
+/// A cell and its place: world and grid square.
+type PlacedCell = ((u32, i32, i32), u32);
+
+/// The cells at each grid square of each world.
+fn read_exterior_cells(tables: &WorldTables) -> TableResult<Vec<PlacedCell>> {
+    // The small databases of some tests have no cells.
+    let Some(table) = tables.optional("cells") else {
+        return Ok(Vec::new());
+    };
+    let [world, x, y, id] = table.columns(["worldspace_id", "grid_x", "grid_y", "id"])?;
+    let mut cells = Vec::new();
+    for row in table.rows() {
+        if let (Some(world), Some(x), Some(y)) = (row.at(world)?, row.at(x)?, row.at(y)?) {
+            cells.push(((world, x, y), row.at(id)?));
+        }
+    }
+    cells.sort_unstable();
+    Ok(cells)
+}
+
+/// The cells whose record hides a part of their ground.
+fn read_cut_ground(tables: &WorldTables, worldspace_id: u32) -> TableResult<HashSet<IVec2>> {
+    let mut warnings = HashSet::new();
+    let mut cut = HashSet::new();
+    for row in tables
+        .table("cells")?
+        .rows_where("worldspace_id", worldspace_id)?
+    {
+        let (Some(x), Some(y)) = (row.get("grid_x")?, row.get("grid_y")?) else {
+            continue;
+        };
+        if decode_cell_land_hide_flags(row.get("id")?, row.get("data")?, &mut warnings) & 0x0F != 0
+        {
+            cut.insert(IVec2::new(x, y));
+        }
+    }
+    Ok(cut)
 }
 
 /// The cell a flow map file name `flow.<x>.<y>.ktx2` belongs to.
@@ -714,6 +766,7 @@ impl AssetCatalog {
             water_colors_schema_present: has_color_columns,
             partial_waters,
             water_flow_maps: path.parent().map(read_flow_map_cells).unwrap_or_default(),
+            exterior_cells: read_exterior_cells(&tables)?,
             game_textures: None,
             startup_diagnostics,
         })
@@ -765,6 +818,67 @@ impl AssetCatalog {
     /// The noise normal maps and their scales of water `form_id`, when its record bytes give them.
     pub fn water_noise(&self, form_id: u32) -> Option<&WaterNoise> {
         self.water_noise.get(&form_id)
+    }
+
+    /// Whether an unknown large reference keeps the distant copies of a square.
+    pub(crate) fn keeps_distant_copies(&self, key: CellKey) -> bool {
+        self.large_references.omissions(key) != 0
+    }
+
+    /// The squares that change from distant copies to real models only together with this one.
+    pub(crate) fn squares_changing_with(&self, key: CellKey) -> &[CellKey] {
+        self.large_references
+            .together
+            .get(&key)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a square has large references.
+    pub(crate) fn has_large_references(&self, key: CellKey) -> bool {
+        self.large_references.members.contains_key(&key)
+    }
+
+    /// Counts the real buildings of the cities among the large references of the world around them,
+    /// as [`WorldDatabase::show_real_cities`] sends them.
+    pub(crate) fn show_real_cities(&mut self, path: &Path, features: WorldDatabaseFeatures) {
+        // A world that does not promote its large references gets none from the city either.
+        if self.large_references.members.is_empty() {
+            return;
+        }
+        let opened = world_data::tables::open(path)
+            .and_then(|tables| Ok((tables, Cells::open(path, features)?)));
+        let (tables, mut cells) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                bevy::log::warn!("the large references of the cities are unknown: {error:#}");
+                return;
+            }
+        };
+        let cities = city::read_or_none(Ok(&tables));
+        let shown = city::all_large_references(&cities, &tables, &mut cells);
+        for group in city::squares_that_change_together(&shown, &cities, &mut cells) {
+            for &key in &group {
+                self.large_references.together.insert(key, group.clone());
+            }
+        }
+        for (key, rows) in shown {
+            let shown = rows.iter().map(|row| row.form_id).collect();
+            self.large_references.show_city(key, shown);
+        }
+    }
+
+    /// The cells at a grid square of a world. Some squares have a second record without land.
+    pub(crate) fn exterior_cells(
+        &self,
+        worldspace_id: u32,
+        grid: IVec2,
+    ) -> impl Iterator<Item = u32> {
+        let key = (worldspace_id, grid.x, grid.y);
+        let first = self.exterior_cells.partition_point(|(cell, _)| *cell < key);
+        self.exterior_cells[first..]
+            .iter()
+            .take_while(move |(cell, _)| *cell == key)
+            .map(|(_, id)| *id)
     }
 
     pub fn water_colors(&self, form_id: u32) -> Option<WaterColors> {
@@ -842,6 +956,8 @@ impl WorldDatabase {
                 lod_worker: None,
                 lod_worker_stopped: Arc::new(AtomicBool::new(true)),
                 lod_tree_disconnect_warned: AtomicBool::new(false),
+                source: Default::default(),
+                real_cities: Arc::default(),
             },
             request_rx,
             response_tx,
@@ -872,6 +988,8 @@ impl WorldDatabase {
                 lod_worker: None,
                 lod_worker_stopped: Arc::new(AtomicBool::new(true)),
                 lod_tree_disconnect_warned: AtomicBool::new(false),
+                source: Default::default(),
+                real_cities: Arc::default(),
             },
             request_rx,
             lod_object_tx,
@@ -902,6 +1020,8 @@ impl WorldDatabase {
                 lod_worker: None,
                 lod_worker_stopped: Arc::new(AtomicBool::new(true)),
                 lod_tree_disconnect_warned: AtomicBool::new(false),
+                source: Default::default(),
+                real_cities: Arc::default(),
             },
             request_rx,
             lod_tree_tx,
@@ -926,6 +1046,9 @@ impl WorldDatabase {
         }
         let path = path.to_owned();
         let lod_path = path.clone();
+        let source = (path.clone(), features);
+        let real_cities = Arc::new(AtomicBool::new(false));
+        let worker_cities = real_cities.clone();
         let (request_tx, request_rx) = bounded(128);
         let (lod_request_tx, lod_request_rx) = bounded(128);
         // Responses must not block shutdown if the main world stops polling.
@@ -942,13 +1065,13 @@ impl WorldDatabase {
             .name("mudcrab-world-db".into())
             .spawn(move || {
                 worker(
-                    path,
-                    features,
+                    (path, features),
                     request_rx,
                     response_tx,
                     worker_lod_response_tx,
                     worker_lod_object_tx,
                     worker_lod_tree_tx,
+                    worker_cities,
                 );
                 stopped.store(true, Ordering::Release);
             })
@@ -988,7 +1111,43 @@ impl WorldDatabase {
             lod_worker: Some(lod_worker),
             lod_worker_stopped,
             lod_tree_disconnect_warned: AtomicBool::new(false),
+            source,
+            real_cities,
         })
+    }
+
+    /// Whether the cells around a walled city hold its real buildings. It starts off.
+    pub(crate) fn show_real_cities(&self, show: bool) {
+        self.real_cities.store(show, Ordering::Relaxed);
+    }
+
+    /// A read of every exterior placement whose model lies in `folder`, and of the finest distant
+    /// land files with the cells each covers.
+    /// It covers a whole worldspace, so it must run on a task and not hold up a database worker.
+    pub(crate) fn placed_models_reader(
+        &self,
+        worldspace_id: u32,
+        folder: &'static str,
+    ) -> impl FnOnce() -> Result<PlacedModels> + Send + 'static {
+        let (path, features) = self.source.clone();
+        move || {
+            let tables = world_data::tables::open(&path)?;
+            let placements =
+                Cells::open(&path, features)?.placed_models(&tables, worldspace_id, folder)?;
+            Ok((placements, land_files(&tables, worldspace_id)?))
+        }
+    }
+
+    /// A read of the cells of a worldspace that hide a part of their ground, for a task.
+    pub(crate) fn cut_ground_reader(
+        &self,
+        worldspace_id: u32,
+    ) -> impl FnOnce() -> Result<HashSet<IVec2>> + Send + 'static {
+        let path = self.source.0.clone();
+        move || {
+            let tables = world_data::tables::open(&path)?;
+            Ok(read_cut_ground(&tables, worldspace_id)?)
+        }
     }
 
     pub fn request(&self, request: DatabaseRequest) -> Result<()> {
@@ -1188,6 +1347,10 @@ fn lod_worker(
                 debug_assert!(false, "cell request sent to LOD database worker");
                 bevy::log::error!(?key, "cell load request ignored on LOD database worker");
             }
+            DatabaseRequest::LoadFlora { key, .. } => {
+                debug_assert!(false, "flora request sent to LOD database worker");
+                bevy::log::error!(?key, "flora request ignored on LOD database worker");
+            }
             DatabaseRequest::LoadLargeReferences { key, .. } => {
                 debug_assert!(false, "large-reference request sent to LOD database worker");
                 bevy::log::error!(
@@ -1197,6 +1360,60 @@ fn lod_worker(
             }
         }
     }
+}
+
+/// The record flag of an object with a distant model (`MNAM`).
+const HAS_DISTANT_MODEL: u32 = 0x8000;
+/// Smaller objects are a few pixels wide beyond the loaded cells.
+const DETAIL_SIZE: f32 = 280.0;
+
+/// Whether each static object has a distant model. One without flags is left out.
+fn with_distant_model(tables: &WorldTables) -> TableResult<HashMap<u32, bool>> {
+    let Some(statics) = tables.optional("statics") else {
+        return Ok(HashMap::new());
+    };
+    let [id, flags] = statics.columns(["id", "flags"])?;
+    let mut distant = HashMap::new();
+    for row in statics.rows() {
+        if let Some(flags) = row.at::<Option<u32>>(flags)? {
+            distant.insert(row.at(id)?, flags & HAS_DISTANT_MODEL != 0);
+        }
+    }
+    Ok(distant)
+}
+
+/// Whether nothing stands for this object from afar, though it is big enough to be seen. Roads have
+/// copies of their own, and the large references are left out where these are placed.
+fn is_detail(row: &ReferenceRow, distant: &HashMap<u32, bool>) -> bool {
+    let size = (0..3)
+        .map(|axis| row.bounds_max[axis] - row.bounds_min[axis])
+        .fold(0.0, f32::max);
+    row.initially_enabled
+        && !row.enable_state_unresolved
+        && !row.base_is_marker
+        && matches!(row.base_record_type.as_deref(), Some("STAT" | "MSTT"))
+        && row.bounds_valid
+        && size * row.scale >= DETAIL_SIZE
+        && distant.get(&row.base_form_id) == Some(&false)
+        && !is_flora(row)
+        && row.model_path.as_deref().is_some_and(|path| {
+            let path = path.to_ascii_lowercase().replace('/', "\\");
+            !path.starts_with("landscape\\roads\\")
+        })
+}
+
+/// Whether a placed object is a tree, a bush or another plant that stands in the open.
+fn is_flora(row: &ReferenceRow) -> bool {
+    row.initially_enabled
+        && !row.enable_state_unresolved
+        && !row.base_is_marker
+        && row.model_path.as_deref().is_some_and(|path| {
+            let path = path.to_ascii_lowercase().replace('/', "\\");
+            row.base_record_type.as_deref() == Some("TREE")
+                || ["landscape\\trees\\", "landscape\\plants\\"]
+                    .iter()
+                    .any(|folder| path.starts_with(folder))
+        })
 }
 
 fn handle_lod_chunks_request(
@@ -1302,20 +1519,65 @@ fn handle_lod_tree_chunks_request(
         .is_ok()
 }
 
+/// Reads cells, with the real city in those around a walled one.
+struct CellReader {
+    /// When the files cannot be opened, every request is still answered, with that error, so the
+    /// cells fail visibly instead of waiting forever.
+    cells: std::result::Result<Cells, String>,
+    cities: city::Cities,
+    real_cities: Arc<AtomicBool>,
+}
+
+impl CellReader {
+    fn cell(&mut self, generation: u64, key: CellKey) -> Result<CellPayload> {
+        let cells = opened(&mut self.cells)?;
+        let mut payload = cells.cell(generation, key)?;
+        if self.real_cities.load(Ordering::Relaxed) {
+            city::show(&mut payload, &self.cities, cells);
+        }
+        Ok(payload)
+    }
+
+    fn large_references(&mut self, key: CellKey, omissions: usize) -> Result<LargeReferenceRows> {
+        let cells = opened(&mut self.cells)?;
+        if self.real_cities.load(Ordering::Relaxed) {
+            city::large_references(key, omissions, &self.cities, cells)
+        } else {
+            cells.large_references(key, omissions)
+        }
+    }
+}
+
+fn opened(cells: &mut std::result::Result<Cells, String>) -> Result<&mut Cells> {
+    cells
+        .as_mut()
+        .map_err(|error| color_eyre::eyre::eyre!(error.clone()))
+}
+
 fn worker(
-    path: std::path::PathBuf,
-    features: WorldDatabaseFeatures,
+    (path, features): (std::path::PathBuf, WorldDatabaseFeatures),
     requests: Receiver<DatabaseRequest>,
     responses: Sender<DatabaseResponse>,
     lod_responses: Sender<LodChunkResponse>,
     lod_object_responses: Sender<LodObjectResponse>,
     lod_tree_responses: Sender<LodTreeResponse>,
+    real_cities: Arc<AtomicBool>,
 ) {
-    // When the files cannot be opened, every request is still answered, with that error, so the cells
-    // fail visibly instead of waiting forever.
     let tables = open_tables(&path);
-    let mut cells = Cells::open(&path, features)
-        .map_err(|error| format!("world database {} is unusable: {error:#}", path.display()));
+    let mut reader = CellReader {
+        cells: Cells::open(&path, features)
+            .map_err(|error| format!("world database {} is unusable: {error:#}", path.display())),
+        cities: city::read_or_none(tables.as_deref().map_err(String::as_str)),
+        real_cities,
+    };
+    let distant = match &tables {
+        Ok(tables) => with_distant_model(tables).unwrap_or_else(|error| {
+            bevy::log::warn!("no distant details, their records are unusable: {error}");
+            HashMap::new()
+        }),
+        // silent-ok: every cell request reports files that do not open.
+        Err(_) => HashMap::new(),
+    };
     while let Ok(request) = requests.recv() {
         match request {
             DatabaseRequest::Shutdown => break,
@@ -1327,10 +1589,7 @@ fn worker(
                 let queue_wait_micros = elapsed_micros(queued_at);
                 let started = Instant::now();
                 let mut no_cell_record = false;
-                let loaded = match &mut cells {
-                    Ok(cells) => cells.cell(generation, key),
-                    Err(error) => Err(color_eyre::eyre::eyre!(error.clone())),
-                };
+                let loaded = reader.cell(generation, key);
                 let result = loaded.map_err(|error| {
                     no_cell_record = error.downcast_ref::<NoExteriorCell>().is_some();
                     format!("{error:#}")
@@ -1364,15 +1623,33 @@ fn worker(
                 if cancelled.load(Ordering::Relaxed) {
                     continue;
                 }
-                let result = match &mut cells {
-                    Ok(cells) => cells.large_references(key, omissions),
-                    Err(error) => Err(color_eyre::eyre::eyre!(error.clone())),
-                }
-                .map_err(|error| format!("{error:#}"));
+                let result = reader
+                    .large_references(key, omissions)
+                    .map_err(|error| format!("{error:#}"));
                 // A demotion can drop the receiver while SQL is running. Keep SQL failures.
                 if let Err(crossbeam_channel::SendError(Err(error))) = reply.send(result) {
                     bevy::log::warn!(?key, %error, "large-reference request failed after cancellation");
                 }
+            }
+            DatabaseRequest::LoadFlora {
+                key,
+                details,
+                reply,
+            } => {
+                let result = reader.cell(0, key).map(|mut payload| {
+                    let for_looks = payload.for_looks;
+                    payload.references.retain(|row| {
+                        if details {
+                            // The walls hide what stands in the streets of a city.
+                            !for_looks.contains(&row.form_id) && is_detail(row, &distant)
+                        } else {
+                            is_flora(row)
+                        }
+                    });
+                    payload.references
+                });
+                // silent-ok: nobody waits for a cell that is out of sight again.
+                let _ = reply.send(result.map_err(|error| format!("{error:#}")));
             }
             DatabaseRequest::LoadLodChunks {
                 generation,
@@ -1844,6 +2121,8 @@ fn is_canonical_sha256(value: &str) -> bool {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct LargeReferenceIndex {
     pub(crate) members: HashMap<CellKey, HashSet<u32>>,
+    /// Squares that change from distant copies to real models only together, under each of them.
+    together: HashMap<CellKey, Vec<CellKey>>,
     bucket_omissions: HashMap<CellKey, usize>,
     world_omissions: HashMap<u32, usize>,
     unlocated_omissions: usize,
@@ -1865,6 +2144,20 @@ impl LargeReferenceIndex {
                     .unwrap_or(0),
             )
             .saturating_add(self.unlocated_omissions)
+    }
+
+    /// Takes over what the real city shows in a square. An unknown member keeps the distant copies
+    /// of other squares, but here those copies are the stand-ins of the city: with them in one
+    /// square and real houses in the next, a building across both is cut in half.
+    fn show_city(&mut self, key: CellKey, shown: HashSet<u32>) {
+        // silent-ok: a square without an entry has no large references.
+        let before = self.members.remove(&key).unwrap_or_default();
+        if before != shown {
+            self.bucket_omissions.remove(&key);
+        }
+        if !shown.is_empty() {
+            self.members.insert(key, shown);
+        }
     }
 
     fn omit(&mut self, worldspace_id: u32, key: Option<CellKey>, count: usize) {
@@ -2005,6 +2298,66 @@ fn large_reference_index(
     Ok(index)
 }
 
+/// Placements, and distant land files with the cells each covers.
+pub(crate) type PlacedModels = (Vec<ReferenceRow>, Vec<PlacedLand>);
+
+/// A file with the finest distant land.
+#[derive(Debug, PartialEq)]
+pub(crate) struct PlacedLand {
+    pub path: String,
+    /// The south-west cell of the square the file covers, which it may have no land for.
+    pub corner: IVec2,
+    pub cells: Vec<IVec2>,
+}
+
+/// The tier-4 terrain chunks of a worldspace. A pack without terrain LOD has none.
+fn land_files(tables: &WorldTables, worldspace_id: u32) -> Result<Vec<PlacedLand>> {
+    let Some(chunks) = tables.optional("lod_chunks") else {
+        return Ok(Vec::new());
+    };
+    let mut rows = Vec::new();
+    for chunk in chunks.rows_where("worldspace_id", worldspace_id)? {
+        if chunk.get::<i32>("tier")? == LodTier::Tier4.side_cells() {
+            rows.push((
+                chunk.get::<String>("payload_path")?,
+                chunk.get::<&str>("source_cells")?,
+                IVec2::new(chunk.get("anchor_x")?, chunk.get("anchor_y")?),
+            ));
+        }
+    }
+    let mut files = rows
+        .into_iter()
+        .map(|(path, cells, anchor)| {
+            let cells = cells
+                .split(';')
+                .map(|cell| {
+                    let (x, y) = cell
+                        .split_once(',')
+                        .ok_or_else(|| color_eyre::eyre::eyre!("{path}: bad cell {cell:?}"))?;
+                    Ok(IVec2::new(x.parse()?, y.parse()?))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(PlacedLand {
+                path,
+                corner: anchor * LodTier::Tier4.side_cells(),
+                cells,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    // The squares of a worldspace share one grid. A file without land in its south-west cells
+    // starts later than its square, but never earlier.
+    let origin = files
+        .iter()
+        .filter_map(|file| Some(file.cells.iter().copied().reduce(IVec2::min)? - file.corner))
+        .reduce(IVec2::min)
+        // silent-ok: without files there is nothing to move.
+        .unwrap_or_default();
+    for file in &mut files {
+        file.corner += origin;
+    }
+    Ok(files)
+}
+
 /// Archived WATR records for tests, shaped as the converter writes `waters.data`.
 #[cfg(test)]
 pub(crate) mod water_fixtures {
@@ -2125,8 +2478,8 @@ pub(crate) mod tests {
     use world_data::areas::has_door_links;
     use world_data::database::{
         self, ABSENT_DOOR_COLUMNS, ABSENT_EMITTANCE_COLUMNS, CellXclcWarning, ReferenceQuery,
-        decode_cell_land_hide_flags, door_flags_from_record, has_emittance, has_lights,
-        has_radius_override, load_large_references, map_reference,
+        door_flags_from_record, has_emittance, has_lights, has_radius_override,
+        load_large_references, map_reference,
     };
     use world_data::packed::Areas;
 
@@ -2317,6 +2670,121 @@ pub(crate) mod tests {
         rnam_cell(60, 2, -3)
     }
 
+    #[test]
+    fn a_land_file_without_its_first_cells_keeps_the_corner_of_its_square() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE lod_chunks(worldspace_id,tier,anchor_x,anchor_y,payload_path,source_cells);
+                 INSERT INTO lod_chunks VALUES
+                 (60,4,0,0,'whole','-6,-5;-5,-5;-6,-4'),
+                 (60,4,1,0,'sparse','-1,-3;0,-2'),
+                 (60,8,0,0,'coarse','-6,-5'),
+                 (61,4,0,0,'other','9,9');",
+            )
+            .unwrap();
+        let files = land_files(&crate::test_tables(&connection), 60).unwrap();
+        let corners: Vec<_> = files
+            .iter()
+            .map(|file| (file.path.as_str(), file.corner))
+            .collect();
+        assert_eq!(
+            corners,
+            [
+                ("whole", IVec2::new(-6, -5)),
+                ("sparse", IVec2::new(-2, -5))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_detail_is_big_enough_and_has_nothing_that_stands_for_it_from_afar() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE statics(id INTEGER PRIMARY KEY,flags INTEGER);
+                 INSERT INTO statics VALUES(1,0),(2,32768),(3,NULL);",
+            )
+            .unwrap();
+        let distant = with_distant_model(&crate::test_tables(&connection)).unwrap();
+        let row = |base_form_id, kind: &str, model: &str, width| ReferenceRow {
+            form_id: 9,
+            initially_enabled: true,
+            enable_state_unresolved: false,
+            has_multibound_override: false,
+            named_room_target: false,
+            starts_dead: false,
+            cell_id: 1,
+            base_form_id,
+            base_record_type: Some(kind.into()),
+            base_is_marker: false,
+            model_path: Some(model.into()),
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: 2.0,
+            bounds_min: [0.0; 3],
+            bounds_max: [width, 1.0, 1.0],
+            bounds_valid: true,
+            light: None,
+            light_radius_override: None,
+            emittance: None,
+            emittance_day_parts: None,
+            door: None,
+        };
+        let detail = |row: &ReferenceRow| is_detail(row, &distant);
+        let rock = row(1, "STAT", "Landscape\\Rocks\\RockL01.nif", 140.0);
+        assert!(detail(&rock));
+        assert!(detail(&row(1, "MSTT", "Clutter/Banner01.nif", 140.0)));
+        for other in [
+            row(1, "STAT", "Landscape\\Rocks\\RockL01.nif", 139.0),
+            row(2, "STAT", "Landscape\\Rocks\\RockL01.nif", 140.0),
+            row(3, "STAT", "Landscape\\Rocks\\RockL01.nif", 140.0),
+            row(4, "STAT", "Landscape\\Rocks\\RockL01.nif", 140.0),
+            row(1, "STAT", "Landscape/Roads/RoadChunkM04.nif", 140.0),
+            row(1, "TREE", "Landscape\\Plants\\Shrub.nif", 140.0),
+            row(1, "FURN", "Furniture\\Bed.nif", 140.0),
+            ReferenceRow {
+                initially_enabled: false,
+                ..rock
+            },
+        ] {
+            assert!(!detail(&other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn placed_models_are_found_by_folder_and_worldspace() {
+        let connection = Connection::open_in_memory().unwrap();
+        fixture(&connection);
+        connection
+            .execute_batch(
+                "INSERT INTO statics VALUES(21,'Landscape/Roads/Bend.nif',-1,-2,-3,1,2,3,1,0);
+                 INSERT INTO \"references\" VALUES(32,10,21,8200,-12200,50,0,0,0,1);
+                 INSERT INTO exterior_spatial VALUES(32,8200,8200,-12200,-12200,50,50,10,60);
+                 INSERT INTO \"references\" VALUES(33,10,21,8200,-12200,50,0,0,0,1);
+                 INSERT INTO exterior_spatial VALUES(33,8200,8200,-12200,-12200,50,50,10,61);",
+            )
+            .unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("skyrim_world.db");
+        connection
+            .execute("VACUUM INTO ?1", [path.to_string_lossy()])
+            .unwrap();
+        let tables = world_data::tables::open(&path).unwrap();
+        for packed in [false, true] {
+            if packed {
+                let file = path.with_file_name(world_data::packed::FILE_NAME);
+                world_data::packed::write(&path, &file).unwrap();
+            }
+            assert_eq!(Areas::open(&path).is_ok(), packed);
+            let rows = Cells::open(&path, WorldDatabaseFeatures::default())
+                .unwrap()
+                .placed_models(&tables, 60, "landscape\\roads\\")
+                .unwrap();
+            assert_eq!(rows.iter().map(|row| row.form_id).collect::<Vec<_>>(), [32]);
+        }
+    }
+
     fn large_reference_rows(connection: &Connection, key: CellKey) -> LargeReferenceRows {
         let index = large_reference_index(connection, None).unwrap();
         let mut query =
@@ -2346,6 +2814,23 @@ pub(crate) mod tests {
         assert_eq!(rows.references.len(), 1);
         assert_eq!(rows.references[0].form_id, 31);
         assert_eq!(rows.references[0].cell_id, 99);
+    }
+
+    #[test]
+    fn a_square_with_the_real_city_does_not_wait_for_an_unknown_large_reference() {
+        let (city, hill) = (rnam_cell(60, 7, 0), rnam_cell(60, 8, 0));
+        let mut index = LargeReferenceIndex::default();
+        for key in [city, hill] {
+            index.members.insert(key, HashSet::from([1, 2]));
+            index.omit(60, Some(key), 1);
+        }
+        index.show_city(city, HashSet::from([1, 12]));
+        index.show_city(hill, HashSet::from([1, 2]));
+        assert_eq!(index.omissions(city), 0);
+        assert_eq!(index.members[&city], HashSet::from([1, 12]));
+        assert_eq!(index.omissions(hill), 1, "the city changes nothing here");
+        index.show_city(city, HashSet::new());
+        assert!(!index.members.contains_key(&city));
     }
 
     #[test]
@@ -2471,13 +2956,13 @@ pub(crate) mod tests {
         let subscriber = Registry::default().with(report_log_layer(&mut app));
         tracing::subscriber::with_default(subscriber, || {
             worker(
-                path,
-                WorldDatabaseFeatures::default(),
+                (path, WorldDatabaseFeatures::default()),
                 inbox,
                 unbounded().0,
                 unbounded().0,
                 unbounded().0,
                 unbounded().0,
+                Arc::default(),
             );
         });
         let diagnostics = app.world().resource::<RecentLogs>().snapshot();
@@ -4175,13 +4660,13 @@ pub(crate) mod tests {
         request_tx.send(DatabaseRequest::Shutdown).unwrap();
 
         worker(
-            path,
-            WorldDatabaseFeatures::default(),
+            (path, WorldDatabaseFeatures::default()),
             request_rx,
             response_tx,
             lod_response_tx,
             unbounded().0,
             unbounded().0,
+            Arc::default(),
         );
 
         let responses: Vec<DatabaseResponse> = response_rx.try_iter().collect();
@@ -4229,13 +4714,13 @@ pub(crate) mod tests {
         request_tx.send(DatabaseRequest::Shutdown).unwrap();
 
         worker(
-            path,
-            WorldDatabaseFeatures::default(),
+            (path, WorldDatabaseFeatures::default()),
             request_rx,
             response_tx,
             unbounded().0,
             unbounded().0,
             unbounded().0,
+            Arc::default(),
         );
 
         let responses: Vec<DatabaseResponse> = response_rx.try_iter().collect();
@@ -4268,13 +4753,13 @@ pub(crate) mod tests {
         request_tx.send(DatabaseRequest::Shutdown).unwrap();
 
         worker(
-            path,
-            WorldDatabaseFeatures::default(),
+            (path, WorldDatabaseFeatures::default()),
             request_rx,
             cell_response_tx,
             lod_response_tx,
             unbounded().0,
             unbounded().0,
+            Arc::default(),
         );
 
         let response = lod_response_rx.try_recv().unwrap();
@@ -4309,13 +4794,13 @@ pub(crate) mod tests {
         request_tx.send(DatabaseRequest::Shutdown).unwrap();
 
         worker(
-            path,
-            WorldDatabaseFeatures::default(),
+            (path, WorldDatabaseFeatures::default()),
             request_rx,
             cell_response_tx,
             lod_response_tx,
             object_tx,
             unbounded().0,
+            Arc::default(),
         );
 
         let with_chunks = object_rx.try_recv().unwrap();
@@ -4404,13 +4889,13 @@ pub(crate) mod tests {
         request_tx.send(DatabaseRequest::Shutdown).unwrap();
 
         worker(
-            path,
-            WorldDatabaseFeatures::default(),
+            (path, WorldDatabaseFeatures::default()),
             request_rx,
             cell_response_tx,
             lod_response_tx,
             object_tx,
             tree_tx,
+            Arc::default(),
         );
 
         let with_chunks = tree_rx.try_recv().unwrap();
@@ -5387,13 +5872,13 @@ pub(crate) mod tests {
         let worker = thread::Builder::new()
             .spawn(move || {
                 worker(
-                    path,
-                    WorldDatabaseFeatures::default(),
+                    (path, WorldDatabaseFeatures::default()),
                     request_rx,
                     response_tx,
                     lod_tx,
                     lod_obj_tx,
                     lod_tree_tx,
+                    Arc::default(),
                 );
                 cell_stopped_flag.store(true, Ordering::Release);
             })
@@ -5410,6 +5895,8 @@ pub(crate) mod tests {
             lod_worker: None,
             lod_worker_stopped: Arc::new(AtomicBool::new(true)),
             lod_tree_disconnect_warned: AtomicBool::new(false),
+            source: Default::default(),
+            real_cities: Arc::default(),
         };
 
         isolated

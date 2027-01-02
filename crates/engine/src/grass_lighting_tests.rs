@@ -139,13 +139,16 @@ fn lighting_fixture_expression(
                     assert_eq!(a.len(), b.len());
                     vec![a.iter().zip(b).map(|(a, b)| a * b).sum()]
                 }
-                M::Max => {
-                    let b = eval(arg1.expect("max second operand"));
+                M::Max | M::Min => {
+                    let b = eval(arg1.expect("second operand"));
                     let lanes = a.len().max(b.len());
                     assert!(a.len() == lanes || a.len() == 1);
                     assert!(b.len() == lanes || b.len() == 1);
                     (0..lanes)
-                        .map(|i| a[i % a.len()].max(b[i % b.len()]))
+                        .map(|i| {
+                            let (x, y) = (a[i % a.len()], b[i % b.len()]);
+                            if *fun == M::Max { x.max(y) } else { x.min(y) }
+                        })
                         .collect()
                 }
                 _ => panic!("unsupported lighting math: {fun:?}"),
@@ -746,6 +749,38 @@ fn grass_tuning_final_color_controls() {
         assert!((value - 0.38636).abs() < 1e-6);
     }
     assert_eq!(run(1.0, 1.0, 1.0, 0.5), vec![0.1, 0.2, 0.4]);
+}
+
+#[test]
+fn the_steep_fade_thins_the_tufts_as_the_cpu_does_and_widens_them() {
+    let fade = crate::grass::GrassFade {
+        enabled: true,
+        start: 7000.0,
+        end: 49_152.0,
+        steep: true,
+    };
+    for distance in [0.0, 7000.0, 14_000.0, 40_000.0, 49_152.0] {
+        let arguments = [vec![distance], vec![fade.start], vec![fade.end]];
+        let share = tuning_helper("steep_share", &arguments)[0];
+        assert!((share - fade.share(distance)).abs() < 1e-5, "{distance}");
+    }
+    let width = |distance: f32| tuning_helper("tuft_width", &[vec![distance], vec![7000.0]])[0];
+    assert_eq!(width(0.0), 1.0);
+    assert_eq!(width(14_000.0), 2.0);
+    assert_eq!(width(1e6), crate::grass::GRASS_WIDEST);
+    let size = |share: f32, rank: f32| {
+        tuning_helper("steep_size", &[vec![share], vec![rank], vec![1000.0]])[0]
+    };
+    for share in [0.05_f32, 0.2, 1.0] {
+        let kept = share * 1000.0;
+        assert!(size(share, kept * 0.99) > 0.999, "a kept tuft is whole");
+        let growing = size(share, kept * 1.125);
+        assert!((growing - 0.5).abs() < 1e-3, "{growing}");
+        // The CPU submits none beyond this rank.
+        let limit = crate::grass::drawn_slots(share, 1000);
+        assert!(share == 1.0 || size(share, limit) < 1e-3);
+    }
+    assert_eq!(size(0.0, 0.0), 0.0);
 }
 
 #[test]

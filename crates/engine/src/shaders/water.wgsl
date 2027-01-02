@@ -13,6 +13,7 @@
 #import bevy_pbr::{
     mesh_functions,
     pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions,
     pbr_functions::main_pass_post_lighting_processing,
     forward_io::{Vertex, VertexOutput, FragmentOutput},
     view_transformations::{depth_ndc_to_view_z, position_ndc_to_world, position_world_to_clip, position_world_to_view},
@@ -415,6 +416,8 @@ fn reflection_image_uv(world_direction: vec3<f32>) -> vec2<f32> {
 // each edge, and how far apart the rays of one pixel point. One ray either hits or misses, which
 // cuts reflections off in hard, speckled edges on ripples, so each pixel averages a few.
 const SSR_REACH: f32 = 16384.0;
+// Moves distant water back by 0.05% of its distance (reverse-Z: smaller is farther).
+const LOD_WATER_DEPTH_SCALE: f32 = 0.9995;
 const SSR_STEPS: u32 = 40u;
 const SSR_REFINE_STEPS: u32 = 5u;
 const SSR_THICKNESS: f32 = 96.0;
@@ -522,6 +525,10 @@ fn vertex(in: Vertex) -> VertexOutput {
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(in.position, 1.0));
     var clip = position_world_to_clip(out.world_position.xyz);
     clip.z = lod_clip_z_bias(clip.z, clip.w);
+    if water.lod_params.x > 0.5 {
+        // Near water fades in at the same height, and has to win where both are drawn.
+        clip.z *= LOD_WATER_DEPTH_SCALE;
+    }
     out.position = clip;
 #endif
 #ifdef VERTEX_UVS_A
@@ -545,16 +552,32 @@ fn vertex(in: Vertex) -> VertexOutput {
     return out;
 }
 
+// One highlight of the sun, sat(base)^power * magnitude (RF-WATER-010), widened by how much its
+// direction turns inside the pixel. Retail's highlights are far narrower than a pixel of distant
+// water, so they blinked as the camera moved. `variance` is the squared turn in radians; the widened
+// lobe keeps its light, and with no turn this is the retail term (`water_highlight` in `render.rs`).
+fn water_highlight(base: f32, power: f32, magnitude: f32, variance: f32) -> f32 {
+    let widening = 1.0 / (1.0 + power * variance);
+    return exp2(power * widening * log2(max(clamp(base, 0.0, 1.0), WATER_POWER_FLOOR))) * magnitude * widening;
+}
+
+// The variance of a direction inside one pixel, whose filter has a deviation of half a pixel.
+fn pixel_variance(across: vec3<f32>, down: vec3<f32>) -> f32 {
+    return 0.25 * (dot(across, across) + dot(down, down));
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+#ifdef VISIBILITY_RANGE_DITHER
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+#endif
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let is_lod_water = water.lod_params.x > 0.5;
     let lod_reflections = water.lod_params.y > 0.5;
     let lod_cubemap = water.lod_params.z > 0.5;
-    var path = -1.0;
-    if !is_lod_water {
-        path = water_path_length(in.position, in.world_position.xyz);
-    }
+    // Retail's distant water reads neither the bed nor the scene behind it (RF-S9-A4-8). It does
+    // here, so that near water does not change the colour of a river when it takes over.
+    let path = water_path_length(in.position, in.world_position.xyz);
     // The bed lies on the view ray, so the vertical depth is the path times the sine of the ray's
     // pitch.
     let to_surface = in.world_position.xyz - view.world_position.xyz;
@@ -633,7 +656,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let distant_weight = select(reflection_sample.a, 0.0, is_lod_water && !lod_reflections);
     let distant = mix(sky, reflection_sample.rgb, distant_weight);
     var near = vec4<f32>(0.0);
-    if !interior && path >= 0.0 {
+    if !interior && path >= 0.0 && !is_lod_water {
         near = screen_reflection(in.world_position.xyz, reflected);
     }
     let environment = mix(
@@ -676,25 +699,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     let depth_known = !no_depth;
     // The scene the water is seen over: what the retail first lerp, lerp(refr, body, a), blends the
-    // body with. Refraction offsets only the programs that have depth; LOD water has no refraction
-    // input (RF-S9-A4-8).
-    var refracted = vec3<f32>(0.0);
-    if !is_lod_water {
-        refracted = refracted_scene(in.position, in.world_position.xyz, normal_skyrim, body.x, depth_known);
-    }
+    // body with. Refraction offsets only the programs that have depth.
+    let refracted = refracted_scene(in.position, in.world_position.xyz, normal_skyrim, body.x, depth_known);
     // The sun specular and sparkle (RF-WATER-010), added after the mix: spec =
     // sat(R.sunDir)^power * magnitude, sparkle = sat(N.(-0.099, -0.099, 0.99))^power * magnitude,
     // both times the sun colour S and the specular depth factor dS = lerp(1, sat(h / F),
     // DepthControl.w), then divided by FramebufferRange like every constant-derived colour. R and N
     // are the full normal's (no Reflection Magnitude), as in retail. The sun is the engine's first
     // directional light; with none (an interior) the surface gets no sun, as in retail.
+    let mirror = reflect(view_direction, normal);
+    let mirror_variance = pixel_variance(dpdx(mirror), dpdy(mirror));
+    let normal_variance = pixel_variance(dpdx(normal_skyrim), dpdy(normal_skyrim));
     var sun = vec3<f32>(0.0);
     if lights.n_directional_lights > 0u && !interior {
-        let mirror = reflect(view_direction, normal);
-        let spec_base = max(clamp(dot(mirror, sun_direction), 0.0, 1.0), WATER_POWER_FLOOR);
-        let sparkle_base = max(clamp(dot(normal_skyrim, WATER_SPARKLE_DIRECTION), 0.0, 1.0), WATER_POWER_FLOOR);
-        let spec = exp2(water.sun_terms.x * log2(spec_base)) * water.sun_terms.y;
-        let sparkle = exp2(water.sun_terms.z * log2(sparkle_base)) * water.sun_terms.w;
+        let spec = water_highlight(dot(mirror, sun_direction), water.sun_terms.x, water.sun_terms.y, mirror_variance);
+        let sparkle = water_highlight(dot(normal_skyrim, WATER_SPARKLE_DIRECTION), water.sun_terms.z, water.sun_terms.w, normal_variance);
         let specular_depth = water.depth_control.w * (body.z - 1.0) + 1.0;
         sun = (spec + sparkle) * water.sun_color.rgb * specular_depth / FRAMEBUFFER_RANGE;
     }
@@ -702,12 +721,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var out: FragmentOutput;
     // color = lerp(lerp(refr, body, a), reflection, m) + sun, written opaque: the scene is already
     // in the colour, so the water replaces the pixel instead of blending over it.
-    // STAND-IN(#1236): LOD water renders opaque without blending until RF-S9-A4-11 is captured.
-    out.color = vec4<f32>(refracted * (1.0 - a) * (1.0 - m) + water_colour * (1.0 - m) * a + reflection * m + sun, 1.0);
-    if is_lod_water {
-        let lod_m = select(m, 0.0, !lod_reflections && !lod_cubemap);
-        out.color = vec4<f32>(mix(water_colour, reflection, lod_m) + sun, 1.0);
-    }
+    let mirrored = select(m, 0.0, is_lod_water && !lod_reflections && !lod_cubemap);
+    out.color = vec4<f32>(refracted * (1.0 - a) * (1.0 - mirrored) + water_colour * (1.0 - mirrored) * a + reflection * mirrored + sun, 1.0);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }
