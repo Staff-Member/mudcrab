@@ -13,6 +13,9 @@ use color_eyre::eyre::Result;
 /// The movements that the game plays by themselves, by their names.
 const IDLES: [&str; 2] = ["SpecialIdle", "Idle"];
 
+/// The movements of a lock that is being picked, and of the tools in it.
+const TOOLS: [&str; 4] = ["Intro", "Rotate", "PickDamage", "PickBreak"];
+
 /// Everything that moves on its own in a model.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Own {
@@ -20,6 +23,8 @@ pub struct Own {
     pub flows: Vec<Flow>,
     /// How its lid opens and closes.
     pub lid: Option<Box<[Motion; 2]>>,
+    /// Movements that wait for the player, such as those of a lock.
+    pub tools: Vec<Motion>,
     /// What gives off smoke, sparks or mist.
     pub emitters: Vec<Emitter>,
 }
@@ -66,6 +71,7 @@ impl Own {
         self.parts.is_empty()
             && self.flows.is_empty()
             && self.lid.is_none()
+            && self.tools.is_empty()
             && self.emitters.is_empty()
     }
 }
@@ -130,6 +136,7 @@ pub fn own(file: &[u8]) -> Result<Own> {
         };
         let lid = named("Open").zip(named("Close"));
         own.lid = lid.map(|(open, close)| Box::new([open, close]));
+        own.tools = TOOLS.iter().filter_map(|name| named(name)).collect();
         let idle = IDLES.iter().find_map(|name| named(name));
         if let Some(idle) = idle {
             let clock = Clock {

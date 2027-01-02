@@ -63,6 +63,37 @@ struct Lid {
     moves: Option<f32>,
 }
 
+/// A thing that somebody else moves, as its model says.
+#[derive(Component)]
+pub struct Tool {
+    own: Arc<Own>,
+    /// What moves, with its name and its place at rest.
+    parts: Vec<(Entity, Name, Transform)>,
+}
+
+impl Tool {
+    /// Seconds that a movement takes. `None` when the model has none of that name.
+    pub fn seconds(&self, motion: &str) -> Option<f32> {
+        self.motion(motion).map(|motion| motion.seconds)
+    }
+
+    fn motion(&self, name: &str) -> Option<&Motion> {
+        self.own.tools.iter().find(|motion| motion.name == name)
+    }
+
+    /// Puts the parts where they are so many seconds into a movement.
+    pub fn place(&self, motion: &str, seconds: f32, places: &mut Query<&mut Transform>) {
+        let Some(motion) = self.motion(motion) else {
+            return;
+        };
+        for (entity, name, rest) in &self.parts {
+            if let (Some(part), Ok(mut place)) = (part_of(motion, name), places.get_mut(*entity)) {
+                place.set_if_neq(placed(&part.at(seconds.min(motion.seconds)), rest));
+            }
+        }
+    }
+}
+
 /// A shape whose texture flows, by the numbers of the flows.
 #[derive(Component)]
 struct Flows {
@@ -208,7 +239,7 @@ struct Below<'w, 's> {
 impl Below<'_, '_> {
     /// Ties the movements of the model to the entities of this one. It can be gone by now.
     fn fit(&self, commands: &mut Commands, thing: Entity, own: &Arc<Own>) {
-        let (mut parts, mut lid) = (Vec::new(), Vec::new());
+        let (mut parts, mut lid, mut tool) = (Vec::new(), Vec::new(), Vec::new());
         for entity in self.children.iter_descendants(thing) {
             let Ok((name, place)) = self.nodes.get(entity) else {
                 continue;
@@ -219,6 +250,13 @@ impl Below<'_, '_> {
             let lids = own.lid.iter().flat_map(|both| both.iter());
             if lids.clone().any(|motion| part_of(motion, name).is_some()) {
                 lid.push((entity, name.clone(), *place));
+            }
+            if own
+                .tools
+                .iter()
+                .any(|motion| part_of(motion, name).is_some())
+            {
+                tool.push((entity, name.clone(), *place));
             }
             let flows = own.flows.iter().enumerate();
             let flows = flows.filter(|(_, flow)| flow.shape == name.as_str());
@@ -244,6 +282,12 @@ impl Below<'_, '_> {
                 parts: lid,
                 is_open: false,
                 moves: None,
+            });
+        }
+        if !tool.is_empty() {
+            commands.entity(thing).try_insert(Tool {
+                own: own.clone(),
+                parts: tool,
             });
         }
         if !parts.is_empty() {
