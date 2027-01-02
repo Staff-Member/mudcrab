@@ -11,7 +11,7 @@ use crate::things::{Holders, Learned, Things};
 use crate::vitals::Vitals;
 use combat_rules::pool::Pool;
 use condition_rules::{ConditionFunction, RuntimeQuery, UnknownReason};
-use inventory_rules::{inventory::Inventory, worn::Worn};
+use inventory_rules::{inventory::Inventory, trade::Shop, worn::Worn};
 
 type Provider = dyn Fn(RuntimeQuery<'_>) -> Result<f32, UnknownReason> + Send + Sync;
 
@@ -30,6 +30,8 @@ pub struct RuntimeConditions {
     pools: HashMap<u32, [Pool; 3]>,
     /// What people are about.
     pub(super) duties: crate::routines::Duties,
+    /// The shops by their factions.
+    pub(super) shops: Arc<HashMap<u32, Shop>>,
     functions: Arc<BTreeMap<u16, Arc<Provider>>>,
 }
 
@@ -88,6 +90,9 @@ impl RuntimeConditions {
         }
         if let Some(routines) = world.get_resource::<crate::routines::Routines>() {
             snapshot.duties = routines.duties();
+        }
+        if let Some(things) = world.get_resource::<crate::things::Things>() {
+            snapshot.shops = things.shops();
         }
         snapshot.inputs.capture(world, days);
         snapshot

@@ -294,7 +294,7 @@ pub struct Things {
     /// What the loading screens say that can come anywhere.
     tips: Vec<String>,
     /// The factions of merchants.
-    shops: HashMap<u32, Shop>,
+    shops: Arc<HashMap<u32, Shop>>,
     /// Those of the things.
     keywords: HashMap<u32, Vec<u32>>,
     form_lists: HashMap<u32, Vec<u32>>,
@@ -535,6 +535,20 @@ fn converted(path: &[u8]) -> Option<String> {
     Some(format!("meshes/{}.glb", path.strip_suffix(".nif")?))
 }
 
+/// The door for a fight to the things: whoever has fallen can be searched.
+#[derive(SystemParam)]
+pub struct Ground<'w> {
+    things: ResMut<'w, Things>,
+}
+
+impl Ground<'_> {
+    /// Nothing else about the things changes, so nobody is told that they changed.
+    pub fn lay_down(&mut self, commands: &mut Commands, entity: Entity, who: (u32, u32)) {
+        let things = self.things.bypass_change_detection();
+        things.lay_down(commands, entity, who);
+    }
+}
+
 impl Things {
     fn open(database: &Path) -> Result<Self> {
         Self::read(&*world_data::tables::open(database)?)
@@ -680,7 +694,7 @@ impl Things {
             });
             things.laws.insert(id, (Law::read(fields(record)), name));
             let shop = Shop::read(fields(record));
-            things.shops.extend(shop.map(|shop| (id, shop)));
+            Arc::make_mut(&mut things.shops).extend(shop.map(|shop| (id, shop)));
         })?;
         each("AVIF", &mut |id, record| {
             // The records of the skills stand one after the other.

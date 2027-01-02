@@ -20,7 +20,7 @@ use crate::{
     physics::PlayerInput,
     settings_ui::SettingsMenuState,
     sound::Hear,
-    vitals::{PLAYER_BASE, Vitals},
+    vitals::Nourishes,
 };
 use bevy::{
     input::{InputSystems, mouse::MouseWheel},
@@ -270,7 +270,7 @@ fn keys(
         Option<Res<SettingsMenuState>>,
         Option<Res<Conversation>>,
     ),
-    mut vitals: Option<ResMut<Vitals>>,
+    mut vitals: Nourishes,
     (mut hear, mut moved): (MessageWriter<Hear>, MessageWriter<PlayerMoved>),
     (mut learns, mut offences): (MessageWriter<Learns>, MessageWriter<Offence>),
     mut notices: MessageWriter<ObjectiveNotice>,
@@ -402,11 +402,10 @@ fn keys(
                     .item(stack.form)
                     .and_then(|item| Some((item, things.changes(item)?)))
                 {
-                    let Some(vitals) = &mut vitals else { return };
-                    let player = (PLAYER_REFERENCE, PLAYER_BASE);
-                    for change in &changes {
-                        vitals.change(&things, player, change);
+                    if !vitals.is_ready() {
+                        return;
                     }
+                    vitals.nourish(&things, &changes);
                     holders.player.take(stack.form, 1, stack.owner);
                     let gone = ItemsMoved::between(Some(PLAYER_REFERENCE), None, stack.form, 1);
                     moved.write(PlayerMoved(gone));
