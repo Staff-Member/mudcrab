@@ -6,10 +6,11 @@ use crate::{
     papyrus_host::{ItemsMoved, PLAYER_REFERENCE},
     vitals::PLAYER_BASE,
 };
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use color_eyre::eyre::Result;
 use inventory_rules::{
-    crime::{Crime, Law},
+    crime::{Crime, Law, Record},
+    inventory::GOLD,
     person,
 };
 use shared::records::ArchivedRecordData;
@@ -84,6 +85,61 @@ pub struct Offence {
     pub against: u32,
     /// Somebody who was killed, and cannot tell it.
     pub silent: Option<Entity>,
+}
+
+impl Offence {
+    pub fn new(crime: Crime, against: u32) -> Self {
+        Self {
+            crime,
+            against,
+            silent: None,
+        }
+    }
+
+    /// The murder of somebody with this base record, who cannot tell it.
+    pub fn murder(against: u32, victim: Entity) -> Self {
+        Self {
+            crime: Crime::Murder,
+            against,
+            silent: Some(victim),
+        }
+    }
+}
+
+/// The door for the law to what the player holds: their crimes, their gold, and what a jail keeps.
+#[derive(SystemParam)]
+pub struct Ledger<'w> {
+    holders: ResMut<'w, Holders>,
+}
+
+impl Ledger<'_> {
+    pub fn holders(&self) -> &Holders {
+        &self.holders
+    }
+
+    pub fn crimes(&mut self) -> &mut Record {
+        &mut self.holders.crimes
+    }
+
+    /// Takes gold from the player. Answers how much they had of it.
+    pub fn take_gold(&mut self, gold: u32) -> u32 {
+        self.holders.player.remove(GOLD, gold)
+    }
+
+    /// Moves what fits out of the bag of the player into a chest.
+    pub fn take_away(
+        &mut self,
+        things: &Things,
+        chest: u32,
+        fits: impl Fn(Option<u32>) -> bool,
+    ) -> Vec<PlayerMoved> {
+        things.take_away(&mut self.holders, chest, fits)
+    }
+
+    /// Gives the player back what a chest keeps.
+    pub fn give_back(&mut self, things: &Things, chest: u32) -> Vec<PlayerMoved> {
+        things.give_back(&mut self.holders, chest)
+    }
 }
 
 impl Things {
@@ -215,13 +271,12 @@ impl Things {
             };
             let world = row.get::<Option<u32>>("destination_worldspace_id")?;
             let cell = row.get::<Option<u32>>("destination_cell_id")?;
-            Ok(Some(DoorDestination {
-                destination_ref_id: row.get("destination_ref_id")?,
-                interior_cell_id: cell.filter(|_| world.is_none()),
-                worldspace_id: world,
-                arrival_position: [row.get("pos_x")?, row.get("pos_y")?, row.get("pos_z")?],
-                arrival_rotation: [row.get("rot_x")?, row.get("rot_y")?, row.get("rot_z")?],
-            }))
+            Ok(Some(DoorDestination::of_record(
+                row.get("destination_ref_id")?,
+                (cell.filter(|_| world.is_none()), world),
+                [row.get("pos_x")?, row.get("pos_y")?, row.get("pos_z")?],
+                [row.get("rot_x")?, row.get("rot_y")?, row.get("rot_z")?],
+            )))
         };
         for (law, marker) in wanted {
             let Some(inside) = leads(marker)? else {

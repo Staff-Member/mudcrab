@@ -9,7 +9,7 @@
 use super::{HAND, HeldModel, bones, hand, scene, under_a_bone};
 use crate::{
     actor_animation::ANIMATION_ROOT_NODE,
-    actor_behavior::{Behaving, OwnArms},
+    actor_behavior::{Behaving, Moves, OwnArms},
     actor_head::{AttachmentLoad, RehostedSkins, attachment_load, rehost_scene_skins},
     actor_skin_tone::ActorSkinTone,
     fight::{Hands, sneak::PlayerPosture},
@@ -122,7 +122,7 @@ fn bind_arms(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
     mut arms: Query<&mut Arms>,
-    mut rules: Query<&mut Behaving, With<OwnArms>>,
+    mut rules: Query<Moves, With<OwnArms>>,
     names: Query<&Name>,
     children: Query<&Children>,
     skinned: Query<(), With<SkinnedMesh>>,
