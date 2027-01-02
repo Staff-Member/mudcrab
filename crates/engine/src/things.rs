@@ -184,6 +184,7 @@ const WORDS: &[(&str, &str)] = &[
         "You cannot wait when enemies are nearby.",
     ),
     ("sOk", "OK"),
+    ("sDiscoveredText", "discovered"),
     ("sCancel", "Cancel"),
     (
         "sLackRequiredToCreate",
@@ -1601,7 +1602,7 @@ impl person::World for Things {
     }
 }
 
-fn decode(data: &[u8]) -> Result<ArchivedRecordData> {
+pub fn decode(data: &[u8]) -> Result<ArchivedRecordData> {
     rkyv::from_bytes::<ArchivedRecordData, rkyv::rancor::Error>(data)
         .map_err(|error| eyre!("{error}"))
 }

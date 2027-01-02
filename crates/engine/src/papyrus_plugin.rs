@@ -63,6 +63,12 @@ pub fn script_state(world: &World) -> Option<std::cell::RefMut<'_, WorldState>> 
     Some(host.world())
 }
 
+/// The same to look at only what scripts switched on and off, which is quicker.
+pub fn switched(world: &World) -> Option<std::cell::RefMut<'_, WorldState>> {
+    let host = &world.get_non_send::<PapyrusHostResource>()?.0;
+    Some(host.world())
+}
+
 /// Whether a script is in the middle of something that no saved game can hold.
 pub fn scripts_have_unfinished_work(world: &World) -> bool {
     let host = world.get_non_send::<PapyrusHostResource>();

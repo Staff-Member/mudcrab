@@ -25,7 +25,7 @@ pub mod config;
 pub mod console;
 mod console_selection;
 pub mod conversation;
-mod coordinates;
+pub mod coordinates;
 pub mod dialogue;
 pub mod dialogue_memory;
 pub mod door_crossing;
@@ -77,6 +77,7 @@ pub mod papyrus_plugin;
 pub mod papyrus_runtime;
 pub mod particles;
 pub mod physics;
+pub mod places;
 #[cfg(test)]
 mod post_process_order;
 pub mod precipitation;

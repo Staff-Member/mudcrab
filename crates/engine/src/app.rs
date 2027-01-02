@@ -1032,6 +1032,7 @@ fn run_inner(mut config: EngineConfig) -> std::result::Result<CompletedRun, Earl
                 crate::messages::MessagesPlugin,
                 crate::main_menu::MainMenuPlugin,
                 crate::objectives::ObjectivesPlugin,
+                crate::places::PlacesPlugin,
             ));
             app.add_plugins(crate::saving::SavingPlugin);
         }

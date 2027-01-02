@@ -1,0 +1,250 @@
+//! The places of the world map: reads their markers, and says when the player finds one.
+//!
+//! STAND-IN(#1321): the words come in the corner and not as the large title of the game, without a
+//! sound and without experience. What else switches a marker on or off together with it is not asked.
+
+use crate::{
+    config::EngineConfig,
+    coordinates::skyrim_place,
+    objectives::ObjectiveNotice,
+    papyrus_plugin::switched,
+    physics::PlayerBody,
+    saving::AppSavingExt,
+    streaming::{ActiveSpace, RenderOrigin},
+    things::{Things, decode},
+};
+use bevy::{prelude::*, time::common_conditions::on_timer};
+use color_eyre::Result;
+use crossbeam_channel::{Receiver, TryRecvError, bounded};
+use map_rules::{Atlas, Comes, Known, Marker, Place};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    time::Duration,
+};
+
+/// How often the player is looked for among the places.
+const LOOK: Duration = Duration::from_millis(250);
+/// The flag of a reference that is switched off at the start of the game.
+const STARTS_OFF: u32 = 0x800;
+
+/// A place as the map shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sight {
+    pub place: Place,
+    pub name: String,
+    /// Which picture it has.
+    pub kind: u8,
+    starts_off: bool,
+}
+
+/// All places with a marker, by the worldspace that they are in.
+#[derive(Resource, Default)]
+pub struct Places(HashMap<u32, Vec<Sight>>);
+
+impl Places {
+    /// Only what has a marker is decoded, so this takes a moment and no more.
+    fn read(database: &Path) -> Result<Self> {
+        let tables = world_data::tables::open(database)?;
+        let (details, references) = (
+            tables.table("reference_details")?,
+            tables.table("references")?,
+        );
+        let records = tables.table("records")?;
+        let mut places = Self::default();
+        for row in details.rows() {
+            if row.get::<Option<i64>>("map_marker")? != Some(1) {
+                continue;
+            }
+            let id = row.get::<u32>("reference_id")?;
+            let Some(placed) = references.first("id", id)? else {
+                continue;
+            };
+            // A marker in a house stands for nothing on the map.
+            let Some(world) = placed.get::<Option<u32>>("worldspace_id")? else {
+                continue;
+            };
+            let data = records.only("form_id", id)?.get::<&[u8]>("data")?;
+            let data = decode(data)?;
+            let fields = data.subrecords.iter();
+            let marker = Marker::read(fields.map(|field| (field.tag, field.data.as_slice())));
+            let Some(marker) = marker else { continue };
+            let name = String::from_utf8_lossy(&marker.name);
+            let flags = placed.get::<Option<u32>>("header_flags")?;
+            places.0.entry(world).or_default().push(Sight {
+                place: Place {
+                    id,
+                    at: [
+                        placed.get("pos_x")?,
+                        placed.get("pos_y")?,
+                        placed.get("pos_z")?,
+                    ],
+                    radius: marker.radius,
+                    known: Known {
+                        is_visible: marker.is_visible,
+                        can_travel: marker.can_travel,
+                    },
+                },
+                name: name.trim_end_matches('\0').to_owned(),
+                kind: marker.kind,
+                starts_off: flags.is_some_and(|flags| flags & STARTS_OFF != 0),
+            });
+        }
+        Ok(places)
+    }
+
+    /// The places of a worldspace.
+    pub fn of(&self, world: u32) -> &[Sight] {
+        self.0.get(&world).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// What the player found.
+#[derive(Resource, Default)]
+pub struct Found(pub Atlas);
+
+#[derive(Resource)]
+struct Reading(Receiver<Result<Places>>);
+
+pub struct PlacesPlugin;
+
+impl Plugin for PlacesPlugin {
+    fn build(&self, app: &mut App) {
+        let config = app.world().resource::<EngineConfig>();
+        if !config.loads_world() {
+            return;
+        }
+        let database = config.assets_dir().join("skyrim_world.db");
+        let (answer, reading) = bounded(1);
+        let started = std::thread::Builder::new()
+            .name("places".into())
+            .spawn(move || answer.send(Places::read(&database)).is_ok());
+        if let Err(error) = started {
+            warn!("no place can be found: {error}");
+            return;
+        }
+        app.insert_resource(Reading(reading))
+            .init_resource::<Found>()
+            .add_message::<ObjectiveNotice>()
+            .add_saved("places", saved, put)
+            .add_systems(
+                Update,
+                (
+                    receive.run_if(resource_exists::<Reading>),
+                    look.run_if(resource_exists::<Places>.and_then(on_timer(LOOK))),
+                ),
+            );
+    }
+}
+
+/// Each place that differs from a new game: whether it is on the map, and can be travelled to.
+type Saved = BTreeMap<u32, [bool; 2]>;
+
+fn saved(world: &mut World) -> Saved {
+    let found = world.resource::<Found>().0.changed.iter();
+    found
+        .map(|(id, known)| (*id, [known.is_visible, known.can_travel]))
+        .collect()
+}
+
+fn put(world: &mut World, saved: Saved) {
+    let changed = saved.into_iter().map(|(id, [is_visible, can_travel])| {
+        let known = Known {
+            is_visible,
+            can_travel,
+        };
+        (id, known)
+    });
+    world.resource_mut::<Found>().0 = Atlas::with(changed.collect());
+}
+
+fn receive(mut commands: Commands, reading: Res<Reading>) {
+    match reading.0.try_recv() {
+        Ok(Ok(places)) => {
+            let count: usize = places.0.values().map(Vec::len).sum();
+            info!("{count} places have a marker");
+            commands.insert_resource(places);
+        }
+        Ok(Err(error)) => warn!("no place can be found: {error:#}"),
+        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Disconnected) => warn!("no place can be found: the reader is gone"),
+    }
+    commands.remove_resource::<Reading>();
+}
+
+/// The places here that are switched on.
+fn here(world: &World, worldspace: u32) -> Vec<Place> {
+    let scripts = switched(world);
+    let is_on = |sight: &&Sight| {
+        let id = sight.place.id;
+        let changed = |on: bool| {
+            let scripts = scripts.as_ref()?;
+            let changed = if on {
+                &scripts.enabled
+            } else {
+                &scripts.disabled
+            };
+            Some(changed.contains(&id))
+        };
+        changed(false) != Some(true) && (!sight.starts_off || changed(true) == Some(true))
+    };
+    let sights = world.resource::<Places>().of(worldspace).iter();
+    sights.filter(is_on).map(|sight| sight.place).collect()
+}
+
+/// Says the name of the place that the player comes to.
+fn look(world: &mut World) {
+    let space = world.get_resource::<ActiveSpace>().copied();
+    let space = space.unwrap_or_default(); // silent-ok: without doors the player is outside.
+    if space.interior_cell().is_some() {
+        return;
+    }
+    let mut players = world.query_filtered::<&GlobalTransform, With<PlayerBody>>();
+    let Ok(player) = players.single(world) else {
+        return;
+    };
+    let player = player.translation();
+    let origin = world.get_resource::<RenderOrigin>();
+    let origin = origin.map_or(IVec2::ZERO, |origin| origin.0);
+    let player = skyrim_place(player, origin, None).map(|along| along as f32);
+    let worldspace = space.exterior_worldspace(world.resource::<EngineConfig>().worldspace_id);
+    let places = here(world, worldspace);
+    let comes = world.resource_mut::<Found>().0.look(player, &places);
+    for comes in comes {
+        let (Comes::Discovers(id) | Comes::Returns(id)) = comes;
+        let sights = world.resource::<Places>().of(worldspace);
+        let Some(sight) = sights.iter().find(|sight| sight.place.id == id) else {
+            continue;
+        };
+        let mut words = sight.name.clone();
+        if words.is_empty() {
+            continue;
+        }
+        if matches!(comes, Comes::Discovers(_)) {
+            let things = world.get_resource::<Things>();
+            let discovered = things.map_or("discovered", |things| things.word("sDiscoveredText"));
+            words = format!("{words} {discovered}");
+        }
+        world.write_message(ObjectiveNotice::words(words));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs converted data: set MUDCRAB_TEST_PACK"]
+    fn the_places_of_skyrim_are_read() {
+        let pack = std::env::var("MUDCRAB_TEST_PACK").unwrap();
+        let begin = std::time::Instant::now();
+        let places = Places::read(&Path::new(&pack).join("skyrim_world.db")).unwrap();
+        println!("read in {:?}", begin.elapsed());
+        let skyrim = places.of(0x3C);
+        assert!(skyrim.len() > 300, "{}", skyrim.len());
+        let named = |name: &str| skyrim.iter().find(|sight| sight.name == name);
+        let whiterun = named("Whiterun").unwrap();
+        assert!(whiterun.place.radius > 0.0 && whiterun.kind != 0);
+        println!("{whiterun:?}");
+    }
+}
