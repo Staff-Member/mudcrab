@@ -46,7 +46,8 @@ pub(super) struct Overheard {
 
 /// Hands the lines to a thread of their own.
 pub(super) fn ask(world: &mut World) {
-    let new = world.resource_mut::<Messages<SceneLine>>().drain();
+    let mut lines = world.resource_mut::<Messages<SceneLine>>();
+    let new = lines.drain();
     let new: Vec<_> = new.map(|line| (line, Ask::Line(line.topic()))).collect();
     if new.is_empty() && world.resource::<Overheard>().goes_on.is_empty() {
         return;
