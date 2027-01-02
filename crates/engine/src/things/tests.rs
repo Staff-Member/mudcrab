@@ -598,7 +598,8 @@ fn a_shot_arrow_is_gone_even_if_it_was_stolen() {
         assert_eq!(holders.player.count(SWORD), left);
         assert_eq!(holders.worn.has(SWORD), left > 0);
     }
-    assert_eq!(app.world().resource::<Messages<PlayerMoved>>().len(), 1);
+    // One for each arrow.
+    assert_eq!(app.world().resource::<Messages<PlayerMoved>>().len(), 2);
 }
 
 #[test]
